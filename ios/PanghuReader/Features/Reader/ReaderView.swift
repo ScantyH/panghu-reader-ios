@@ -116,6 +116,8 @@ struct ReaderView: View {
             if phase != .active {
                 saveProgress(force: true)
                 flushReadingTime()
+            } else if !stream.isRunning {
+                startProgressStream()
             }
         }
         .onDisappear {
@@ -623,6 +625,10 @@ struct ReaderView: View {
                    latest.index != index,
                    latest.updatedAt > book.durChapterTime {
                     await loadChapter(latest.index, restorePosition: latest.position, restoring: true)
+                }
+                // SSE 断了就借轮询顺手重连，保证网页端进度仍能实时推过来
+                if !stream.isRunning {
+                    startProgressStream()
                 }
             }
         }

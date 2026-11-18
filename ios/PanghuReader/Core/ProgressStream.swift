@@ -7,6 +7,7 @@ final class ProgressStream: NSObject {
     private var task: URLSessionDataTask?
     private var buffer = Data()
     private var onUpdate: ((Progress) -> Void)?
+    private(set) var isRunning = false
 
     func start(baseURL: URL, token: String, onUpdate: @escaping (Progress) -> Void) {
         stop()
@@ -34,10 +35,12 @@ final class ProgressStream: NSObject {
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         let task = session.dataTask(with: request)
         self.task = task
+        isRunning = true
         task.resume()
     }
 
     func stop() {
+        isRunning = false
         task?.cancel()
         task = nil
         session?.invalidateAndCancel()
@@ -48,6 +51,10 @@ final class ProgressStream: NSObject {
 }
 
 extension ProgressStream: URLSessionDataDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        isRunning = false
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         buffer.append(data)
         let separator = Data("\n\n".utf8)
