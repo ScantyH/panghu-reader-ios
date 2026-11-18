@@ -53,6 +53,7 @@ struct ReaderView: View {
     @State private var scrollUpAccum: CGFloat = 0
     @State private var lastScrollAt = Date.distantPast
     @State private var loadingChapter = false
+    @State private var showingCache = false
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -368,7 +369,7 @@ struct ReaderView: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(book.name).font(.footnote.weight(.semibold)).lineLimit(1)
-                Text(chapters.isEmpty ? chapterTitle : "\(chapterTitle) · \(index + 1)/\(chapters.count)")
+                Text(chapters.isEmpty ? chapterTitle : "\(showingCache ? "离线 · " : "")\(chapterTitle) · \(index + 1)/\(chapters.count)")
                     .font(.caption2)
                     .opacity(0.6)
                     .lineLimit(1)
@@ -604,6 +605,7 @@ struct ReaderView: View {
         } catch {
             if let cached = ReaderCache.loadTOC(bookUrl: book.bookUrl), !cached.isEmpty {
                 chapters = cached
+                showingCache = true
                 notice = "网络不可用，已使用本地缓存的目录"
                 let target = min(max(0, book.durChapterIndex), cached.count - 1)
                 await loadChapter(target, restorePosition: book.durChapterPos, restoring: true)
@@ -633,6 +635,7 @@ struct ReaderView: View {
             let title = chapters.indices.contains(next) ? chapters[next].title : ""
             ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text)
             index = next
+            showingCache = false
             applyContent(text)
             let offset = restorePosition ?? (restoring ? book.durChapterPos : 0)
             topParagraph = 0
@@ -652,6 +655,7 @@ struct ReaderView: View {
                 applyContent(cached.text)
                 topParagraph = 0
                 loading = false
+                showingCache = true
                 restoreTarget = restoreTarget ?? -1
                 notice = "网络不可用，已显示本地缓存的本章"
                 return
