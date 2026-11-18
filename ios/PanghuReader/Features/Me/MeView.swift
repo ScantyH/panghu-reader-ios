@@ -41,12 +41,21 @@ struct MeView: View {
                     NavigationLink { WebPageView(title: "替换规则", path: "replace") } label: {
                         Label("替换规则", systemImage: "wand.and.stars")
                     }
+                    NavigationLink { WebPageView(title: "书签", path: "bookmarks") } label: {
+                        Label("书签", systemImage: "bookmark")
+                    }
+                    NavigationLink { WebPageView(title: "缓存管理", path: "cache") } label: {
+                        Label("缓存管理", systemImage: "internaldrive")
+                    }
                     NavigationLink { WebPageView(title: "阅读统计", path: "stats") } label: {
                         Label("阅读统计", systemImage: "chart.bar")
                     }
                 }
 
                 Section("数据") {
+                    NavigationLink { WebPageView(title: "本地书与分组", path: "settings/shelf") } label: {
+                        Label("本地书与分组", systemImage: "folder.badge.plus")
+                    }
                     NavigationLink { WebPageView(title: "备份与恢复", path: "backup") } label: {
                         Label("备份与恢复", systemImage: "externaldrive")
                     }
@@ -60,6 +69,14 @@ struct MeView: View {
 
                 Section("账号") {
                     LabeledContent("实例", value: session.instance)
+                    NavigationLink { WebPageView(title: "账号与密码", path: "settings/account") } label: {
+                        Label("账号与密码", systemImage: "person.badge.key")
+                    }
+                    if info?.role == "admin" {
+                        NavigationLink { WebPageView(title: "用户管理", path: "users") } label: {
+                            Label("用户管理", systemImage: "person.2")
+                        }
+                    }
                     if session.authEnabled != false {
                         Button("退出登录", role: .destructive) { confirmLogout = true }
                     }
