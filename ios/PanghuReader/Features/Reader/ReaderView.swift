@@ -21,6 +21,7 @@ struct ReaderView: View {
     @State private var notice: String?
     @State private var showChrome = true
     @State private var topParagraph = 0
+    @State private var offsets: [Int: CGFloat] = [:]
     @State private var restoreTarget: Int?
     @State private var saveTask: Task<Void, Never>?
     @State private var pollTask: Task<Void, Never>?
@@ -32,6 +33,7 @@ struct ReaderView: View {
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.paper.rawValue
+    @AppStorage("reader.pageMode") private var pageMode = false
 
     private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .paper }
     private var chapterTitle: String {
@@ -89,7 +91,7 @@ struct ReaderView: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            ReaderSettingsView(fontSize: $fontSize, lineHeight: $lineHeight, themeRaw: $themeRaw)
+            ReaderSettingsView(fontSize: $fontSize, lineHeight: $lineHeight, themeRaw: $themeRaw, pageMode: $pageMode)
                 .presentationDetents([.medium])
         }
         .sheet(isPresented: $showSearch) {
@@ -282,15 +284,49 @@ struct ReaderView: View {
     private func handleTap(_ x: CGFloat) {
         let width = UIScreen.main.bounds.width
         if x < width * 0.3 {
-            if index > 0 { Task { await loadChapter(index - 1) } }
+            if pageMode {
+                pageBackward()
+            } else if index > 0 {
+                Task { await loadChapter(index - 1) }
+            }
         } else if x > width * 0.7 {
-            if index + 1 < chapters.count { Task { await loadChapter(index + 1) } }
+            if pageMode {
+                pageForward()
+            } else if index + 1 < chapters.count {
+                Task { await loadChapter(index + 1) }
+            }
         } else {
             showChrome.toggle()
         }
     }
 
+    /// 按页翻动：把视口下方最近的段落顶到顶部，约等于翻一页。
+    private func pageForward() {
+        let viewport = UIScreen.main.bounds.height
+        let candidates = offsets
+            .filter { $0.value > viewport * 0.72 }
+            .sorted { $0.value < $1.value }
+        if let next = candidates.first?.key, next != topParagraph {
+            restoreTarget = next
+        } else if index + 1 < chapters.count {
+            Task { await loadChapter(index + 1) }
+        }
+    }
+
+    private func pageBackward() {
+        let viewport = UIScreen.main.bounds.height
+        let candidates = offsets
+            .filter { $0.value < -viewport * 0.35 }
+            .sorted { $0.value > $1.value }
+        if let previous = candidates.first?.key {
+            restoreTarget = previous
+        } else if index > 0 {
+            Task { await loadChapter(index - 1) }
+        }
+    }
+
     private func updateTopParagraph(_ values: [Int: CGFloat]) {
+        offsets = values
         let visible = values.filter { $0.value <= 140 && $0.value > -500 }
         let candidate = visible.max { $0.value < $1.value }?.key ?? values.min { $0.value < $1.value }?.key
         guard let candidate, candidate != topParagraph else { return }
@@ -546,6 +582,7 @@ private struct ReaderSettingsView: View {
     @Binding var fontSize: Double
     @Binding var lineHeight: Double
     @Binding var themeRaw: String
+    @Binding var pageMode: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -570,6 +607,11 @@ private struct ReaderSettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                }
+                Section {
+                    Toggle("点按左右按页翻动", isOn: $pageMode)
+                } footer: {
+                    Text("关闭时点左侧/右侧直接切换上一章/下一章；开启后先按屏幕翻页，到底再换章。")
                 }
             }
             .navigationTitle("阅读设置")

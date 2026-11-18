@@ -76,13 +76,14 @@ struct SourcesView: View {
             }
 
             Section {
-                NavigationLink {
-                    WebPageView(title: "书源高级管理", path: "sources")
+                Button(role: .destructive) {
+                    Task { await purgeInvalid() }
                 } label: {
-                    Label("网页版：编辑 / 调试 / 探索 / 检测", systemImage: "safari")
+                    Label("清理已标记失效的书源", systemImage: "trash.slash")
                 }
+                .disabled(sources.allSatisfy { !$0.invalid })
             } footer: {
-                Text("书源 JSON 编辑、分阶段调试、分类探索与批量失效检测暂时保留网页版，后续逐批转原生。")
+                Text("在书源详情里「检测可用性」后，失效的源会带红色标记，可在这里一次清掉。")
             }
         }
         .listStyle(.insetGrouped)
@@ -255,6 +256,17 @@ struct SourcesView: View {
         do {
             try await client.deleteSource(url: source.bookSourceUrl)
             sources.removeAll { $0.bookSourceUrl == source.bookSourceUrl }
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func purgeInvalid() async {
+        guard let client = session.client else { return }
+        do {
+            try await client.deleteInvalidSources()
+            await load()
+            message = "已清理失效书源"
         } catch {
             message = error.localizedDescription
         }

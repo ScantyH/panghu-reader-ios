@@ -248,6 +248,10 @@ struct APIClient {
         try await postIgnoringResult("reader3/deleteBookSource", body: ["bookSourceUrl": url])
     }
 
+    func deleteInvalidSources() async throws {
+        try await postIgnoringResult("reader3/deleteInvalidBookSources")
+    }
+
     func setBundleEnabled(bundle: String, enabled: Bool) async throws {
         try await postIgnoringResult("reader3/setBundleEnabled", body: ["bundle": bundle, "enabled": enabled])
     }
@@ -535,6 +539,18 @@ struct APIClient {
             "markInvalid": markInvalid,
         ])
         return (result as? [String: Any]) ?? [:]
+    }
+
+    func exploreKinds(bookSourceUrl: String) async throws -> [ExploreKind] {
+        try await post("reader3/getExploreKinds", body: ["bookSourceUrl": bookSourceUrl])
+    }
+
+    func exploreBooks(bookSourceUrl: String, categoryUrl: String, page: Int = 1) async throws -> [ExploreBook] {
+        try await post("reader3/exploreBook", body: [
+            "bookSourceUrl": bookSourceUrl,
+            "url": categoryUrl,
+            "page": page,
+        ])
     }
 
     // MARK: - 图片与网页地址

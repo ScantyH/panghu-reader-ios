@@ -516,3 +516,41 @@ struct WarehouseListing: Decodable {
         files = (try? container.decodeIfPresent([WarehouseFile].self, forKey: .files)) ?? []
     }
 }
+
+struct ExploreKind: Identifiable, Decodable, Hashable {
+    let title: String
+    let url: String
+    var id: String { url.isEmpty ? title : url }
+
+    enum CodingKeys: String, CodingKey { case title, url }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = container.flexString(.title) ?? "分类"
+        url = container.flexString(.url) ?? ""
+    }
+}
+
+struct ExploreBook: Identifiable, Decodable, Hashable {
+    let name: String
+    let author: String
+    let bookUrl: String
+    let coverUrl: String
+    let intro: String
+    var id: String { bookUrl }
+
+    enum CodingKeys: String, CodingKey { case name, author, bookUrl, coverUrl, intro }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.flexString(.name) ?? "未命名"
+        author = container.flexString(.author) ?? ""
+        bookUrl = container.flexString(.bookUrl) ?? ""
+        coverUrl = container.flexString(.coverUrl) ?? ""
+        intro = container.flexString(.intro) ?? ""
+    }
+
+    func asBook(origin: String) -> Book {
+        Book(bookUrl: bookUrl, name: name, author: author, intro: intro, coverUrl: coverUrl, origin: origin)
+    }
+}

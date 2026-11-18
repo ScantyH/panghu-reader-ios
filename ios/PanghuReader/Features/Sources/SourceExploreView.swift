@@ -1,0 +1,126 @@
+import SwiftUI
+
+struct SourceExploreView: View {
+    @EnvironmentObject private var session: Session
+    let source: BookSourceRow
+
+    @State private var kinds: [ExploreKind] = []
+    @State private var selected: ExploreKind?
+    @State private var books: [ExploreBook] = []
+    @State private var loadingKinds = true
+    @State private var loadingBooks = false
+    @State private var error: String?
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 14, alignment: .top),
+        GridItem(.flexible(), spacing: 14, alignment: .top),
+        GridItem(.flexible(), spacing: 14, alignment: .top),
+    ]
+
+    var body: some View {
+        Group {
+            if loadingKinds && kinds.isEmpty {
+                ProgressView()
+            } else if kinds.isEmpty {
+                ErrorState(message: error ?? "这个书源没有配置探索分类") { Task { await loadKinds() } }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        kindChips
+                        if loadingBooks {
+                            ProgressView().frame(maxWidth: .infinity).padding(.top, 30)
+                        } else if let error, books.isEmpty {
+                            Text(error).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 20)
+                        } else if books.isEmpty {
+                            EmptyStateView(icon: "square.grid.2x2", title: "还没有内容", message: "选一个分类试试。")
+                        } else {
+                            LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                                ForEach(books) { book in
+                                    NavigationLink(value: book.asBook(origin: source.bookSourceUrl)) {
+                                        card(book)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 20)
+                        }
+                    }
+                    .padding(.bottom, 28)
+                }
+            }
+        }
+        .navigationTitle("探索 · \(source.bookSourceName)")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+        .task { await loadKinds() }
+    }
+
+    private var kindChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(kinds) { kind in
+                    let active = selected?.id == kind.id
+                    Button {
+                        Task { await open(kind) }
+                    } label: {
+                        Text(kind.title)
+                            .font(.subheadline.weight(active ? .semibold : .regular))
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 8)
+                            .background(active ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                            .foregroundStyle(active ? Color(uiColor: .systemBackground) : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+        }
+    }
+
+    private func card(_ book: ExploreBook) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            CoverImage(url: session.client?.coverProxyURL(path: book.coverUrl), name: book.name)
+                .aspectRatio(3.0 / 4.0, contentMode: .fill)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+            Text(book.name)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(2, reservesSpace: true)
+            Text(book.author.isEmpty ? "未知作者" : book.author)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    private func loadKinds() async {
+        guard let client = session.client else { return }
+        loadingKinds = true
+        error = nil
+        do {
+            kinds = try await client.exploreKinds(bookSourceUrl: source.bookSourceUrl)
+            if let first = kinds.first {
+                await open(first)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+        loadingKinds = false
+    }
+
+    private func open(_ kind: ExploreKind) async {
+        guard let client = session.client else { return }
+        selected = kind
+        loadingBooks = true
+        error = nil
+        do {
+            books = try await client.exploreBooks(bookSourceUrl: source.bookSourceUrl, categoryUrl: kind.url)
+        } catch {
+            books = []
+            self.error = error.localizedDescription
+        }
+        loadingBooks = false
+    }
+}

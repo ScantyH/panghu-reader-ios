@@ -44,6 +44,11 @@ struct SourceDetailView: View {
                 } label: {
                     Label("分阶段调试", systemImage: "ladybug")
                 }
+                NavigationLink {
+                    SourceExploreView(source: source)
+                } label: {
+                    Label("分类探索", systemImage: "square.grid.2x2")
+                }
                 Button {
                     Task { await runTest() }
                 } label: {
