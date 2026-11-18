@@ -624,6 +624,7 @@ struct ReaderView: View {
             }
         } catch {
             if let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
+                Diagnostics.shared.record("CACHE", "第 \(next + 1) 章使用本地缓存")
                 index = next
                 applyContent(cached.text)
                 topParagraph = 0
@@ -722,6 +723,7 @@ struct ReaderView: View {
         guard progress.bookUrl == book.bookUrl else { return }
         guard progress.device != "app:ios" else { return }
         let label = progress.device.hasPrefix("app") ? "手机端" : "网页端"
+        Diagnostics.shared.record("SYNC", "收到\(label)进度 index=\(progress.index) pos=\(progress.position)")
         if progress.index != index {
             showSyncBanner("已同步\(label)进度：第 \(progress.index + 1) 章")
             Task { await loadChapter(progress.index, restorePosition: progress.position, restoring: true) }
@@ -813,6 +815,7 @@ struct ReaderView: View {
             }
         }
         notice = "已缓存 \(done) 章到本地，断网也能读"
+        Diagnostics.shared.record("CACHE", "离线下载 \(done) 章（第 \(start + 1) 章起）")
     }
 
     private func openWebReader() {

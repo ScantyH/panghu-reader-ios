@@ -75,12 +75,20 @@ struct APIClient {
             let text = String(data: data, encoding: .utf8) ?? ""
             throw APIError(message: "响应格式不对（HTTP \(http.statusCode)）\(text.prefix(80))")
         } catch let error as APIError {
+            logFailure(request, error.message)
             throw error
         } catch let error as DecodingError {
+            logFailure(request, "解析失败：\(error.localizedDescription)")
             throw APIError(message: "解析失败：\(error.localizedDescription)")
         } catch {
+            logFailure(request, error.localizedDescription)
             throw APIError(message: error.localizedDescription)
         }
+    }
+
+    private func logFailure(_ request: URLRequest, _ message: String) {
+        let path = request.url?.path ?? "?"
+        Diagnostics.shared.record("API", "\(request.httpMethod ?? "GET") \(path) → \(message)")
     }
 
     func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
@@ -100,7 +108,9 @@ struct APIClient {
             if envelope.errorMsg == "NEED_LOGIN" {
                 NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
             }
-            throw APIError(message: envelope.errorMsg ?? "请求失败")
+            let message = envelope.errorMsg ?? "请求失败"
+            logFailure(request, message)
+            throw APIError(message: message)
         }
         return true
     }

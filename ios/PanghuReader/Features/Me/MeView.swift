@@ -83,6 +83,9 @@ struct MeView: View {
 
                 Section("服务器") {
                     LabeledContent("实例", value: session.instance)
+                    NavigationLink { DiagnosticsView() } label: {
+                        Label("诊断日志", systemImage: "list.bullet.rectangle")
+                    }
                 }
 
                 Section("显示") {
