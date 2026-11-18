@@ -42,9 +42,7 @@ struct MeView: View {
                             Label("用户管理", systemImage: "person.2")
                         }
                     }
-                    if session.authEnabled != false {
-                        Button("退出登录", role: .destructive) { confirmLogout = true }
-                    }
+                    Button("退出登录", role: .destructive) { confirmLogout = true }
                 }
 
                 Section("阅读") {
@@ -110,7 +108,7 @@ struct MeView: View {
             }
             .navigationTitle("我的")
             .task { await load() }
-            .confirmationDialog("退出登录后需要重新输入账号密码。", isPresented: $confirmLogout, titleVisibility: .visible) {
+            .confirmationDialog("退出后回到连接页，可以换服务器或换账号；本地阅读缓存会保留。", isPresented: $confirmLogout, titleVisibility: .visible) {
                 Button("退出登录", role: .destructive) {
                     Task { await session.signOutRemotely() }
                 }
