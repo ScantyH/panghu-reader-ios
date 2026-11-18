@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import UIKit
 
 struct ReaderView: View {
     @State private var book: Book
@@ -29,6 +30,8 @@ struct ReaderView: View {
     @State private var sourceLoading = false
     @State private var showDpSheet = false
     @State private var showNotes = false
+    @State private var showQuickNote = false
+    @State private var quickQuote = ""
     @State private var dpMarkers: [DpMarker] = []
     @State private var dpFocus: Int?
     @State private var notice: String?
@@ -169,6 +172,12 @@ struct ReaderView: View {
             )
             .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $showQuickNote) {
+            NavigationStack {
+                AddNoteView(book: book, chapterIndex: index, quote: quickQuote) {}
+            }
+            .presentationDetents([.medium, .large])
+        }
         .alert("提示", isPresented: Binding(
             get: { notice != nil },
             set: { if !$0 { notice = nil } }
@@ -238,6 +247,19 @@ struct ReaderView: View {
                                 )
                             }
                         )
+                        .contextMenu {
+                            Button {
+                                quickQuote = paragraph
+                                showQuickNote = true
+                            } label: {
+                                Label("以此段做笔记", systemImage: "note.text")
+                            }
+                            Button {
+                                UIPasteboard.general.string = paragraph
+                            } label: {
+                                Label("复制本段", systemImage: "doc.on.doc")
+                            }
+                        }
                     }
                     Button {
                         Task { await loadChapter(index + 1) }

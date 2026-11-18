@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 struct DpSheet: View {
     @EnvironmentObject private var session: Session
@@ -187,7 +187,7 @@ struct NotesSheet: View {
     }
 }
 
-private struct AddNoteView: View {
+struct AddNoteView: View {
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
 

@@ -10,6 +10,7 @@ struct SourcesView: View {
     @State private var showURLImport = false
     @State private var showJSONImport = false
     @State private var showBatchTest = false
+    @State private var exportURL: URL?
     @State private var urlText = ""
     @State private var jsonText = ""
     @State private var busy = false
@@ -41,6 +42,31 @@ struct SourcesView: View {
         .sheet(isPresented: $showJSONImport) { jsonImportSheet }
         .sheet(isPresented: $showBatchTest) {
             BatchTestView(sources: sources)
+        }
+        .sheet(isPresented: Binding(
+            get: { exportURL != nil },
+            set: { if !$0 { exportURL = nil } }
+        )) {
+            VStack(spacing: 16) {
+                Image(systemName: "doc.badge.arrow.up")
+                    .font(.system(size: 40, weight: .light))
+                    .foregroundStyle(.secondary)
+                Text("书源文件已生成").font(.headline)
+                if let exportURL {
+                    Text(exportURL.lastPathComponent)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ShareLink(item: exportURL) {
+                        Label("分享 / 保存到文件", systemImage: "square.and.arrow.up")
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.primary)
+                }
+            }
+            .padding(28)
+            .presentationDetents([.medium])
         }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
@@ -157,6 +183,11 @@ struct SourcesView: View {
                     message = "订阅地址已复制，可粘贴到「阅读 3」客户端。"
                 } label: {
                     Label("复制订阅地址", systemImage: "doc.on.doc")
+                }
+                Button {
+                    Task { await exportSources() }
+                } label: {
+                    Label("导出书源文件", systemImage: "square.and.arrow.up")
                 }
                 Divider()
                 Button {
@@ -279,6 +310,23 @@ struct SourcesView: View {
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func exportSources() async {
+        guard let client = session.client else { return }
+        busy = true
+        do {
+            let data = try await client.exportBookSourcesData()
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyyMMdd-HHmm"
+            let name = "胖虎阅读书源-\(formatter.string(from: Date())).json"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try data.write(to: url, options: .atomic)
+            exportURL = url
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
     }
 
     private func importFromURL() async {
