@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 
 struct SearchView: View {
     @EnvironmentObject private var session: Session
@@ -49,6 +49,11 @@ struct SearchView: View {
             .onSubmit(of: .search) { runSearch() }
             .toolbar { toolbar }
             .task { await loadBundles() }
+            .onAppear {
+                if !bundles.isEmpty {
+                    Task { await loadBundles() }
+                }
+            }
             .onDisappear { stream.stop() }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
         }

@@ -329,6 +329,9 @@ struct BookshelfView: View {
             async let groupList = client.groups()
             books = try await shelfBooks
             groups = try await groupList
+            if activeGroup != 0, !groups.contains(where: { $0.groupId == activeGroup }) {
+                activeGroup = 0
+            }
         } catch {
             self.error = error.localizedDescription
         }
