@@ -74,6 +74,16 @@ struct SourcesView: View {
                     }
                 }
             }
+
+            Section {
+                NavigationLink {
+                    WebPageView(title: "书源高级管理", path: "sources")
+                } label: {
+                    Label("网页版：编辑 / 调试 / 探索 / 检测", systemImage: "safari")
+                }
+            } footer: {
+                Text("书源 JSON 编辑、分阶段调试、分类探索与批量失效检测暂时保留网页版，后续逐批转原生。")
+            }
         }
         .listStyle(.insetGrouped)
         .overlay {

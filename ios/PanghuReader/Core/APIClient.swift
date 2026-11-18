@@ -283,12 +283,12 @@ struct APIClient {
         try await get("reader3/getShelfBookWithCacheInfo")
     }
 
-    func cacheBook(bookUrl: String, count: Int = 20) async throws {
+    func cacheBook(bookUrl: String, count: Int = 20, start: Int = 0) async throws {
         try await postIgnoringResult("reader3/cacheBook", body: [
             "bookUrl": bookUrl,
             "count": count,
             "refresh": false,
-            "start": 0,
+            "start": start,
         ])
     }
 
@@ -435,6 +435,18 @@ struct APIClient {
             resolvingAgainstBaseURL: false
         ) else { return nil }
         var items = [URLQueryItem(name: "path", value: path)]
+        if !token.isEmpty { items.append(URLQueryItem(name: "token", value: token)) }
+        components.queryItems = items
+        return components.url
+    }
+
+    /// 阅读器的网页版地址：换源、段评等高级功能暂时走网页。
+    func readerWebURL(book: Book) -> URL? {
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent("read"),
+            resolvingAgainstBaseURL: false
+        ) else { return nil }
+        var items = [URLQueryItem(name: "book", value: book.bookUrl)]
         if !token.isEmpty { items.append(URLQueryItem(name: "token", value: token)) }
         components.queryItems = items
         return components.url

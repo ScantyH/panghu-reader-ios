@@ -8,6 +8,7 @@ struct ReaderView: View {
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     @State private var chapters: [Chapter] = []
     @State private var index = 0
@@ -16,6 +17,8 @@ struct ReaderView: View {
     @State private var error: String?
     @State private var showTOC = false
     @State private var showSettings = false
+    @State private var showSearch = false
+    @State private var notice: String?
     @State private var showChrome = true
     @State private var topParagraph = 0
     @State private var restoreTarget: Int?
@@ -88,6 +91,21 @@ struct ReaderView: View {
         .sheet(isPresented: $showSettings) {
             ReaderSettingsView(fontSize: $fontSize, lineHeight: $lineHeight, themeRaw: $themeRaw)
                 .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showSearch) {
+            ReaderSearchSheet(paragraphs: paragraphs) { index in
+                showSearch = false
+                restoreTarget = index
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .alert("提示", isPresented: Binding(
+            get: { notice != nil },
+            set: { if !$0 { notice = nil } }
+        )) {
+            Button("好") { notice = nil }
+        } message: {
+            Text(notice ?? "")
         }
     }
 
@@ -179,8 +197,35 @@ struct ReaderView: View {
                 Text(chapterTitle).font(.caption2).opacity(0.6).lineLimit(1)
             }
             Spacer()
-            Button { showTOC = true } label: {
-                Image(systemName: "list.bullet")
+            Button {
+                Task { await addBookmark() }
+            } label: {
+                Image(systemName: "bookmark")
+            }
+            Menu {
+                Button {
+                    showTOC = true
+                } label: {
+                    Label("目录", systemImage: "list.bullet")
+                }
+                Button {
+                    showSearch = true
+                } label: {
+                    Label("正文查找", systemImage: "magnifyingglass")
+                }
+                Button {
+                    Task { await cacheCurrentChapter() }
+                } label: {
+                    Label("缓存本章", systemImage: "arrow.down.circle")
+                }
+                Divider()
+                Button {
+                    openWebReader()
+                } label: {
+                    Label("在浏览器打开（换源等高级功能）", systemImage: "safari")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
             }
         }
         .foregroundStyle(theme.text)
@@ -388,6 +433,31 @@ struct ReaderView: View {
         synthesizer.speak(utterance)
         speaking = true
     }
+
+    private func addBookmark() async {
+        guard let client = session.client else { return }
+        do {
+            try await client.saveBookmark(book: book, index: index, title: chapterTitle)
+            notice = "已加入书签"
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    private func cacheCurrentChapter() async {
+        guard let client = session.client else { return }
+        do {
+            try await client.cacheBook(bookUrl: book.bookUrl, count: 1, start: index)
+            notice = "已缓存本章"
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    private func openWebReader() {
+        guard let client = session.client, let url = client.readerWebURL(book: book) else { return }
+        openURL(url)
+    }
 }
 
 private struct ParagraphOffsetKey: PreferenceKey {
@@ -522,6 +592,69 @@ private struct VerticalLabelStyle: LabelStyle {
         VStack(spacing: 3) {
             configuration.icon.font(.system(size: 16))
             configuration.title.font(.system(size: 10))
+        }
+    }
+}
+
+private struct ReaderSearchSheet: View {
+    let paragraphs: [String]
+    let select: (Int) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private struct Match: Identifiable {
+        let index: Int
+        let text: String
+        var id: Int { index }
+    }
+
+    private var matches: [Match] {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return [] }
+        return paragraphs.enumerated()
+            .compactMap { index, paragraph -> Match? in
+                guard paragraph.localizedCaseInsensitiveContains(key) else { return nil }
+                return Match(index: index, text: paragraph)
+            }
+            .prefix(100)
+            .map { $0 }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if query.isEmpty {
+                    EmptyStateView(icon: "magnifyingglass", title: "正文查找", message: "输入关键词，匹配当前章节的段落。")
+                } else if matches.isEmpty {
+                    EmptyStateView(icon: "text.magnifyingglass", title: "没有匹配", message: "换个关键词试试。")
+                } else {
+                    List(matches) { match in
+                        Button {
+                            select(match.index)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(match.text)
+                                    .font(.subheadline)
+                                    .lineLimit(2)
+                                    .foregroundStyle(.primary)
+                                Text("第 \(match.index + 1) 段")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("正文查找")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索本章内容")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
         }
     }
 }
