@@ -42,6 +42,9 @@ struct ReaderView: View {
     @State private var readSeconds = 0
     @State private var pendingChapters = 0
     @State private var offsetsBox = OffsetsBox()
+    @State private var lastScrollY: CGFloat = 0
+    @State private var scrollDownAccum: CGFloat = 0
+    @State private var scrollUpAccum: CGFloat = 0
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -176,6 +179,16 @@ struct ReaderView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: max(4, fontSize * paragraphSpacing)) {
+                    Color.clear
+                        .frame(height: 0)
+                        .background(
+                            GeometryReader { geometry in
+                                Color.clear.preference(
+                                    key: ScrollOffsetKey.self,
+                                    value: geometry.frame(in: .named("reader")).minY
+                                )
+                            }
+                        )
                     if !chapterTitle.isEmpty {
                         Text(chapterTitle)
                             .font(.system(size: fontSize * 1.3, weight: .bold))
@@ -237,6 +250,9 @@ struct ReaderView: View {
             .coordinateSpace(name: "reader")
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
                 updateTopParagraph(values)
+            }
+            .onPreferenceChange(ScrollOffsetKey.self) { y in
+                handleScroll(y)
             }
             .simultaneousGesture(
                 SpatialTapGesture().onEnded { value in
@@ -532,8 +548,33 @@ struct ReaderView: View {
         }
     }
 
-    private func refreshParagraphComments() {
-        guard let client = session.client else { return }
+    /// 向下滚动累积到一定距离就收起控制条，往上滑再出现；点屏幕中间也能手动切换。
+    private func handleScroll(_ y: CGFloat) {
+        defer { lastScrollY = y }
+        guard lastScrollY != 0 else { return }
+        let delta = y - lastScrollY
+        if delta < -6 {
+            scrollDownAccum += -delta
+            scrollUpAccum = 0
+            if scrollDownAccum > 56, showChrome {
+                scrollDownAccum = 0
+                DispatchQueue.main.async {
+                    withAnimation(.easeInOut(duration: 0.2)) { showChrome = false }
+                }
+            }
+        } else if delta > 6 {
+            scrollUpAccum += delta
+            scrollDownAccum = 0
+            if scrollUpAccum > 26, !showChrome {
+                scrollUpAccum = 0
+                DispatchQueue.main.async {
+                    withAnimation(.easeInOut(duration: 0.2)) { showChrome = true }
+                }
+            }
+        }
+    }
+
+    private func refreshParagraphComments() {        guard let client = session.client else { return }
         let currentBook = book
         let chapter = index
         Task {
@@ -681,6 +722,13 @@ struct ReaderView: View {
 
 private final class OffsetsBox {
     var values: [Int: CGFloat] = [:]
+}
+
+private struct ScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
 }
 
 private struct ParagraphOffsetKey: PreferenceKey {

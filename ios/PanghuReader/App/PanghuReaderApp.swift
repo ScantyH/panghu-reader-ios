@@ -3,6 +3,15 @@ import SwiftUI
 @main
 struct PanghuReaderApp: App {
     @StateObject private var session = Session()
+    @AppStorage("app.appearance") private var appearance = "system"
+
+    private var colorScheme: ColorScheme? {
+        switch appearance {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -14,6 +23,7 @@ struct PanghuReaderApp: App {
                 }
             }
             .environmentObject(session)
+            .preferredColorScheme(colorScheme)
             .task { await session.refreshUserInfo() }
         }
     }

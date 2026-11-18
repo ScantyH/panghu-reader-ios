@@ -4,6 +4,7 @@ struct MeView: View {
     @EnvironmentObject private var session: Session
     @State private var info: UserInfo?
     @State private var confirmLogout = false
+    @AppStorage("app.appearance") private var appearance = "system"
 
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -74,6 +75,15 @@ struct MeView: View {
                     if session.authEnabled != false {
                         Button("退出登录", role: .destructive) { confirmLogout = true }
                     }
+                }
+
+                Section("显示") {
+                    Picker("外观", selection: $appearance) {
+                        Text("跟随系统").tag("system")
+                        Text("浅色").tag("light")
+                        Text("深色").tag("dark")
+                    }
+                    .pickerStyle(.segmented)
                 }
 
                 Section("关于") {
