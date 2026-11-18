@@ -285,6 +285,35 @@ struct APIClient {
         try await postIgnoringResult("reader3/deleteBookCache", body: ["bookUrl": bookUrl])
     }
 
+    // MARK: - 替换规则
+
+    func replaceRules() async throws -> [ReplaceRule] {
+        try await get("reader3/getReplaceRules")
+    }
+
+    func saveReplaceRule(name: String, pattern: String, replacement: String, isRegex: Bool) async throws {
+        try await postIgnoringResult("reader3/saveReplaceRule", body: [
+            "name": name,
+            "pattern": pattern,
+            "replacement": replacement,
+            "isRegex": isRegex,
+        ])
+    }
+
+    func deleteReplaceRule(name: String) async throws {
+        try await postIgnoringResult("reader3/deleteReplaceRule", body: ["name": name])
+    }
+
+    // MARK: - 阅读时长
+
+    func saveReadingTime(bookUrl: String, seconds: Int) async throws {
+        try await postIgnoringResult("reader3/saveReadingTime", body: [
+            "bookUrl": bookUrl,
+            "seconds": seconds,
+            "chapters": 0,
+        ])
+    }
+
     // MARK: - 图片与网页地址
 
     /// 封面走服务端代理，token 放查询参数（<img> 不带自定义头）。

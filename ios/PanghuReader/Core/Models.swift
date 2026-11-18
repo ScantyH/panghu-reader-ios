@@ -337,3 +337,20 @@ struct CacheBook: Identifiable, Decodable, Hashable {
         cachedChapterCount = container.flexInt(.cachedChapterCount) ?? 0
     }
 }
+struct ReplaceRule: Identifiable, Decodable, Hashable {
+    let name: String
+    let pattern: String
+    let replacement: String
+    let isRegex: Bool
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey { case name, pattern, replacement, isRegex }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.flexString(.name) ?? ""
+        pattern = container.flexString(.pattern) ?? ""
+        replacement = container.flexString(.replacement) ?? ""
+        isRegex = (try? container.decodeIfPresent(Bool.self, forKey: .isRegex)) ?? true
+    }
+}

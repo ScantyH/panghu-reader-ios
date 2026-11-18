@@ -44,7 +44,7 @@ struct MeView: View {
                     NavigationLink { WebPageView(title: "RSS 订阅", path: "rss") } label: {
                         Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
                     }
-                    NavigationLink { WebPageView(title: "替换规则", path: "replace") } label: {
+                    NavigationLink { ReplaceRulesView() } label: {
                         Label("替换规则", systemImage: "wand.and.stars")
                     }
                     NavigationLink { WebPageView(title: "阅读统计", path: "stats") } label: {

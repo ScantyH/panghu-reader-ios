@@ -23,6 +23,8 @@ struct ReaderView: View {
     @State private var pollTask: Task<Void, Never>?
     @State private var speaking = false
     @State private var synthesizer = AVSpeechSynthesizer()
+    @State private var stream = ProgressStream()
+    @State private var readSeconds = 0
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -52,12 +54,28 @@ struct ReaderView: View {
         }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
-        .task { await loadChapters() }
+        .task {
+            await loadChapters()
+            startProgressStream()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled else { return }
+                if scenePhase == .active {
+                    readSeconds += 30
+                    if readSeconds >= 60 { flushReadingTime() }
+                }
+            }
+        }
         .onChange(of: scenePhase) { phase in
-            if phase != .active { saveProgress(force: true) }
+            if phase != .active {
+                saveProgress(force: true)
+                flushReadingTime()
+            }
         }
         .onDisappear {
             saveProgress(force: true)
+            flushReadingTime()
+            stream.stop()
             pollTask?.cancel()
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -332,6 +350,28 @@ struct ReaderView: View {
                 }
             }
         }
+    }
+
+    /// 实时进度推送：网页端写入后立即跟到同一章。
+    private func startProgressStream() {
+        guard let base = session.baseURL else { return }
+        stream.start(baseURL: base, token: session.token) { progress in
+            handleRemote(progress)
+        }
+    }
+
+    private func handleRemote(_ progress: Progress) {
+        guard progress.bookUrl == book.bookUrl else { return }
+        guard progress.device != "app:ios" else { return }
+        guard progress.index != index else { return }
+        Task { await loadChapter(progress.index, restorePosition: progress.position, restoring: true) }
+    }
+
+    private func flushReadingTime() {
+        guard let client = session.client, readSeconds >= 60, !chapters.isEmpty else { return }
+        let seconds = readSeconds
+        readSeconds = 0
+        Task { try? await client.saveReadingTime(bookUrl: book.bookUrl, seconds: seconds) }
     }
 
     private func toggleSpeech() {
