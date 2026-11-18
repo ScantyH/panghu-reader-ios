@@ -67,12 +67,22 @@ struct ReaderView: View {
         ZStack(alignment: .top) {
             theme.background.ignoresSafeArea()
             content
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if showChrome {
+                        topBar.transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if showChrome {
+                        bottomBar.transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
             if loading { ProgressView().tint(theme.text.opacity(0.5)) }
             if let error, paragraphs.isEmpty {
                 ErrorState(message: error) { Task { await loadChapters() } }
             }
-            chrome
         }
+        .animation(.easeInOut(duration: 0.2), value: showChrome)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .task {
@@ -167,7 +177,7 @@ struct ReaderView: View {
                         Text(chapterTitle)
                             .font(.system(size: fontSize * 1.3, weight: .bold))
                             .foregroundStyle(theme.text)
-                            .padding(.top, 64)
+                            .padding(.top, 14)
                             .padding(.bottom, 6)
                             .id("title")
                     }
@@ -219,7 +229,7 @@ struct ReaderView: View {
                     .disabled(index + 1 >= chapters.count)
                 }
                 .padding(.horizontal, horizontalPadding)
-                .padding(.bottom, 120)
+                .padding(.bottom, 28)
             }
             .coordinateSpace(name: "reader")
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
@@ -233,7 +243,11 @@ struct ReaderView: View {
             .onChange(of: restoreTarget) { target in
                 guard let target else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    proxy.scrollTo(target, anchor: .top)
+                    if target < 0 {
+                        proxy.scrollTo("title", anchor: .top)
+                    } else {
+                        proxy.scrollTo(target, anchor: .top)
+                    }
                     restoreTarget = nil
                 }
             }
@@ -503,8 +517,8 @@ struct ReaderView: View {
                 // 先还原到上次位置，还原完成前不写进度，避免把 0 写回服务端
                 restoreTarget = paragraphIndex(for: offset)
             } else {
-                // 新章节必须回到顶部，否则会停在上一章的滚动位置
-                restoreTarget = 0
+                // 新章节必须回到顶部（连章节标题一起），否则会停在上一章的滚动位置
+                restoreTarget = -1
                 saveProgress(force: true)
             }
         } catch {
