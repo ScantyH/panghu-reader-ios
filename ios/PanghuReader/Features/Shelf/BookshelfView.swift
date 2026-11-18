@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 struct BookshelfView: View {
     @EnvironmentObject private var session: Session
@@ -112,7 +112,7 @@ struct BookshelfView: View {
                 .background(active ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
                 .foregroundStyle(active ? Color(uiColor: .systemBackground) : Color.secondary)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableCardStyle())
     }
 
     @ToolbarContentBuilder
@@ -185,12 +185,12 @@ struct BookshelfView: View {
                         .padding(6)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableCardStyle())
         } else {
             NavigationLink(value: book) {
                 content
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableCardStyle())
             .contextMenu {
                 Button(role: .destructive) {
                     Task { await remove(book) }
@@ -385,7 +385,7 @@ private struct ContinueReadingCard: View {
             .background(Color(uiColor: .secondarySystemGroupedBackground),
                         in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableCardStyle())
     }
 }
 

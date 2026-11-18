@@ -290,6 +290,9 @@ struct ReaderView: View {
                     }
                     .disabled(index + 1 >= chapters.count)
                 }
+                .id("chapter-\(index)")
+                .transition(.opacity)
+                .animation(.easeInOut(duration: 0.18), value: index)
                 .padding(.horizontal, horizontalPadding)
                 .padding(.bottom, 28)
             }
@@ -827,7 +830,7 @@ private enum ReaderTheme: String, CaseIterable, Identifiable {
         case .white: return .white
         case .green: return Color(red: 0.902, green: 0.941, blue: 0.886)
         case .gray: return Color(red: 0.925, green: 0.925, blue: 0.925)
-        case .dark: return Color(red: 0.07, green: 0.07, blue: 0.07)
+        case .dark: return Color(red: 0.055, green: 0.055, blue: 0.062)
         }
     }
     var text: Color {
@@ -836,7 +839,7 @@ private enum ReaderTheme: String, CaseIterable, Identifiable {
         case .white: return Color(red: 0.14, green: 0.14, blue: 0.14)
         case .green: return Color(red: 0.17, green: 0.23, blue: 0.16)
         case .gray: return Color(red: 0.17, green: 0.17, blue: 0.17)
-        case .dark: return Color(red: 0.79, green: 0.77, blue: 0.73)
+        case .dark: return Color(red: 0.85, green: 0.83, blue: 0.79)
         }
     }
 }

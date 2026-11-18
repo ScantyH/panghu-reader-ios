@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 struct SourceExploreView: View {
     @EnvironmentObject private var session: Session
@@ -39,7 +39,7 @@ struct SourceExploreView: View {
                                     NavigationLink(value: book.asBook(origin: source.bookSourceUrl)) {
                                         card(book)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(PressableCardStyle())
                                 }
                             }
                             .padding(.horizontal, 20)
@@ -70,7 +70,7 @@ struct SourceExploreView: View {
                             .background(active ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
                             .foregroundStyle(active ? Color(uiColor: .systemBackground) : Color.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableCardStyle())
                 }
             }
             .padding(.horizontal, 20)

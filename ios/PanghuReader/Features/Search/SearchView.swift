@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 struct SearchView: View {
     @EnvironmentObject private var session: Session
@@ -35,7 +35,7 @@ struct SearchView: View {
                             NavigationLink(value: hit.asBook) {
                                 SearchCard(hit: hit, coverURL: coverURL(for: hit))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressableCardStyle())
                         }
                     }
                     .padding(.horizontal, 20)
