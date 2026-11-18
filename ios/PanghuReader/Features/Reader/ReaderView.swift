@@ -305,9 +305,11 @@ struct ReaderView: View {
             }
         }
         .foregroundStyle(theme.text)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .panghuGlass(cornerRadius: 24)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
     }
 
     private var bottomBar: some View {
@@ -378,6 +380,7 @@ struct ReaderView: View {
 
     /// 按页翻动：把视口下方最近的段落顶到顶部，约等于翻一页。
     private func pageForward() {
+        Haptics.tap()
         let viewport = UIScreen.main.bounds.height
         let candidates = offsets
             .filter { $0.value > viewport * 0.72 }
@@ -390,6 +393,7 @@ struct ReaderView: View {
     }
 
     private func pageBackward() {
+        Haptics.tap()
         let viewport = UIScreen.main.bounds.height
         let candidates = offsets
             .filter { $0.value < -viewport * 0.35 }
@@ -564,8 +568,10 @@ struct ReaderView: View {
         guard let client = session.client else { return }
         do {
             try await client.saveBookmark(book: book, index: index, title: chapterTitle)
+            Haptics.success()
             notice = "已加入书签"
         } catch {
+            Haptics.warning()
             notice = error.localizedDescription
         }
     }

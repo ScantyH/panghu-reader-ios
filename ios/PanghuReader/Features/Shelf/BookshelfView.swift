@@ -207,12 +207,15 @@ struct BookshelfView: View {
             .disabled(selected.isEmpty)
         }
         .font(.subheadline)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 18)
         .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
+        .panghuGlass(cornerRadius: 26)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
     }
 
     private func toggleSelection(_ book: Book) {
+        Haptics.select()
         if selected.contains(book.bookUrl) {
             selected.remove(book.bookUrl)
         } else {
