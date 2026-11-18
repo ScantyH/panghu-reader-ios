@@ -553,6 +553,9 @@ struct ReaderView: View {
                 // 打开时先以服务端最新进度为准（另一台设备可能刚读过）
                 target = lowestPaced(latest.index, chapters.count)
                 await loadChapter(target, restorePosition: latest.position, restoring: true)
+                if latest.index != book.durChapterIndex {
+                    showSyncBanner("已跟随最新进度：第 \(target + 1) 章")
+                }
             } else {
                 await loadChapter(target, restorePosition: book.durChapterPos, restoring: true)
             }
