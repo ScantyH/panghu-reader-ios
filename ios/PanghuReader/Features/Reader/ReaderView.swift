@@ -595,7 +595,11 @@ struct ReaderView: View {
                 saveProgress(force: true)
             }
         } catch {
-            self.error = error.localizedDescription
+            if paragraphs.isEmpty {
+                self.error = error.localizedDescription
+            } else {
+                notice = "本章加载失败：\(error.localizedDescription)"
+            }
             loading = false
         }
     }
