@@ -354,3 +354,39 @@ struct ReplaceRule: Identifiable, Decodable, Hashable {
         isRegex = (try? container.decodeIfPresent(Bool.self, forKey: .isRegex)) ?? true
     }
 }
+
+struct UserRow: Identifiable, Decodable, Hashable {
+    let username: String
+    let role: String
+    let current: Bool
+    let hasPassword: Bool
+    let note: String
+    let bookLimit: Int
+    let sourceLimit: Int
+    let allowWebdav: Bool
+    let allowWarehouse: Bool
+    let allowEditSources: Bool
+    let allowEditRss: Bool
+    var id: String { username }
+    var isAdmin: Bool { role == "admin" }
+
+    enum CodingKeys: String, CodingKey {
+        case username, role, current, hasPassword, note, bookLimit, sourceLimit
+        case allowWebdav, allowWarehouse, allowEditSources, allowEditRss
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        username = container.flexString(.username) ?? ""
+        role = container.flexString(.role) ?? "user"
+        current = (try? container.decodeIfPresent(Bool.self, forKey: .current)) ?? false
+        hasPassword = (try? container.decodeIfPresent(Bool.self, forKey: .hasPassword)) ?? false
+        note = container.flexString(.note) ?? ""
+        bookLimit = container.flexInt(.bookLimit) ?? 0
+        sourceLimit = container.flexInt(.sourceLimit) ?? 0
+        allowWebdav = (try? container.decodeIfPresent(Bool.self, forKey: .allowWebdav)) ?? false
+        allowWarehouse = (try? container.decodeIfPresent(Bool.self, forKey: .allowWarehouse)) ?? false
+        allowEditSources = (try? container.decodeIfPresent(Bool.self, forKey: .allowEditSources)) ?? false
+        allowEditRss = (try? container.decodeIfPresent(Bool.self, forKey: .allowEditRss)) ?? false
+    }
+}

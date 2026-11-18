@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 struct MeView: View {
     @EnvironmentObject private var session: Session
@@ -53,7 +53,7 @@ struct MeView: View {
                 }
 
                 Section("数据") {
-                    NavigationLink { WebPageView(title: "本地书与分组", path: "settings/shelf") } label: {
+                    NavigationLink { LocalBooksView() } label: {
                         Label("本地书与分组", systemImage: "folder.badge.plus")
                     }
                     NavigationLink { WebPageView(title: "备份与恢复", path: "backup") } label: {
@@ -69,11 +69,11 @@ struct MeView: View {
 
                 Section("账号") {
                     LabeledContent("实例", value: session.instance)
-                    NavigationLink { WebPageView(title: "账号与密码", path: "settings/account") } label: {
+                    NavigationLink { AccountView() } label: {
                         Label("账号与密码", systemImage: "person.badge.key")
                     }
                     if info?.role == "admin" {
-                        NavigationLink { WebPageView(title: "用户管理", path: "users") } label: {
+                        NavigationLink { UsersView() } label: {
                             Label("用户管理", systemImage: "person.2")
                         }
                     }

@@ -5,6 +5,17 @@ struct APIClient {
     let baseURL: URL
     let token: String
 
+    /// 只用 token 鉴权，禁用 cookie：服务端 auth 优先读 cookie，
+    /// 一旦别的请求（例如注册新用户）写了会话 cookie，会把当前登录态顶掉。
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.timeoutIntervalForRequest = 40
+        configuration.timeoutIntervalForResource = 180
+        return URLSession(configuration: configuration)
+    }()
+
     init(baseURL: URL, token: String) {
         self.baseURL = baseURL
         self.token = token
@@ -45,7 +56,7 @@ struct APIClient {
 
     private func perform<T: Decodable>(_ request: URLRequest) async throws -> T {
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await APIClient.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw APIError(message: "没有收到 HTTP 响应")
             }
@@ -80,7 +91,7 @@ struct APIClient {
     @discardableResult
     func postIgnoringResult(_ path: String, body: Any = [:]) async throws -> Bool {
         let request = try makeRequest(path: path, method: "POST", query: [:], body: body)
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, _) = try await APIClient.session.data(for: request)
         if let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyPayload>.self, from: data),
            envelope.isSuccess == false {
             throw APIError(message: envelope.errorMsg ?? "请求失败")
@@ -90,7 +101,7 @@ struct APIClient {
 
     /// 原始 JSON 版本：用于书源导入/导出这类需要原样透传结构的接口。
     private func performRaw(_ request: URLRequest) async throws -> Any {
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await APIClient.session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw APIError(message: "没有收到 HTTP 响应")
         }
@@ -312,6 +323,98 @@ struct APIClient {
             "seconds": seconds,
             "chapters": 0,
         ])
+    }
+
+    // MARK: - 用户与账号
+
+    func userList() async throws -> [UserRow] {
+        try await get("reader3/getUserList")
+    }
+
+    func setUserRole(username: String, role: String) async throws {
+        try await postIgnoringResult("reader3/setUserRole", body: ["username": username, "role": role])
+    }
+
+    func setUserSettings(username: String, note: String, bookLimit: Int, sourceLimit: Int,
+                         webdav: Bool, warehouse: Bool, editSources: Bool, editRss: Bool) async throws {
+        try await postIgnoringResult("reader3/setUserSettings", body: [
+            "username": username,
+            "note": note,
+            "bookLimit": bookLimit,
+            "sourceLimit": sourceLimit,
+            "allowWebdav": webdav,
+            "allowWarehouse": warehouse,
+            "allowEditSources": editSources,
+            "allowEditRss": editRss,
+        ])
+    }
+
+    func deleteUser(username: String) async throws {
+        try await postIgnoringResult("reader3/deleteUser", body: ["username": username])
+    }
+
+    func copyUserLibrary(username: String) async throws {
+        try await postIgnoringResult("reader3/copyUserLibrary", body: ["username": username])
+    }
+
+    func register(username: String, password: String) async throws -> LoginPayload {
+        try await post("reader3/register", body: ["username": username, "password": password])
+    }
+
+    func changePassword(old: String, new: String) async throws {
+        try await postIgnoringResult("reader3/changePassword", body: [
+            "oldPassword": old,
+            "newPassword": new,
+        ])
+    }
+
+    // MARK: - 本地书与分组
+
+    func uploadBook(fileURL: URL) async throws -> Book {
+        let ext = fileURL.pathExtension.lowercased()
+        let route: String
+        switch ext {
+        case "epub": route = "uploadEpubBook"
+        case "docx": route = "uploadDocxBook"
+        case "mobi", "azw3", "azw": route = "uploadMobiBook"
+        case "pdf": route = "uploadPdfBook"
+        default: route = "uploadTxtBook"
+        }
+
+        let fileData: Data
+        do {
+            fileData = try Data(contentsOf: fileURL)
+        } catch {
+            throw APIError(message: "读取文件失败：\(error.localizedDescription)")
+        }
+        guard !fileData.isEmpty else { throw APIError(message: "文件是空的") }
+
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var request = URLRequest(url: baseURL.appendingPathComponent("reader3/\(route)"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 180
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        if !token.isEmpty { request.setValue(token, forHTTPHeaderField: "x-auth-token") }
+
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileURL.lastPathComponent)\"\r\n".utf8))
+        body.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+        body.append(fileData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        request.httpBody = body
+
+        return try await perform(request)
+    }
+
+    func saveBookGroup(groupId: Int?, name: String) async throws {
+        var body: [String: Any] = ["groupName": name]
+        if let groupId { body["groupId"] = groupId }
+        try await postIgnoringResult("reader3/saveBookGroup", body: body)
+    }
+
+    func deleteBookGroup(groupId: Int) async throws {
+        try await postIgnoringResult("reader3/deleteBookGroup", body: ["groupId": groupId])
     }
 
     // MARK: - 图片与网页地址
