@@ -9,6 +9,7 @@ struct SourcesView: View {
     @State private var message: String?
     @State private var showURLImport = false
     @State private var showJSONImport = false
+    @State private var showBatchTest = false
     @State private var urlText = ""
     @State private var jsonText = ""
     @State private var busy = false
@@ -38,6 +39,9 @@ struct SourcesView: View {
         .refreshable { await load() }
         .sheet(isPresented: $showURLImport) { urlImportSheet }
         .sheet(isPresented: $showJSONImport) { jsonImportSheet }
+        .sheet(isPresented: $showBatchTest) {
+            BatchTestView(sources: sources)
+        }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -155,6 +159,11 @@ struct SourcesView: View {
                     Label("复制订阅地址", systemImage: "doc.on.doc")
                 }
                 Divider()
+                Button {
+                    showBatchTest = true
+                } label: {
+                    Label("批量检测全部书源", systemImage: "checkmark.seal")
+                }
                 Button {
                     Task { await load() }
                 } label: {

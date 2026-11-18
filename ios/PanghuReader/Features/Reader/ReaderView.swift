@@ -350,7 +350,9 @@ struct ReaderView: View {
         .padding(.horizontal, 18)
         .padding(.top, 10)
         .padding(.bottom, 8)
-        .background(.ultraThinMaterial)
+        .panghuGlass(cornerRadius: 26)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 4)
     }
 
     // MARK: - 行为
