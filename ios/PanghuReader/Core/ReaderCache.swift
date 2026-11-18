@@ -1,0 +1,87 @@
+import Foundation
+import CryptoKit
+
+/// 本地章节缓存：服务端缓存负责“书源不必重抓”，这里负责“断网也能继续读”。
+/// 只缓存已经读过的章节，避免无谓占空间。
+enum ReaderCache {
+    private static let folderName = "ReaderCache"
+
+    private static var root: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent(folderName, isDirectory: true)
+    }
+
+    private static func hash(_ parts: [String]) -> String {
+        let joined = parts.joined(separator: "|")
+        let digest = SHA256.hash(data: Data(joined.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func file(_ parts: [String]) -> URL {
+        root.appendingPathComponent(hash(parts) + ".json")
+    }
+
+    private static func ensureFolder() {
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    static func saveChapter(bookUrl: String, index: Int, title: String, text: String) {
+        ensureFolder()
+        let payload: [String: String] = ["title": title, "text": text]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        try? data.write(to: file([bookUrl, "chapter", String(index)]), options: .atomic)
+        pruneIfNeeded()
+    }
+
+    static func loadChapter(bookUrl: String, index: Int) -> (title: String, text: String)? {
+        let target = file([bookUrl, "chapter", String(index)])
+        guard let data = try? Data(contentsOf: target),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              let text = object["text"], !text.isEmpty else { return nil }
+        return (object["title"] ?? "", text)
+    }
+
+    static func saveTOC(bookUrl: String, chapters: [Chapter]) {
+        ensureFolder()
+        let list = chapters.map { chapter -> [String: Any] in
+            [
+                "index": chapter.index,
+                "title": chapter.title,
+                "url": chapter.url,
+                "isVolume": chapter.isVolume,
+                "tag": chapter.tag,
+            ]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: list) else { return }
+        try? data.write(to: file([bookUrl, "toc"]), options: .atomic)
+    }
+
+    static func loadTOC(bookUrl: String) -> [Chapter]? {
+        let target = file([bookUrl, "toc"])
+        guard let data = try? Data(contentsOf: target) else { return nil }
+        return try? JSONDecoder().decode([Chapter].self, from: data)
+    }
+
+    static func clear() {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// 缓存目录最多保留 400 个文件，超出按修改时间删最旧的。
+    private static func pruneIfNeeded() {
+        guard let names = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ), names.count > 400 else { return }
+
+        let sorted = names.sorted { left, right in
+            let leftDate = (try? left.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let rightDate = (try? right.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return leftDate < rightDate
+        }
+        for url in sorted.prefix(names.count - 400) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+}

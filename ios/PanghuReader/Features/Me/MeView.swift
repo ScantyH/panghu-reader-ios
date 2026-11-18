@@ -4,6 +4,7 @@ struct MeView: View {
     @EnvironmentObject private var session: Session
     @State private var info: UserInfo?
     @State private var confirmLogout = false
+    @State private var cacheMessage: String?
     @AppStorage("app.appearance") private var appearance = "system"
 
     private var version: String {
@@ -74,6 +75,10 @@ struct MeView: View {
                     NavigationLink { WarehouseView() } label: {
                         Label("书仓", systemImage: "books.vertical")
                     }
+                    Button("清除本地阅读缓存") {
+                        ReaderCache.clear()
+                        cacheMessage = "已清除本地阅读缓存（已读章节的离线副本）"
+                    }
                 }
 
                 Section("服务器") {
@@ -105,6 +110,14 @@ struct MeView: View {
                     Task { await session.signOutRemotely() }
                 }
                 Button("取消", role: .cancel) {}
+            }
+            .alert("提示", isPresented: Binding(
+                get: { cacheMessage != nil },
+                set: { if !$0 { cacheMessage = nil } }
+            )) {
+                Button("好") { cacheMessage = nil }
+            } message: {
+                Text(cacheMessage ?? "")
             }
         }
     }

@@ -546,11 +546,15 @@ struct ReaderView: View {
         error = nil
         do {
             chapters = try await client.chapters(book: book)
+            if chapters.isEmpty, let cached = ReaderCache.loadTOC(bookUrl: book.bookUrl) {
+                chapters = cached
+            }
             guard !chapters.isEmpty else {
                 self.error = "这本书的目录是空的，书源可能暂时不可用"
                 loading = false
                 return
             }
+            ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: chapters)
             var target = min(max(0, startChapter ?? book.durChapterIndex), max(0, chapters.count - 1))
             if startChapter != nil {
                 await loadChapter(target, restorePosition: 0, restoring: false)
@@ -567,8 +571,16 @@ struct ReaderView: View {
             }
             startPolling()
         } catch {
-            self.error = error.localizedDescription
-            loading = false
+            if let cached = ReaderCache.loadTOC(bookUrl: book.bookUrl), !cached.isEmpty {
+                chapters = cached
+                notice = "网络不可用，已使用本地缓存的目录"
+                let target = min(max(0, book.durChapterIndex), cached.count - 1)
+                await loadChapter(target, restorePosition: book.durChapterPos, restoring: true)
+                startPolling()
+            } else {
+                self.error = error.localizedDescription
+                loading = false
+            }
         }
     }
 
@@ -587,15 +599,10 @@ struct ReaderView: View {
         loading = true
         do {
             let text = try await client.content(book: book, index: next, convert: convertMode.isEmpty ? nil : convertMode)
+            let title = chapters.indices.contains(next) ? chapters[next].title : ""
+            ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text)
             index = next
-            paragraphs = text.components(separatedBy: "\n")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            dpMarkers = []
-            refreshParagraphComments()
-            if paragraphs.isEmpty {
-                notice = "本章内容为空，可能是书源没有返回正文"
-            }
+            applyContent(text)
             let offset = restorePosition ?? (restoring ? book.durChapterPos : 0)
             topParagraph = 0
             loading = false
@@ -608,12 +615,32 @@ struct ReaderView: View {
                 saveProgress(force: true)
             }
         } catch {
+            if let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
+                index = next
+                applyContent(cached.text)
+                topParagraph = 0
+                loading = false
+                restoreTarget = restoreTarget ?? -1
+                notice = "网络不可用，已显示本地缓存的本章"
+                return
+            }
             if paragraphs.isEmpty {
                 self.error = error.localizedDescription
             } else {
                 notice = "本章加载失败：\(error.localizedDescription)"
             }
             loading = false
+        }
+    }
+
+    private func applyContent(_ text: String) {
+        paragraphs = text.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        dpMarkers = []
+        refreshParagraphComments()
+        if paragraphs.isEmpty {
+            notice = "本章内容为空，可能是书源没有返回正文"
         }
     }
 
@@ -644,7 +671,8 @@ struct ReaderView: View {
         }
     }
 
-    private func refreshParagraphComments() {        guard let client = session.client else { return }
+    private func refreshParagraphComments() {
+        guard let client = session.client else { return }
         let currentBook = book
         let chapter = index
         Task {
