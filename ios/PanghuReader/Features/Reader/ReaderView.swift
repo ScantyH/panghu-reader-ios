@@ -491,7 +491,8 @@ struct ReaderView: View {
                 // 先还原到上次位置，还原完成前不写进度，避免把 0 写回服务端
                 restoreTarget = paragraphIndex(for: offset)
             } else {
-                restoreTarget = nil
+                // 新章节必须回到顶部，否则会停在上一章的滚动位置
+                restoreTarget = 0
                 saveProgress(force: true)
             }
         } catch {

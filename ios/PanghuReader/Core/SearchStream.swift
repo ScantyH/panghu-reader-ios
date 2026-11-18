@@ -1,0 +1,127 @@
+import Foundation
+
+/// 订阅 `/reader3/searchBookMultiSSE`：每个书源搜到结果就推一批，
+/// 和网页端一致，先出结果先显示，不等到全部书源跑完。
+final class SearchStream: NSObject {
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var buffer = Data()
+
+    private var onBooks: (([SearchHit]) -> Void)?
+    private var onEnd: (() -> Void)?
+    private var onError: ((String) -> Void)?
+    private var finished = false
+
+    func start(
+        baseURL: URL,
+        token: String,
+        key: String,
+        bundle: String?,
+        onBooks: @escaping ([SearchHit]) -> Void,
+        onEnd: @escaping () -> Void,
+        onError: @escaping (String) -> Void
+    ) {
+        stop()
+        self.onBooks = onBooks
+        self.onEnd = onEnd
+        self.onError = onError
+        finished = false
+
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent("reader3/searchBookMultiSSE"),
+            resolvingAgainstBaseURL: false
+        ) else { return }
+        var items = [URLQueryItem(name: "key", value: key)]
+        if let bundle, !bundle.isEmpty {
+            items.append(URLQueryItem(name: "bookSourceBundle", value: bundle))
+        }
+        if !token.isEmpty {
+            items.append(URLQueryItem(name: "token", value: token))
+        }
+        components.queryItems = items
+        guard let url = components.url else { return }
+
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = 60 * 30
+        configuration.timeoutIntervalForResource = 60 * 30
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        self.session = session
+        var request = URLRequest(url: url)
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let task = session.dataTask(with: request)
+        self.task = task
+        task.resume()
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        session?.invalidateAndCancel()
+        session = nil
+        buffer.removeAll()
+        onBooks = nil
+        onEnd = nil
+        onError = nil
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        DispatchQueue.main.async { [weak self] in
+            self?.onEnd?()
+        }
+        task?.cancel()
+    }
+}
+
+extension SearchStream: URLSessionDataDelegate {
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        buffer.append(data)
+        let separator = Data("\n\n".utf8)
+        while let range = buffer.range(of: separator) {
+            let frameData = buffer.subdata(in: 0..<range.lowerBound)
+            buffer.removeSubrange(0..<range.upperBound)
+            handle(frameData)
+        }
+    }
+
+    private func handle(_ data: Data) {
+        let text = String(decoding: data, as: UTF8.self)
+        var isEnd = false
+        for line in text.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("event:") {
+                if trimmed.contains("end") { isEnd = true }
+                continue
+            }
+            guard trimmed.hasPrefix("data:") else { continue }
+            let json = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard json != "{}", let payload = json.data(using: .utf8) else { continue }
+            if let envelope = try? JSONDecoder().decode(APIEnvelope<[SearchHit]>.self, from: payload) {
+                if envelope.isSuccess == false {
+                    let message = envelope.errorMsg ?? "搜索失败"
+                    DispatchQueue.main.async { [weak self] in self?.onError?(message) }
+                    continue
+                }
+                if let books = envelope.data, !books.isEmpty {
+                    DispatchQueue.main.async { [weak self] in self?.onBooks?(books) }
+                }
+            }
+        }
+        if isEnd { finish() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error, (error as NSError).code != NSURLErrorCancelled {
+            let message = error.localizedDescription
+            DispatchQueue.main.async { [weak self] in
+                self?.onError?(message)
+                self?.onEnd?()
+            }
+        } else {
+            finish()
+        }
+    }
+}

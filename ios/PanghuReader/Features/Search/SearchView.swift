@@ -9,6 +9,8 @@ struct SearchView: View {
     @State private var searching = false
     @State private var error: String?
     @State private var searched = false
+    @State private var stream = SearchStream()
+    @State private var timeoutTask: Task<Void, Never>?
 
     private let columns = [
         GridItem(.flexible(), spacing: 14, alignment: .top),
@@ -20,7 +22,7 @@ struct SearchView: View {
         NavigationStack {
             ScrollView {
                 if let error {
-                    ErrorState(message: error) { Task { await runSearch() } }
+                    ErrorState(message: error) { runSearch() }
                 } else if hits.isEmpty {
                     EmptyStateView(
                         icon: searching ? "magnifyingglass" : "sparkle.magnifyingglass",
@@ -44,9 +46,10 @@ struct SearchView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("发现")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名 / 作者")
-            .onSubmit(of: .search) { Task { await runSearch() } }
+            .onSubmit(of: .search) { runSearch() }
             .toolbar { toolbar }
             .task { await loadBundles() }
+            .onDisappear { stream.stop() }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
         }
     }
@@ -54,21 +57,28 @@ struct SearchView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigationBarTrailing) {
-            Menu {
-                Button {
-                    scope = ""
-                } label: {
-                    if scope.isEmpty { Label("全部书源", systemImage: "checkmark") } else { Text("全部书源") }
+            if searching {
+                Button("取消") {
+                    stream.stop()
+                    searching = false
                 }
-                ForEach(bundles) { bundle in
+            } else {
+                Menu {
                     Button {
-                        scope = bundle.name
+                        scope = ""
                     } label: {
-                        if scope == bundle.name { Label(bundle.name, systemImage: "checkmark") } else { Text(bundle.name) }
+                        if scope.isEmpty { Label("全部书源", systemImage: "checkmark") } else { Text("全部书源") }
                     }
+                    ForEach(bundles) { bundle in
+                        Button {
+                            scope = bundle.name
+                        } label: {
+                            if scope == bundle.name { Label(bundle.name, systemImage: "checkmark") } else { Text(bundle.name) }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
                 }
-            } label: {
-                Image(systemName: "line.3.horizontal.decrease.circle")
             }
         }
     }
@@ -82,23 +92,41 @@ struct SearchView: View {
         bundles = (try? await client.sourceBundles()) ?? []
     }
 
-    private func runSearch() async {
+    private func runSearch() {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, !searching, let client = session.client else { return }
         searching = true
         searched = true
         error = nil
         hits = []
-        do {
-            if scope.isEmpty {
-                hits = try await client.search(key: key)
-            } else {
-                hits = try await client.search(key: key, bundle: scope)
+        stream.start(
+            baseURL: client.baseURL,
+            token: client.token,
+            key: key,
+            bundle: scope.isEmpty ? nil : scope,
+            onBooks: { books in
+                append(books)
+            },
+            onEnd: {
+                searching = false
+            },
+            onError: { message in
+                self.error = message
+                searching = false
             }
-        } catch {
-            self.error = error.localizedDescription
+        )
+    }
+
+    private func append(_ books: [SearchHit]) {
+        var seen = Set(hits.map { "\($0.origin)::\($0.bookUrl)" })
+        var next = hits
+        for book in books {
+            let identity = "\(book.origin)::\(book.bookUrl)"
+            if seen.contains(identity) { continue }
+            seen.insert(identity)
+            next.append(book)
         }
-        searching = false
+        hits = next
     }
 }
 
