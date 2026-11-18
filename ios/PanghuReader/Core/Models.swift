@@ -390,3 +390,82 @@ struct UserRow: Identifiable, Decodable, Hashable {
         allowEditRss = (try? container.decodeIfPresent(Bool.self, forKey: .allowEditRss)) ?? false
     }
 }
+
+struct RssSource: Identifiable, Decodable, Hashable {
+    let sourceUrl: String
+    let sourceName: String
+    let sourceGroup: String
+    var id: String { sourceUrl }
+
+    enum CodingKeys: String, CodingKey { case sourceUrl, sourceName, sourceGroup }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sourceUrl = container.flexString(.sourceUrl) ?? ""
+        sourceName = container.flexString(.sourceName) ?? "未命名订阅"
+        sourceGroup = container.flexString(.sourceGroup) ?? ""
+    }
+}
+
+struct RssArticle: Identifiable, Decodable, Hashable {
+    let title: String
+    let link: String
+    let description: String
+    let pubDate: String
+    let sourceName: String
+    var id: String { link.isEmpty ? title : link }
+
+    enum CodingKeys: String, CodingKey { case title, link, description, pubDate, sourceName }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = container.flexString(.title) ?? "(无标题)"
+        link = container.flexString(.link) ?? ""
+        description = container.flexString(.description) ?? ""
+        pubDate = container.flexString(.pubDate) ?? ""
+        sourceName = container.flexString(.sourceName) ?? ""
+    }
+}
+
+struct RssFeed: Decodable {
+    let first: [RssArticle]
+    let cached: Bool?
+
+    enum CodingKeys: String, CodingKey { case first, cached }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        first = (try? container.decodeIfPresent([RssArticle].self, forKey: .first)) ?? []
+        cached = try? container.decodeIfPresent(Bool.self, forKey: .cached)
+    }
+}
+
+struct WebdavBackupResult: Decodable {
+    let uploaded: Bool
+    let bytes: Int
+
+    enum CodingKeys: String, CodingKey { case uploaded, bytes }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        uploaded = (try? container.decodeIfPresent(Bool.self, forKey: .uploaded)) ?? false
+        bytes = container.flexInt(.bytes) ?? 0
+    }
+}
+
+struct WebdavRestoreResult: Decodable {
+    let books: Int
+    let sources: Int
+    let groups: Int
+
+    enum CodingKeys: String, CodingKey { case restored }
+    enum RestoredKeys: String, CodingKey { case books, sources, groups }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let restored = try container.nestedContainer(keyedBy: RestoredKeys.self, forKey: .restored)
+        books = restored.flexInt(.books) ?? 0
+        sources = restored.flexInt(.sources) ?? 0
+        groups = restored.flexInt(.groups) ?? 0
+    }
+}

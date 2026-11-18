@@ -417,6 +417,57 @@ struct APIClient {
         try await postIgnoringResult("reader3/deleteBookGroup", body: ["groupId": groupId])
     }
 
+    // MARK: - RSS
+
+    func rssSources() async throws -> [RssSource] {
+        try await get("reader3/getRssSources")
+    }
+
+    func rssArticles(sourceUrl: String, refresh: Bool = false) async throws -> [RssArticle] {
+        let feed: RssFeed = try await post("reader3/getRssArticles", body: [
+            "sourceUrl": sourceUrl,
+            "refresh": refresh,
+        ])
+        return feed.first
+    }
+
+    func rssContent(link: String) async throws -> String {
+        try await post("reader3/getRssContent", body: ["link": link])
+    }
+
+    func saveRssSource(sourceUrl: String, name: String, group: String) async throws {
+        var body: [String: Any] = ["sourceUrl": sourceUrl]
+        if !name.isEmpty { body["sourceName"] = name }
+        if !group.isEmpty { body["sourceGroup"] = group }
+        try await postIgnoringResult("reader3/saveRssSource", body: body)
+    }
+
+    func deleteRssSource(sourceUrl: String) async throws {
+        try await postIgnoringResult("reader3/deleteRssSource", body: ["sourceUrl": sourceUrl])
+    }
+
+    func refreshRss() async throws {
+        try await postIgnoringResult("reader3/refreshRss")
+    }
+
+    // MARK: - WebDAV
+
+    func webdavBackup(url: String, username: String, password: String) async throws -> WebdavBackupResult {
+        try await post("reader3/webdavBackup", body: [
+            "url": url,
+            "username": username,
+            "password": password,
+        ])
+    }
+
+    func webdavRestore(url: String, username: String, password: String) async throws -> WebdavRestoreResult {
+        try await post("reader3/webdavRestore", body: [
+            "url": url,
+            "username": username,
+            "password": password,
+        ])
+    }
+
     // MARK: - 图片与网页地址
 
     /// 封面走服务端代理，token 放查询参数（<img> 不带自定义头）。

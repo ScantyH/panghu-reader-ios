@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 
 struct MeView: View {
     @EnvironmentObject private var session: Session
@@ -41,14 +41,11 @@ struct MeView: View {
                     NavigationLink { CacheView() } label: {
                         Label("缓存管理", systemImage: "internaldrive")
                     }
-                    NavigationLink { WebPageView(title: "RSS 订阅", path: "rss") } label: {
+                    NavigationLink { RssView() } label: {
                         Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
                     }
                     NavigationLink { ReplaceRulesView() } label: {
                         Label("替换规则", systemImage: "wand.and.stars")
-                    }
-                    NavigationLink { WebPageView(title: "阅读统计", path: "stats") } label: {
-                        Label("阅读统计", systemImage: "chart.bar")
                     }
                 }
 
@@ -56,11 +53,8 @@ struct MeView: View {
                     NavigationLink { LocalBooksView() } label: {
                         Label("本地书与分组", systemImage: "folder.badge.plus")
                     }
-                    NavigationLink { WebPageView(title: "备份与恢复", path: "backup") } label: {
-                        Label("备份与恢复", systemImage: "externaldrive")
-                    }
-                    NavigationLink { WebPageView(title: "WebDAV", path: "webdav") } label: {
-                        Label("WebDAV", systemImage: "network")
+                    NavigationLink { BackupView() } label: {
+                        Label("WebDAV 备份与恢复", systemImage: "externaldrive")
                     }
                     NavigationLink { WebPageView(title: "书仓", path: "warehouse") } label: {
                         Label("书仓", systemImage: "books.vertical")
