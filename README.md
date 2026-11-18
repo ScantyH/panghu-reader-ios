@@ -1,56 +1,47 @@
 # 胖虎阅读 iOS
 
-胖虎阅读的 iOS 客户端：**SwiftUI 原生外壳 + 服务端下发的手机版网页**（做法参照 MoviePilot-App）。
-同一套网页既服务电脑浏览器，也服务 App，所以后端功能一个不落；网页更新只需部署后端，App 不用重新签名。
+胖虎阅读的 iOS 客户端：**原生 SwiftUI**，严格按 Apple HIG 排版，使用 iOS 26 SDK 构建，
+系统标签栏/导航栏/Sheet 自动获得 Liquid Glass 材质。直接对接 reader-panghu 后端的 `/reader3` 契约。
 
 ```
-iPhone ── SwiftUI 外壳（连接/登录、WKWebView、设置、错误页）
-              │ 加载 {实例}/bookshelf?token=…&app=1
-              ▼
-          胖虎阅读网页（手机布局）
-              │ /reader3/*  HTTPS
-              ▼
-          reader-panghu 后端（进度服务端权威、双向同步）
+iPhone ── SwiftUI 原生界面（书架 / 发现 / 统计 / 我的 / 阅读器）
+             │ /reader3/*  HTTPS（token 存 Keychain）
+             ▼
+        reader-panghu 后端（进度服务端权威、双向同步）
 ```
 
-## 安装（自己签名）
+## 已实现（原生）
 
-1. 在 GitHub Actions 下载 `PanghuReader-unsigned.ipa`（或 Release 附件）。
-2. 用 Sideloadly / SideStore / AltStore 重签安装，Bundle ID 保持你自己的即可。
-3. 免费 Apple 账号签名有效期约 7 天；SideStore 可自动续签。
-
-## 首次使用
-
-- 实例地址默认 `https://phyd.179613.xyz:16666`，账号密码与网页端相同。
-- 登录后 App 会加载该实例的手机版页面，阅读进度由后端统一裁决，与网页双向同步。
-
-## 开发
-
-```bash
-# 只在 macOS 上：
-cd ios && xcodegen generate && open PanghuReader.xcodeproj
-```
-
-Windows 上没有 Xcode，构建交给 GitHub Actions（`.github/workflows/ios-build.yml`）：
-推 `main` 出 Artifact，打 `v*` 标签额外发布到 Release。
-
-## 网页侧契约（外壳依赖）
-
-| 项 | 说明 |
+| 模块 | 内容 |
 |---|---|
-| `?token=…&app=1` | 首屏带 token 进入，网页读取后写入 localStorage 并清理地址栏 |
-| `window.__PANGHU_APP__` | 文档开始即注入，网页可据此隐藏「退出登录」等重复入口 |
-| `window.__panghuNative.post(action, payload)` | 网页 → 原生：`settings` / `logout` / `reload` / `share` / `open` / `token` |
-| `window.__panghuFlushProgress()` | App 切后台前调用，网页立即提交当前阅读进度 |
-| 自定义 UA | 追加 `PanghuReader/<版本>`，便于服务端区分 |
+| 登录 | 实例地址 + 账号密码；自动识别单用户实例；token 进 Keychain |
+| 书架 | 继续阅读卡片、分组 chips、三列封面/列表切换、下拉刷新、长按删除 |
+| 详情 | 封面、简介、进度、继续阅读、加入书架、分组 |
+| 阅读器 | 原生滚动阅读、点击左右翻章/中间唤出控制条、目录搜索、字号行距、五套主题、朗读、进度自动保存 |
+| 发现 | 系统搜索栏、按书源批次筛选、结果网格 |
+| 统计 | 今日/累计指标卡 + 近 30 天柱状明细 |
+| 我的 | 账号、书源/RSS/替换规则/备份/WebDAV/书仓入口、退出登录 |
+
+书源调试、备份、WebDAV 等复杂管理页暂以原生导航包裹服务端网页（后续逐批转原生）。
+
+## 进度同步
+
+- 阅读位置存「章节内字符偏移」，与排版无关；网页（Vue）与 App 用同一个 `durChapterPos`。
+- 打开书先拉 `/reader3/getBookProgress` 以服务端最新为准；阅读中 1.2 秒防抖写入，切后台立即写。
+- 服务端按「最新者胜」裁决，网页端通过 SSE 实时跟随。
+
+## 构建
+
+- 工程由 XcodeGen 生成：`cd ios && xcodegen generate`
+- CI：`.github/workflows/ios-build.yml`（`macos-26` + Xcode 26，无签名出 IPA）
+- 下载 Artifact `PanghuReader-unsigned-ipa`，用 Sideloadly / SideStore 自签安装（免费账号 7 天续签）
 
 ## 目录
 
 ```
-ios/
-  project.yml                  XcodeGen 工程描述
-  PanghuReader/App/            入口、状态、Keychain、后端客户端
-  PanghuReader/Views/          连接页、WebView 容器、设置、启动/错误页
-  PanghuReader/Resources/      Info.plist、图标与启动图
-.github/workflows/ios-build.yml
+ios/project.yml                 XcodeGen 工程描述
+ios/PanghuReader/App/           入口与 Keychain
+ios/PanghuReader/Core/          Session、APIClient、数据模型
+ios/PanghuReader/Features/      Shelf / Reader / Search / Stats / Me / Web
+ios/PanghuReader/Views/         Login、MainTab、通用组件
 ```

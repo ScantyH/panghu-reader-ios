@@ -303,11 +303,12 @@ struct ReaderView: View {
             topParagraph = 0
             loading = false
             if offset > 0 {
+                // 先还原到上次位置，还原完成前不写进度，避免把 0 写回服务端
                 restoreTarget = paragraphIndex(for: offset)
             } else {
                 restoreTarget = nil
+                saveProgress(force: true)
             }
-            saveProgress(force: true)
         } catch {
             self.error = error.localizedDescription
             loading = false
