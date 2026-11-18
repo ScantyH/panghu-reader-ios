@@ -508,6 +508,35 @@ struct APIClient {
         try await postIgnoringResult("reader3/warehouse/delete", body: ["path": path])
     }
 
+    // MARK: - 书源详情与调试
+
+    func bookSourceRaw(url: String) async throws -> Any {
+        try await rawPost("reader3/getBookSource", json: ["bookSourceUrl": url])
+    }
+
+    func saveBookSourceRaw(json: Any) async throws {
+        _ = try await rawPost("reader3/saveBookSource", json: json)
+    }
+
+    func debugSource(url: String, stage: String, keyword: String, target: String) async throws -> [String: Any] {
+        let result = try await rawPost("reader3/debugSource", json: [
+            "bookSourceUrl": url,
+            "stage": stage,
+            "keyword": keyword,
+            "url": target,
+        ])
+        return (result as? [String: Any]) ?? [:]
+    }
+
+    func testSource(url: String, keyword: String, markInvalid: Bool) async throws -> [String: Any] {
+        let result = try await rawPost("reader3/testBookSources", json: [
+            "bookSourceUrls": [url],
+            "keyword": keyword,
+            "markInvalid": markInvalid,
+        ])
+        return (result as? [String: Any]) ?? [:]
+    }
+
     // MARK: - 图片与网页地址
 
     /// 封面走服务端代理，token 放查询参数（<img> 不带自定义头）。

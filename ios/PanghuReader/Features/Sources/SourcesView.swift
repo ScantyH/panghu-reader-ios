@@ -86,6 +86,9 @@ struct SourcesView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .navigationDestination(for: BookSourceRow.self) { source in
+            SourceDetailView(source: source)
+        }
         .overlay {
             if busy {
                 ProgressView().padding(20)
@@ -96,25 +99,28 @@ struct SourcesView: View {
 
     private func row(_ source: BookSourceRow) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(source.bookSourceName)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                    if source.invalid {
-                        Text("失效")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.red)
+            NavigationLink(value: source) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(source.bookSourceName)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                        if source.invalid {
+                            Text("失效")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.red)
+                        }
+                        Text(source.type == "webview" ? "WebView" : "规则")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
                     }
-                    Text(source.type == "webview" ? "WebView" : "规则")
-                        .font(.system(size: 10))
+                    Text(source.bookSourceUrl)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Text(source.bookSourceUrl)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
+            .buttonStyle(.plain)
             Spacer(minLength: 8)
             Toggle("", isOn: Binding(
                 get: { source.enabled },
