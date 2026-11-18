@@ -8,6 +8,9 @@ struct SourceDetailView: View {
     @State private var confirmingDelete = false
     @State private var testing = false
     @State private var testSummary: String?
+    @State private var showKeyEditor = false
+    @State private var keyDraft = ""
+    @State private var message: String?
 
     init(source: BookSourceRow) {
         self.source = source
@@ -31,6 +34,16 @@ struct SourceDetailView: View {
                 Text(source.bookSourceUrl)
                     .font(.caption)
                     .textSelection(.enabled)
+            }
+
+            Section("书源密钥") {
+                Text(source.hasKey ? "已设置密钥" : "未设置密钥（起点这类自建源取正文需要密钥）")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("设置 / 修改密钥") {
+                    keyDraft = ""
+                    showKeyEditor = true
+                }
             }
 
             Section("工具") {
@@ -68,11 +81,69 @@ struct SourceDetailView: View {
         }
         .navigationTitle(source.bookSourceName)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showKeyEditor) {
+            NavigationStack {
+                Form {
+                    SecureField("书源密钥", text: $keyDraft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Text("留空保存会清除密钥。密钥保存在服务端，只在书源运行时使用。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .navigationTitle("书源密钥")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showKeyEditor = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            Task { await saveKey() }
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+        .alert("提示", isPresented: Binding(
+            get: { message != nil },
+            set: { if !$0 { message = nil } }
+        )) {
+            Button("好") { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
         .confirmationDialog("删除后无法恢复，确定删除这个书源？", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
                 Task { await delete() }
             }
             Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func saveKey() async {
+        guard let client = session.client else { return }
+        do {
+            let raw = try await client.bookSourceRaw(url: source.bookSourceUrl)
+            guard var object = raw as? [String: Any] else {
+                message = "书源数据格式不对"
+                return
+            }
+            var runtime = object["_runtime"] as? [String: Any] ?? [:]
+            if keyDraft.isEmpty {
+                runtime.removeValue(forKey: "key")
+            } else {
+                runtime["key"] = keyDraft
+            }
+            object["_runtime"] = runtime
+            object.removeValue(forKey: "hasKey")
+            object.removeValue(forKey: "keyHint")
+            try await client.saveBookSourceRaw(json: object)
+            showKeyEditor = false
+            message = "密钥已保存"
+        } catch {
+            message = error.localizedDescription
         }
     }
 

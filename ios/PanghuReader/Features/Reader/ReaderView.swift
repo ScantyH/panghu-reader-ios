@@ -14,6 +14,7 @@ struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var chapters: [Chapter] = []
     @State private var index = 0
@@ -55,7 +56,12 @@ struct ReaderView: View {
     @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
     @AppStorage("reader.horizontalPadding") private var horizontalPadding = 24.0
 
-    private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .paper }
+    private var theme: ReaderTheme {
+        if themeRaw == "auto" {
+            return colorScheme == .dark ? .dark : .paper
+        }
+        return ReaderTheme(rawValue: themeRaw) ?? .paper
+    }
     private var chapterTitle: String {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
     }
@@ -776,32 +782,42 @@ private struct ChapterListView: View {
     let select: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var jump: Double = 0
 
     private var filtered: [Chapter] {
         guard !query.isEmpty else { return chapters }
         return chapters.filter { $0.title.localizedCaseInsensitiveContains(query) }
     }
 
+    private var targetIndex: Int {
+        guard chapters.count > 1 else { return 0 }
+        return min(chapters.count - 1, max(0, Int((jump * Double(chapters.count - 1)).rounded())))
+    }
+
     var body: some View {
         NavigationStack {
-            List(filtered) { chapter in
-                Button {
-                    select(chapter.index)
-                } label: {
-                    HStack {
-                        Text(chapter.title)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer()
-                        if chapter.index == current {
-                            Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(.tint)
+            VStack(spacing: 0) {
+                jumpHeader
+                Divider()
+                List(filtered) { chapter in
+                    Button {
+                        select(chapter.index)
+                    } label: {
+                        HStack {
+                            Text(chapter.title)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer()
+                            if chapter.index == current {
+                                Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(.tint)
+                            }
                         }
                     }
                 }
+                .listStyle(.plain)
+                .searchable(text: $query, prompt: "搜索章节")
             }
-            .listStyle(.plain)
-            .searchable(text: $query, prompt: "搜索章节")
             .navigationTitle("目录 · \(chapters.count) 章")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -809,7 +825,27 @@ private struct ChapterListView: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .onAppear {
+                jump = chapters.count > 1 ? Double(current) / Double(chapters.count - 1) : 0
+            }
         }
+    }
+
+    private var jumpHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("阅读进度").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text("第 \(targetIndex + 1) 章").font(.caption).foregroundStyle(.secondary)
+            }
+            Slider(value: $jump, in: 0...1) { editing in
+                if !editing {
+                    select(targetIndex)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 }
 
@@ -852,11 +888,12 @@ private struct ReaderSettingsView: View {
                 }
                 Section("主题") {
                     Picker("主题", selection: $themeRaw) {
+                        Text("跟随外观").tag("auto")
                         ForEach(ReaderTheme.allCases) { theme in
                             Text(theme.name).tag(theme.rawValue)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.inline)
                 }
                 Section {
                     Toggle("点按左右按页翻动", isOn: $pageMode)
