@@ -1,0 +1,302 @@
+import SwiftUI
+
+struct BookshelfView: View {
+    @EnvironmentObject private var session: Session
+    @State private var books: [Book] = []
+    @State private var groups: [BookGroup] = []
+    @State private var activeGroup = 0
+    @State private var loading = false
+    @State private var error: String?
+    @AppStorage("shelf.isList") private var isList = false
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 14, alignment: .top),
+        GridItem(.flexible(), spacing: 14, alignment: .top),
+        GridItem(.flexible(), spacing: 14, alignment: .top),
+    ]
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let error, books.isEmpty {
+                    ErrorState(message: error) { Task { await load() } }
+                } else if books.isEmpty {
+                    if loading { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+                    else {
+                        EmptyStateView(icon: "books.vertical", title: "书架还是空的",
+                                       message: "去「发现」搜索书籍，或在「我的 → 本地书」导入 TXT / EPUB。")
+                    }
+                } else {
+                    shelf
+                }
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("书架")
+            .toolbar { toolbar }
+            .refreshable { await load() }
+            .task { await load() }
+            .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+        }
+    }
+
+    // MARK: - 内容
+
+    private var shelf: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 20) {
+                if activeGroup == 0, !isList, let continueBook {
+                    ContinueReadingCard(book: continueBook, coverURL: session.client?.coverURL(for: continueBook))
+                }
+                if groups.contains(where: { $0.groupId != 0 }) {
+                    groupChips
+                }
+                if isList {
+                    VStack(spacing: 0) {
+                        ForEach(visibleBooks) { book in
+                            NavigationLink(value: book) {
+                                BookRow(book: book, coverURL: session.client?.coverURL(for: book))
+                            }
+                            .buttonStyle(.plain)
+                            Divider().padding(.leading, 86)
+                        }
+                    }
+                    .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                } else {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                        ForEach(visibleBooks) { book in
+                            NavigationLink(value: book) {
+                                BookCard(book: book, coverURL: session.client?.coverURL(for: book))
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    Task { await remove(book) }
+                                } label: {
+                                    Label("从书架移除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 28)
+        }
+    }
+
+    private var groupChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                chip("全部", 0)
+                ForEach(groups.filter { $0.groupId != 0 }) { group in
+                    chip(group.groupName, group.groupId)
+                }
+            }
+        }
+    }
+
+    private func chip(_ title: String, _ id: Int) -> some View {
+        let active = activeGroup == id
+        return Button {
+            withAnimation(.snappy(duration: 0.18)) { activeGroup = id }
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(active ? .semibold : .regular))
+                .padding(.horizontal, 15)
+                .padding(.vertical, 8)
+                .background(active ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                .foregroundStyle(active ? Color(uiColor: .systemBackground) : Color.secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            NavigationLink {
+                SearchView()
+            } label: {
+                Image(systemName: "magnifyingglass")
+            }
+        }
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Menu {
+                Button {
+                    Task { await load() }
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                }
+                Button {
+                    isList.toggle()
+                } label: {
+                    Label(isList ? "网格视图" : "列表视图", systemImage: isList ? "square.grid.2x2" : "list.bullet")
+                }
+                if let url = session.client?.webURL(path: "bookshelf") {
+                    Link(destination: url) {
+                        Label("在浏览器打开网页版", systemImage: "safari")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+        }
+    }
+
+    // MARK: - 数据
+
+    private var visibleBooks: [Book] {
+        let filtered = activeGroup == 0 ? books : books.filter { $0.group == activeGroup }
+        return filtered.sorted {
+            if $0.durChapterTime != $1.durChapterTime { return $0.durChapterTime > $1.durChapterTime }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    private var continueBook: Book? {
+        visibleBooks.first { $0.durChapterTime > 0 } ?? visibleBooks.first
+    }
+
+    private func load() async {
+        guard let client = session.client else { return }
+        loading = true
+        error = nil
+        do {
+            async let shelfBooks = client.bookshelf()
+            async let groupList = client.groups()
+            books = try await shelfBooks
+            groups = try await groupList
+        } catch {
+            self.error = error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func remove(_ book: Book) async {
+        guard let client = session.client else { return }
+        do {
+            try await client.deleteBooks([book])
+            books.removeAll { $0.bookUrl == book.bookUrl }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 卡片
+
+private struct ContinueReadingCard: View {
+    let book: Book
+    let coverURL: URL?
+
+    var body: some View {
+        NavigationLink(value: book) {
+            HStack(alignment: .center, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(book.name)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(1)
+                    Text(book.author)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text("第 \(book.durChapterIndex + 1) 章 · 共 \(book.totalChapterNum) 章")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 6)
+                    HStack(spacing: 8) {
+                        ReadingProgressBar(value: book.progressFraction).frame(width: 110)
+                        Text("\(Int(book.progressFraction * 100))%")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 4)
+                    Text("继续阅读")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(uiColor: .systemBackground))
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(Color.primary, in: Capsule())
+                        .padding(.top, 10)
+                }
+                Spacer(minLength: 0)
+                CoverImage(url: coverURL, name: book.name)
+                    .frame(width: 94, height: 126)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
+            }
+            .padding(20)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct BookCard: View {
+    let book: Book
+    let coverURL: URL?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            CoverImage(url: coverURL, name: book.name)
+                .aspectRatio(3.0 / 4.0, contentMode: .fill)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(alignment: .topTrailing) {
+                    if book.unreadCount > 0 {
+                        Text(book.unreadCount > 99 ? "99+" : "\(book.unreadCount)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.red, in: Capsule())
+                            .padding(5)
+                    }
+                }
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+            Text(book.name)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(2, reservesSpace: true)
+                .multilineTextAlignment(.leading)
+            Text(book.author)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            ReadingProgressBar(value: book.progressFraction)
+            Text("已读 \(Int(book.progressFraction * 100))%")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct BookRow: View {
+    let book: Book
+    let coverURL: URL?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            CoverImage(url: coverURL, name: book.name)
+                .frame(width: 56, height: 76)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(book.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(book.durChapterTime > 0
+                     ? "已读：\(book.durChapterTitle.isEmpty ? "第 \(book.durChapterIndex + 1) 章" : book.durChapterTitle)"
+                     : "共 \(book.totalChapterNum) 章")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                ReadingProgressBar(value: book.progressFraction).padding(.top, 2)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+}

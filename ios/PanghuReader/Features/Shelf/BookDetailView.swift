@@ -1,0 +1,195 @@
+import SwiftUI
+
+struct BookDetailView: View {
+    @EnvironmentObject private var session: Session
+    private let book: Book
+
+    @State private var detail: Book
+    @State private var groups: [BookGroup] = []
+    @State private var inShelf = false
+    @State private var busy = false
+    @State private var error: String?
+
+    init(book: Book) {
+        self.book = book
+        _detail = State(initialValue: book)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                header
+                if !detail.intro.isEmpty { intro }
+                actions
+                meta
+                if let error {
+                    Text(error).font(.footnote).foregroundStyle(.red)
+                }
+            }
+            .padding(20)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle(detail.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 16) {
+            CoverImage(url: session.client?.coverURL(for: detail), name: detail.name)
+                .frame(width: 112, height: 150)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(detail.name).font(.title3.weight(.semibold)).lineLimit(2)
+                Text(detail.author).font(.subheadline).foregroundStyle(.secondary)
+                if detail.totalChapterNum > 0 {
+                    Text("共 \(detail.totalChapterNum) 章").font(.caption).foregroundStyle(.secondary)
+                }
+                if detail.durChapterTime > 0 {
+                    HStack(spacing: 8) {
+                        ReadingProgressBar(value: detail.progressFraction).frame(width: 100)
+                        Text("已读 \(Int(detail.progressFraction * 100))%").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                if let group = groups.first(where: { $0.groupId == detail.group }) {
+                    Text(group.groupName).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var intro: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("简介").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            Text(detail.intro)
+                .font(.callout)
+                .lineSpacing(3)
+                .foregroundStyle(.primary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var actions: some View {
+        VStack(spacing: 12) {
+            NavigationLink {
+                ReaderView(book: detail)
+            } label: {
+                Text(detail.durChapterTime > 0 ? "继续阅读" : "开始阅读")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: .systemBackground))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .background(Color.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 12) {
+                if !inShelf {
+                    Button {
+                        Task { await addToShelf() }
+                    } label: {
+                        Label("加入书架", systemImage: "plus")
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(busy)
+                }
+                Menu {
+                    ForEach(groups) { group in
+                        Button {
+                            Task { await changeGroup(group.groupId) }
+                        } label: {
+                            if group.groupId == detail.group {
+                                Label(group.groupName, systemImage: "checkmark")
+                            } else {
+                                Text(group.groupName)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("分组", systemImage: "folder")
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                }
+                .buttonStyle(.bordered)
+                .disabled(groups.isEmpty)
+            }
+        }
+    }
+
+    private var meta: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !detail.latestChapterTitle.isEmpty {
+                row("最新章节", detail.latestChapterTitle)
+            }
+            if !detail.durChapterTitle.isEmpty {
+                row("上次读到", detail.durChapterTitle)
+            }
+            if !detail.originName.isEmpty {
+                row("书源", detail.originName)
+            } else if !detail.origin.isEmpty {
+                row("书源", detail.origin)
+            }
+        }
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .top) {
+            Text(title).font(.footnote).foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            Text(value).font(.footnote).multilineTextAlignment(.trailing).lineLimit(2)
+        }
+    }
+
+    // MARK: - 数据
+
+    private func load() async {
+        guard let client = session.client else { return }
+        groups = (try? await client.groups()) ?? []
+        if let shelf = try? await client.bookshelf() {
+            if let existing = shelf.first(where: { $0.bookUrl == detail.bookUrl }) {
+                detail = existing
+                inShelf = true
+            }
+        }
+        if detail.totalChapterNum == 0, !detail.origin.isEmpty {
+            if let info = try? await client.bookInfo(url: detail.bookUrl, origin: detail.origin) {
+                var merged = info
+                merged.bookUrl = detail.bookUrl
+                if merged.origin.isEmpty { merged.origin = detail.origin }
+                detail = merged
+            }
+        }
+    }
+
+    private func addToShelf() async {
+        guard let client = session.client else { return }
+        busy = true
+        do {
+            detail = try await client.saveBook(detail)
+            inShelf = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func changeGroup(_ groupId: Int) async {
+        guard let client = session.client else { return }
+        do {
+            try await client.saveBookGroupId(bookUrl: detail.bookUrl, groupId: groupId)
+            detail.group = groupId
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

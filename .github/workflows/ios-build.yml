@@ -15,7 +15,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    # iOS 26 SDK 才能拿到系统原生的 Liquid Glass 材质
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - name: Checkout

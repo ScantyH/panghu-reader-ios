@@ -2,13 +2,19 @@ import SwiftUI
 
 @main
 struct PanghuReaderApp: App {
-    @StateObject private var state = AppState()
+    @StateObject private var session = Session()
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environmentObject(state)
-                .preferredColorScheme(nil)
+            Group {
+                if session.signedIn, session.client != nil {
+                    MainTabView()
+                } else {
+                    LoginView()
+                }
+            }
+            .environmentObject(session)
+            .task { await session.refreshUserInfo() }
         }
     }
 }

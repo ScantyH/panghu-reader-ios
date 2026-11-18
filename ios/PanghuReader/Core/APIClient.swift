@@ -1,0 +1,286 @@
+import Foundation
+
+/// /reader3 契约的薄客户端：所有响应都是 {isSuccess,errorMsg,data}。
+struct APIClient {
+    let baseURL: URL
+    let token: String
+
+    init(baseURL: URL, token: String) {
+        self.baseURL = baseURL
+        self.token = token
+    }
+
+    // MARK: - 基础请求
+
+    private func makeRequest(
+        path: String,
+        method: String,
+        query: [String: String],
+        body: [String: Any]?
+    ) throws -> URLRequest {
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent(path),
+            resolvingAgainstBaseURL: false
+        ) else {
+            throw APIError(message: "地址不合法")
+        }
+        if !query.isEmpty {
+            components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        guard let url = components.url else { throw APIError(message: "地址不合法") }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 40
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !token.isEmpty {
+            request.setValue(token, forHTTPHeaderField: "x-auth-token")
+        }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        return request
+    }
+
+    private func perform<T: Decodable>(_ request: URLRequest) async throws -> T {
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw APIError(message: "没有收到 HTTP 响应")
+            }
+            if let envelope = try? JSONDecoder().decode(APIEnvelope<T>.self, from: data) {
+                if envelope.isSuccess == false {
+                    throw APIError(message: envelope.errorMsg ?? "请求失败")
+                }
+                guard let value = envelope.data else {
+                    throw APIError(message: "服务端返回空数据（HTTP \(http.statusCode)）")
+                }
+                return value
+            }
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw APIError(message: "响应格式不对（HTTP \(http.statusCode)）\(text.prefix(80))")
+        } catch let error as APIError {
+            throw error
+        } catch let error as DecodingError {
+            throw APIError(message: "解析失败：\(error.localizedDescription)")
+        } catch {
+            throw APIError(message: error.localizedDescription)
+        }
+    }
+
+    func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
+        try await perform(try makeRequest(path: path, method: "GET", query: query, body: nil))
+    }
+
+    func post<T: Decodable>(_ path: String, body: [String: Any] = [:]) async throws -> T {
+        try await perform(try makeRequest(path: path, method: "POST", query: [:], body: body))
+    }
+
+    @discardableResult
+    func postIgnoringResult(_ path: String, body: [String: Any] = [:]) async throws -> Bool {
+        let request = try makeRequest(path: path, method: "POST", query: [:], body: body)
+        let (data, _) = try await URLSession.shared.data(for: request)
+        if let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyPayload>.self, from: data),
+           envelope.isSuccess == false {
+            throw APIError(message: envelope.errorMsg ?? "请求失败")
+        }
+        return true
+    }
+
+    // MARK: - 认证
+
+    func authMode() async throws -> AuthMode {
+        try await get("reader3/getAuthMode")
+    }
+
+    func login(username: String, password: String) async throws -> LoginPayload {
+        try await post("reader3/login", body: ["username": username, "password": password])
+    }
+
+    func userInfo() async throws -> UserInfo {
+        try await get("reader3/getUserInfo")
+    }
+
+    func logout() async {
+        try? await postIgnoringResult("reader3/logout")
+    }
+
+    // MARK: - 书架与阅读
+
+    func bookshelf() async throws -> [Book] {
+        try await get("reader3/getBookshelf")
+    }
+
+    func groups() async throws -> [BookGroup] {
+        try await get("reader3/getBookGroups")
+    }
+
+    func chapters(book: Book) async throws -> [Chapter] {
+        var body: [String: Any] = ["bookUrl": book.bookUrl]
+        if !book.tocUrl.isEmpty { body["tocUrl"] = book.tocUrl }
+        if !book.origin.isEmpty { body["bookSourceUrl"] = book.origin }
+        return try await post("reader3/getChapterList", body: body)
+    }
+
+    func content(book: Book, index: Int) async throws -> String {
+        try await post("reader3/getBookContent", body: ["bookUrl": book.bookUrl, "index": index])
+    }
+
+    func saveProgress(book: Book, index: Int, position: Int, chapterTitle: String) async throws -> Progress {
+        try await post("reader3/saveBookProgress", body: [
+            "bookUrl": book.bookUrl,
+            "index": index,
+            "position": position,
+            "chapterTitle": chapterTitle,
+            "device": "app:ios",
+            "clientUpdatedAt": Int(Date().timeIntervalSince1970 * 1000),
+        ])
+    }
+
+    func bookProgress(book: Book) async throws -> Progress {
+        try await get("reader3/getBookProgress", query: ["bookUrl": book.bookUrl])
+    }
+
+    func saveBook(_ book: Book) async throws -> Book {
+        try await post("reader3/saveBook", body: bookDraft(book))
+    }
+
+    func deleteBooks(_ books: [Book]) async throws {
+        for book in books {
+            try await postIgnoringResult("reader3/deleteBook", body: ["bookUrl": book.bookUrl])
+        }
+    }
+
+    func bookInfo(url: String, origin: String) async throws -> Book {
+        try await post("reader3/getBookInfo", body: ["url": url, "bookSourceUrl": origin])
+    }
+
+    func saveBookGroupId(bookUrl: String, groupId: Int) async throws {
+        try await postIgnoringResult("reader3/saveBookGroupId", body: ["bookUrl": bookUrl, "groupId": groupId])
+    }
+
+    func sourceBundles() async throws -> [SourceBundle] {
+        try await get("reader3/getSourceBundles")
+    }
+
+    func search(key: String) async throws -> [SearchHit] {
+        try await post("reader3/searchBookMulti", body: ["key": key])
+    }
+
+    func search(key: String, bundle: String) async throws -> [SearchHit] {
+        try await post("reader3/searchBookMulti", body: ["key": key, "bookSourceBundle": bundle])
+    }
+
+    func stats() async throws -> ReadingStats {
+        try await get("reader3/getReadingStats")
+    }
+
+    func bookmarks() async throws -> [Bookmark] {
+        try await get("reader3/getBookmarks")
+    }
+
+    func saveBookmark(book: Book, index: Int, title: String) async throws {
+        try await postIgnoringResult("reader3/saveBookmark", body: [
+            "bookUrl": book.bookUrl,
+            "chapterIndex": index,
+            "chapterTitle": title,
+        ])
+    }
+
+    func deleteBookmark(bookUrl: String, chapterIndex: Int) async throws {
+        try await postIgnoringResult("reader3/deleteBookmark", body: [
+            "bookUrl": bookUrl,
+            "chapterIndex": chapterIndex,
+        ])
+    }
+
+    // MARK: - 图片与网页地址
+
+    /// 封面走服务端代理，token 放查询参数（<img> 不带自定义头）。
+    func coverURL(for book: Book) -> URL? {
+        if !book.customCoverUrl.isEmpty {
+            if book.customCoverUrl.hasPrefix("http") { return URL(string: book.customCoverUrl) }
+            return URL(string: book.customCoverUrl, relativeTo: baseURL)?.absoluteURL
+        }
+        guard !book.coverUrl.isEmpty else { return nil }
+        return coverProxyURL(path: book.coverUrl)
+    }
+
+    func coverProxyURL(path: String) -> URL? {
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent("reader3/cover"),
+            resolvingAgainstBaseURL: false
+        ) else { return nil }
+        var items = [URLQueryItem(name: "path", value: path)]
+        if !token.isEmpty { items.append(URLQueryItem(name: "token", value: token)) }
+        components.queryItems = items
+        return components.url
+    }
+
+    /// 网页版入口（复杂管理页先用网页兜底，外层仍是原生导航）。
+    func webURL(path: String) -> URL? {
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent(path),
+            resolvingAgainstBaseURL: false
+        ) else { return nil }
+        if !token.isEmpty {
+            components.queryItems = [URLQueryItem(name: "token", value: token), URLQueryItem(name: "app", value: "1")]
+        }
+        return components.url
+    }
+
+    private func bookDraft(_ book: Book) -> [String: Any] {
+        [
+            "bookUrl": book.bookUrl,
+            "name": book.name,
+            "author": book.author,
+            "intro": book.intro,
+            "coverUrl": book.coverUrl,
+            "customCoverUrl": book.customCoverUrl,
+            "origin": book.origin,
+            "tocUrl": book.tocUrl,
+            "group": book.group,
+            "totalChapterNum": book.totalChapterNum,
+            "durChapterIndex": book.durChapterIndex,
+            "durChapterPos": book.durChapterPos,
+            "durChapterTime": book.durChapterTime,
+            "durChapterTitle": book.durChapterTitle,
+            "latestChapterTitle": book.latestChapterTitle,
+        ]
+    }
+}
+
+struct EmptyPayload: Decodable {}
+
+struct SourceBundle: Identifiable, Decodable, Hashable {
+    let name: String
+    let count: Int
+    let enabledCount: Int
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey { case name, count, enabledCount }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.flexString(.name) ?? ""
+        count = container.flexInt(.count) ?? 0
+        enabledCount = container.flexInt(.enabledCount) ?? 0
+    }
+}
+
+struct Bookmark: Identifiable, Decodable, Hashable {
+    let bookUrl: String
+    let chapterIndex: Int
+    let chapterTitle: String
+    var id: String { "\(bookUrl)#\(chapterIndex)" }
+
+    enum CodingKeys: String, CodingKey { case bookUrl, chapterIndex, chapterTitle }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        bookUrl = container.flexString(.bookUrl) ?? ""
+        chapterIndex = container.flexInt(.chapterIndex) ?? 0
+        chapterTitle = container.flexString(.chapterTitle) ?? ""
+    }
+}

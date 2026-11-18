@@ -1,0 +1,482 @@
+import SwiftUI
+import AVFoundation
+
+struct ReaderView: View {
+    let book: Book
+
+    @EnvironmentObject private var session: Session
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var chapters: [Chapter] = []
+    @State private var index = 0
+    @State private var paragraphs: [String] = []
+    @State private var loading = true
+    @State private var error: String?
+    @State private var showTOC = false
+    @State private var showSettings = false
+    @State private var showChrome = true
+    @State private var topParagraph = 0
+    @State private var restoreTarget: Int?
+    @State private var saveTask: Task<Void, Never>?
+    @State private var pollTask: Task<Void, Never>?
+    @State private var speaking = false
+    @State private var synthesizer = AVSpeechSynthesizer()
+
+    @AppStorage("reader.fontSize") private var fontSize = 19.0
+    @AppStorage("reader.lineHeight") private var lineHeight = 1.9
+    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.paper.rawValue
+
+    private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .paper }
+    private var chapterTitle: String {
+        chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
+    }
+    private var progressFraction: Double {
+        guard !chapters.isEmpty else { return 0 }
+        let chars = paragraphs.reduce(0) { $0 + $1.count }
+        let read = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
+        let chapterRatio = chars > 0 ? Double(read) / Double(chars) : 0
+        return min(1, (Double(index) + chapterRatio) / Double(chapters.count))
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            theme.background.ignoresSafeArea()
+            content
+            if loading { ProgressView().tint(theme.text.opacity(0.5)) }
+            if let error, paragraphs.isEmpty {
+                ErrorState(message: error) { Task { await loadChapters() } }
+            }
+            chrome
+        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .task { await loadChapters() }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { saveProgress(force: true) }
+        }
+        .onDisappear {
+            saveProgress(force: true)
+            pollTask?.cancel()
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        .sheet(isPresented: $showTOC) {
+            ChapterListView(chapters: chapters, current: index) { target in
+                showTOC = false
+                Task { await loadChapter(target) }
+            }
+        }
+        .sheet(isPresented: $showSettings) {
+            ReaderSettingsView(fontSize: $fontSize, lineHeight: $lineHeight, themeRaw: $themeRaw)
+                .presentationDetents([.medium])
+        }
+    }
+
+    // MARK: - 正文
+
+    private var content: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: fontSize * 0.85) {
+                    if !chapterTitle.isEmpty {
+                        Text(chapterTitle)
+                            .font(.system(size: fontSize * 1.3, weight: .bold))
+                            .foregroundStyle(theme.text)
+                            .padding(.top, 64)
+                            .padding(.bottom, 6)
+                            .id("title")
+                    }
+                    ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
+                        Text(paragraph)
+                            .font(.system(size: fontSize))
+                            .lineSpacing(fontSize * (lineHeight - 1))
+                            .foregroundStyle(theme.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(offset)
+                            .background(
+                                GeometryReader { geometry in
+                                    Color.clear.preference(
+                                        key: ParagraphOffsetKey.self,
+                                        value: [offset: geometry.frame(in: .named("reader")).minY]
+                                    )
+                                }
+                            )
+                    }
+                    Button {
+                        Task { await loadChapter(index + 1) }
+                    } label: {
+                        Text(index + 1 < chapters.count ? "下一章 →" : "已是最后一章")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(theme.text.opacity(0.7))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 34)
+                    }
+                    .disabled(index + 1 >= chapters.count)
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 120)
+            }
+            .coordinateSpace(name: "reader")
+            .onPreferenceChange(ParagraphOffsetKey.self) { values in
+                updateTopParagraph(values)
+            }
+            .simultaneousGesture(
+                SpatialTapGesture().onEnded { value in
+                    handleTap(value.location.x)
+                }
+            )
+            .onChange(of: restoreTarget) { target in
+                guard let target else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    proxy.scrollTo(target, anchor: .top)
+                    restoreTarget = nil
+                }
+            }
+        }
+    }
+
+    // MARK: - 覆盖控制条
+
+    private var chrome: some View {
+        VStack {
+            if showChrome {
+                topBar.transition(.move(edge: .top).combined(with: .opacity))
+            }
+            Spacer()
+            if showChrome {
+                bottomBar.transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: showChrome)
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left").font(.body.weight(.semibold))
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(book.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                Text(chapterTitle).font(.caption2).opacity(0.6).lineLimit(1)
+            }
+            Spacer()
+            Button { showTOC = true } label: {
+                Image(systemName: "list.bullet")
+            }
+        }
+        .foregroundStyle(theme.text)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                ReadingProgressBar(value: progressFraction)
+                    .frame(maxWidth: .infinity)
+                Text("\(Int(progressFraction * 100))%")
+                    .font(.caption2)
+                    .foregroundStyle(theme.text.opacity(0.6))
+                    .monospacedDigit()
+            }
+            HStack {
+                Button { Task { await loadChapter(index - 1) } } label: {
+                    Label("上一章", systemImage: "chevron.left")
+                }
+                .disabled(index <= 0)
+                Spacer()
+                Button { showTOC = true } label: {
+                    Label("目录", systemImage: "list.bullet")
+                }
+                Spacer()
+                Button { toggleSpeech() } label: {
+                    Label(speaking ? "停止" : "朗读", systemImage: speaking ? "stop.fill" : "speaker.wave.2")
+                }
+                Spacer()
+                Button { showSettings = true } label: {
+                    Label("设置", systemImage: "textformat.size")
+                }
+                Spacer()
+                Button { Task { await loadChapter(index + 1) } } label: {
+                    Label("下一章", systemImage: "chevron.right")
+                }
+                .disabled(index + 1 >= chapters.count)
+            }
+            .font(.caption)
+            .labelStyle(.vstack)
+            .foregroundStyle(theme.text)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .background(.ultraThinMaterial)
+    }
+
+    // MARK: - 行为
+
+    private func handleTap(_ x: CGFloat) {
+        let width = UIScreen.main.bounds.width
+        if x < width * 0.3 {
+            if index > 0 { Task { await loadChapter(index - 1) } }
+        } else if x > width * 0.7 {
+            if index + 1 < chapters.count { Task { await loadChapter(index + 1) } }
+        } else {
+            showChrome.toggle()
+        }
+    }
+
+    private func updateTopParagraph(_ values: [Int: CGFloat]) {
+        let visible = values.filter { $0.value <= 140 && $0.value > -500 }
+        let candidate = visible.max { $0.value < $1.value }?.key ?? values.min { $0.value < $1.value }?.key
+        guard let candidate, candidate != topParagraph else { return }
+        topParagraph = candidate
+        scheduleSave()
+    }
+
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
+            saveProgress()
+        }
+    }
+
+    private func saveProgress(force: Bool = false) {
+        guard let client = session.client, !chapters.isEmpty else { return }
+        let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
+        Task {
+            _ = try? await client.saveProgress(book: book, index: index, position: position, chapterTitle: chapterTitle)
+        }
+    }
+
+    private func characterOffset(of paragraph: Int) -> Int {
+        paragraphs.prefix(max(0, min(paragraph, paragraphs.count))).reduce(0) { $0 + $1.count }
+    }
+
+    private func paragraphIndex(for offset: Int) -> Int {
+        var accumulated = 0
+        for (i, paragraph) in paragraphs.enumerated() {
+            accumulated += paragraph.count
+            if accumulated >= offset { return i }
+        }
+        return max(0, paragraphs.count - 1)
+    }
+
+    private func loadChapters() async {
+        guard let client = session.client else { return }
+        loading = true
+        error = nil
+        do {
+            chapters = try await client.chapters(book: book)
+            var target = min(max(0, book.durChapterIndex), max(0, chapters.count - 1))
+            // 打开时先以服务端最新进度为准（另一台设备可能刚读过）
+            if let latest = try? await client.bookProgress(book: book), latest.index != target || latest.position != book.durChapterPos {
+                target = lowestPaced(latest.index, chapters.count)
+                await loadChapter(target, restorePosition: latest.position, restoring: true)
+            } else {
+                await loadChapter(target, restorePosition: book.durChapterPos, restoring: true)
+            }
+            startPolling()
+        } catch {
+            self.error = error.localizedDescription
+            loading = false
+        }
+    }
+
+    private func lowestPaced(_ value: Int, _ count: Int) -> Int {
+        min(max(0, value), max(0, count - 1))
+    }
+
+    private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false) async {
+        guard let client = session.client, !chapters.isEmpty else { return }
+        let next = lowestPaced(target, chapters.count)
+        loading = true
+        do {
+            let text = try await client.content(book: book, index: next)
+            index = next
+            paragraphs = text.components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let offset = restorePosition ?? (restoring ? book.durChapterPos : 0)
+            topParagraph = 0
+            loading = false
+            if offset > 0 {
+                restoreTarget = paragraphIndex(for: offset)
+            } else {
+                restoreTarget = nil
+            }
+            saveProgress(force: true)
+        } catch {
+            self.error = error.localizedDescription
+            loading = false
+        }
+    }
+
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard !Task.isCancelled, let client = session.client else { return }
+                if let latest = try? await client.bookProgress(book: book),
+                   latest.index != index,
+                   latest.updatedAt > book.durChapterTime {
+                    await loadChapter(latest.index, restorePosition: latest.position, restoring: true)
+                }
+            }
+        }
+    }
+
+    private func toggleSpeech() {
+        if speaking {
+            synthesizer.stopSpeaking(at: .immediate)
+            speaking = false
+            return
+        }
+        let text = paragraphs.dropFirst(topParagraph).joined(separator: "\n")
+        guard !text.isEmpty else { return }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        utterance.rate = 0.48
+        synthesizer.speak(utterance)
+        speaking = true
+    }
+}
+
+private struct ParagraphOffsetKey: PreferenceKey {
+    static var defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+private enum ReaderTheme: String, CaseIterable, Identifiable {
+    case paper, white, green, gray, dark
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .paper: return "羊皮纸"
+        case .white: return "白纸"
+        case .green: return "浅绿"
+        case .gray: return "灰调"
+        case .dark: return "夜间"
+        }
+    }
+    var background: Color {
+        switch self {
+        case .paper: return Color(red: 0.953, green: 0.914, blue: 0.824)
+        case .white: return .white
+        case .green: return Color(red: 0.902, green: 0.941, blue: 0.886)
+        case .gray: return Color(red: 0.925, green: 0.925, blue: 0.925)
+        case .dark: return Color(red: 0.07, green: 0.07, blue: 0.07)
+        }
+    }
+    var text: Color {
+        switch self {
+        case .paper: return Color(red: 0.231, green: 0.184, blue: 0.141)
+        case .white: return Color(red: 0.14, green: 0.14, blue: 0.14)
+        case .green: return Color(red: 0.17, green: 0.23, blue: 0.16)
+        case .gray: return Color(red: 0.17, green: 0.17, blue: 0.17)
+        case .dark: return Color(red: 0.79, green: 0.77, blue: 0.73)
+        }
+    }
+}
+
+private struct ChapterListView: View {
+    let chapters: [Chapter]
+    let current: Int
+    let select: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var filtered: [Chapter] {
+        guard !query.isEmpty else { return chapters }
+        return chapters.filter { $0.title.localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(filtered) { chapter in
+                Button {
+                    select(chapter.index)
+                } label: {
+                    HStack {
+                        Text(chapter.title)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        if chapter.index == current {
+                            Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(.tint)
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .searchable(text: $query, prompt: "搜索章节")
+            .navigationTitle("目录 · \(chapters.count) 章")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct ReaderSettingsView: View {
+    @Binding var fontSize: Double
+    @Binding var lineHeight: Double
+    @Binding var themeRaw: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("字号") {
+                    HStack {
+                        Image(systemName: "textformat.size.smaller")
+                        Slider(value: $fontSize, in: 14...28, step: 1)
+                        Image(systemName: "textformat.size.larger")
+                    }
+                    Text("\(Int(fontSize)) pt").font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("行距") {
+                    Slider(value: $lineHeight, in: 1.3...2.4, step: 0.05)
+                    Text(String(format: "%.2f 倍", lineHeight)).font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("主题") {
+                    Picker("主题", selection: $themeRaw) {
+                        ForEach(ReaderTheme.allCases) { theme in
+                            Text(theme.name).tag(theme.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+            .navigationTitle("阅读设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private extension LabelStyle where Self == VerticalLabelStyle {
+    static var vstack: VerticalLabelStyle { VerticalLabelStyle() }
+}
+
+private struct VerticalLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(spacing: 3) {
+            configuration.icon.font(.system(size: 16))
+            configuration.title.font(.system(size: 10))
+        }
+    }
+}

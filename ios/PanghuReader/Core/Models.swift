@@ -1,0 +1,279 @@
+import Foundation
+
+struct APIEnvelope<T: Decodable>: Decodable {
+    let isSuccess: Bool?
+    let errorMsg: String?
+    let data: T?
+}
+
+struct APIError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+extension KeyedDecodingContainer {
+    /// 后端有些字段可能是数字也可能是字符串（历史数据），统一宽容解析。
+    func flexInt(_ key: Key) -> Int? {
+        if let value = try? decodeIfPresent(Int.self, forKey: key) { return value }
+        if let value = try? decodeIfPresent(Double.self, forKey: key) { return Int(value) }
+        if let value = try? decodeIfPresent(String.self, forKey: key) { return Int(value) }
+        return nil
+    }
+
+    func flexString(_ key: Key) -> String? {
+        if let value = try? decodeIfPresent(String.self, forKey: key) { return value }
+        if let value = try? decodeIfPresent(Int.self, forKey: key) { return String(value) }
+        if let value = try? decodeIfPresent(Double.self, forKey: key) { return String(value) }
+        return nil
+    }
+}
+
+struct Book: Identifiable, Hashable, Decodable {
+    var bookUrl: String
+    var name: String
+    var author: String
+    var intro: String
+    var coverUrl: String
+    var customCoverUrl: String
+    var origin: String
+    var originName: String
+    var tocUrl: String
+    var group: Int
+    var totalChapterNum: Int
+    var durChapterIndex: Int
+    var durChapterPos: Int
+    var durChapterTime: Int
+    var durChapterTitle: String
+    var latestChapterTitle: String
+
+    var id: String { bookUrl }
+
+    enum CodingKeys: String, CodingKey {
+        case bookUrl, name, author, intro, coverUrl, customCoverUrl, origin, originName
+        case tocUrl, group, totalChapterNum, durChapterIndex, durChapterPos, durChapterTime
+        case durChapterTitle, latestChapterTitle
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        bookUrl = container.flexString(.bookUrl) ?? ""
+        name = container.flexString(.name) ?? "未命名"
+        author = container.flexString(.author) ?? "未知作者"
+        intro = container.flexString(.intro) ?? ""
+        coverUrl = container.flexString(.coverUrl) ?? ""
+        customCoverUrl = container.flexString(.customCoverUrl) ?? ""
+        origin = container.flexString(.origin) ?? ""
+        originName = container.flexString(.originName) ?? ""
+        tocUrl = container.flexString(.tocUrl) ?? ""
+        group = container.flexInt(.group) ?? 0
+        totalChapterNum = container.flexInt(.totalChapterNum) ?? 0
+        durChapterIndex = container.flexInt(.durChapterIndex) ?? 0
+        durChapterPos = container.flexInt(.durChapterPos) ?? 0
+        durChapterTime = container.flexInt(.durChapterTime) ?? 0
+        durChapterTitle = container.flexString(.durChapterTitle) ?? ""
+        latestChapterTitle = container.flexString(.latestChapterTitle) ?? ""
+    }
+
+    init(bookUrl: String, name: String, author: String = "", intro: String = "", coverUrl: String = "",
+         customCoverUrl: String = "", origin: String = "", originName: String = "", tocUrl: String = "",
+         group: Int = 0, totalChapterNum: Int = 0, durChapterIndex: Int = 0, durChapterPos: Int = 0,
+         durChapterTime: Int = 0, durChapterTitle: String = "", latestChapterTitle: String = "") {
+        self.bookUrl = bookUrl
+        self.name = name
+        self.author = author
+        self.intro = intro
+        self.coverUrl = coverUrl
+        self.customCoverUrl = customCoverUrl
+        self.origin = origin
+        self.originName = originName
+        self.tocUrl = tocUrl
+        self.group = group
+        self.totalChapterNum = totalChapterNum
+        self.durChapterIndex = durChapterIndex
+        self.durChapterPos = durChapterPos
+        self.durChapterTime = durChapterTime
+        self.durChapterTitle = durChapterTitle
+        self.latestChapterTitle = latestChapterTitle
+    }
+
+    static let sample = Book(bookUrl: "sample", name: "长夜里的灯", author: "林舟", intro: "演示数据",
+                             totalChapterNum: 42, durChapterIndex: 17, durChapterPos: 1200,
+                             durChapterTime: Int(Date().timeIntervalSince1970 * 1000), durChapterTitle: "第18章")
+}
+
+struct Chapter: Identifiable, Hashable, Decodable {
+    let index: Int
+    let title: String
+    let url: String
+    let isVolume: Bool
+    let tag: String
+    var id: Int { index }
+
+    enum CodingKeys: String, CodingKey { case index, title, url, isVolume, tag }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        index = container.flexInt(.index) ?? 0
+        title = container.flexString(.title) ?? ""
+        url = container.flexString(.url) ?? ""
+        isVolume = (try? container.decodeIfPresent(Bool.self, forKey: .isVolume)) ?? false
+        tag = container.flexString(.tag) ?? ""
+    }
+}
+
+struct Progress: Decodable {
+    let bookUrl: String
+    let index: Int
+    let position: Int
+    let chapterTitle: String
+    let updatedAt: Int
+    let device: String
+    let accepted: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case bookUrl, index, position, chapterTitle, updatedAt, device, accepted
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        bookUrl = container.flexString(.bookUrl) ?? ""
+        index = container.flexInt(.index) ?? 0
+        position = container.flexInt(.position) ?? 0
+        chapterTitle = container.flexString(.chapterTitle) ?? ""
+        updatedAt = container.flexInt(.updatedAt) ?? 0
+        device = container.flexString(.device) ?? ""
+        accepted = try? container.decodeIfPresent(Bool.self, forKey: .accepted)
+    }
+}
+
+struct BookGroup: Identifiable, Decodable, Hashable {
+    let groupId: Int
+    let groupName: String
+    var id: Int { groupId }
+
+    enum CodingKeys: String, CodingKey { case groupId, groupName }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        groupId = container.flexInt(.groupId) ?? 0
+        groupName = container.flexString(.groupName) ?? "未分组"
+    }
+}
+
+struct AuthMode: Decodable {
+    let enabled: Bool
+    let userCount: Int?
+
+    enum CodingKeys: String, CodingKey { case enabled, userCount }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = (try? container.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+        userCount = container.flexInt(.userCount)
+    }
+}
+
+struct LoginPayload: Decodable {
+    let username: String
+    let token: String
+
+    enum CodingKeys: String, CodingKey { case username, token }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        username = container.flexString(.username) ?? ""
+        token = container.flexString(.token) ?? ""
+    }
+}
+
+struct UserInfo: Decodable {
+    let username: String
+    let role: String
+    let authEnabled: Bool
+
+    enum CodingKeys: String, CodingKey { case username, role, authEnabled }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        username = container.flexString(.username) ?? ""
+        role = container.flexString(.role) ?? "user"
+        authEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .authEnabled)) ?? true
+    }
+}
+
+struct ReadingDay: Decodable, Identifiable {
+    let date: String
+    let seconds: Int
+    let chapters: Int
+    var id: String { date }
+
+    enum CodingKeys: String, CodingKey { case date, seconds, chapters }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        date = container.flexString(.date) ?? ""
+        seconds = container.flexInt(.seconds) ?? 0
+        chapters = container.flexInt(.chapters) ?? 0
+    }
+}
+
+struct ReadingStats: Decodable {
+    let days: [ReadingDay]
+    let totalSeconds: Int
+    let totalChapters: Int
+    let books: Int
+    let finished: Int
+
+    enum CodingKeys: String, CodingKey { case days, totalSeconds, totalChapters, books, finished }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        days = (try? container.decodeIfPresent([ReadingDay].self, forKey: .days)) ?? []
+        totalSeconds = container.flexInt(.totalSeconds) ?? 0
+        totalChapters = container.flexInt(.totalChapters) ?? 0
+        books = container.flexInt(.books) ?? 0
+        finished = container.flexInt(.finished) ?? 0
+    }
+
+    static let empty = ReadingStats()
+    init() {
+        days = []
+        totalSeconds = 0
+        totalChapters = 0
+        books = 0
+        finished = 0
+    }
+}
+
+struct SearchHit: Identifiable, Hashable, Decodable {
+    let bookUrl: String
+    let name: String
+    let author: String
+    let coverUrl: String
+    let origin: String
+    let originName: String
+    let intro: String
+    let totalChapterNum: Int
+    var id: String { bookUrl + origin }
+
+    enum CodingKeys: String, CodingKey {
+        case bookUrl, name, author, coverUrl, origin, originName, intro, totalChapterNum
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        bookUrl = container.flexString(.bookUrl) ?? ""
+        name = container.flexString(.name) ?? ""
+        author = container.flexString(.author) ?? ""
+        coverUrl = container.flexString(.coverUrl) ?? ""
+        origin = container.flexString(.origin) ?? ""
+        originName = container.flexString(.originName) ?? ""
+        intro = container.flexString(.intro) ?? ""
+        totalChapterNum = container.flexInt(.totalChapterNum) ?? 0
+    }
+
+    var asBook: Book {
+        Book(bookUrl: bookUrl, name: name, author: author, intro: intro, coverUrl: coverUrl,
+             origin: origin, originName: originName, totalChapterNum: totalChapterNum)
+    }
+}
