@@ -380,6 +380,11 @@ struct ReaderView: View {
                     Label("缓存本章", systemImage: "arrow.down.circle")
                 }
                 Button {
+                    Task { await downloadOfflineChapters(count: 20) }
+                } label: {
+                    Label("下载后 20 章到本地", systemImage: "arrow.down.to.line")
+                }
+                Button {
                     Task { await findSources() }
                 } label: {
                     Label("换源", systemImage: "arrow.left.arrow.right")
@@ -783,6 +788,28 @@ struct ReaderView: View {
         } catch {
             notice = error.localizedDescription
         }
+    }
+
+    /// 把从当前章开始的 N 章抓到本地，供断网时阅读。
+    private func downloadOfflineChapters(count: Int) async {
+        guard let client = session.client, !chapters.isEmpty else { return }
+        let start = index
+        let end = min(chapters.count, start + count)
+        guard end > start else { return }
+        var done = 0
+        for chapterIndex in start..<end {
+            do {
+                let text = try await client.content(book: book, index: chapterIndex, convert: nil)
+                let title = chapters.indices.contains(chapterIndex) ? chapters[chapterIndex].title : ""
+                ReaderCache.saveChapter(bookUrl: book.bookUrl, index: chapterIndex, title: title, text: text)
+                done += 1
+                showSyncBanner("离线缓存 \(done)/\(end - start) 章")
+            } catch {
+                notice = "离线缓存中断：\(error.localizedDescription)（已完成 \(done) 章）"
+                return
+            }
+        }
+        notice = "已缓存 \(done) 章到本地，断网也能读"
     }
 
     private func openWebReader() {
