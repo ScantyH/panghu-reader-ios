@@ -32,6 +32,8 @@ struct ReaderView: View {
     @State private var showNotes = false
     @State private var showQuickNote = false
     @State private var quickQuote = ""
+    @State private var syncBanner: String?
+    @State private var bannerTask: Task<Void, Never>?
     @State private var dpMarkers: [DpMarker] = []
     @State private var dpFocus: Int?
     @State private var notice: String?
@@ -49,6 +51,7 @@ struct ReaderView: View {
     @State private var lastScrollY: CGFloat = 0
     @State private var scrollDownAccum: CGFloat = 0
     @State private var scrollUpAccum: CGFloat = 0
+    @State private var lastScrollAt = Date.distantPast
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -92,6 +95,19 @@ struct ReaderView: View {
                 }
                 .opacity(loading ? 0.35 : 1)
                 .animation(.easeInOut(duration: 0.18), value: loading)
+                .overlay(alignment: .top) {
+                    if let syncBanner {
+                        Text(syncBanner)
+                            .font(.caption)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+                            .padding(.top, 8)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: syncBanner)
             if loading { ProgressView().tint(theme.text.opacity(0.5)) }
             if let error, paragraphs.isEmpty {
                 ErrorState(message: error) { Task { await loadChapters() } }
@@ -581,6 +597,7 @@ struct ReaderView: View {
     /// 向下滚动累积到一定距离就收起控制条，往上滑再出现；点屏幕中间也能手动切换。
     private func handleScroll(_ y: CGFloat) {
         defer { lastScrollY = y }
+        lastScrollAt = Date()
         guard lastScrollY != 0 else { return }
         let delta = y - lastScrollY
         if delta < -6 {
@@ -645,8 +662,28 @@ struct ReaderView: View {
     private func handleRemote(_ progress: Progress) {
         guard progress.bookUrl == book.bookUrl else { return }
         guard progress.device != "app:ios" else { return }
-        guard progress.index != index else { return }
-        Task { await loadChapter(progress.index, restorePosition: progress.position, restoring: true) }
+        let label = progress.device.hasPrefix("app") ? "手机端" : "网页端"
+        if progress.index != index {
+            showSyncBanner("已同步\(label)进度：第 \(progress.index + 1) 章")
+            Task { await loadChapter(progress.index, restorePosition: progress.position, restoring: true) }
+            return
+        }
+        // 同一章：只有用户已经停手几秒才跟随，避免打断正在读的人
+        guard Date().timeIntervalSince(lastScrollAt) > 3 else { return }
+        let target = paragraphIndex(for: progress.position)
+        guard target != topParagraph else { return }
+        showSyncBanner("已同步\(label)阅读位置")
+        restoreTarget = target
+    }
+
+    private func showSyncBanner(_ text: String) {
+        bannerTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) { syncBanner = text }
+        bannerTask = Task {
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { syncBanner = nil }
+        }
     }
 
     private func flushReadingTime() {
