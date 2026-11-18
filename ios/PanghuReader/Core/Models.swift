@@ -469,3 +469,50 @@ struct WebdavRestoreResult: Decodable {
         groups = restored.flexInt(.groups) ?? 0
     }
 }
+
+struct WarehouseCategory: Identifiable, Decodable, Hashable {
+    let name: String
+    let path: String
+    let bookCount: Int
+    var id: String { path }
+
+    enum CodingKeys: String, CodingKey { case name, path, bookCount }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.flexString(.name) ?? ""
+        path = container.flexString(.path) ?? ""
+        bookCount = container.flexInt(.bookCount) ?? 0
+    }
+}
+
+struct WarehouseFile: Identifiable, Decodable, Hashable {
+    let name: String
+    let path: String
+    let size: Int
+    var id: String { path }
+
+    enum CodingKeys: String, CodingKey { case name, path, size }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.flexString(.name) ?? ""
+        path = container.flexString(.path) ?? ""
+        size = container.flexInt(.size) ?? 0
+    }
+}
+
+struct WarehouseListing: Decodable {
+    let path: String
+    let categories: [WarehouseCategory]
+    let files: [WarehouseFile]
+
+    enum CodingKeys: String, CodingKey { case path, categories, files }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = container.flexString(.path) ?? ""
+        categories = (try? container.decodeIfPresent([WarehouseCategory].self, forKey: .categories)) ?? []
+        files = (try? container.decodeIfPresent([WarehouseFile].self, forKey: .files)) ?? []
+    }
+}

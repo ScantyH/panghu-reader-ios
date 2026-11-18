@@ -56,7 +56,7 @@ struct MeView: View {
                     NavigationLink { BackupView() } label: {
                         Label("WebDAV 备份与恢复", systemImage: "externaldrive")
                     }
-                    NavigationLink { WebPageView(title: "书仓", path: "warehouse") } label: {
+                    NavigationLink { WarehouseView() } label: {
                         Label("书仓", systemImage: "books.vertical")
                     }
                 }

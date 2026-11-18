@@ -370,17 +370,7 @@ struct APIClient {
 
     // MARK: - 本地书与分组
 
-    func uploadBook(fileURL: URL) async throws -> Book {
-        let ext = fileURL.pathExtension.lowercased()
-        let route: String
-        switch ext {
-        case "epub": route = "uploadEpubBook"
-        case "docx": route = "uploadDocxBook"
-        case "mobi", "azw3", "azw": route = "uploadMobiBook"
-        case "pdf": route = "uploadPdfBook"
-        default: route = "uploadTxtBook"
-        }
-
+    private func uploadFile<T: Decodable>(path: String, query: [String: String] = [:], fileURL: URL) async throws -> T {
         let fileData: Data
         do {
             fileData = try Data(contentsOf: fileURL)
@@ -389,8 +379,14 @@ struct APIClient {
         }
         guard !fileData.isEmpty else { throw APIError(message: "文件是空的") }
 
+        var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
+        if !query.isEmpty {
+            components?.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        guard let url = components?.url else { throw APIError(message: "地址不合法") }
+
         let boundary = "Boundary-\(UUID().uuidString)"
-        var request = URLRequest(url: baseURL.appendingPathComponent("reader3/\(route)"))
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 180
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -405,6 +401,19 @@ struct APIClient {
         request.httpBody = body
 
         return try await perform(request)
+    }
+
+    func uploadBook(fileURL: URL) async throws -> Book {
+        let ext = fileURL.pathExtension.lowercased()
+        let route: String
+        switch ext {
+        case "epub": route = "uploadEpubBook"
+        case "docx": route = "uploadDocxBook"
+        case "mobi", "azw3", "azw": route = "uploadMobiBook"
+        case "pdf": route = "uploadPdfBook"
+        default: route = "uploadTxtBook"
+        }
+        return try await uploadFile(path: "reader3/\(route)", fileURL: fileURL)
     }
 
     func saveBookGroup(groupId: Int?, name: String) async throws {
@@ -466,6 +475,37 @@ struct APIClient {
             "username": username,
             "password": password,
         ])
+    }
+
+    // MARK: - 书仓
+
+    func warehouse(path: String = "") async throws -> WarehouseListing {
+        try await get("reader3/warehouse", query: path.isEmpty ? [:] : ["path": path])
+    }
+
+    func warehouseMkdir(path: String, name: String) async throws {
+        try await postIgnoringResult("reader3/warehouse/mkdir", body: ["path": path, "name": name])
+    }
+
+    func warehouseImport(path: String) async throws -> Book {
+        struct Wrapper: Decodable { let book: Book }
+        let wrapper: Wrapper = try await post("reader3/warehouse/import", body: ["path": path])
+        return wrapper.book
+    }
+
+    @discardableResult
+    func warehouseUpload(path: String, fileURL: URL) async throws -> String {
+        struct Result: Decodable { let uploaded: String }
+        let result: Result = try await uploadFile(
+            path: "reader3/warehouse/upload",
+            query: path.isEmpty ? [:] : ["path": path],
+            fileURL: fileURL
+        )
+        return result.uploaded
+    }
+
+    func warehouseDelete(path: String) async throws {
+        try await postIgnoringResult("reader3/warehouse/delete", body: ["path": path])
     }
 
     // MARK: - 图片与网页地址
