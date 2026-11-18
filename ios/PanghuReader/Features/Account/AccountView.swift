@@ -8,6 +8,8 @@ struct AccountView: View {
     @State private var confirmPassword = ""
     @State private var saving = false
     @State private var message: String?
+    @State private var newUsername = ""
+    @State private var savingName = false
 
     var body: some View {
         Form {
@@ -15,6 +17,22 @@ struct AccountView: View {
                 LabeledContent("用户名", value: session.username)
                 LabeledContent("角色", value: info?.role == "admin" ? "管理员" : "普通用户")
                 LabeledContent("实例", value: session.instance)
+            }
+
+            Section {
+                TextField("新用户名", text: $newUsername)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button(savingName ? "保存中…" : "保存用户名") {
+                    Task { await saveUsername() }
+                }
+                .disabled(savingName ||
+                          newUsername.trimmingCharacters(in: .whitespaces).count < 2 ||
+                          newUsername == session.username)
+            } header: {
+                Text("修改用户名")
+            } footer: {
+                Text("改完用新用户名登录；已有登录态不受影响。")
             }
 
             Section {
@@ -34,6 +52,7 @@ struct AccountView: View {
         .navigationTitle("账号与密码")
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            newUsername = session.username
             if let client = session.client {
                 info = try? await client.userInfo()
             }
@@ -46,6 +65,20 @@ struct AccountView: View {
         } message: {
             Text(message ?? "")
         }
+    }
+
+    private func saveUsername() async {
+        guard let client = session.client else { return }
+        savingName = true
+        do {
+            let name = try await client.renameUser(username: newUsername.trimmingCharacters(in: .whitespaces))
+            session.username = name
+            newUsername = name
+            message = "用户名已改为 \(name)"
+        } catch {
+            message = error.localizedDescription
+        }
+        savingName = false
     }
 
     private func save() async {

@@ -393,6 +393,12 @@ struct APIClient {
         ])
     }
 
+    func renameUser(username: String) async throws -> String {
+        struct Result: Decodable { let username: String }
+        let result: Result = try await post("reader3/renameUser", body: ["username": username])
+        return result.username
+    }
+
     // MARK: - 本地书与分组
 
     private func uploadFile<T: Decodable>(path: String, query: [String: String] = [:], fileURL: URL) async throws -> T {

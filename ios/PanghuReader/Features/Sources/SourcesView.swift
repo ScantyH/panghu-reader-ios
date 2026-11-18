@@ -91,7 +91,7 @@ struct SourcesView: View {
             }
 
             ForEach(grouped, id: \.0) { group, items in
-                Section(group) {
+                Section {
                     ForEach(items) { source in
                         row(source)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -101,6 +101,18 @@ struct SourcesView: View {
                                     Label("删除", systemImage: "trash")
                                 }
                             }
+                    }
+                } header: {
+                    HStack {
+                        Text(group)
+                        Spacer()
+                        if isBundle(group, items: items) {
+                            Button(allEnabled(items) ? "停用整批" : "启用整批") {
+                                Task { await setBundle(group, enabled: !allEnabled(items)) }
+                            }
+                            .font(.caption)
+                            .textCase(nil)
+                        }
                     }
                 }
             }
@@ -288,6 +300,25 @@ struct SourcesView: View {
                 self.message = error.localizedDescription
                 await load()
             }
+        }
+    }
+
+    private func allEnabled(_ items: [BookSourceRow]) -> Bool {
+        items.allSatisfy(\.enabled)
+    }
+
+    private func isBundle(_ group: String, items: [BookSourceRow]) -> Bool {
+        items.contains { !$0.bundle.isEmpty && $0.bundle == group }
+    }
+
+    private func setBundle(_ name: String, enabled: Bool) async {
+        guard let client = session.client else { return }
+        do {
+            try await client.setBundleEnabled(bundle: name, enabled: enabled)
+            await load()
+            message = enabled ? "已启用「\(name)」" : "已停用「\(name)」"
+        } catch {
+            message = error.localizedDescription
         }
     }
 

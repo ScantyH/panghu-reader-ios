@@ -32,6 +32,20 @@ struct MeView: View {
                     .padding(.vertical, 4)
                 }
 
+                Section("账号") {
+                    NavigationLink { AccountView() } label: {
+                        Label("账号与密码", systemImage: "person.badge.key")
+                    }
+                    if info?.role == "admin" {
+                        NavigationLink { UsersView() } label: {
+                            Label("用户管理", systemImage: "person.2")
+                        }
+                    }
+                    if session.authEnabled != false {
+                        Button("退出登录", role: .destructive) { confirmLogout = true }
+                    }
+                }
+
                 Section("阅读") {
                     NavigationLink { SourcesView() } label: {
                         Label("书源管理", systemImage: "link")
@@ -62,19 +76,8 @@ struct MeView: View {
                     }
                 }
 
-                Section("账号") {
+                Section("服务器") {
                     LabeledContent("实例", value: session.instance)
-                    NavigationLink { AccountView() } label: {
-                        Label("账号与密码", systemImage: "person.badge.key")
-                    }
-                    if info?.role == "admin" {
-                        NavigationLink { UsersView() } label: {
-                            Label("用户管理", systemImage: "person.2")
-                        }
-                    }
-                    if session.authEnabled != false {
-                        Button("退出登录", role: .destructive) { confirmLogout = true }
-                    }
                 }
 
                 Section("显示") {
