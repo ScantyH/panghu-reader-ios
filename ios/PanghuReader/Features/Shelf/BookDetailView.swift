@@ -9,6 +9,7 @@ struct BookDetailView: View {
     @State private var inShelf = false
     @State private var busy = false
     @State private var error: String?
+    @State private var showEdit = false
 
     init(book: Book) {
         self.book = book
@@ -31,6 +32,26 @@ struct BookDetailView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(detail.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button {
+                        showEdit = true
+                    } label: {
+                        Label("编辑信息与封面", systemImage: "square.and.pencil")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .disabled(!inShelf)
+            }
+        }
+        .sheet(isPresented: $showEdit) {
+            EditBookView(book: detail, groups: groups) { saved in
+                detail = saved
+                inShelf = true
+            }
+        }
         .task { await load() }
     }
 

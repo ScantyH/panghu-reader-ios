@@ -606,6 +606,14 @@ struct APIClient {
         try await postIgnoringResult("reader3/deleteChapterNote", body: ["bookUrl": bookUrl, "id": id])
     }
 
+    func uploadCover(bookUrl: String, fileURL: URL) async throws -> Book {
+        try await uploadFile(path: "reader3/uploadBookCover", query: ["bookUrl": bookUrl], fileURL: fileURL)
+    }
+
+    func resetCover(bookUrl: String) async throws -> Book {
+        try await post("reader3/resetBookCover", body: ["bookUrl": bookUrl])
+    }
+
     // MARK: - 图片与网页地址
 
     /// 封面走服务端代理，token 放查询参数（<img> 不带自定义头）。

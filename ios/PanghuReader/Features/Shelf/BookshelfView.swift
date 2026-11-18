@@ -7,6 +7,8 @@ struct BookshelfView: View {
     @State private var activeGroup = 0
     @State private var loading = false
     @State private var error: String?
+    @State private var selecting = false
+    @State private var selected = Set<String>()
     @AppStorage("shelf.isList") private var isList = false
 
     private let columns = [
@@ -33,6 +35,11 @@ struct BookshelfView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("书架")
             .toolbar { toolbar }
+            .safeAreaInset(edge: .bottom) {
+                if selecting && !books.isEmpty {
+                    selectionBar
+                }
+            }
             .refreshable { await load() }
             .task { await load() }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
@@ -53,10 +60,7 @@ struct BookshelfView: View {
                 if isList {
                     VStack(spacing: 0) {
                         ForEach(visibleBooks) { book in
-                            NavigationLink(value: book) {
-                                BookRow(book: book, coverURL: session.client?.coverURL(for: book))
-                            }
-                            .buttonStyle(.plain)
+                            bookItem(book, asRow: true)
                             Divider().padding(.leading, 86)
                         }
                     }
@@ -65,17 +69,7 @@ struct BookshelfView: View {
                 } else {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                         ForEach(visibleBooks) { book in
-                            NavigationLink(value: book) {
-                                BookCard(book: book, coverURL: session.client?.coverURL(for: book))
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    Task { await remove(book) }
-                                } label: {
-                                    Label("从书架移除", systemImage: "trash")
-                                }
-                            }
+                            bookItem(book, asRow: false)
                         }
                     }
                 }
@@ -113,6 +107,14 @@ struct BookshelfView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarLeading) {
+            if !books.isEmpty {
+                Button(selecting ? "完成" : "选择") {
+                    selecting.toggle()
+                    if !selecting { selected.removeAll() }
+                }
+            }
+        }
         ToolbarItem(placement: .navigationBarTrailing) {
             NavigationLink {
                 SearchView()
@@ -141,6 +143,100 @@ struct BookshelfView: View {
                 Image(systemName: "ellipsis.circle")
             }
         }
+    }
+
+    // MARK: - 单个书籍（正常进详情 / 选择模式多选）
+
+    @ViewBuilder
+    private func bookItem(_ book: Book, asRow: Bool) -> some View {
+        let content = Group {
+            if asRow {
+                BookRow(book: book, coverURL: session.client?.coverURL(for: book))
+            } else {
+                BookCard(book: book, coverURL: session.client?.coverURL(for: book))
+            }
+        }
+
+        if selecting {
+            Button {
+                toggleSelection(book)
+            } label: {
+                content.overlay(alignment: .topTrailing) {
+                    Image(systemName: selected.contains(book.bookUrl) ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(selected.contains(book.bookUrl) ? Color.accentColor : Color.secondary)
+                        .background(Circle().fill(Color(uiColor: .systemBackground)).padding(3))
+                        .padding(6)
+                }
+            }
+            .buttonStyle(.plain)
+        } else {
+            NavigationLink(value: book) {
+                content
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button(role: .destructive) {
+                    Task { await remove(book) }
+                } label: {
+                    Label("从书架移除", systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    private var selectionBar: some View {
+        HStack(spacing: 16) {
+            Text("已选 \(selected.count)")
+                .font(.subheadline.weight(.medium))
+            Spacer()
+            Menu {
+                Button("未分组") { Task { await moveSelected(to: 0) } }
+                ForEach(groups.filter { $0.groupId != 0 }) { group in
+                    Button(group.groupName) { Task { await moveSelected(to: group.groupId) } }
+                }
+            } label: {
+                Label("移动分组", systemImage: "folder")
+            }
+            .disabled(selected.isEmpty)
+            Button(role: .destructive) {
+                Task { await deleteSelected() }
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            .disabled(selected.isEmpty)
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+    }
+
+    private func toggleSelection(_ book: Book) {
+        if selected.contains(book.bookUrl) {
+            selected.remove(book.bookUrl)
+        } else {
+            selected.insert(book.bookUrl)
+        }
+    }
+
+    private func moveSelected(to groupId: Int) async {
+        guard let client = session.client else { return }
+        for url in selected {
+            try? await client.saveBookGroupId(bookUrl: url, groupId: groupId)
+        }
+        selected.removeAll()
+        selecting = false
+        await load()
+    }
+
+    private func deleteSelected() async {
+        guard let client = session.client else { return }
+        let targets = books.filter { selected.contains($0.bookUrl) }
+        try? await client.deleteBooks(targets)
+        selected.removeAll()
+        selecting = false
+        await load()
     }
 
     // MARK: - 数据
