@@ -41,7 +41,21 @@
 - 同章位置：用户停手超过 3 秒才跟随，避免打断正在阅读的人。
 - 后端契约有独立验证脚本：`reader-panghu/scripts/verify-progress-sync.mjs`（两端模拟、过期写入拒绝、权威值校验）。
 
-## 开发与构建
+## 开发台（网页端实时预览）
+
+后端仓库自带一个手机开发台，用来实时预览/调试**网页端**（桌面网页 + 可安装 PWA）；
+原生 App 的界面不经过网页，由 CI 构建后在真机验收。
+
+```bash
+cd reader-panghu/apps/web
+SERVER_PORT=18080 pnpm dev      # 或 node node_modules/vite/bin/vite.js --port 5173
+# 打开 http://127.0.0.1:5173/preview.html
+```
+
+开发台提供：iPhone 13 Pro Max 机框、设备尺寸切换、网络请求表、页面日志、
+「模拟另一台设备写入进度」按钮（验证网页↔App 的 SSE 同步），以及并排对照窗口。
+
+## 构建（原生）
 
 ```bash
 # 只在 macOS 上：

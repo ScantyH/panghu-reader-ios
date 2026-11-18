@@ -95,7 +95,9 @@ struct MeView: View {
                 }
 
                 Section("关于") {
+                    LabeledContent("应用", value: "胖虎阅读")
                     LabeledContent("版本", value: version)
+                    LabeledContent("最低系统", value: "iOS 26.0")
                     if let url = session.client?.webURL(path: "bookshelf") {
                         Link(destination: url) {
                             Label("在浏览器打开网页版", systemImage: "safari")
