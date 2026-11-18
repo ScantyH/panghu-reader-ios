@@ -7,6 +7,7 @@ struct BackupView: View {
     @State private var password = ""
     @State private var busy = false
     @State private var message: String?
+    @State private var exportFile: URL?
 
     private var isValid: Bool {
         !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && URL(string: url) != nil
@@ -52,6 +53,19 @@ struct BackupView: View {
                 }
             }
 
+            Section {
+                Button {
+                    Task { await exportFileToShare() }
+                } label: {
+                    Label("导出备份文件", systemImage: "doc.badge.arrow.up")
+                }
+                .disabled(busy)
+            } header: {
+                Text("本地导出")
+            } footer: {
+                Text("不经过 WebDAV，直接生成一份 reader-panghu 备份 JSON，可保存到「文件」或分享到其它地方。")
+            }
+
             Section("地址示例") {
                 Text("https://dav.example.com/remote.php/dav/files/me/reader-panghu.json")
                     .font(.caption)
@@ -69,6 +83,48 @@ struct BackupView: View {
         } message: {
             Text(message ?? "")
         }
+        .sheet(isPresented: Binding(
+            get: { exportFile != nil },
+            set: { if !$0 { exportFile = nil } }
+        )) {
+            VStack(spacing: 16) {
+                Image(systemName: "doc.badge.arrow.up")
+                    .font(.system(size: 40, weight: .light))
+                    .foregroundStyle(.secondary)
+                Text("备份文件已生成").font(.headline)
+                if let exportFile {
+                    Text(exportFile.lastPathComponent)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ShareLink(item: exportFile) {
+                        Label("分享 / 保存到文件", systemImage: "square.and.arrow.up")
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.primary)
+                }
+            }
+            .padding(28)
+            .presentationDetents([.medium])
+        }
+    }
+
+    private func exportFileToShare() async {
+        guard let client = session.client else { return }
+        busy = true
+        do {
+            let data = try await client.exportBackupData()
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyyMMdd-HHmm"
+            let name = "胖虎阅读备份-\(formatter.string(from: Date())).json"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try data.write(to: url, options: .atomic)
+            exportFile = url
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
     }
 
     private func backup() async {

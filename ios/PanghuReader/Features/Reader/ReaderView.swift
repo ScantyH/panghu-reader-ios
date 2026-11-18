@@ -47,6 +47,9 @@ struct ReaderView: View {
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.paper.rawValue
     @AppStorage("reader.pageMode") private var pageMode = false
     @AppStorage("reader.convert") private var convertMode = ""
+    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
+    @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
+    @AppStorage("reader.horizontalPadding") private var horizontalPadding = 24.0
 
     private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .paper }
     private var chapterTitle: String {
@@ -104,8 +107,16 @@ struct ReaderView: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            ReaderSettingsView(fontSize: $fontSize, lineHeight: $lineHeight, themeRaw: $themeRaw, pageMode: $pageMode)
-                .presentationDetents([.medium])
+            ReaderSettingsView(
+                fontSize: $fontSize,
+                lineHeight: $lineHeight,
+                themeRaw: $themeRaw,
+                pageMode: $pageMode,
+                paragraphSpacing: $paragraphSpacing,
+                letterSpacing: $letterSpacing,
+                horizontalPadding: $horizontalPadding
+            )
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showSearch) {
             ReaderSearchSheet(paragraphs: paragraphs) { index in
@@ -151,7 +162,7 @@ struct ReaderView: View {
     private var content: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: fontSize * 0.85) {
+                LazyVStack(alignment: .leading, spacing: max(4, fontSize * paragraphSpacing)) {
                     if !chapterTitle.isEmpty {
                         Text(chapterTitle)
                             .font(.system(size: fontSize * 1.3, weight: .bold))
@@ -165,6 +176,7 @@ struct ReaderView: View {
                             Text(paragraph)
                                 .font(.system(size: fontSize))
                                 .lineSpacing(fontSize * (lineHeight - 1))
+                                .tracking(letterSpacing)
                                 .foregroundStyle(theme.text)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
@@ -206,7 +218,7 @@ struct ReaderView: View {
                     }
                     .disabled(index + 1 >= chapters.count)
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, horizontalPadding)
                 .padding(.bottom, 120)
             }
             .coordinateSpace(name: "reader")
@@ -731,6 +743,9 @@ private struct ReaderSettingsView: View {
     @Binding var lineHeight: Double
     @Binding var themeRaw: String
     @Binding var pageMode: Bool
+    @Binding var paragraphSpacing: Double
+    @Binding var letterSpacing: Double
+    @Binding var horizontalPadding: Double
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -747,6 +762,18 @@ private struct ReaderSettingsView: View {
                 Section("行距") {
                     Slider(value: $lineHeight, in: 1.3...2.4, step: 0.05)
                     Text(String(format: "%.2f 倍", lineHeight)).font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("段落间距") {
+                    Slider(value: $paragraphSpacing, in: 0.3...1.8, step: 0.05)
+                    Text(String(format: "%.2f 倍字号", paragraphSpacing)).font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("字距") {
+                    Slider(value: $letterSpacing, in: 0...2, step: 0.1)
+                    Text(String(format: "%.1f pt", letterSpacing)).font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("页边距") {
+                    Slider(value: $horizontalPadding, in: 12...40, step: 2)
+                    Text("\(Int(horizontalPadding)) pt").font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("主题") {
                     Picker("主题", selection: $themeRaw) {
