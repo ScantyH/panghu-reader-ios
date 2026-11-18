@@ -1,0 +1,16 @@
+# Xcode / build outputs
+ios/build/
+ios/dist/
+DerivedData/
+*.ipa
+*.xcarchive
+ios/PanghuReader.xcodeproj/
+
+# macOS
+.DS_Store
+xcuserdata/
+*.xcuserstate
+
+# editors
+.vscode/
+.idea/
