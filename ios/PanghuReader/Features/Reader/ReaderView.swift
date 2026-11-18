@@ -52,6 +52,7 @@ struct ReaderView: View {
     @State private var scrollDownAccum: CGFloat = 0
     @State private var scrollUpAccum: CGFloat = 0
     @State private var lastScrollAt = Date.distantPast
+    @State private var loadingChapter = false
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -577,6 +578,10 @@ struct ReaderView: View {
 
     private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false) async {
         guard let client = session.client, !chapters.isEmpty else { return }
+        // 连点目录/翻页时只认第一次，避免两个异步结果互相覆盖
+        guard !loadingChapter else { return }
+        loadingChapter = true
+        defer { loadingChapter = false }
         let next = lowestPaced(target, chapters.count)
         if !restoring, next != index { pendingChapters += 1 }
         loading = true

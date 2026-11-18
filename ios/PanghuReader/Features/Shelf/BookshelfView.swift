@@ -44,6 +44,12 @@ struct BookshelfView: View {
             }
             .refreshable { await load() }
             .task { await load() }
+            .onAppear {
+                // 从阅读器返回时刷新进度；首次出现交给 task
+                if !books.isEmpty {
+                    Task { await load() }
+                }
+            }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
             .alert("连载更新", isPresented: Binding(
                 get: { updateMessage != nil },

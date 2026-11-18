@@ -26,6 +26,11 @@ struct StatsView: View {
             .navigationTitle("统计")
             .refreshable { await load() }
             .task { await load() }
+            .onAppear {
+                if stats != nil {
+                    Task { await load() }
+                }
+            }
         }
     }
 
