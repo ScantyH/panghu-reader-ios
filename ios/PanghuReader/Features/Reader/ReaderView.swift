@@ -345,7 +345,10 @@ struct ReaderView: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(book.name).font(.footnote.weight(.semibold)).lineLimit(1)
-                Text(chapterTitle).font(.caption2).opacity(0.6).lineLimit(1)
+                Text(chapters.isEmpty ? chapterTitle : "\(chapterTitle) · \(index + 1)/\(chapters.count)")
+                    .font(.caption2)
+                    .opacity(0.6)
+                    .lineLimit(1)
             }
             Spacer()
             Button {
