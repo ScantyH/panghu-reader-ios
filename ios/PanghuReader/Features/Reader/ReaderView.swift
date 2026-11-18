@@ -2,8 +2,13 @@ import SwiftUI
 import AVFoundation
 
 struct ReaderView: View {
-    let book: Book
-    var startChapter: Int? = nil
+    @State private var book: Book
+    private let startChapter: Int?
+
+    init(book: Book, startChapter: Int? = nil) {
+        _book = State(initialValue: book)
+        self.startChapter = startChapter
+    }
 
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
@@ -18,6 +23,9 @@ struct ReaderView: View {
     @State private var showTOC = false
     @State private var showSettings = false
     @State private var showSearch = false
+    @State private var showSourceSwitch = false
+    @State private var sourceCandidates: [SwitchCandidate] = []
+    @State private var sourceLoading = false
     @State private var notice: String?
     @State private var showChrome = true
     @State private var topParagraph = 0
@@ -34,6 +42,7 @@ struct ReaderView: View {
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.paper.rawValue
     @AppStorage("reader.pageMode") private var pageMode = false
+    @AppStorage("reader.convert") private var convertMode = ""
 
     private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .paper }
     private var chapterTitle: String {
@@ -99,6 +108,16 @@ struct ReaderView: View {
                 showSearch = false
                 restoreTarget = index
             }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showSourceSwitch) {
+            SourceSwitchSheet(
+                candidates: sourceCandidates,
+                loading: sourceLoading,
+                onSelect: { candidate in
+                    Task { await switchTo(candidate) }
+                }
+            )
             .presentationDetents([.medium, .large])
         }
         .alert("提示", isPresented: Binding(
@@ -219,6 +238,16 @@ struct ReaderView: View {
                     Task { await cacheCurrentChapter() }
                 } label: {
                     Label("缓存本章", systemImage: "arrow.down.circle")
+                }
+                Button {
+                    Task { await findSources() }
+                } label: {
+                    Label("换源", systemImage: "arrow.left.arrow.right")
+                }
+                Button {
+                    toggleConvert()
+                } label: {
+                    Label(convertMode == "tw" ? "转回简体" : "繁体转换", systemImage: "character.book.closed")
                 }
                 Divider()
                 Button {
@@ -397,7 +426,7 @@ struct ReaderView: View {
         let next = lowestPaced(target, chapters.count)
         loading = true
         do {
-            let text = try await client.content(book: book, index: next)
+            let text = try await client.content(book: book, index: next, convert: convertMode.isEmpty ? nil : convertMode)
             index = next
             paragraphs = text.components(separatedBy: "\n")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -493,6 +522,57 @@ struct ReaderView: View {
     private func openWebReader() {
         guard let client = session.client, let url = client.readerWebURL(book: book) else { return }
         openURL(url)
+    }
+
+    private func findSources() async {
+        guard let client = session.client else { return }
+        if book.origin.hasPrefix("local://") {
+            notice = "本地书籍不需要换源"
+            return
+        }
+        sourceCandidates = []
+        showSourceSwitch = true
+        sourceLoading = true
+        do {
+            sourceCandidates = try await client.availableSources(
+                name: book.name,
+                author: book.author,
+                origin: book.origin
+            )
+            if sourceCandidates.isEmpty {
+                notice = "其它书源里没找到同名书"
+            }
+        } catch {
+            notice = error.localizedDescription
+        }
+        sourceLoading = false
+    }
+
+    private func switchTo(_ candidate: SwitchCandidate) async {
+        guard let client = session.client else { return }
+        sourceLoading = true
+        do {
+            let switched = try await client.switchSource(
+                bookUrl: book.bookUrl,
+                newUrl: candidate.bookUrl,
+                bookSourceUrl: candidate.origin
+            )
+            book = switched
+            chapters = try await client.chapters(book: switched)
+            showSourceSwitch = false
+            let target = min(max(0, switched.durChapterIndex), max(0, chapters.count - 1))
+            await loadChapter(target, restorePosition: switched.durChapterPos, restoring: true)
+            notice = "已切换到「\(candidate.originName)」"
+        } catch {
+            notice = error.localizedDescription
+        }
+        sourceLoading = false
+    }
+
+    private func toggleConvert() {
+        let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
+        convertMode = convertMode == "tw" ? "cn" : "tw"
+        Task { await loadChapter(index, restorePosition: position, restoring: false) }
     }
 }
 
@@ -692,6 +772,50 @@ private struct ReaderSearchSheet: View {
             .navigationTitle("正文查找")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索本章内容")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct SourceSwitchSheet: View {
+    let candidates: [SwitchCandidate]
+    let loading: Bool
+    let onSelect: (SwitchCandidate) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if loading {
+                    ProgressView()
+                } else if candidates.isEmpty {
+                    EmptyStateView(icon: "arrow.left.arrow.right", title: "没有找到其它来源",
+                                   message: "其它书源里没有搜到同名书。")
+                } else {
+                    List(candidates) { candidate in
+                        Button {
+                            onSelect(candidate)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(candidate.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Text(candidate.originName)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("换源")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }

@@ -554,3 +554,27 @@ struct ExploreBook: Identifiable, Decodable, Hashable {
         Book(bookUrl: bookUrl, name: name, author: author, intro: intro, coverUrl: coverUrl, origin: origin)
     }
 }
+
+struct SwitchCandidate: Identifiable, Decodable, Hashable {
+    let name: String
+    let author: String
+    let bookUrl: String
+    let tocUrl: String
+    let origin: String
+    let originName: String
+    let coverUrl: String
+    var id: String { bookUrl + "#" + origin }
+
+    enum CodingKeys: String, CodingKey { case name, author, bookUrl, tocUrl, origin, originName, coverUrl }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.flexString(.name) ?? "未命名"
+        author = container.flexString(.author) ?? ""
+        bookUrl = container.flexString(.bookUrl) ?? ""
+        tocUrl = container.flexString(.tocUrl) ?? ""
+        origin = container.flexString(.origin) ?? ""
+        originName = container.flexString(.originName) ?? "书源"
+        coverUrl = container.flexString(.coverUrl) ?? ""
+    }
+}

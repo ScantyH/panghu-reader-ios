@@ -158,8 +158,29 @@ struct APIClient {
         return try await post("reader3/getChapterList", body: body)
     }
 
-    func content(book: Book, index: Int) async throws -> String {
-        try await post("reader3/getBookContent", body: ["bookUrl": book.bookUrl, "index": index])
+    func content(book: Book, index: Int, convert: String? = nil) async throws -> String {
+        var body: [String: Any] = ["bookUrl": book.bookUrl, "index": index]
+        if let convert, !convert.isEmpty { body["convert"] = convert }
+        return try await post("reader3/getBookContent", body: body)
+    }
+
+    func availableSources(name: String, author: String, origin: String, limit: Int = 10) async throws -> [SwitchCandidate] {
+        struct Wrapper: Decodable { let books: [SwitchCandidate] }
+        let wrapper: Wrapper = try await post("reader3/getAvailableBookSource", body: [
+            "name": name,
+            "author": author,
+            "origin": origin,
+            "resultLimit": limit,
+        ])
+        return wrapper.books
+    }
+
+    func switchSource(bookUrl: String, newUrl: String, bookSourceUrl: String) async throws -> Book {
+        try await post("reader3/setBookSource", body: [
+            "bookUrl": bookUrl,
+            "newUrl": newUrl,
+            "bookSourceUrl": bookSourceUrl,
+        ])
     }
 
     func saveProgress(book: Book, index: Int, position: Int, chapterTitle: String) async throws -> Progress {
