@@ -309,6 +309,29 @@ struct ReaderView: View {
                     handleTap(value.location.x)
                 }
             )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 40)
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
+                        if dx < 0 {
+                            if pageMode {
+                                pageForward()
+                            } else if index + 1 < chapters.count {
+                                Haptics.tap()
+                                Task { await loadChapter(index + 1) }
+                            }
+                        } else {
+                            if pageMode {
+                                pageBackward()
+                            } else if index > 0 {
+                                Haptics.tap()
+                                Task { await loadChapter(index - 1) }
+                            }
+                        }
+                    }
+            )
             .onChange(of: restoreTarget) { target in
                 guard let target else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
