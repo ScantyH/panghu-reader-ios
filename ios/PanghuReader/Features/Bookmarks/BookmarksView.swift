@@ -7,22 +7,23 @@ struct BookmarksView: View {
     @State private var loading = true
     @State private var error: String?
 
-    private struct Group: Identifiable {
+    private struct BookmarkSection: Identifiable {
         let url: String
         let name: String
         let items: [Bookmark]
         var id: String { url }
     }
 
-    private var grouped: [Group] {
-        Dictionary(grouping: bookmarks, by: { $0.bookUrl }).map { url, items in
-            Group(
-                url: url,
-                name: books[url]?.name ?? url,
-                items: items.sorted { $0.chapterIndex < $1.chapterIndex }
-            )
-        }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    private var grouped: [BookmarkSection] {
+        Dictionary(grouping: bookmarks, by: { $0.bookUrl })
+            .map { url, items in
+                BookmarkSection(
+                    url: url,
+                    name: books[url]?.name ?? url,
+                    items: items.sorted { $0.chapterIndex < $1.chapterIndex }
+                )
+            }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     var body: some View {
@@ -30,13 +31,13 @@ struct BookmarksView: View {
             if loading && bookmarks.isEmpty {
                 ProgressView()
             } else if bookmarks.isEmpty {
-                EmptyStateView(icon: "bookmark", title: "还没有书签", message: "阅读时点右上角的书签按钮即可收藏当前位置。")
+                EmptyStateView(icon: "bookmark", title: "还没有书签", message: "阅读时点顶部的书签按钮即可收藏当前位置。")
             } else {
                 List {
                     ForEach(grouped) { group in
                         Section(group.name) {
                             ForEach(group.items) { bookmark in
-                                row(bookmark, group: group)
+                                row(bookmark, section: group)
                             }
                         }
                     }
@@ -48,10 +49,18 @@ struct BookmarksView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+        .alert("提示", isPresented: Binding(
+            get: { error != nil },
+            set: { if !$0 { error = nil } }
+        )) {
+            Button("好") { error = nil }
+        } message: {
+            Text(error ?? "")
+        }
     }
 
     @ViewBuilder
-    private func row(_ bookmark: Bookmark, group: Group) -> some View {
+    private func row(_ bookmark: Bookmark, section: BookmarkSection) -> some View {
         let content = HStack(spacing: 12) {
             Image(systemName: "bookmark.fill")
                 .font(.footnote)
@@ -68,7 +77,7 @@ struct BookmarksView: View {
         }
         .contentShape(Rectangle())
 
-        if let book = books[group.url] {
+        if let book = books[section.url] {
             NavigationLink {
                 ReaderView(book: book, startChapter: bookmark.chapterIndex)
             } label: {
@@ -100,8 +109,8 @@ struct BookmarksView: View {
             async let bookmarkList = client.bookmarks()
             async let shelf = client.bookshelf()
             bookmarks = try await bookmarkList
-            let booksValue = try await shelf
-            books = Dictionary(uniqueKeysWithValues: booksValue.map { ($0.bookUrl, $0) })
+            let shelfBooks = try await shelf
+            books = Dictionary(uniqueKeysWithValues: shelfBooks.map { ($0.bookUrl, $0) })
         } catch {
             self.error = error.localizedDescription
         }

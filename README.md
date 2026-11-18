@@ -1,6 +1,6 @@
-# 胖虎阅读 iOS
+﻿# 胖虎阅读 iOS
 
-胖虎阅读的 iOS 客户端：**原生 SwiftUI**，严格按 Apple HIG 排版，使用 iOS 26 SDK 构建，
+胖虎阅读的 iOS 客户端：**原生 SwiftUI**，严格按 Apple HIG 排版，要求 iOS 26+，使用 iOS 26 SDK 构建，
 系统标签栏/导航栏/Sheet 自动获得 Liquid Glass 材质。直接对接 reader-panghu 后端的 `/reader3` 契约。
 
 ```
@@ -34,7 +34,7 @@ iPhone ── SwiftUI 原生界面（书架 / 发现 / 统计 / 我的 / 阅读�
 
 - 工程由 XcodeGen 生成：`cd ios && xcodegen generate`
 - CI：`.github/workflows/ios-build.yml`（`macos-26` + Xcode 26，无签名出 IPA）
-- 下载 Artifact `PanghuReader-unsigned-ipa`，用 Sideloadly / SideStore 自签安装（免费账号 7 天续签）
+- 最低安装版本 iOS 26.0；下载 Artifact `PanghuReader-unsigned-ipa`，用 Sideloadly / SideStore 自签安装（免费账号 7 天续签）
 
 ## 目录
 

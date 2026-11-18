@@ -219,6 +219,10 @@ struct APIClient {
         ])
     }
 
+    func deleteBookmark(id: Int) async throws {
+        try await postIgnoringResult("reader3/deleteBookmark", body: ["id": id])
+    }
+
     // MARK: - 书源
 
     func sourceList() async throws -> [BookSourceRow] {
