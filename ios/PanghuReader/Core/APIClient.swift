@@ -342,11 +342,11 @@ struct APIClient {
 
     // MARK: - 阅读时长
 
-    func saveReadingTime(bookUrl: String, seconds: Int) async throws {
+    func saveReadingTime(bookUrl: String, seconds: Int, chapters: Int = 0) async throws {
         try await postIgnoringResult("reader3/saveReadingTime", body: [
             "bookUrl": bookUrl,
             "seconds": seconds,
-            "chapters": 0,
+            "chapters": chapters,
         ])
     }
 

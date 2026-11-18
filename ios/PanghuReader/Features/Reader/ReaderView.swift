@@ -33,7 +33,6 @@ struct ReaderView: View {
     @State private var notice: String?
     @State private var showChrome = true
     @State private var topParagraph = 0
-    @State private var offsets: [Int: CGFloat] = [:]
     @State private var restoreTarget: Int?
     @State private var saveTask: Task<Void, Never>?
     @State private var pollTask: Task<Void, Never>?
@@ -41,6 +40,8 @@ struct ReaderView: View {
     @State private var synthesizer = AVSpeechSynthesizer()
     @State private var stream = ProgressStream()
     @State private var readSeconds = 0
+    @State private var pendingChapters = 0
+    @State private var offsetsBox = OffsetsBox()
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -77,6 +78,8 @@ struct ReaderView: View {
                         bottomBar.transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
+                .opacity(loading ? 0.35 : 1)
+                .animation(.easeInOut(duration: 0.18), value: loading)
             if loading { ProgressView().tint(theme.text.opacity(0.5)) }
             if let error, paragraphs.isEmpty {
                 ErrorState(message: error) { Task { await loadChapters() } }
@@ -408,7 +411,7 @@ struct ReaderView: View {
     private func pageForward() {
         Haptics.tap()
         let viewport = UIScreen.main.bounds.height
-        let candidates = offsets
+        let candidates = offsetsBox.values
             .filter { $0.value > viewport * 0.72 }
             .sorted { $0.value < $1.value }
         if let next = candidates.first?.key, next != topParagraph {
@@ -421,7 +424,7 @@ struct ReaderView: View {
     private func pageBackward() {
         Haptics.tap()
         let viewport = UIScreen.main.bounds.height
-        let candidates = offsets
+        let candidates = offsetsBox.values
             .filter { $0.value < -viewport * 0.35 }
             .sorted { $0.value > $1.value }
         if let previous = candidates.first?.key {
@@ -432,7 +435,8 @@ struct ReaderView: View {
     }
 
     private func updateTopParagraph(_ values: [Int: CGFloat]) {
-        offsets = values
+        // 段落位置只存进不参与渲染的盒子：每次滚动都写 @State 会让整个正文重新求值
+        offsetsBox.values = values
         let visible = values.filter { $0.value <= 140 && $0.value > -500 }
         let candidate = visible.max { $0.value < $1.value }?.key ?? values.min { $0.value < $1.value }?.key
         guard let candidate, candidate != topParagraph else { return }
@@ -501,6 +505,7 @@ struct ReaderView: View {
     private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false) async {
         guard let client = session.client, !chapters.isEmpty else { return }
         let next = lowestPaced(target, chapters.count)
+        if !restoring, next != index { pendingChapters += 1 }
         loading = true
         do {
             let text = try await client.content(book: book, index: next, convert: convertMode.isEmpty ? nil : convertMode)
@@ -572,8 +577,12 @@ struct ReaderView: View {
     private func flushReadingTime() {
         guard let client = session.client, readSeconds >= 60, !chapters.isEmpty else { return }
         let seconds = readSeconds
+        let chaptersRead = pendingChapters
         readSeconds = 0
-        Task { try? await client.saveReadingTime(bookUrl: book.bookUrl, seconds: seconds) }
+        pendingChapters = 0
+        Task {
+            try? await client.saveReadingTime(bookUrl: book.bookUrl, seconds: seconds, chapters: chaptersRead)
+        }
     }
 
     private func toggleSpeech() {
@@ -668,6 +677,10 @@ struct ReaderView: View {
         convertMode = convertMode == "tw" ? "cn" : "tw"
         Task { await loadChapter(index, restorePosition: position, restoring: false) }
     }
+}
+
+private final class OffsetsBox {
+    var values: [Int: CGFloat] = [:]
 }
 
 private struct ParagraphOffsetKey: PreferenceKey {
