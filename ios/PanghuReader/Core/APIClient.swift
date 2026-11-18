@@ -574,6 +574,38 @@ struct APIClient {
         ])
     }
 
+    func paragraphComments(book: Book, index: Int) async throws -> DpCommentsResult {
+        try await post("reader3/getParagraphComments", body: [
+            "bookUrl": book.bookUrl,
+            "index": index,
+        ])
+    }
+
+    func paragraphCommentPanel(book: Book, index: Int, paragraph: Int) async throws -> DpPanelResult {
+        try await post("reader3/getParagraphCommentPanel", body: [
+            "bookUrl": book.bookUrl,
+            "index": index,
+            "paragraph": paragraph,
+        ])
+    }
+
+    func chapterNotes(bookUrl: String) async throws -> [ChapterNote] {
+        try await get("reader3/getChapterNotes", query: ["bookUrl": bookUrl])
+    }
+
+    func saveChapterNote(bookUrl: String, chapterIndex: Int, quote: String, note: String) async throws -> ChapterNote {
+        try await post("reader3/saveChapterNote", body: [
+            "bookUrl": bookUrl,
+            "chapterIndex": chapterIndex,
+            "quote": quote,
+            "note": note,
+        ])
+    }
+
+    func deleteChapterNote(bookUrl: String, id: String) async throws {
+        try await postIgnoringResult("reader3/deleteChapterNote", body: ["bookUrl": bookUrl, "id": id])
+    }
+
     // MARK: - 图片与网页地址
 
     /// 封面走服务端代理，token 放查询参数（<img> 不带自定义头）。

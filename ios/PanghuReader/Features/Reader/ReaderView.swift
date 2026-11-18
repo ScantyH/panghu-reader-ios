@@ -26,6 +26,10 @@ struct ReaderView: View {
     @State private var showSourceSwitch = false
     @State private var sourceCandidates: [SwitchCandidate] = []
     @State private var sourceLoading = false
+    @State private var showDpSheet = false
+    @State private var showNotes = false
+    @State private var dpMarkers: [DpMarker] = []
+    @State private var dpFocus: Int?
     @State private var notice: String?
     @State private var showChrome = true
     @State private var topParagraph = 0
@@ -120,6 +124,18 @@ struct ReaderView: View {
             )
             .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $showDpSheet) {
+            DpSheet(book: book, index: index, markers: dpMarkers, focus: dpFocus)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showNotes) {
+            NotesSheet(
+                book: book,
+                currentIndex: index,
+                currentQuote: paragraphs.indices.contains(topParagraph) ? paragraphs[topParagraph] : ""
+            )
+            .presentationDetents([.medium, .large])
+        }
         .alert("提示", isPresented: Binding(
             get: { notice != nil },
             set: { if !$0 { notice = nil } }
@@ -145,20 +161,39 @@ struct ReaderView: View {
                             .id("title")
                     }
                     ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
-                        Text(paragraph)
-                            .font(.system(size: fontSize))
-                            .lineSpacing(fontSize * (lineHeight - 1))
-                            .foregroundStyle(theme.text)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .id(offset)
-                            .background(
-                                GeometryReader { geometry in
-                                    Color.clear.preference(
-                                        key: ParagraphOffsetKey.self,
-                                        value: [offset: geometry.frame(in: .named("reader")).minY]
-                                    )
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(paragraph)
+                                .font(.system(size: fontSize))
+                                .lineSpacing(fontSize * (lineHeight - 1))
+                                .foregroundStyle(theme.text)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
+                                Button {
+                                    dpFocus = marker.paragraph
+                                    showDpSheet = true
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "text.bubble")
+                                        Text("\(marker.count)")
+                                    }
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.text.opacity(0.65))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(theme.text.opacity(0.08), in: Capsule())
                                 }
-                            )
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .id(offset)
+                        .background(
+                            GeometryReader { geometry in
+                                Color.clear.preference(
+                                    key: ParagraphOffsetKey.self,
+                                    value: [offset: geometry.frame(in: .named("reader")).minY]
+                                )
+                            }
+                        )
                     }
                     Button {
                         Task { await loadChapter(index + 1) }
@@ -233,6 +268,16 @@ struct ReaderView: View {
                     showSearch = true
                 } label: {
                     Label("正文查找", systemImage: "magnifyingglass")
+                }
+                Button {
+                    showDpSheet = true
+                } label: {
+                    Label("段评", systemImage: "text.bubble")
+                }
+                Button {
+                    showNotes = true
+                } label: {
+                    Label("笔记", systemImage: "note.text")
                 }
                 Button {
                     Task { await cacheCurrentChapter() }
@@ -431,6 +476,8 @@ struct ReaderView: View {
             paragraphs = text.components(separatedBy: "\n")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
+            dpMarkers = []
+            refreshParagraphComments()
             let offset = restorePosition ?? (restoring ? book.durChapterPos : 0)
             topParagraph = 0
             loading = false
@@ -444,6 +491,18 @@ struct ReaderView: View {
         } catch {
             self.error = error.localizedDescription
             loading = false
+        }
+    }
+
+    private func refreshParagraphComments() {
+        guard let client = session.client else { return }
+        let currentBook = book
+        let chapter = index
+        Task {
+            let markers = (try? await client.paragraphComments(book: currentBook, index: chapter))?.markers ?? []
+            if chapter == index {
+                dpMarkers = markers
+            }
         }
     }
 

@@ -578,3 +578,85 @@ struct SwitchCandidate: Identifiable, Decodable, Hashable {
         coverUrl = container.flexString(.coverUrl) ?? ""
     }
 }
+
+struct DpMarker: Identifiable, Decodable, Hashable {
+    let paragraph: Int
+    let count: Int
+    var id: Int { paragraph }
+
+    enum CodingKeys: String, CodingKey { case paragraph, count }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        paragraph = container.flexInt(.paragraph) ?? 0
+        count = container.flexInt(.count) ?? 0
+    }
+}
+
+struct DpCommentsResult: Decodable {
+    let markers: [DpMarker]
+    let cards: [String]
+
+    enum CodingKeys: String, CodingKey { case markers, cards }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        markers = (try? container.decodeIfPresent([DpMarker].self, forKey: .markers)) ?? []
+        cards = (try? container.decodeIfPresent([String].self, forKey: .cards)) ?? []
+    }
+}
+
+struct DpComment: Identifiable, Decodable, Hashable {
+    let id: String
+    let user: String
+    let content: String
+    let quote: String
+    let agree: Int
+    let ip: String
+    let time: Int
+
+    enum CodingKeys: String, CodingKey { case id, user, content, quote, agree, ip, time }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = container.flexString(.id) ?? UUID().uuidString
+        user = container.flexString(.user) ?? "书友"
+        content = container.flexString(.content) ?? ""
+        quote = container.flexString(.quote) ?? ""
+        agree = container.flexInt(.agree) ?? 0
+        ip = container.flexString(.ip) ?? ""
+        time = container.flexInt(.time) ?? 0
+    }
+}
+
+struct DpPanelResult: Decodable {
+    let comments: [DpComment]
+    let total: Int
+
+    enum CodingKeys: String, CodingKey { case comments, total }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        comments = (try? container.decodeIfPresent([DpComment].self, forKey: .comments)) ?? []
+        total = container.flexInt(.total) ?? 0
+    }
+}
+
+struct ChapterNote: Identifiable, Decodable, Hashable {
+    let id: String
+    let chapterIndex: Int
+    let quote: String
+    let note: String
+    let createdAt: Int
+
+    enum CodingKeys: String, CodingKey { case id, chapterIndex, quote, note, createdAt }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = container.flexString(.id) ?? UUID().uuidString
+        chapterIndex = container.flexInt(.chapterIndex) ?? 0
+        quote = container.flexString(.quote) ?? ""
+        note = container.flexString(.note) ?? ""
+        createdAt = container.flexInt(.createdAt) ?? 0
+    }
+}
