@@ -16,7 +16,7 @@ struct APIClient {
         path: String,
         method: String,
         query: [String: String],
-        body: [String: Any]?
+        body: Any?
     ) throws -> URLRequest {
         guard var components = URLComponents(
             url: baseURL.appendingPathComponent(path),
@@ -78,7 +78,7 @@ struct APIClient {
     }
 
     @discardableResult
-    func postIgnoringResult(_ path: String, body: [String: Any] = [:]) async throws -> Bool {
+    func postIgnoringResult(_ path: String, body: Any = [:]) async throws -> Bool {
         let request = try makeRequest(path: path, method: "POST", query: [:], body: body)
         let (data, _) = try await URLSession.shared.data(for: request)
         if let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyPayload>.self, from: data),
@@ -86,6 +86,30 @@ struct APIClient {
             throw APIError(message: envelope.errorMsg ?? "请求失败")
         }
         return true
+    }
+
+    /// 原始 JSON 版本：用于书源导入/导出这类需要原样透传结构的接口。
+    private func performRaw(_ request: URLRequest) async throws -> Any {
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError(message: "没有收到 HTTP 响应")
+        }
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw APIError(message: "响应不是 JSON（HTTP \(http.statusCode)）\(text.prefix(80))")
+        }
+        if let success = object["isSuccess"] as? Bool, !success {
+            throw APIError(message: object["errorMsg"] as? String ?? "请求失败")
+        }
+        return object["data"] ?? NSNull()
+    }
+
+    func rawGet(_ path: String, query: [String: String] = [:]) async throws -> Any {
+        try await performRaw(try makeRequest(path: path, method: "GET", query: query, body: nil))
+    }
+
+    func rawPost(_ path: String, json: Any) async throws -> Any {
+        try await performRaw(try makeRequest(path: path, method: "POST", query: [:], body: json))
     }
 
     // MARK: - 认证
@@ -195,6 +219,68 @@ struct APIClient {
         ])
     }
 
+    // MARK: - 书源
+
+    func sourceList() async throws -> [BookSourceRow] {
+        try await get("reader3/getBookSourceList")
+    }
+
+    func setSourceEnabled(url: String, enabled: Bool) async throws {
+        try await postIgnoringResult("reader3/setSourceEnabled", body: ["bookSourceUrl": url, "enabled": enabled])
+    }
+
+    func deleteSource(url: String) async throws {
+        try await postIgnoringResult("reader3/deleteBookSource", body: ["bookSourceUrl": url])
+    }
+
+    func setBundleEnabled(bundle: String, enabled: Bool) async throws {
+        try await postIgnoringResult("reader3/setBundleEnabled", body: ["bundle": bundle, "enabled": enabled])
+    }
+
+    func importSources(json: Any) async throws {
+        _ = try await rawPost("reader3/saveBookSources", json: json)
+    }
+
+    func readRemoteSources(url: String) async throws -> [Any] {
+        let result = try await rawPost("reader3/readRemoteSourceFile", json: ["url": url])
+        guard let list = result as? [String] else { return [] }
+        return list.compactMap { text in
+            guard let data = text.data(using: .utf8) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data)
+        }
+    }
+
+    /// 给「阅读 3」客户端的订阅地址，带上 token 才能通过鉴权。
+    var subscribeURL: String {
+        var text = baseURL.absoluteString
+        while text.hasSuffix("/") { text.removeLast() }
+        var value = text + "/api/subscribe"
+        if !token.isEmpty {
+            let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
+            value += "?token=" + encoded
+        }
+        return value
+    }
+
+    // MARK: - 缓存
+
+    func cachedBooks() async throws -> [CacheBook] {
+        try await get("reader3/getShelfBookWithCacheInfo")
+    }
+
+    func cacheBook(bookUrl: String, count: Int = 20) async throws {
+        try await postIgnoringResult("reader3/cacheBook", body: [
+            "bookUrl": bookUrl,
+            "count": count,
+            "refresh": false,
+            "start": 0,
+        ])
+    }
+
+    func clearBookCache(bookUrl: String) async throws {
+        try await postIgnoringResult("reader3/deleteBookCache", body: ["bookUrl": bookUrl])
+    }
+
     // MARK: - 图片与网页地址
 
     /// 封面走服务端代理，token 放查询参数（<img> 不带自定义头）。
@@ -270,15 +356,20 @@ struct SourceBundle: Identifiable, Decodable, Hashable {
 }
 
 struct Bookmark: Identifiable, Decodable, Hashable {
+    let bookmarkId: Int?
     let bookUrl: String
     let chapterIndex: Int
     let chapterTitle: String
-    var id: String { "\(bookUrl)#\(chapterIndex)" }
+    var id: String { bookmarkId.map(String.init) ?? "\(bookUrl)#\(chapterIndex)" }
 
-    enum CodingKeys: String, CodingKey { case bookUrl, chapterIndex, chapterTitle }
+    enum CodingKeys: String, CodingKey {
+        case bookmarkId = "id"
+        case bookUrl, chapterIndex, chapterTitle
+    }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        bookmarkId = container.flexInt(.bookmarkId)
         bookUrl = container.flexString(.bookUrl) ?? ""
         chapterIndex = container.flexInt(.chapterIndex) ?? 0
         chapterTitle = container.flexString(.chapterTitle) ?? ""

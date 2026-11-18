@@ -1,0 +1,295 @@
+import SwiftUI
+import UIKit
+
+struct SourcesView: View {
+    @EnvironmentObject private var session: Session
+    @State private var sources: [BookSourceRow] = []
+    @State private var loading = true
+    @State private var error: String?
+    @State private var message: String?
+    @State private var showURLImport = false
+    @State private var showJSONImport = false
+    @State private var urlText = ""
+    @State private var jsonText = ""
+    @State private var busy = false
+
+    private var grouped: [(String, [BookSourceRow])] {
+        Dictionary(grouping: sources, by: { $0.displayGroup })
+            .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            .map { ($0.key, $0.value.sorted { $0.bookSourceName.localizedStandardCompare($1.bookSourceName) == .orderedAscending }) }
+    }
+
+    private var enabledCount: Int { sources.filter(\.enabled).count }
+
+    var body: some View {
+        Group {
+            if loading && sources.isEmpty {
+                ProgressView()
+            } else if let error, sources.isEmpty {
+                ErrorState(message: error) { Task { await load() } }
+            } else {
+                list
+            }
+        }
+        .navigationTitle("书源")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { toolbar }
+        .task { await load() }
+        .refreshable { await load() }
+        .sheet(isPresented: $showURLImport) { urlImportSheet }
+        .sheet(isPresented: $showJSONImport) { jsonImportSheet }
+        .alert("提示", isPresented: Binding(
+            get: { message != nil },
+            set: { if !$0 { message = nil } }
+        )) {
+            Button("好") { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    private var list: some View {
+        List {
+            Section {
+                HStack {
+                    Text("\(sources.count) 个书源")
+                    Spacer()
+                    Text("已启用 \(enabledCount)")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.footnote)
+            }
+
+            ForEach(grouped, id: \.0) { group, items in
+                Section(group) {
+                    ForEach(items) { source in
+                        row(source)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    Task { await delete(source) }
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .overlay {
+            if busy {
+                ProgressView().padding(20)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
+    }
+
+    private func row(_ source: BookSourceRow) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(source.bookSourceName)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                    if source.invalid {
+                        Text("失效")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.red)
+                    }
+                    Text(source.type == "webview" ? "WebView" : "规则")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                Text(source.bookSourceUrl)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Toggle("", isOn: Binding(
+                get: { source.enabled },
+                set: { value in toggle(source, value) }
+            ))
+            .labelsHidden()
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Menu {
+                Button {
+                    urlText = ""
+                    showURLImport = true
+                } label: {
+                    Label("从订阅链接导入", systemImage: "link.badge.plus")
+                }
+                Button {
+                    jsonText = ""
+                    showJSONImport = true
+                } label: {
+                    Label("粘贴书源 JSON", systemImage: "doc.on.clipboard")
+                }
+                Button {
+                    UIPasteboard.general.string = session.client?.subscribeURL ?? ""
+                    message = "订阅地址已复制，可粘贴到「阅读 3」客户端。"
+                } label: {
+                    Label("复制订阅地址", systemImage: "doc.on.doc")
+                }
+                Divider()
+                Button {
+                    Task { await load() }
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+        }
+    }
+
+    private var urlImportSheet: some View {
+        NavigationStack {
+            Form {
+                Section("书源订阅链接") {
+                    TextField("https://…/book-sources.json", text: $urlText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                }
+                Section {
+                    Text("支持阅读 3 的书源 JSON 地址；导入后会追加到现有书源。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("导入书源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showURLImport = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入") {
+                        Task { await importFromURL() }
+                    }
+                    .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    private var jsonImportSheet: some View {
+        NavigationStack {
+            Form {
+                Section("书源 JSON") {
+                    TextEditor(text: $jsonText)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minHeight: 220)
+                }
+            }
+            .navigationTitle("粘贴导入")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showJSONImport = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入") {
+                        Task { await importFromJSON() }
+                    }
+                    .disabled(jsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    // MARK: - 行为
+
+    private func load() async {
+        guard let client = session.client else { return }
+        loading = true
+        error = nil
+        do {
+            sources = try await client.sourceList()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func toggle(_ source: BookSourceRow, _ value: Bool) {
+        guard let client = session.client else { return }
+        if let index = sources.firstIndex(where: { $0.bookSourceUrl == source.bookSourceUrl }) {
+            sources[index].enabled = value
+        }
+        Task {
+            do {
+                try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: value)
+            } catch {
+                self.message = error.localizedDescription
+                await load()
+            }
+        }
+    }
+
+    private func delete(_ source: BookSourceRow) async {
+        guard let client = session.client else { return }
+        do {
+            try await client.deleteSource(url: source.bookSourceUrl)
+            sources.removeAll { $0.bookSourceUrl == source.bookSourceUrl }
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func importFromURL() async {
+        guard let client = session.client else { return }
+        let text = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, URL(string: text) != nil else {
+            message = "链接不合法"
+            return
+        }
+        busy = true
+        do {
+            let items = try await client.readRemoteSources(url: text)
+            guard !items.isEmpty else {
+                busy = false
+                message = "链接里没有解析到书源"
+                return
+            }
+            try await client.importSources(json: items)
+            showURLImport = false
+            await load()
+            message = "已导入 \(items.count) 个书源"
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func importFromJSON() async {
+        guard let client = session.client else { return }
+        let text = jsonText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let data = text.data(using: .utf8) else {
+            message = "内容为空"
+            return
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data) else {
+            message = "不是合法的 JSON"
+            return
+        }
+        let items = object as? [Any] ?? [object]
+        busy = true
+        do {
+            try await client.importSources(json: items)
+            showJSONImport = false
+            await load()
+            message = "已导入 \(items.count) 个书源"
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
+    }
+}

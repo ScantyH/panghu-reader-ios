@@ -277,3 +277,63 @@ struct SearchHit: Identifiable, Hashable, Decodable {
              origin: origin, originName: originName, totalChapterNum: totalChapterNum)
     }
 }
+
+struct BookSourceRow: Identifiable, Decodable, Hashable {
+    let bookSourceUrl: String
+    let bookSourceName: String
+    let bookSourceGroup: String
+    let bundle: String
+    var enabled: Bool
+    let type: String
+    let invalid: Bool
+    let hasKey: Bool
+    var id: String { bookSourceUrl }
+
+    enum CodingKeys: String, CodingKey {
+        case bookSourceUrl, bookSourceName, bookSourceGroup, bundle, enabled, type, invalid, hasKey
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        bookSourceUrl = container.flexString(.bookSourceUrl) ?? ""
+        bookSourceName = container.flexString(.bookSourceName) ?? "未命名书源"
+        bookSourceGroup = container.flexString(.bookSourceGroup) ?? ""
+        bundle = container.flexString(.bundle) ?? ""
+        enabled = (try? container.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+        type = container.flexString(.type) ?? "rule"
+        invalid = (try? container.decodeIfPresent(Bool.self, forKey: .invalid)) ?? false
+        hasKey = (try? container.decodeIfPresent(Bool.self, forKey: .hasKey)) ?? false
+    }
+
+    var displayGroup: String {
+        if !bundle.isEmpty { return bundle }
+        if !bookSourceGroup.isEmpty { return bookSourceGroup }
+        return "未分组"
+    }
+}
+
+struct CacheBook: Identifiable, Decodable, Hashable {
+    let bookUrl: String
+    let name: String
+    let author: String
+    let coverUrl: String
+    let customCoverUrl: String
+    let totalChapterNum: Int
+    let cachedChapterCount: Int
+    var id: String { bookUrl }
+
+    enum CodingKeys: String, CodingKey {
+        case bookUrl, name, author, coverUrl, customCoverUrl, totalChapterNum, cachedChapterCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        bookUrl = container.flexString(.bookUrl) ?? ""
+        name = container.flexString(.name) ?? "未命名"
+        author = container.flexString(.author) ?? ""
+        coverUrl = container.flexString(.coverUrl) ?? ""
+        customCoverUrl = container.flexString(.customCoverUrl) ?? ""
+        totalChapterNum = container.flexInt(.totalChapterNum) ?? 0
+        cachedChapterCount = container.flexInt(.cachedChapterCount) ?? 0
+    }
+}

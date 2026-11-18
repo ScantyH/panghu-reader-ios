@@ -3,6 +3,7 @@ import AVFoundation
 
 struct ReaderView: View {
     let book: Book
+    var startChapter: Int? = nil
 
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
@@ -270,9 +271,12 @@ struct ReaderView: View {
         error = nil
         do {
             chapters = try await client.chapters(book: book)
-            var target = min(max(0, book.durChapterIndex), max(0, chapters.count - 1))
-            // 打开时先以服务端最新进度为准（另一台设备可能刚读过）
-            if let latest = try? await client.bookProgress(book: book), latest.index != target || latest.position != book.durChapterPos {
+            var target = min(max(0, startChapter ?? book.durChapterIndex), max(0, chapters.count - 1))
+            if startChapter != nil {
+                await loadChapter(target, restorePosition: 0, restoring: false)
+            } else if let latest = try? await client.bookProgress(book: book),
+                      latest.index != target || latest.position != book.durChapterPos {
+                // 打开时先以服务端最新进度为准（另一台设备可能刚读过）
                 target = lowestPaced(latest.index, chapters.count)
                 await loadChapter(target, restorePosition: latest.position, restoring: true)
             } else {
