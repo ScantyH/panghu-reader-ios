@@ -9,6 +9,8 @@ struct BookshelfView: View {
     @State private var error: String?
     @State private var selecting = false
     @State private var selected = Set<String>()
+    @State private var updateChecking = false
+    @State private var updateMessage: String?
     @AppStorage("shelf.isList") private var isList = false
 
     private let columns = [
@@ -43,6 +45,14 @@ struct BookshelfView: View {
             .refreshable { await load() }
             .task { await load() }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+            .alert("连载更新", isPresented: Binding(
+                get: { updateMessage != nil },
+                set: { if !$0 { updateMessage = nil } }
+            )) {
+                Button("好") { updateMessage = nil }
+            } message: {
+                Text(updateMessage ?? "")
+            }
         }
     }
 
@@ -129,6 +139,12 @@ struct BookshelfView: View {
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }
+                Button {
+                    Task { await checkUpdates() }
+                } label: {
+                    Label(updateChecking ? "检查更新中…" : "检查连载更新", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(updateChecking)
                 Button {
                     isList.toggle()
                 } label: {
@@ -243,6 +259,48 @@ struct BookshelfView: View {
     }
 
     // MARK: - 数据
+
+    private func checkUpdates() async {
+        guard let client = session.client else { return }
+        updateChecking = true
+        updateMessage = nil
+        do {
+            let started = try await client.startChapterUpdateCheck()
+            guard started.started else {
+                updateChecking = false
+                updateMessage = started.reason == "already-running"
+                    ? "已经在检查了，稍等一下"
+                    : "书架里没有可检查更新的连载书"
+                return
+            }
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                let status = try await client.chapterUpdateStatus()
+                if status.running { continue }
+                updateChecking = false
+                var lines: [String] = []
+                if status.updatedBooks.isEmpty {
+                    lines.append("没有发现新章节")
+                } else {
+                    lines.append("\(status.updatedBooks.count) 本有更新：")
+                    for book in status.updatedBooks.prefix(6) {
+                        lines.append("· \(book.name) +\(book.added) 章")
+                    }
+                }
+                if !status.failedBooks.isEmpty {
+                    lines.append("\(status.failedBooks.count) 本检查失败")
+                }
+                updateMessage = lines.joined(separator: "\n")
+                await load()
+                return
+            }
+            updateChecking = false
+            updateMessage = "检查超时，稍后下拉刷新书架看结果"
+        } catch {
+            updateChecking = false
+            updateMessage = error.localizedDescription
+        }
+    }
 
     private var visibleBooks: [Book] {
         let filtered = activeGroup == 0 ? books : books.filter { $0.group == activeGroup }

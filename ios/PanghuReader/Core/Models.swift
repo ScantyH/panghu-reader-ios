@@ -660,3 +660,69 @@ struct ChapterNote: Identifiable, Decodable, Hashable {
         createdAt = container.flexInt(.createdAt) ?? 0
     }
 }
+
+struct UpdateStarted: Decodable {
+    let started: Bool
+    let total: Int
+    let reason: String?
+
+    enum CodingKeys: String, CodingKey { case started, total, reason }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        started = (try? container.decodeIfPresent(Bool.self, forKey: .started)) ?? false
+        total = container.flexInt(.total) ?? 0
+        reason = container.flexString(.reason)
+    }
+}
+
+struct UpdatedBook: Decodable, Hashable {
+    let name: String
+    let before: Int
+    let after: Int
+
+    enum CodingKeys: String, CodingKey { case name, before, after }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.flexString(.name) ?? "未命名"
+        before = container.flexInt(.before) ?? 0
+        after = container.flexInt(.after) ?? 0
+    }
+
+    var added: Int { max(0, after - before) }
+}
+
+struct UpdateFailure: Decodable, Hashable {
+    let name: String
+    let error: String
+
+    enum CodingKeys: String, CodingKey { case name, error }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.flexString(.name) ?? "未命名"
+        error = container.flexString(.error) ?? ""
+    }
+}
+
+struct UpdateStatus: Decodable {
+    let running: Bool
+    let total: Int
+    let checked: Int
+    let updatedBooks: [UpdatedBook]
+    let failedBooks: [UpdateFailure]
+    let lastCheckTime: Int
+
+    enum CodingKeys: String, CodingKey { case running, total, checked, updatedBooks, failedBooks, lastCheckTime }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        running = (try? container.decodeIfPresent(Bool.self, forKey: .running)) ?? false
+        total = container.flexInt(.total) ?? 0
+        checked = container.flexInt(.checked) ?? 0
+        updatedBooks = (try? container.decodeIfPresent([UpdatedBook].self, forKey: .updatedBooks)) ?? []
+        failedBooks = (try? container.decodeIfPresent([UpdateFailure].self, forKey: .failedBooks)) ?? []
+        lastCheckTime = container.flexInt(.lastCheckTime) ?? 0
+    }
+}

@@ -633,6 +633,33 @@ struct APIClient {
         return data
     }
 
+    func startChapterUpdateCheck() async throws -> UpdateStarted {
+        try await post("reader3/checkChapterUpdates", body: ["limit": 30])
+    }
+
+    func chapterUpdateStatus() async throws -> UpdateStatus {
+        try await get("reader3/getChapterUpdateStatus")
+    }
+
+    func exportBookSourcesData() async throws -> Data {
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent("reader3/exportBookSources"),
+            resolvingAgainstBaseURL: false
+        ) else { throw APIError(message: "地址不合法") }
+        if !token.isEmpty {
+            components.queryItems = [URLQueryItem(name: "token", value: token)]
+        }
+        guard let url = components.url else { throw APIError(message: "地址不合法") }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 120
+        if !token.isEmpty { request.setValue(token, forHTTPHeaderField: "x-auth-token") }
+        let (data, response) = try await APIClient.session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw APIError(message: "导出书源失败")
+        }
+        return data
+    }
+
     // MARK: - 图片与网页地址
 
     /// 封面走服务端代理，token 放查询参数（<img> 不带自定义头）。
