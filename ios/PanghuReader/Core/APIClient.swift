@@ -62,6 +62,9 @@ struct APIClient {
             }
             if let envelope = try? JSONDecoder().decode(APIEnvelope<T>.self, from: data) {
                 if envelope.isSuccess == false {
+                    if envelope.errorMsg == "NEED_LOGIN" {
+                        NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+                    }
                     throw APIError(message: envelope.errorMsg ?? "请求失败")
                 }
                 guard let value = envelope.data else {

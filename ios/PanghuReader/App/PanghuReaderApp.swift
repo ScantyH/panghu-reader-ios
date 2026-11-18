@@ -25,6 +25,9 @@ struct PanghuReaderApp: App {
             .environmentObject(session)
             .preferredColorScheme(colorScheme)
             .task { await session.refreshUserInfo() }
+            .onReceive(NotificationCenter.default.publisher(for: .panghuNeedsLogin)) { _ in
+                session.signOut()
+            }
         }
     }
 }
