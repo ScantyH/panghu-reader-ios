@@ -97,6 +97,9 @@ struct APIClient {
         let (data, _) = try await APIClient.session.data(for: request)
         if let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyPayload>.self, from: data),
            envelope.isSuccess == false {
+            if envelope.errorMsg == "NEED_LOGIN" {
+                NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+            }
             throw APIError(message: envelope.errorMsg ?? "请求失败")
         }
         return true
@@ -113,6 +116,9 @@ struct APIClient {
             throw APIError(message: "响应不是 JSON（HTTP \(http.statusCode)）\(text.prefix(80))")
         }
         if let success = object["isSuccess"] as? Bool, !success {
+            if object["errorMsg"] as? String == "NEED_LOGIN" {
+                NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+            }
             throw APIError(message: object["errorMsg"] as? String ?? "请求失败")
         }
         return object["data"] ?? NSNull()

@@ -545,6 +545,11 @@ struct ReaderView: View {
         error = nil
         do {
             chapters = try await client.chapters(book: book)
+            guard !chapters.isEmpty else {
+                self.error = "这本书的目录是空的，书源可能暂时不可用"
+                loading = false
+                return
+            }
             var target = min(max(0, startChapter ?? book.durChapterIndex), max(0, chapters.count - 1))
             if startChapter != nil {
                 await loadChapter(target, restorePosition: 0, restoring: false)
@@ -583,6 +588,9 @@ struct ReaderView: View {
                 .filter { !$0.isEmpty }
             dpMarkers = []
             refreshParagraphComments()
+            if paragraphs.isEmpty {
+                notice = "本章内容为空，可能是书源没有返回正文"
+            }
             let offset = restorePosition ?? (restoring ? book.durChapterPos : 0)
             topParagraph = 0
             loading = false

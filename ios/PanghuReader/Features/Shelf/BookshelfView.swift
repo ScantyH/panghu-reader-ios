@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 
 struct BookshelfView: View {
     @EnvironmentObject private var session: Session
@@ -28,7 +28,7 @@ struct BookshelfView: View {
                     if loading { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
                     else {
                         EmptyStateView(icon: "books.vertical", title: "书架还是空的",
-                                       message: "去「发现」搜索书籍，或在「我的 → 本地书」导入 TXT / EPUB。")
+                                       message: "去「发现」搜索书籍，或在「我的 → 数据 → 本地书与分组」导入 TXT / EPUB。")
                     }
                 } else {
                     shelf
