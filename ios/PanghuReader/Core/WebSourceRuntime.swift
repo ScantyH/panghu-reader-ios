@@ -353,6 +353,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
                 request.httpBody = Data(body.utf8)
             }
         }
+        request.setValue(source.bookSourceUrl, forHTTPHeaderField: "Referer")
         if let cookie = HTTPCookieStorage.shared.cookies(for: url)?.map({ "\($0.name)=\($0.value)" }).joined(separator: "; "),
            !cookie.isEmpty {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
@@ -375,7 +376,36 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
                 "statusMessage": "",
             ]
         } catch {
-            return ["__error": error.localizedDescription]
+            Diagnostics.shared.record("SOURCE", "HTTP 失败 \(method) \(rawURL)：\(error.localizedDescription)")
+            // 胖虎源这类源在 http.Get 里会把异常吞成 null，然后访问 r.data 报
+            // “Cannot read properties of null”。这里做一次换线路重试，并返回
+            // 结构化响应而不是 reject，让源能给出可读错误。
+            let alternate = rawURL
+                .replacingOccurrences(of: "185.239.84.143", with: "103.236.89.98")
+                .replacingOccurrences(of: "103.236.89.98", with: "185.239.84.143")
+            if alternate != rawURL, let altURL = URL(string: alternate) {
+                var retry = request
+                retry.url = altURL
+                if let (data, response) = try? await URLSession.shared.data(for: retry) {
+                    let http = response as? HTTPURLResponse
+                    return [
+                        "statusCode": http?.statusCode ?? 0,
+                        "url": response.url?.absoluteString ?? alternate,
+                        "headers": [String: [String]](),
+                        "body": data.base64EncodedString(),
+                        "data": LocalLibrary.decodeText(data) ?? "",
+                        "statusMessage": "",
+                    ]
+                }
+            }
+            return [
+                "statusCode": 0,
+                "url": rawURL,
+                "headers": [String: [String]](),
+                "body": "",
+                "data": "{}",
+                "statusMessage": error.localizedDescription,
+            ]
         }
     }
 

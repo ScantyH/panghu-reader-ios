@@ -67,6 +67,12 @@ struct ReaderView: View {
     @State private var chapterPage = 1
     @State private var chapterPageCount = 1
     @State private var pageStarts: [Int] = []
+    @AppStorage("reader.showChapterHUD") private var showChapterHUD = true
+    @AppStorage("reader.chapterHUDAlign") private var chapterHUDAlign = "leading"
+    @AppStorage("reader.showPageHUD") private var showPageHUD = true
+    @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = "leading"
+    @AppStorage("reader.showPercentHUD") private var showPercentHUD = true
+    @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
     @State private var showingCache = false
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
@@ -78,7 +84,7 @@ struct ReaderView: View {
     @AppStorage("reader.titleScale") private var titleScale = 1.3
     @AppStorage("reader.fontName") private var fontName = ""
 
-    private var pageMode: Bool { turnMode != "scroll" }
+    private var pageMode: Bool { false }
     @AppStorage("reader.convert") private var convertMode = ""
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
     @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
@@ -104,13 +110,7 @@ struct ReaderView: View {
     var body: some View {
         ZStack(alignment: .top) {
             themeBackground
-            Group {
-                if turnMode != "scroll" {
-                    curlPager
-                } else {
-                    content
-                }
-            }
+            content
                 .opacity(loading ? 0.35 : 1)
                 .animation(.easeInOut(duration: 0.18), value: loading)
                 .overlay(alignment: .top) {
@@ -146,16 +146,27 @@ struct ReaderView: View {
             }
 
             if !showChrome {
-                chapterHUD
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .safeAreaPadding(.top, 8)
-                    .allowsHitTesting(false)
-                    .zIndex(2)
-                pageHUD
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .safeAreaPadding(.bottom, 10)
-                    .allowsHitTesting(false)
-                    .zIndex(2)
+                if showChapterHUD {
+                    chapterHUD
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudAlignment(chapterHUDAlign))
+                        .safeAreaPadding(.top, 8)
+                        .allowsHitTesting(false)
+                        .zIndex(2)
+                }
+                if showPageHUD {
+                    pageHUD
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(pageHUDAlign))
+                        .safeAreaPadding(.bottom, 10)
+                        .allowsHitTesting(false)
+                        .zIndex(2)
+                }
+                if showPercentHUD {
+                    percentHUD
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(percentHUDAlign))
+                        .safeAreaPadding(.bottom, 10)
+                        .allowsHitTesting(false)
+                        .zIndex(2)
+                }
             }
 
             if let turnSnapshot {
@@ -183,6 +194,9 @@ struct ReaderView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
+        .onAppear {
+            if turnMode != "scroll" { turnMode = "scroll" }
+        }
         .task {
             await loadChapters()
             startProgressStream()
@@ -227,6 +241,12 @@ struct ReaderView: View {
                 convertMode: $convertMode,
                 titleScale: $titleScale,
                 fontName: $fontName,
+                showChapterHUD: $showChapterHUD,
+                chapterHUDAlign: $chapterHUDAlign,
+                showPageHUD: $showPageHUD,
+                pageHUDAlign: $pageHUDAlign,
+                showPercentHUD: $showPercentHUD,
+                percentHUDAlign: $percentHUDAlign,
                 paragraphSpacing: $paragraphSpacing,
                 letterSpacing: $letterSpacing,
                 horizontalPadding: $horizontalPadding
@@ -549,23 +569,40 @@ struct ReaderView: View {
     private var chapterHUD: some View {
         Text(chapterTitle)
             .font(.caption.weight(.medium))
-            .foregroundStyle(theme.text.opacity(0.55))
+            .foregroundStyle(theme.text.opacity(0.62))
             .lineLimit(1)
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .panghuGlass(cornerRadius: 12)
-            .padding(.leading, 12)
+            .shadow(color: theme.background.opacity(0.6), radius: 2)
     }
 
     private var pageHUD: some View {
-        HStack {
-            Text("\(displayedPage)/\(max(1, chapterPageCount))")
-            Spacer()
-            Text("\(Int(progressFraction * 100))%")
+        Text("\(displayedPage)/\(max(1, chapterPageCount))")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(theme.text.opacity(0.55))
+            .padding(.horizontal, 16)
+    }
+
+    private var percentHUD: some View {
+        Text("\(Int(progressFraction * 100))%")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(theme.text.opacity(0.55))
+            .padding(.horizontal, 16)
+    }
+
+    private func hudAlignment(_ value: String) -> Alignment {
+        switch value {
+        case "center": return .top
+        case "trailing": return .topTrailing
+        default: return .topLeading
         }
-        .font(.caption2.monospacedDigit())
-        .foregroundStyle(theme.text.opacity(0.55))
-        .padding(.horizontal, 18)
+    }
+
+    private func hudBottomAlignment(_ value: String) -> Alignment {
+        switch value {
+        case "center": return .bottom
+        case "trailing": return .bottomTrailing
+        default: return .bottomLeading
+        }
     }
 
     private var displayedPage: Int {
@@ -1392,6 +1429,12 @@ private struct ReaderSettingsView: View {
     @Binding var convertMode: String
     @Binding var titleScale: Double
     @Binding var fontName: String
+    @Binding var showChapterHUD: Bool
+    @Binding var chapterHUDAlign: String
+    @Binding var showPageHUD: Bool
+    @Binding var pageHUDAlign: String
+    @Binding var showPercentHUD: Bool
+    @Binding var percentHUDAlign: String
     @Binding var paragraphSpacing: Double
     @Binding var letterSpacing: Double
     @Binding var horizontalPadding: Double
@@ -1487,6 +1530,7 @@ private struct ReaderSettingsView: View {
                         .buttonStyle(.plain)
                     }
                     .foregroundStyle(.primary)
+                    Slider(value: $fontSize, in: 14...30)
 
                     stepperRow("行距", value: $lineHeight, range: 1.3...2.4, step: 0.05) { String(format: "%.2f", $0) }
                     stepperRow("段距", value: $paragraphSpacing, range: 0.3...1.8, step: 0.05) { String(format: "%.2f", $0) }
@@ -1495,7 +1539,7 @@ private struct ReaderSettingsView: View {
                     stepperRow("页边距", value: $horizontalPadding, range: 12...40, step: 2) { "\(Int($0))" }
                 }
 
-                Section("排版") {
+                Section {
                     Picker("对齐", selection: $textAlignment) {
                         Text("居左").tag("leading")
                         Text("居中").tag("center")
@@ -1507,21 +1551,43 @@ private struct ReaderSettingsView: View {
                         Text("简体").tag("cn")
                     }
                     .pickerStyle(.segmented)
+                } header: {
+                    Text("排版")
+                } footer: {
+                    Text("所有排版/距离只保存在本机，不会同步到后端。")
                 }
 
                 Section {
-                    Picker("翻页方式", selection: $turnMode) {
-                        Text("滚动翻页").tag("scroll")
-                        Text("覆盖翻页").tag("cover")
-                        Text("平移翻页").tag("slide")
-                        Text("仿真翻页").tag("curl")
-                        Text("无动画").tag("none")
+                    Toggle("显示章节名", isOn: $showChapterHUD)
+                    Picker("章节名位置", selection: $chapterHUDAlign) {
+                        Text("左").tag("leading")
+                        Text("中").tag("center")
+                        Text("右").tag("trailing")
                     }
-                    .pickerStyle(.inline)
+                    .pickerStyle(.segmented)
+                    .disabled(!showChapterHUD)
+
+                    Toggle("显示本章页码", isOn: $showPageHUD)
+                    Picker("页码位置", selection: $pageHUDAlign) {
+                        Text("左").tag("leading")
+                        Text("中").tag("center")
+                        Text("右").tag("trailing")
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!showPageHUD)
+
+                    Toggle("显示全书百分比", isOn: $showPercentHUD)
+                    Picker("百分比位置", selection: $percentHUDAlign) {
+                        Text("左").tag("leading")
+                        Text("中").tag("center")
+                        Text("右").tag("trailing")
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!showPercentHUD)
                 } header: {
-                    Text("翻页方式")
+                    Text("阅读状态显示")
                 } footer: {
-                    Text("滚动模式连续滚动；其余模式按整屏翻页，左右滑动或点击左右三分之一区域翻页。")
+                    Text("控制左上角章节名、左下角页码、右下角百分比的显示和位置。")
                 }
 
                 Section {
@@ -1567,32 +1633,17 @@ private struct ReaderSettingsView: View {
         step: Double,
         display: @escaping (Double) -> String
     ) -> some View {
-        HStack {
-            Text(title).font(.subheadline)
-            Spacer()
-            Text(display(value.wrappedValue))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .frame(minWidth: 52, alignment: .trailing)
-            Button {
-                value.wrappedValue = max(range.lowerBound, value.wrappedValue - step)
-            } label: {
-                Image(systemName: "minus")
-                    .frame(width: 30, height: 30)
-                    .background(Color.primary.opacity(0.06), in: Circle())
+        VStack(spacing: 4) {
+            HStack {
+                Text(title).font(.subheadline)
+                Spacer()
+                Text(display(value.wrappedValue))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
-            .buttonStyle(.plain)
-            .disabled(value.wrappedValue <= range.lowerBound)
-            Button {
-                value.wrappedValue = min(range.upperBound, value.wrappedValue + step)
-            } label: {
-                Image(systemName: "plus")
-                    .frame(width: 30, height: 30)
-                    .background(Color.primary.opacity(0.06), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(value.wrappedValue >= range.upperBound)
+            Slider(value: value, in: range)
+                .tint(.accentColor)
         }
     }
 }
