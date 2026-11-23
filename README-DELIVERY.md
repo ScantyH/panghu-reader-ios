@@ -82,6 +82,14 @@ docs/acceptance-checklist.md    60 项验收清单
 - 展示版本从 `0.9.x` 逐稿递增（0.9.10 → 0.9.11 ……），构建号 `CFBundleVersion` 同步 +1。
 - 用户确认后才改为 `1.0.0`。
 
+## 离线书源（1.1.3）
+
+- 无后端时，App 内两种运行时：
+  - **WebView 源**（带 `html`）：离屏 WKWebView 执行书源 JS，原生桥接 http/cookie/cache/variable；起点类缓存键自动注入。
+  - **规则源**（`searchUrl` + 规则）：内置 `rules-engine.js`（由后端规则引擎移植），支持 CSS/XPath/正则/JS、`||`/`&&`、`{{key}}/{{page}}`、`@put/@get`。
+- 书源变量（key/cookie/did）在本地书源列表用钥匙按钮设置；`_runtime.rewrites` 会应用到书源内容。
+- 连接服务器时仍优先使用后端规则，不会走离线引擎。
+
 ## 已知边界
 
 - 离线覆盖「读过的章节」与「手动下载的后 20 章」，没有整本预下载与断点续传；本地缓存最多 400 个章节文件。
