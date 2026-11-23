@@ -1,0 +1,832 @@
+/* rules-engine.js — generated from reader-panghu; do not edit by hand */
+(function () {
+  'use strict'
+
+const xpath = {
+  select(expression, node) {
+    const doc = node.ownerDocument || node
+    try {
+      const snapshot = doc.evaluate(String(expression), node, null, 7, null)
+      const out = []
+      for (let i = 0; i < snapshot.snapshotLength; i += 1) out.push(snapshot.snapshotItem(i))
+      return out
+    } catch (error) {
+      const result = doc.evaluate(String(expression), node, null, 0, null)
+      switch (result.resultType) {
+        case 1: return result.numberValue
+        case 2: return result.stringValue
+        case 3: return result.booleanValue
+        default: return []
+      }
+    }
+  },
+  select1(expression, node) {
+    const value = this.select(expression, node)
+    return Array.isArray(value) ? value[0] || null : value
+  },
+}
+
+
+function md5(input) {
+  const s = String(input)
+  const bytes = []
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i)
+    if (code < 0x80) bytes.push(code)
+    else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
+    else if (code < 0xd800 || code >= 0xe000) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+    else {
+      i += 1
+      const next = 0x10000 + (((code & 0x3ff) << 10) | (s.charCodeAt(i) & 0x3ff))
+      bytes.push(0xf0 | (next >> 18), 0x80 | ((next >> 12) & 0x3f), 0x80 | ((next >> 6) & 0x3f), 0x80 | (next & 0x3f))
+    }
+  }
+  const bitLength = bytes.length * 8
+  bytes.push(0x80)
+  while (bytes.length % 64 !== 56) bytes.push(0)
+  const length = new Uint8Array(8)
+  let value = bitLength
+  for (let i = 0; i < 8; i += 1) {
+    length[i] = value & 0xff
+    value = Math.floor(value / 256)
+  }
+  bytes.push(...length)
+
+  const shifts = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21]
+  const k = new Uint32Array(64)
+  for (let i = 0; i < 64; i += 1) k[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0
+
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476
+  const words = new Uint32Array(16)
+  for (let offset = 0; offset < bytes.length; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      const j = offset + i * 4
+      words[i] = bytes[j] | (bytes[j + 1] << 8) | (bytes[j + 2] << 16) | (bytes[j + 3] << 24)
+    }
+    let A = a0, B = b0, C = c0, D = d0
+    for (let i = 0; i < 64; i += 1) {
+      let F, g
+      if (i < 16) { F = (B & C) | (~B & D); g = i }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16 }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16 }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16 }
+      F = (F + A + k[i] + words[g]) >>> 0
+      A = D
+      D = C
+      C = B
+      B = (B + ((F << shifts[i]) | (F >>> (32 - shifts[i])))) >>> 0
+    }
+    a0 = (a0 + A) >>> 0
+    b0 = (b0 + B) >>> 0
+    c0 = (c0 + C) >>> 0
+    d0 = (d0 + D) >>> 0
+  }
+  const hex = (n) => {
+    let text = ''
+    for (let i = 0; i < 4; i += 1) {
+      text += ((n >> (i * 8)) & 0xff).toString(16).padStart(2, '0')
+    }
+    return text
+  }
+  return hex(a0) + hex(b0) + hex(c0) + hex(d0)
+}
+
+
+const DEFAULT_TIMEOUT_MS = 3000
+
+function toBase64(text) {
+  const bytes = new TextEncoder().encode(String(text))
+  let binary = ''
+  bytes.forEach((byte) => { binary += String.fromCharCode(byte) })
+  return btoa(binary)
+}
+
+function fromBase64(text) {
+  const binary = atob(String(text))
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return new TextDecoder().decode(bytes)
+}
+
+function buildJava(vars) {
+  return {
+    ajax: () => { throw new Error('java.ajax 需要同步网络请求，离线引擎暂不支持') },
+    get: (key) => (vars ? vars[key] : '') ?? '',
+    put: (key, value) => { if (vars) vars[key] = value; return value },
+    log: () => '',
+    base64Encode: (text) => toBase64(text),
+    base64Decode: (text) => fromBase64(text),
+    md5Encode: (text) => md5(text),
+    md5Encode16: (text) => md5(text).slice(8, 24),
+    encodeURI: (text) => encodeURIComponent(String(text)),
+    timeFormat: (time) => new Date(Number(time) || Date.now()).toISOString(),
+    randomUUID: () => (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
+  }
+}
+
+function runSourceJs(code, { result, baseUrl = '', vars = {}, book = null } = {}) {
+  const java = buildJava(vars)
+  const cookie = { getCookie: () => '', setCookie: () => '' }
+  const source = null
+  const names = ['result','baseUrl','book','source','cookie','java','console','JSON','String','Number','Boolean','Array','Object','Math','Date','RegExp','parseInt','parseFloat','isNaN','decodeURIComponent','encodeURIComponent']
+  let fn
+  try {
+    fn = new Function(...names, 'code', '"use strict"; return eval(code)')
+  } catch (error) {
+    throw new Error('JS 规则编译失败：' + error.message)
+  }
+  let value
+  try {
+    value = fn(result, baseUrl, book, source, cookie, java, { log: () => {} }, JSON, String, Number, Boolean, Array, Object, Math, Date, RegExp, parseInt, parseFloat, isNaN, decodeURIComponent, encodeURIComponent, String(code))
+  } catch (error) {
+    throw new Error('JS 规则执行失败：' + error.message)
+  }
+  const output = value !== undefined ? value : result
+  if (output == null) return ''
+  if (Array.isArray(output)) return output.join('\n')
+  if (typeof output === 'object') return JSON.stringify(output)
+  return String(output)
+}
+
+function hasJs(rule) {
+  return /@js:|<js>/.test(String(rule ?? ''))
+}
+
+/**
+ * Legado（阅读 3.0）规则解析与求值。
+ *
+ * 规则形如 `class.bd@tag.tr!0`：`@` 左边是选择器链，右边是取值方式，
+ * 末尾可接 `##正则` 做替换；多条规则用 `||` 兜底、`&&` 拼接。
+ *
+ * 支持的取值：text / textNodes / ownText / html / outerHtml / href / src /
+ * content / 任意属性名。以 `$.` 或 `$[` 开头按 JSONPath 处理。
+ *
+ * 不支持：`@js:`（需要 JS 沙箱与 java.* API）、`@put:`/`@get:` 变量、
+ * `<js>` 块。遇到时抛出明确错误，不猜测。
+ */
+
+
+/** 书源常用 (?i)(?m) 内联标志，JS 正则不支持，转成 flags。 */
+function buildRegex(pattern) {
+  let flags = 'g'
+  let source = String(pattern ?? '')
+  const inline = /^\(\?([imsu]+)\)/.exec(source)
+  if (inline) {
+    for (const ch of inline[1]) if (!flags.includes(ch)) flags += ch
+    source = source.slice(inline[0].length)
+  }
+  try {
+    return new RegExp(source, flags)
+  } catch {
+    return null
+  }
+}
+
+function extractJs(text) {
+  const block = /<js>([\s\S]*?)<\/js>/.exec(text)
+  if (block) return block[1]
+  const marker = text.indexOf('@js:')
+  return marker >= 0 ? text.slice(marker + 4) : ''
+}
+
+function stripJs(text) {
+  return text.replace(/<js>[\s\S]*?<\/js>/g, '').replace(/@js:[\s\S]*$/, '')
+}
+
+const INDEX = /([.!])(\d+)$/
+
+/** 把 `class.bd` / `tag.tr!0` / `a.1` 拆成 {selector, index, exclude} */
+function parseStep(step) {
+  const raw = String(step).trim()
+  if (!raw) return null
+  const match = INDEX.exec(raw)
+  const base = match ? raw.slice(0, match.index) : raw
+  const index = match ? Number(match[2]) : null
+  const exclude = match ? match[1] === '!' : false
+
+  let selector
+  if (base.startsWith('class.')) selector = '.' + base.slice(6).replace(/\s+/g, '.')
+  else if (base.startsWith('id.')) selector = '#' + base.slice(3).trim()
+  else if (base.startsWith('tag.')) selector = base.slice(4).trim()
+  else selector = base
+
+  return { selector, index, exclude }
+}
+
+/**
+ * @param {string} rule
+ * @returns {{kind: 'css'|'json'|'unsupported', steps?: any[], extract?: string, regex?: RegExp, replacement?: string, jsonPath?: string}}
+ */
+function parseRule(rule) {
+  const text = String(rule ?? '').trim()
+  // 空规则是合法的：书源里封面/简介等可选字段常常留空
+  if (!text) return { kind: 'empty' }
+  if (hasJs(text)) return { kind: 'js', code: extractJs(text), prefix: stripJs(text) }
+  if (text.startsWith('@put:')) return { kind: 'put', raw: text.slice(5) }
+  if (text.startsWith('@get:')) return { kind: 'get', raw: text.slice(5) }
+  if (text.startsWith('@js:')) return { kind: 'js', code: text.slice(4), prefix: '' }
+
+  // XPath：@XPath://div… 或直接 //div…
+  const xpathMatch = /^@XPath:(.*)$/s.exec(text) || (/^\/(\/)?/.test(text) ? [text, text] : null)
+  if (xpathMatch) {
+    let expr = xpathMatch[1].trim()
+    let extract = 'text'
+    let regex = null
+    let replacement = ''
+    const hashIndex = expr.indexOf('##')
+    if (hashIndex >= 0) {
+      const [pattern, replaceWith = ''] = expr.slice(hashIndex + 2).split('###')
+      regex = buildRegex(pattern); replacement = replaceWith
+      expr = expr.slice(0, hashIndex)
+    }
+    const tail = /@(text|href|src|html|content|attr\.[\w-]+)$/.exec(expr)
+    if (tail) {
+      extract = tail[1].startsWith('attr.') ? tail[1].slice(5) : tail[1]
+      expr = expr.slice(0, tail.index)
+    } else if (/\/text\(\)\s*$/.test(expr)) {
+      extract = 'text'
+      expr = expr.replace(/\/text\(\)\s*$/, '')
+    }
+    return { kind: 'xpath', expr: expr.trim().replace(/\/+$/, ''), extract, regex, replacement }
+  }
+  if (text.startsWith('$.') || text.startsWith('$[')) {
+    return { kind: 'json', jsonPath: preprocessJsonPath(text) }
+  }
+
+  // ## 正则替换（### 之后是替换文本，默认空串）
+  let body = text
+  let regex = null
+  let replacement = ''
+  const hashIndex = body.indexOf('##')
+  if (hashIndex >= 0) {
+    const rest = body.slice(hashIndex + 2)
+    const parts = rest.split('###')
+    regex = buildRegex(parts[0])
+    replacement = parts[1] ?? ''
+    body = body.slice(0, hashIndex)
+  }
+
+  const segments = body.split('@').map((part) => part.trim()).filter(Boolean)
+  if (!segments.length) {
+    // 纯正则规则：整个规则只有 ##正则，作用于节点自身文本
+    if (regex) return { kind: 'css', steps: [], extract: 'text', regex, replacement }
+    return { kind: 'unsupported', reason: 'empty selector chain' }
+  }
+
+  let extract = 'text'
+  const last = segments[segments.length - 1]
+  // 最后一段若是取值关键字，则它是提取器
+  if (/^(text|textNodes?|ownText|html|outerHtml|href|src|content|all)$/i.test(last)) {
+    extract = last
+    segments.pop()
+  } else if (/^attr\.[\w-]+$/i.test(last)) {
+    extract = last.slice(5)
+    segments.pop()
+  }
+
+  const steps = segments.map(parseStep).filter(Boolean)
+  if (!steps.length && extract === 'text') {
+    // 纯取值规则（如 `text`）
+    return { kind: 'css', steps: [], extract, regex, replacement }
+  }
+  return { kind: 'css', steps, extract, regex, replacement }
+}
+
+/** JSONPath 预处理：把 `$.a[*].b` 收敛成本项目支持的形式（数组通配 + 点号路径）。 */
+function preprocessJsonPath(path) {
+  return String(path).trim()
+}
+
+function jsonGet(data, path) {
+  const clean = path.replace(/^\$\.?/, '')
+  if (!clean) return data
+  const parts = clean.split('.').filter(Boolean)
+  let cursor = data
+  for (const part of parts) {
+    if (cursor == null) return undefined
+    const arrayMatch = /^(\w*)\[(\*|\d+)\]$/.exec(part)
+    if (arrayMatch) {
+      const [, key, index] = arrayMatch
+      const target = key ? cursor[key] : cursor
+      if (!Array.isArray(target)) return undefined
+      cursor = index === '*' ? target : target[Number(index)]
+      continue
+    }
+    cursor = cursor[part]
+  }
+  return cursor
+}
+
+function elementText(node, mode) {
+  if (mode === 'textNodes') {
+    // Legado 的 textNodes 取所有后代文本节点（正文常在 <p>/<div> 里），按文档顺序换行拼接
+    const out = []
+    const walk = (current) => {
+      for (const child of current.childNodes || []) {
+        if (child.nodeType === 3) {
+          const text = child.textContent.trim()
+          if (text) out.push(text)
+        } else if (child.nodeType === 1) {
+          walk(child)
+        }
+      }
+    }
+    walk(node)
+    return out.join('\n')
+  }
+  if (mode === 'ownText') {
+    return [...node.childNodes]
+      .filter((child) => child.nodeType === 3)
+      .map((child) => child.textContent)
+      .join('')
+      .trim()
+  }
+  if (mode === 'html' || mode === 'outerHtml') return node.innerHTML ?? ''
+  if (mode === 'href') return node.getAttribute?.('href') || node.href || ''
+  if (mode === 'src') return node.getAttribute?.('src') || ''
+  if (mode === 'content') return node.getAttribute?.('content') || ''
+  if (mode === 'all') return node.textContent ?? ''
+  return (node.textContent ?? '').trim()
+}
+
+/**
+ * 把 `//div[@class="x"]` 改写成命名空间无关的 `//*[local-name()="div"][@class="x"]`。
+ * jsdom 的 HTML 节点在 XHTML 命名空间下，直接写 //div 匹配不到。
+ */
+function namespaceAgnostic(expr) {
+  const out = []
+  let index = 0
+  let stepStart = true
+  while (index < expr.length) {
+    const ch = expr[index]
+    if (ch === '/' || ch === '|') {
+      out.push(ch)
+      index += 1
+      stepStart = true
+      continue
+    }
+    if (stepStart && /[A-Za-z_]/.test(ch)) {
+      let name = ''
+      while (index < expr.length && /[A-Za-z0-9_.-]/.test(expr[index])) {
+        name += expr[index]
+        index += 1
+      }
+      // 函数调用（text()、local-name() 等）保持原样
+      if (expr[index] === '(') {
+        out.push(name)
+        stepStart = false
+        continue
+      }
+      out.push(`*[local-name()="${name}"]`)
+      stepStart = false
+      continue
+    }
+    out.push(ch)
+    index += 1
+    if (ch === ']') stepStart = false
+    if (/s/.test(ch)) stepStart = false
+  }
+  return out.join('')
+}
+
+/** 在节点上执行 XPath 规则 */
+function applyXPath(node, parsed) {
+  let hits
+  try {
+    hits = xpath.select(parsed.expr, node) || []
+  } catch {
+    return ''
+  }
+  const values = hits
+    .map((hit) => {
+      if (hit && typeof hit === 'object' && 'nodeType' in hit) return elementText(hit, parsed.extract)
+      return String(hit ?? '').trim()
+    })
+    .filter(Boolean)
+  return parsed.extract === 'text' ? values.join('\n').trim() : (values[0] ?? '').trim()
+}
+
+/** 在 document 上执行一条 css 规则 */
+function applyCss(doc, parsed) {
+  let candidates = [doc]
+  for (const step of parsed.steps) {
+    const next = []
+    for (const node of candidates) {
+      let found
+      try {
+        found = [...(node.querySelectorAll ? node.querySelectorAll(step.selector) : [])]
+      } catch {
+        found = []
+      }
+      if (step.index !== null) {
+        if (step.exclude) found = found.filter((_, index) => index !== step.index)
+        else found = found.slice(step.index, step.index + 1)
+      }
+      next.push(...found)
+    }
+    candidates = next
+    if (!candidates.length) break
+  }
+  const values = candidates.map((node) => elementText(node, parsed.extract)).filter((value) => value !== '')
+  return parsed.extract === 'text' || parsed.extract === 'textNodes' ? values.join('\n').trim() : (values[0] ?? '').trim()
+}
+
+/**
+ * 执行完整规则（含 `||` 兜底与 `&&` 拼接）。
+ * @param {object} options
+ * @param {Document} [options.doc]  HTML 文档
+ * @param {unknown}  [options.json] JSON 数据
+ * @param {string}   options.rule   规则文本
+ * @returns {string}
+ */
+function evaluateRule({ doc, json, rule, context }) {
+  const alternatives = String(rule ?? '').split('||')
+  for (const alternative of alternatives) {
+    const parts = alternative.split('&&')
+    const values = []
+    for (const part of parts) {
+      const parsed = parseRule(part)
+      let value = ''
+      if (parsed.kind === 'js') {
+        const base = parsed.prefix ? evaluateRule({ doc, json, rule: parsed.prefix, context }) : (context?.lastValue ?? '')
+        value = runSourceJs(parsed.code, {
+          result: base,
+          baseUrl: context?.baseUrl || '',
+          vars: context?.vars || {},
+          book: context?.book || null,
+        })
+        values.push(String(value).trim())
+        continue
+      }
+      if (parsed.kind === 'get') {
+        value = (context?.vars || {})[parsed.raw.replace(/[{}]/g, '').trim()] ?? ''
+        values.push(String(value).trim())
+        continue
+      }
+      if (parsed.kind === 'put') {
+        const body = parsed.raw.trim()
+        const match = /^\{([^:}]+):([\s\S]*)\}$/.exec(body)
+        if (match && context?.vars) {
+          const inner = evaluateRule({ doc, json, rule: match[2], context })
+          context.vars[match[1].trim()] = inner
+        }
+        values.push('')
+        continue
+      }
+      if (parsed.kind === 'empty') {
+        values.push('')
+        continue
+      }
+      if (parsed.kind === 'json') {
+        value = jsonGet(json, parsed.jsonPath)
+      } else if (parsed.kind === 'xpath') {
+        value = doc ? applyXPath(doc, parsed) : ''
+      } else if (parsed.kind === 'css') {
+        value = doc ? applyCss(doc, parsed) : ''
+      } else {
+        throw new Error(parsed.reason)
+      }
+      if (value == null) value = ''
+      if (parsed.regex) value = String(value).replace(parsed.regex, parsed.replacement)
+      values.push(String(value).trim())
+    }
+    const joined = values.join('').trim()
+    if (joined) return joined
+  }
+  return ''
+}
+
+/**
+ * 返回规则命中的节点数组（用于 bookList / chapterList 这类"列表"规则）。
+ * JSON 规则返回数组元素；CSS 规则返回 DOM 节点。
+ */
+function queryNodes({ doc, json, rule }) {
+  const alternatives = String(rule ?? '').split('||')
+  for (const alternative of alternatives) {
+    const first = alternative.split('&&')[0]
+    const parsed = parseRule(first)
+    if (parsed.kind === 'empty') continue
+    if (parsed.kind === 'xpath') {
+      try {
+        const hits = (xpath.select(parsed.expr, doc) || []).filter((hit) => hit && 'nodeType' in hit)
+        if (hits.length) return hits
+      } catch {
+        /* 落到下一条 */
+      }
+      continue
+    }
+    if (parsed.kind === 'json') {
+      const value = jsonGet(json, parsed.jsonPath)
+      if (Array.isArray(value)) return value
+      if (value && typeof value === 'object') return [value]
+      continue
+    }
+    if (parsed.kind !== 'css' || !doc) continue
+
+    let candidates = [doc]
+    for (const step of parsed.steps) {
+      const next = []
+      for (const node of candidates) {
+        let found = []
+        try {
+          found = [...(node.querySelectorAll ? node.querySelectorAll(step.selector) : [])]
+        } catch {
+          found = []
+        }
+        if (step.index !== null) {
+          found = step.exclude ? found.filter((_, index) => index !== step.index) : found.slice(step.index, step.index + 1)
+        }
+        next.push(...found)
+      }
+      candidates = next
+    }
+    if (candidates.length) return candidates
+  }
+  return []
+}
+
+const __test__ = { parseStep, jsonGet, elementText }
+
+const __engineFetch = (url, init) => ((typeof window !== 'undefined' && window.__engineFetch) ? window.__engineFetch(url, init) : fetch(url, init))
+/**
+ * 规则型（阅读 3.0）书源的运行时。
+ *
+ * 对外暴露与 WebView 运行时一致的接口（search / info / chapter / content），
+ * 这样 /reader3 与 /api 两条链路都不用关心书源是哪一种。
+ *
+ * 覆盖：CSS 选择器链、JSONPath、`||` 兜底、`&&` 拼接、`##正则` 替换、
+ * searchUrl 的 `{{key}}`/`{{page}}` 占位与 `,{json}` 选项（charset / method / body / headers）。
+ * 不覆盖：`@js:` 等 JS 规则、登录态与验证码（遇到会明确报错）。
+ */
+
+
+const DEFAULT_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+
+function decodeBody(buffer, charset) {
+  const label = String(charset || 'utf-8').toLowerCase()
+  const normalized = label === 'gbk' || label === 'gb2312' ? 'gbk' : label
+  try {
+    return new TextDecoder(normalized).decode(buffer)
+  } catch {
+    return new TextDecoder('utf-8').decode(buffer)
+  }
+}
+
+/** 拆开 `url,{options}` 形式的 searchUrl */
+function splitUrlOptions(raw) {
+  const text = String(raw ?? '').trim()
+  const index = text.search(/,\s*\{/)
+  if (index < 0) return { url: text, options: {} }
+  const url = text.slice(0, index).trim()
+  try {
+    return { url, options: JSON.parse(text.slice(index + 1)) }
+  } catch {
+    return { url, options: {} }
+  }
+}
+
+class RuleSourceRuntime {
+  constructor(source, { timeoutMs = 30000, userAgent = DEFAULT_UA } = {}) {
+    if (!source?.bookSourceUrl) throw new Error('规则型书源缺少 bookSourceUrl')
+    this.source = source
+    this.name = source.bookSourceName || source.bookSourceUrl
+    this.baseUrl = String(source.bookSourceUrl).replace(/\/+$/, '')
+    this.timeoutMs = timeoutMs
+    this.userAgent = userAgent
+    this.origin = ''
+    this.vars = {}
+  }
+
+  /** 与 WebView 运行时保持同名接口 */
+  async init() {
+    return this
+  }
+
+  dispose() {}
+
+  async #fetch(url, options = {}) {
+    const headers = { 'user-agent': this.userAgent }
+    if (options.headers) {
+      try {
+        Object.assign(headers, typeof options.headers === 'string' ? JSON.parse(options.headers) : options.headers)
+      } catch {
+        /* 忽略坏 header */
+      }
+    }
+    const init = { method: options.method || 'GET', headers, redirect: 'follow' }
+    if (options.body) {
+      init.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body)
+      headers['content-type'] = headers['content-type'] || 'application/x-www-form-urlencoded'
+    }
+    const response = await __engineFetch(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) })
+    if (!response.ok) throw new Error(`HTTP ${response.status}：${url}`)
+    const buffer = new Uint8Array(await response.arrayBuffer())
+    this.origin = new URL(url).origin
+    return decodeBody(buffer, options.charset)
+  }
+
+  #absolute(url) {
+    const value = String(url ?? '').trim()
+    if (!value) return ''
+    if (/^https?:\/\//i.test(value)) return value
+    try {
+      return new URL(value, this.origin || this.baseUrl).toString()
+    } catch {
+      return value
+    }
+  }
+
+  #dom(html) {
+    return new DOMParser().parseFromString(html, 'text/html')
+  }
+
+  #evaluate({ doc, json, rule, label, book = null }) {
+    try {
+      return evaluateRule({
+        doc,
+        json,
+        rule,
+        context: { vars: this.vars, baseUrl: this.origin || this.baseUrl, book },
+      })
+    } catch (error) {
+      throw new Error(`${this.name} 的${label}规则不可用：${error.message}`)
+    }
+  }
+
+  async search(keyword, page = 1) {
+    const { url, options } = splitUrlOptions(this.source.searchUrl)
+    if (!url) throw new Error(`${this.name} 没有 searchUrl`)
+    const target = url.split('{{key}}').join(encodeURIComponent(keyword)).split('{{page}}').join(String(page))
+    const html = await this.#fetch(this.#absolute(target), options)
+    const doc = this.#dom(html)
+
+    const nodes = queryNodes({ doc, rule: this.source.ruleSearch?.bookList })
+    if (!nodes.length) return []
+
+    return this.#mapBooks(nodes, this.source.ruleSearch || {})
+  }
+
+  /** 把一组节点按字段规则映射成书籍（搜索与探索共用） */
+  #mapBooks(nodes, rule) {
+    return nodes
+      .map((node) => ({
+        name: this.#evaluate({ doc: node, rule: rule.name, label: '书名' }),
+        author: this.#evaluate({ doc: node, rule: rule.author, label: '作者' }),
+        bookUrl: this.#absolute(this.#evaluate({ doc: node, rule: rule.bookUrl, label: '书籍地址' })),
+        coverUrl: this.#absolute(this.#evaluate({ doc: node, rule: rule.coverUrl, label: '封面' })),
+        intro: this.#evaluate({ doc: node, rule: rule.intro, label: '简介' }),
+        kind: this.#evaluate({ doc: node, rule: rule.kind, label: '分类' }),
+        latestChapterTitle: this.#evaluate({ doc: node, rule: rule.lastChapter, label: '最新章节' }),
+        wordCount: this.#evaluate({ doc: node, rule: rule.wordCount, label: '字数' }),
+        tocUrl: '',
+        type: 0,
+      }))
+      .filter((book) => book.name && book.bookUrl)
+  }
+
+  /** 公开取页，供探索与调试复用 */
+  async fetchPage(url) {
+    return this.#fetch(this.#absolute(url))
+  }
+
+  /** 探索分类页：优先 ruleExplore，退回 ruleSearch */
+  async explore(categoryUrl, page = 1) {
+    const target = String(categoryUrl).split('{{page}}').join(String(page))
+    const html = await this.#fetch(this.#absolute(target))
+    const doc = this.#dom(html)
+    const rule = this.source.ruleExplore?.bookList ? this.source.ruleExplore : this.source.ruleSearch
+    if (!rule?.bookList) return []
+    return this.#mapBooks(queryNodes({ doc, rule: rule.bookList }), rule)
+  }
+
+  /** 调试：逐阶段返回请求地址、原始响应与解析结果 */
+  async debug(stage, params = {}) {
+    const started = Date.now()
+    const result = { stage, request: '', ok: false, elapsedMs: 0, raw: '', parsed: null, error: '' }
+    try {
+      if (stage === 'search') {
+        const { url, options } = splitUrlOptions(this.source.searchUrl)
+        const target = url
+          .split('{{key}}').join(encodeURIComponent(params.keyword || ''))
+          .split('{{page}}').join(String(params.page || 1))
+        result.request = this.#absolute(target)
+        const html = await this.#fetch(result.request, options)
+        result.raw = html.slice(0, 4000)
+        const doc = this.#dom(html)
+        const rule = this.source.ruleSearch || {}
+        const nodes = queryNodes({ doc, rule: rule.bookList })
+        result.parsed = { bookList: nodes.length, books: this.#mapBooks(nodes, rule).slice(0, 5) }
+      } else if (stage === 'info') {
+        result.request = this.#absolute(params.url || '')
+        const html = await this.#fetch(result.request)
+        result.raw = html.slice(0, 4000)
+        const doc = this.#dom(html)
+        const rule = this.source.ruleBookInfo || {}
+        result.parsed = {
+          name: this.#evaluate({ doc, rule: rule.name, label: '书名' }),
+          author: this.#evaluate({ doc, rule: rule.author, label: '作者' }),
+          intro: this.#evaluate({ doc, rule: rule.intro, label: '简介' }).slice(0, 200),
+          tocUrl: this.#absolute(this.#evaluate({ doc, rule: rule.tocUrl, label: '目录地址' })),
+        }
+      } else if (stage === 'toc') {
+        result.request = this.#absolute(params.url || '')
+        const html = await this.#fetch(result.request)
+        result.raw = html.slice(0, 4000)
+        const doc = this.#dom(html)
+        const rule = this.source.ruleToc || {}
+        const nodes = queryNodes({ doc, rule: rule.chapterList })
+        result.parsed = {
+          chapterList: nodes.length,
+          chapters: nodes.slice(0, 10).map((node) => ({
+            title: this.#evaluate({ doc: node, rule: rule.chapterName, label: '章节名' }),
+            url: this.#absolute(this.#evaluate({ doc: node, rule: rule.chapterUrl, label: '章节地址' })),
+          })),
+        }
+      } else if (stage === 'content') {
+        result.request = this.#absolute(params.url || '')
+        const html = await this.#fetch(result.request)
+        result.raw = html.slice(0, 4000)
+        const doc = this.#dom(html)
+        const rule = this.source.ruleContent || {}
+        const text = this.#evaluate({ doc, rule: rule.content, label: '正文' })
+        result.parsed = { length: text.length, text: text.slice(0, 500) }
+      } else {
+        throw new Error(`未知阶段：${stage}`)
+      }
+      result.ok = true
+    } catch (error) {
+      result.error = error.message
+    }
+    result.elapsedMs = Date.now() - started
+    return result
+  }
+
+  async info(bookUrl) {
+    const html = await this.#fetch(this.#absolute(bookUrl))
+    const doc = this.#dom(html)
+    const rule = this.source.ruleBookInfo || {}
+    const name = this.#evaluate({ doc, rule: rule.name, label: '书名' })
+    const tocUrl = this.#absolute(
+      this.#evaluate({ doc, rule: rule.tocUrl, label: '目录地址' }) || bookUrl,
+    )
+    return {
+      name,
+      author: this.#evaluate({ doc, rule: rule.author, label: '作者' }),
+      kind: this.#evaluate({ doc, rule: rule.kind, label: '分类' }),
+      intro: this.#evaluate({ doc, rule: rule.intro, label: '简介' }),
+      coverUrl: this.#absolute(this.#evaluate({ doc, rule: rule.coverUrl, label: '封面' })),
+      wordCount: this.#evaluate({ doc, rule: rule.wordCount, label: '字数' }),
+      latestChapterTitle: this.#evaluate({ doc, rule: rule.lastChapter, label: '最新章节' }),
+      bookUrl: this.#absolute(bookUrl),
+      tocUrl,
+      type: 0,
+    }
+  }
+
+  async chapter(tocUrl) {
+    const html = await this.#fetch(this.#absolute(tocUrl))
+    const doc = this.#dom(html)
+    const rule = this.source.ruleToc || {}
+    const nodes = queryNodes({ doc, rule: rule.chapterList })
+    return nodes
+      .map((node, index) => ({
+        name: this.#evaluate({ doc: node, rule: rule.chapterName, label: '章节名' }),
+        chapterId: this.#absolute(this.#evaluate({ doc: node, rule: rule.chapterUrl, label: '章节地址' })),
+        index,
+        isVip: false,
+        isPay: false,
+        isVolume: false,
+        tag: '',
+      }))
+      .filter((chapter) => chapter.name && chapter.chapterId)
+  }
+
+  async content(chapterUrl) {
+    const html = await this.#fetch(this.#absolute(chapterUrl))
+    const doc = this.#dom(html)
+    const rule = this.source.ruleContent || {}
+    const text = this.#evaluate({ doc, rule: rule.content, label: '正文' })
+    if (!text) throw new Error(`${this.name} 的正文规则没有取到内容`)
+    return text
+  }
+
+  finds() {
+    return []
+  }
+}
+
+function createRuleRuntime(source, options) {
+  return new RuleSourceRuntime(source, options)
+}
+
+  window.__ruleEngine = {
+    RuleSourceRuntime: typeof RuleSourceRuntime !== 'undefined' ? RuleSourceRuntime : null,
+    createRuleRuntime: typeof createRuleRuntime !== 'undefined' ? createRuleRuntime : null,
+    evaluateRule: typeof evaluateRule !== 'undefined' ? evaluateRule : null,
+    queryNodes: typeof queryNodes !== 'undefined' ? queryNodes : null,
+    hasJs,
+    runSourceJs,
+    md5,
+  }
+})()

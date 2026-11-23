@@ -7,7 +7,7 @@ import UIKit
 /// 用原生桥接 `flutter_inappwebview.callHandler`（http / cookie / cache / variable），
 /// 脚本里自带的签名、加密逻辑仍然在 JS 里执行，不依赖后端。
 @MainActor
-final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate, OfflineBookRuntime {
     let source: OfflineSource
     private(set) var isReady = false
 
@@ -137,29 +137,22 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         return result
     }
 
-    func chapters(for bookURL: String) async throws -> [OfflineChapter] {
-        let value = try await call("chapter", [bookURL])
-        var list: [Any] = []
-        if let array = value as? [Any] {
-            list = array
-        } else if let text = value as? String,
-                  let data = text.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [Any] {
-            list = json
-        }
-        return list.enumerated().compactMap { offset, item in
-            guard let dict = item as? [String: Any] else { return nil }
-            let title = (dict["name"] as? String) ?? (dict["title"] as? String) ?? "第 \(offset + 1) 章"
-            let rawURL = (dict["url"] as? String) ?? (dict["chapterUrl"] as? String) ?? ""
-            guard !rawURL.isEmpty else { return nil }
-            let url = OfflineSourceStore.shared.resolve(rawURL, base: source.bookSourceUrl)
-            let index = (dict["index"] as? Int) ?? offset
-            return OfflineChapter(index: index, title: title, url: url)
-        }
+    func search(_ keyword: String, page: Int) async throws -> [Any] {
+        let value = try await call("search", [keyword, page])
+        return OfflineSourceStore.mapResults(value)
     }
 
-    func content(for chapterURL: String) async throws -> String {
-        let value = try await call("content", [chapterURL])
+    func info(_ bookUrl: String) async throws -> Any? {
+        try await call("info", [bookUrl])
+    }
+
+    func chapters(tocUrl: String) async throws -> [OfflineChapter] {
+        let value = try await call("chapter", [tocUrl])
+        return OfflineSourceStore.mapChapters(value, base: source.bookSourceUrl)
+    }
+
+    func content(chapterUrl: String) async throws -> String {
+        let value = try await call("content", [chapterUrl])
         if let text = value as? String { return text }
         if let dict = value as? [String: Any], let text = dict["content"] as? String { return text }
         return ""

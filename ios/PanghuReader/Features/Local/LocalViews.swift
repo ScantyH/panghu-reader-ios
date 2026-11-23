@@ -609,7 +609,7 @@ struct LocalSourcesView: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(source.name).font(.subheadline).lineLimit(1)
-                                Text(source.isWebViewSource ? "WebView 源 · 可离线运行" : "规则源 · 离线引擎接入中")
+                                Text(source.isWebViewSource ? "WebView 源 · 可离线运行" : (source.isRuleSource ? "规则源 · 可离线运行" : "不支持的源"))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -619,14 +619,14 @@ struct LocalSourcesView: View {
                                 set: { sourceStore.setEnabled(source, enabled: $0) }
                             ))
                             .labelsHidden()
-                            .disabled(!source.isWebViewSource)
+                            .disabled(!source.isExecutable)
                         }
                     }
                 }
             } header: {
                 Text("书源（\(sourceStore.executableSources.count) 个可离线）")
             } footer: {
-                Text("WebView 源会在 App 内用离屏浏览器执行其 JS；连接服务器时仍优先走后端规则。")
+                Text("WebView 源在 App 内执行书源 JS，规则源由内置规则引擎执行；连接服务器时仍优先走后端规则。")
             }
 
             Section("导入") {

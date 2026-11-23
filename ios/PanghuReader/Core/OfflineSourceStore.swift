@@ -1,7 +1,8 @@
 import Foundation
 
-/// 导入的书源（Legado / 阅读3 JSON）。目前离线可执行的是带 `html` 的 WebView 源；
-/// 纯规则源会保留在列表里，等离线规则引擎接入后再执行。
+/// 导入的书源（Legado / 阅读3 JSON）。两种执行方式：
+/// - 带 `html`：WebView 源，在 App 内离屏 WKWebView 里跑书源 JS
+/// - 只有 `searchUrl`/规则：规则源，在 WKWebView 里跑 rules-engine.js（CSS/XPath/JSON/正则/JS）
 struct OfflineSource: Identifiable, Hashable {
     let bookSourceUrl: String
     let name: String
@@ -9,9 +10,12 @@ struct OfflineSource: Identifiable, Hashable {
     let html: String
     let searchUrl: String
     let loginUrl: String
+    let rawJSON: String
 
     var id: String { bookSourceUrl }
     var isWebViewSource: Bool { !html.isEmpty }
+    var isRuleSource: Bool { html.isEmpty && !searchUrl.isEmpty }
+    var isExecutable: Bool { isWebViewSource || isRuleSource }
 
     static func == (lhs: OfflineSource, rhs: OfflineSource) -> Bool {
         lhs.bookSourceUrl == rhs.bookSourceUrl
@@ -26,6 +30,7 @@ struct OfflineSearchBook: Identifiable, Hashable {
     let name: String
     let author: String
     let bookUrl: String
+    let tocUrl: String
     let coverUrl: String
     let intro: String
     let kind: String
@@ -45,14 +50,24 @@ struct OfflineChapter: Identifiable, Hashable {
 }
 
 @MainActor
+protocol OfflineBookRuntime: AnyObject {
+    var isReady: Bool { get }
+    func prepare() async throws
+    func search(_ keyword: String, page: Int) async throws -> [Any]
+    func info(_ bookUrl: String) async throws -> Any?
+    func chapters(tocUrl: String) async throws -> [OfflineChapter]
+    func content(chapterUrl: String) async throws -> String
+    func dispose()
+}
+
+@MainActor
 final class OfflineSourceStore: ObservableObject {
     static let shared = OfflineSourceStore()
 
     @Published private(set) var sources: [OfflineSource] = []
     @Published private(set) var enabledIDs: Set<String> = []
-    @Published private(set) var loadError: String?
 
-    private var runtimes: [String: WebSourceRuntime] = [:]
+    private var runtimes: [String: any OfflineBookRuntime] = [:]
     private let enabledKey = "offline.enabledSources"
 
     private init() {
@@ -64,7 +79,7 @@ final class OfflineSourceStore: ObservableObject {
     }
 
     var executableSources: [OfflineSource] {
-        enabledSources.filter(\.isWebViewSource)
+        enabledSources.filter(\.isExecutable)
     }
 
     func isEnabled(_ source: OfflineSource) -> Bool {
@@ -96,13 +111,16 @@ final class OfflineSourceStore: ObservableObject {
                 guard let dict = object as? [String: Any] else { continue }
                 let sourceUrl = Self.string(dict["bookSourceUrl"])
                 guard !sourceUrl.isEmpty else { continue }
+                let raw = (try? JSONSerialization.data(withJSONObject: dict))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
                 let source = OfflineSource(
                     bookSourceUrl: sourceUrl,
                     name: Self.string(dict["bookSourceName"]).isEmpty ? "未命名书源" : Self.string(dict["bookSourceName"]),
                     group: Self.string(dict["bookSourceGroup"]),
                     html: Self.string(dict["html"]),
                     searchUrl: Self.string(dict["searchUrl"]),
-                    loginUrl: Self.string(dict["loginUrl"])
+                    loginUrl: Self.string(dict["loginUrl"]),
+                    rawJSON: raw
                 )
                 found[source.bookSourceUrl] = source
             }
@@ -112,33 +130,21 @@ final class OfflineSourceStore: ObservableObject {
         if let stored = UserDefaults.standard.array(forKey: enabledKey) as? [String] {
             enabledIDs = Set(stored)
         } else {
-            enabledIDs = Set(sources.filter(\.isWebViewSource).map(\.id))
+            enabledIDs = Set(sources.filter(\.isExecutable).map(\.id))
             UserDefaults.standard.set(Array(enabledIDs), forKey: enabledKey)
-        }
-        // 新导入的 WebView 源默认启用
-        for source in sources where source.isWebViewSource && !enabledIDs.contains(source.id) {
-            if UserDefaults.standard.array(forKey: enabledKey) == nil {
-                enabledIDs.insert(source.id)
-            }
         }
     }
 
     private static func flatten(_ json: Any) -> [Any] {
-        if let array = json as? [Any] {
-            return array
-        }
+        if let array = json as? [Any] { return array }
         if let dict = json as? [String: Any] {
-            if let sources = dict["sources"] as? [Any] {
-                return sources
-            }
-            if dict["bookSourceUrl"] != nil {
-                return [dict]
-            }
+            if let sources = dict["sources"] as? [Any] { return sources }
+            if dict["bookSourceUrl"] != nil { return [dict] }
         }
         return []
     }
 
-    private static func string(_ value: Any?) -> String {
+    static func string(_ value: Any?) -> String {
         if let text = value as? String { return text }
         if let number = value as? NSNumber { return number.stringValue }
         return ""
@@ -155,8 +161,8 @@ final class OfflineSourceStore: ObservableObject {
         for source in executableSources {
             do {
                 let runtime = try await runtime(for: source)
-                let value = try await runtime.call("search", [word, 1])
-                for object in normalizeArray(value) {
+                let value = try await runtime.search(word, page: 1)
+                for object in value {
                     if let book = makeBook(object, source: source) {
                         results.append(book)
                     }
@@ -168,21 +174,40 @@ final class OfflineSourceStore: ObservableObject {
         return (results, errors)
     }
 
-    func runtime(for source: OfflineSource) async throws -> WebSourceRuntime {
+    func runtime(for source: OfflineSource) async throws -> any OfflineBookRuntime {
         if let existing = runtimes[source.id], existing.isReady {
             return existing
         }
-        let runtime = try WebSourceRuntime(source: source)
-        runtimes[source.id] = runtime
+        let runtime: any OfflineBookRuntime
+        if source.isWebViewSource {
+            runtime = try WebSourceRuntime(source: source)
+        } else if source.isRuleSource {
+            runtime = try RuleSourceRuntime(source: source)
+        } else {
+            throw LocalLibraryError.message("这个书源既没有 html 也没有 searchUrl，无法执行")
+        }
         try await runtime.prepare()
+        runtimes[source.id] = runtime
         return runtime
     }
 
-    func runtime(forBook book: OfflineSearchBook) async throws -> WebSourceRuntime {
+    func runtime(forBook book: OfflineSearchBook) async throws -> any OfflineBookRuntime {
         guard let source = sources.first(where: { $0.id == book.sourceID }) else {
             throw LocalLibraryError.message("书源已不存在，请重新导入")
         }
         return try await runtime(for: source)
+    }
+
+    func chapters(for book: OfflineSearchBook, runtime: any OfflineBookRuntime) async throws -> [OfflineChapter] {
+        var tocUrl = book.tocUrl
+        if tocUrl.isEmpty {
+            let info = try await runtime.info(book.bookUrl)
+            if let dict = info as? [String: Any] {
+                tocUrl = Self.string(dict["tocUrl"])
+            }
+        }
+        if tocUrl.isEmpty { tocUrl = book.bookUrl }
+        return try await runtime.chapters(tocUrl: tocUrl)
     }
 
     private func makeBook(_ value: Any, source: OfflineSource) -> OfflineSearchBook? {
@@ -195,10 +220,11 @@ final class OfflineSourceStore: ObservableObject {
             name: name,
             author: firstString(dict, ["author", "authorName"]),
             bookUrl: bookURL,
+            tocUrl: resolve(firstString(dict, ["tocUrl", "toc"]), base: source.bookSourceUrl),
             coverUrl: resolve(firstString(dict, ["coverUrl", "cover", "img"]), base: source.bookSourceUrl),
             intro: firstString(dict, ["intro", "desc", "description"]),
             kind: firstString(dict, ["kind", "category", "class"]),
-            lastChapter: firstString(dict, ["lastChapter", "latestChapter", "lastChapterName"]),
+            lastChapter: firstString(dict, ["lastChapter", "latestChapter", "latestChapterTitle", "lastChapterName"]),
             sourceID: source.id,
             sourceName: source.name
         )
@@ -211,7 +237,41 @@ final class OfflineSourceStore: ObservableObject {
         return ""
     }
 
-    private func normalizeArray(_ value: Any?) -> [Any] {
+    func resolve(_ raw: String, base: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        if raw.hasPrefix("http://") || raw.hasPrefix("https://") { return raw }
+        if raw.hasPrefix("//") { return "https:" + raw }
+        guard let baseURL = URL(string: base) else { return raw }
+        return URL(string: raw, relativeTo: baseURL)?.absoluteString ?? raw
+    }
+
+    /// 把 JS 返回的目录数组统一成 OfflineChapter。
+    static func mapChapters(_ value: Any?, base: String) -> [OfflineChapter] {
+        var list: [Any] = []
+        if let array = value as? [Any] {
+            list = array
+        } else if let text = value as? String,
+                  let data = text.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+            list = json
+        }
+        return list.enumerated().compactMap { offset, item in
+            guard let dict = item as? [String: Any] else { return nil }
+            let title = string(dict["name"]).isEmpty
+                ? (string(dict["title"]).isEmpty ? "第 \(offset + 1) 章" : string(dict["title"]))
+                : string(dict["name"])
+            let raw = string(dict["url"]).isEmpty
+                ? (string(dict["chapterUrl"]).isEmpty ? string(dict["chapterId"]) : string(dict["chapterUrl"]))
+                : string(dict["url"])
+            guard !raw.isEmpty else { return nil }
+            let index = (dict["index"] as? Int) ?? offset
+            let resolved = raw.hasPrefix("http") ? raw : (URL(string: raw, relativeTo: URL(string: base))?.absoluteString ?? raw)
+            return OfflineChapter(index: index, title: title, url: resolved)
+        }
+    }
+
+    /// 把 JS 返回的搜索结果统一成数组。
+    static func mapResults(_ value: Any?) -> [Any] {
         if let array = value as? [Any] { return array }
         if let dict = value as? [String: Any] {
             for key in ["list", "books", "data"] {
@@ -221,16 +281,8 @@ final class OfflineSourceStore: ObservableObject {
         if let text = value as? String,
            let data = text.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) {
-            return normalizeArray(json)
+            return mapResults(json)
         }
         return []
-    }
-
-    func resolve(_ raw: String, base: String) -> String {
-        guard !raw.isEmpty else { return "" }
-        if raw.hasPrefix("http://") || raw.hasPrefix("https://") { return raw }
-        if raw.hasPrefix("//") { return "https:" + raw }
-        guard let baseURL = URL(string: base) else { return raw }
-        return URL(string: raw, relativeTo: baseURL)?.absoluteString ?? raw
     }
 }

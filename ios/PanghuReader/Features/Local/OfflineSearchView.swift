@@ -28,8 +28,8 @@ struct OfflineSearchView: View {
                         Text(store.executableSources.isEmpty ? "还没有可离线运行的书源" : "输入书名开始搜索")
                             .font(.headline)
                         Text(store.executableSources.isEmpty
-                             ? "先到「我的 → 本地书源与订阅」导入 WebView 书源；纯规则书源离线引擎还在接入。"
-                             : "会依次使用已启用的 WebView 书源搜索，速度取决于书源本身。")
+                             ? "先到「我的 → 本地书源与订阅」导入书源；WebView 源和规则源都支持离线运行。"
+                             : "会依次使用已启用的书源搜索，速度取决于书源本身。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -362,7 +362,7 @@ struct WebBookReaderView: View {
         error = nil
         do {
             let runtime = try await store.runtime(forBook: book)
-            chapters = try await runtime.chapters(for: book.bookUrl)
+            chapters = try await store.chapters(for: book, runtime: runtime)
             guard !chapters.isEmpty else {
                 error = "书源没有返回目录"
                 loadingChapters = false
@@ -394,7 +394,7 @@ struct WebBookReaderView: View {
         error = nil
         do {
             let runtime = try await store.runtime(forBook: book)
-            let content = try await runtime.content(for: chapters[target].url)
+            let content = try await runtime.content(chapterUrl: chapters[target].url)
             cache[target] = content
             text = content
             UserDefaults.standard.set(target, forKey: progressKey)
