@@ -585,6 +585,7 @@ struct LocalSourcesView: View {
     @State private var remoteURL = ""
     @State private var busy = false
     @State private var editingSource: OfflineSource?
+    @State private var expandedSourceGroups: Set<String> = []
     @State private var message: String?
 
     var body: some View {
@@ -628,35 +629,31 @@ struct LocalSourcesView: View {
                 if sourceStore.sources.isEmpty {
                     Text("导入 JSON 后会在这里列出书源").foregroundStyle(.secondary)
                 } else {
-                    ForEach(sourceStore.sources) { source in
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(source.name).font(.subheadline).lineLimit(1)
-                                Text(source.isWebViewSource ? "WebView 源 · 可离线运行" : (source.isRuleSource ? "规则源 · 可离线运行" : "不支持的源"))
+                    ForEach(sourceGroups, id: \.0) { group, items in
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { expandedSourceGroups.contains(group) },
+                            set: { expanded in
+                                if expanded { expandedSourceGroups.insert(group) } else { expandedSourceGroups.remove(group) }
+                            }
+                        )) {
+                            ForEach(items) { source in
+                                sourceRow(source)
+                            }
+                        } label: {
+                            HStack {
+                                Text(group)
+                                Spacer()
+                                Text("\(items.count)")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
-                            Spacer()
-                            Button {
-                                editingSource = source
-                            } label: {
-                                Image(systemName: "key")
-                                    .font(.footnote)
-                            }
-                            .buttonStyle(.borderless)
-                            Toggle("", isOn: Binding(
-                                get: { sourceStore.isEnabled(source) },
-                                set: { sourceStore.setEnabled(source, enabled: $0) }
-                            ))
-                            .labelsHidden()
-                            .disabled(!source.isExecutable)
                         }
                     }
                 }
             } header: {
                 Text("书源（\(sourceStore.executableSources.count) 个可离线）")
             } footer: {
-                Text("WebView 源在 App 内执行书源 JS，规则源由内置规则引擎执行；连接服务器时仍优先走后端规则。")
+                Text("批次默认收起，点开才显示具体书源；WebView 源执行书源 JS，规则源由内置规则引擎执行。")
             }
 
             Section("导入") {
@@ -720,6 +717,36 @@ struct LocalSourcesView: View {
             Button("好") { message = nil }
         } message: {
             Text(message ?? "")
+        }
+    }
+
+    private var sourceGroups: [(String, [OfflineSource])] {
+        Dictionary(grouping: sourceStore.sources, by: { $0.group.isEmpty ? "未分组" : $0.group })
+            .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            .map { ($0.key, $0.value.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) }
+    }
+
+    private func sourceRow(_ source: OfflineSource) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(source.name).font(.subheadline).lineLimit(1)
+                Text(source.isWebViewSource ? "WebView 源 · 可离线运行" : (source.isRuleSource ? "规则源 · 可离线运行" : "不支持的源"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                editingSource = source
+            } label: {
+                Image(systemName: "key").font(.footnote)
+            }
+            .buttonStyle(.borderless)
+            Toggle("", isOn: Binding(
+                get: { sourceStore.isEnabled(source) },
+                set: { sourceStore.setEnabled(source, enabled: $0) }
+            ))
+            .labelsHidden()
+            .disabled(!source.isExecutable)
         }
     }
 
