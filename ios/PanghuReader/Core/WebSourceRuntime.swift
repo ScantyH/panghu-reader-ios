@@ -374,7 +374,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         let parts = nameValue.split(separator: "=", maxSplits: 1).map(String.init)
         guard parts.count == 2, let url = URL(string: rawURL) else { return }
         let cookie = HTTPCookie(properties: [
-            .url: url,
+            .originURL: url,
             .name: parts[0],
             .value: parts[1],
             .path: "/",

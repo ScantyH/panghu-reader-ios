@@ -191,8 +191,8 @@ struct WebBookReaderView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: max(4, fontSize * paragraphSpacing)) {
-                        if let chapter = chapters.indices.contains(index) ? chapters[index] : nil {
-                            Text(chapter.title)
+                        if chapters.indices.contains(index) {
+                            Text(chapters[index].title)
                                 .font(.system(size: fontSize * 1.3, weight: .bold))
                                 .foregroundStyle(theme.text)
                                 .padding(.top, 76)
