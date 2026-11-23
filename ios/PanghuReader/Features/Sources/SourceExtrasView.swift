@@ -156,7 +156,7 @@ struct SourceLinesView: View {
                                 VStack(alignment: .trailing, spacing: 3) {
                                     Text(line.ok ? "\(line.latency) ms" : "不可用")
                                         .font(.caption2)
-                                        .foregroundStyle(line.ok ? .secondary : .red)
+                                        .foregroundStyle(line.ok ? Color.secondary : Color.red)
                                     if line.url == current {
                                         Text("当前").font(.caption2.weight(.semibold))
                                     }
