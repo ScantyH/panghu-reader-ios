@@ -5,6 +5,7 @@ struct MeView: View {
     @State private var info: UserInfo?
     @State private var cacheMessage: String?
     @State private var showSwitchServer = false
+    @ObservedObject private var avatars = UserAvatarStore.shared
 
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -21,7 +22,7 @@ struct MeView: View {
                     } label: {
                         HStack(spacing: 14) {
                             UserAvatarView(
-                                localImage: session.localMode ? UserAvatarStore.shared.image : nil,
+                                localImage: session.localMode ? avatars.image : nil,
                                 remoteAvatar: info?.avatar ?? "",
                                 size: 54
                             )

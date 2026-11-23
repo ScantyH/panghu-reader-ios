@@ -16,10 +16,11 @@ struct AccountView: View {
     @State private var avatarBusy = false
     @State private var avatarOverride = ""
     @State private var confirmLogout = false
+    @ObservedObject private var avatars = UserAvatarStore.shared
     @AppStorage("app.appearance") private var appearance = "system"
 
     private var localAvatar: UIImage? {
-        session.localMode ? UserAvatarStore.shared.image : nil
+        session.localMode ? avatars.image : nil
     }
 
     private var remoteAvatar: String {
