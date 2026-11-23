@@ -86,7 +86,7 @@ struct ReaderView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            theme.background.ignoresSafeArea()
+            themeBackground
             content
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if showChrome {
@@ -214,6 +214,22 @@ struct ReaderView: View {
             Button("好") { notice = nil }
         } message: {
             Text(notice ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var themeBackground: some View {
+        if let name = theme.backgroundImage {
+            GeometryReader { geometry in
+                Image(name)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+            }
+            .ignoresSafeArea()
+        } else {
+            theme.background.ignoresSafeArea()
         }
     }
 
@@ -956,11 +972,15 @@ private struct ParagraphOffsetKey: PreferenceKey {
 }
 
 enum ReaderTheme: String, CaseIterable, Identifiable {
-    case paper, white, green, gray, dark
+    case paper, paper1, paper2, mist, leaf, white, green, gray, dark
     var id: String { rawValue }
     var name: String {
         switch self {
-        case .paper: return "羊皮纸"
+        case .paper: return "米黄"
+        case .paper1: return "旧纸"
+        case .paper2: return "牛皮纸"
+        case .mist: return "远山"
+        case .leaf: return "疏枝"
         case .white: return "白纸"
         case .green: return "浅绿"
         case .gray: return "灰调"
@@ -970,15 +990,33 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     var background: Color {
         switch self {
         case .paper: return Color(red: 0.953, green: 0.914, blue: 0.824)
+        case .paper1: return Color(red: 0.949, green: 0.914, blue: 0.835)
+        case .paper2: return Color(red: 0.906, green: 0.863, blue: 0.753)
+        case .mist: return Color(red: 0.898, green: 0.922, blue: 0.937)
+        case .leaf: return Color(red: 0.914, green: 0.922, blue: 0.875)
         case .white: return .white
         case .green: return Color(red: 0.902, green: 0.941, blue: 0.886)
         case .gray: return Color(red: 0.925, green: 0.925, blue: 0.925)
         case .dark: return Color(red: 0.055, green: 0.055, blue: 0.062)
         }
     }
+    var backgroundImage: String? {
+        switch self {
+        case .paper1: return "ReaderPaper1"
+        case .paper2: return "ReaderPaper2"
+        case .mist: return "ReaderMist"
+        case .leaf: return "ReaderLeaf"
+        default: return nil
+        }
+    }
+
     var hex: String {
         switch self {
         case .paper: return "#F3E9D2"
+        case .paper1: return "#F2E9D5"
+        case .paper2: return "#E7DCC0"
+        case .mist: return "#E5EBEF"
+        case .leaf: return "#E9EBDF"
         case .white: return "#FFFFFF"
         case .green: return "#E6F0E2"
         case .gray: return "#ECECEC"
@@ -988,6 +1026,10 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     var text: Color {
         switch self {
         case .paper: return Color(red: 0.231, green: 0.184, blue: 0.141)
+        case .paper1: return Color(red: 0.243, green: 0.196, blue: 0.149)
+        case .paper2: return Color(red: 0.255, green: 0.204, blue: 0.149)
+        case .mist: return Color(red: 0.243, green: 0.290, blue: 0.322)
+        case .leaf: return Color(red: 0.227, green: 0.247, blue: 0.208)
         case .white: return Color(red: 0.14, green: 0.14, blue: 0.14)
         case .green: return Color(red: 0.17, green: 0.23, blue: 0.16)
         case .gray: return Color(red: 0.17, green: 0.17, blue: 0.17)

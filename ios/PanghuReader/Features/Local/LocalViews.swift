@@ -218,7 +218,7 @@ struct LocalReaderView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            theme.background.ignoresSafeArea()
+            localThemeBackground
             content
             if showChrome {
                 topBar
@@ -278,6 +278,22 @@ struct LocalReaderView: View {
         }
         .onDisappear {
             library.saveProgress(book.id, index: index, chars: 0)
+        }
+    }
+
+    @ViewBuilder
+    private var localThemeBackground: some View {
+        if let name = theme.backgroundImage {
+            GeometryReader { geometry in
+                Image(name)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+            }
+            .ignoresSafeArea()
+        } else {
+            theme.background.ignoresSafeArea()
         }
     }
 
