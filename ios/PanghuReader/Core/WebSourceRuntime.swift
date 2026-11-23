@@ -24,7 +24,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     init(source: OfflineSource) throws {
         self.source = source
         vars = OfflineSourceVars.load(source.bookSourceUrl)
-        cache = defaults.dictionary(forKey: "offline.cache.\(source.bookSourceUrl)") as? [String: String] ?? [:]
+        cache = UserDefaults.standard.dictionary(forKey: "offline.cache.\(source.bookSourceUrl)") as? [String: String] ?? [:]
         if let existing = cache["pyqdDid"], !existing.isEmpty {
             deviceID = existing
         } else {
