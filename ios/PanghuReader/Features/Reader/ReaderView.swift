@@ -1237,7 +1237,7 @@ private struct ReaderSettingsView: View {
                     }
                     .pickerStyle(.inline)
                 }
-                Section("翻页方式") {
+                Section {
                     Picker("翻页方式", selection: $turnMode) {
                         Text("滚动翻页").tag("scroll")
                         Text("覆盖翻页").tag("cover")
@@ -1246,6 +1246,8 @@ private struct ReaderSettingsView: View {
                         Text("无动画").tag("none")
                     }
                     .pickerStyle(.inline)
+                } header: {
+                    Text("翻页方式")
                 } footer: {
                     Text("滚动模式连续滚动；其余模式按整屏翻页，左右滑动或点击左右三分之一区域翻页，点击中间区域打开菜单。")
                 }
