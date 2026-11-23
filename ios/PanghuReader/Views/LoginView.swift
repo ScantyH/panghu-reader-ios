@@ -48,9 +48,16 @@ struct LoginView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             instance = session.instance
-            username = Keychain.read("savedUsername") ?? session.username
-            if session.rememberPassword {
-                password = Keychain.read("password") ?? ""
+            // 没有服务器地址 = 全新安装/数据被清空。此时绝不再从 Keychain 回填，
+            // 避免 iOS 卸载后保留的 Keychain 把上一次的账号密码带回登录页。
+            if session.instance.isEmpty {
+                username = ""
+                password = ""
+            } else {
+                username = Keychain.read("savedUsername") ?? session.username
+                if session.rememberPassword {
+                    password = Keychain.read("password") ?? ""
+                }
             }
         }
         .sheet(isPresented: $showAddress) {
@@ -197,7 +204,7 @@ struct LoginView: View {
                 TextField("账号", text: $username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .textContentType(.username)
+                    .textContentType(nil)
                     .focused($focus, equals: .username)
                     .foregroundStyle(.white)
             }
@@ -218,7 +225,7 @@ struct LoginView: View {
                         SecureField("密码", text: $password)
                     }
                 }
-                .textContentType(.password)
+                .textContentType(nil)
                 .focused($focus, equals: .password)
                 .foregroundStyle(.white)
                 .onSubmit(submit)

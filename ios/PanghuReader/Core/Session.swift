@@ -8,13 +8,20 @@ final class Session: ObservableObject {
     /// 不内置任何人的后端地址：首次安装只显示模板，由用户自己填写。
     static let defaultInstance = ""
     static let instancePlaceholder = "https://your-server.example"
+    private static let installIDKey = "install.id"
+    private static let keychainOwnerKey = "credential.install"
+
+    /// 本次安装的随机标识。iOS 删除 App 不会清 Keychain，用它判断 Keychain 里的
+    /// token/密码是不是本次安装写入的，避免重装后开屏带出上一次的账号密码。
+    private let installID: String
 
     @Published var instance: String {
         didSet { UserDefaults.standard.set(instance, forKey: "instance") }
     }
     @Published var token: String {
         didSet {
-            if keepSignedIn {
+            if keepSignedIn, !token.isEmpty {
+                tagKeychain()
                 Keychain.save(token, for: "token")
             } else {
                 Keychain.delete("token")
@@ -54,6 +61,30 @@ final class Session: ObservableObject {
         let keep = defaults.object(forKey: "keepSignedIn") as? Bool ?? true
         let remember = defaults.object(forKey: "rememberPassword") as? Bool ?? true
         let local = defaults.bool(forKey: "localMode")
+
+        // UserDefaults 被清除（重装/清数据）时，Keychain 仍可能保留旧 token 和密码。
+        // 没有本次安装标识就一律当作旧安装的残留清掉。
+        if let existing = defaults.string(forKey: Self.installIDKey), !existing.isEmpty {
+            installID = existing
+            if let owner = Keychain.read(Self.keychainOwnerKey), owner != existing {
+                Self.purgeKeychainCredentials()
+            }
+        } else if defaults.string(forKey: "instance") != nil
+                    || defaults.string(forKey: "username") != nil
+                    || defaults.object(forKey: "signedIn") != nil {
+            // 从旧版本升级：本机已有数据，只是还没有安装标识，接管旧 Keychain。
+            let adopted = UUID().uuidString
+            installID = adopted
+            defaults.set(adopted, forKey: Self.installIDKey)
+            Keychain.save(adopted, for: Self.keychainOwnerKey)
+        } else {
+            // 全新安装/数据被清除：旧 Keychain 是上一次安装的残留，一律清掉。
+            Self.purgeKeychainCredentials()
+            let fresh = UUID().uuidString
+            installID = fresh
+            defaults.set(fresh, forKey: Self.installIDKey)
+        }
+
         instance = storedInstance
         keepSignedIn = keep
         rememberPassword = remember
@@ -65,6 +96,17 @@ final class Session: ObservableObject {
             signedIn = true
             username = "本地用户"
         }
+    }
+
+    private func tagKeychain() {
+        Keychain.save(installID, for: Self.keychainOwnerKey)
+    }
+
+    private static func purgeKeychainCredentials() {
+        Keychain.delete("token")
+        Keychain.delete("password")
+        Keychain.delete("savedUsername")
+        Keychain.delete(keychainOwnerKey)
     }
 
     var baseURL: URL? {
@@ -119,6 +161,7 @@ final class Session: ObservableObject {
             Keychain.delete("savedUsername")
             return
         }
+        tagKeychain()
         Keychain.save(username, for: "savedUsername")
         Keychain.save(password, for: "password")
     }
@@ -129,6 +172,7 @@ final class Session: ObservableObject {
         signedIn = false
         authEnabled = nil
         localMode = false
+        Self.purgeKeychainCredentials()
     }
 
     /// 登录：先探测实例是否开启账号体系；单用户实例直接进入。
