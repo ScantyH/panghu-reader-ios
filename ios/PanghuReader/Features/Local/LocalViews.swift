@@ -367,8 +367,7 @@ struct LocalReaderView: View {
         .padding(.horizontal, 14)
         .padding(.top, 6)
         .padding(.bottom, 8)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(0.06)))
+        .panghuGlass(cornerRadius: 18)
         .padding(.horizontal, 10)
     }
 
@@ -396,8 +395,7 @@ struct LocalReaderView: View {
         .foregroundStyle(theme.text)
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(0.06)))
+        .panghuGlass(cornerRadius: 18)
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
     }

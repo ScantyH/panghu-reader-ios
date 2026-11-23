@@ -510,9 +510,11 @@ struct ReaderView: View {
             }
         }
         .foregroundStyle(theme.text)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 15)
+        .padding(.vertical, 10)
         .panghuGlass(cornerRadius: 24)
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(theme.text.opacity(0.08)))
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
         .padding(.horizontal, 10)
         .padding(.top, 6)
     }
@@ -558,6 +560,8 @@ struct ReaderView: View {
         .padding(.top, 10)
         .padding(.bottom, 8)
         .panghuGlass(cornerRadius: 26)
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(theme.text.opacity(0.08)))
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
         .padding(.horizontal, 10)
         .padding(.bottom, 4)
     }
