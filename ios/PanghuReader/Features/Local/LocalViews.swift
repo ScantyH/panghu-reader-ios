@@ -24,6 +24,7 @@ struct LocalShelfView: View {
     @State private var message: String?
     @State private var pendingDelete: LocalBook?
     @State private var openingBook: LocalBook?
+    @State private var showSources = false
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 16)]
 
@@ -66,6 +67,9 @@ struct LocalShelfView: View {
                 }
             }
             .navigationTitle("本地书架")
+            .sheet(isPresented: $showSources) {
+                NavigationStack { LocalSourcesView() }
+            }
             .fullScreenCover(item: $openingBook) { book in
                 BookOpeningView(coverURL: library.coverURL(for: book), title: book.title) {
                     LocalReaderView(book: book)
@@ -80,9 +84,9 @@ struct LocalShelfView: View {
                             Label("导入 TXT / EPUB", systemImage: "doc.badge.plus")
                         }
                         Button {
-                            message = "本地书源与订阅导入正在接入，先把 TXT 放进来即可开始阅读。"
+                            showSources = true
                         } label: {
-                            Label("导入书源 / 订阅", systemImage: "link.badge.plus")
+                            Label("书源与订阅", systemImage: "link.badge.plus")
                         }
                     } label: {
                         Image(systemName: "plus")
@@ -463,6 +467,13 @@ struct LocalSettingsView: View {
                     LabeledContent("模式", value: "本地模式（无后端）")
                     LabeledContent("本地书", value: "\(library.books.count) 本")
                 }
+                Section("阅读资源") {
+                    NavigationLink {
+                        LocalSourcesView()
+                    } label: {
+                        Label("本地书源与订阅", systemImage: "link")
+                    }
+                }
                 Section("显示") {
                     Picker("外观", selection: $appearance) {
                         Text("跟随系统").tag("system")
@@ -521,5 +532,132 @@ enum LocalBookTypes {
             types.append(epub)
         }
         return types
+    }
+}
+
+// MARK: - 本地书源 / 订阅
+
+struct LocalSourcesView: View {
+    @ObservedObject private var store = LocalSourcesStore.shared
+    @State private var importing = false
+    @State private var showRemote = false
+    @State private var remoteURL = ""
+    @State private var busy = false
+    @State private var message: String?
+
+    var body: some View {
+        List {
+            Section {
+                if store.files.isEmpty {
+                    Text("还没有导入书源或订阅").foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.files) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(item.name).font(.subheadline).lineLimit(1)
+                                Spacer()
+                                Text(item.kind)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                            }
+                            Text("\(item.count) 条 · \(dateText(item.importedAt))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                store.delete(item)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("已保存")
+            } footer: {
+                Text("书源规则需要 reader-panghu 后端的运行时才能抓取；本地模式先把文件收好，连接服务器后可一键导入。")
+            }
+
+            Section("导入") {
+                Button {
+                    importing = true
+                } label: {
+                    Label("从文件导入 JSON", systemImage: "doc.badge.plus")
+                }
+                Button {
+                    showRemote = true
+                } label: {
+                    Label("从订阅地址导入", systemImage: "link")
+                }
+                .disabled(busy)
+            }
+        }
+        .navigationTitle("本地书源")
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                do {
+                    let item = try store.importFile(url: url)
+                    message = "已保存《\(item.name)》，\(item.count) 条"
+                } catch {
+                    message = error.localizedDescription
+                }
+            }
+        }
+        .sheet(isPresented: $showRemote) {
+            NavigationStack {
+                Form {
+                    Section("订阅地址") {
+                        TextField("https://example.com/sources.json", text: $remoteURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                    }
+                }
+                .navigationTitle("导入订阅")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showRemote = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(busy ? "导入中…" : "导入") {
+                            Task { await importRemote() }
+                        }
+                        .disabled(busy || remoteURL.isEmpty)
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+        .alert("提示", isPresented: Binding(
+            get: { message != nil },
+            set: { if !$0 { message = nil } }
+        )) {
+            Button("好") { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    private func importRemote() async {
+        busy = true
+        do {
+            let item = try await store.importRemote(urlString: remoteURL)
+            message = "已保存《\(item.name)》，\(item.count) 条"
+            showRemote = false
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func dateText(_ stamp: Double) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: stamp))
     }
 }

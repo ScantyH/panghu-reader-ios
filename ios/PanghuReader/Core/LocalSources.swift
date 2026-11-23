@@ -1,0 +1,105 @@
+import Foundation
+
+struct LocalSourceFile: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var kind: String        // "书源" / "订阅" / "备份"
+    var count: Int
+    var file: String
+    var importedAt: Double
+}
+
+/// 无后端模式下导入的书源 / 订阅文件：原样保存，连接服务器后可再导入。
+@MainActor
+final class LocalSourcesStore: ObservableObject {
+    static let shared = LocalSourcesStore()
+
+    @Published private(set) var files: [LocalSourceFile] = []
+
+    private let folderName = "LocalSources"
+    private var root: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent(folderName, isDirectory: true)
+    }
+    private var indexFile: URL { root.appendingPathComponent("index.json") }
+
+    private init() {
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        if let data = try? Data(contentsOf: indexFile),
+           let list = try? JSONDecoder().decode([LocalSourceFile].self, from: data) {
+            files = list
+        }
+    }
+
+    private func saveIndex() {
+        if let data = try? JSONEncoder().encode(files) {
+            try? data.write(to: indexFile, options: .atomic)
+        }
+    }
+
+    func fileURL(for item: LocalSourceFile) -> URL {
+        root.appendingPathComponent(item.file)
+    }
+
+    @discardableResult
+    func importFile(url: URL) throws -> LocalSourceFile {
+        let needsStop = url.startAccessingSecurityScopedResource()
+        defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        return try store(data: data, name: url.lastPathComponent)
+    }
+
+    func importRemote(urlString: String) async throws -> LocalSourceFile {
+        var text = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.contains("://") { text = "https://" + text }
+        guard let url = URL(string: text) else {
+            throw LocalLibraryError.message("订阅地址不合法")
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        let (data, _) = try await URLSession.shared.data(for: request)
+        return try store(data: data, name: url.lastPathComponent.isEmpty ? "订阅.json" : url.lastPathComponent)
+    }
+
+    private func store(data: Data, name: String) throws -> LocalSourceFile {
+        let count: Int
+        let kind: String
+        if let array = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+            count = array.count
+            kind = "书源"
+        } else if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let sources = object["sources"] as? [Any] {
+                count = sources.count
+                kind = "订阅"
+            } else if let subs = object["subscriptions"] as? [Any] {
+                count = subs.count
+                kind = "订阅"
+            } else {
+                count = 0
+                kind = "数据"
+            }
+        } else {
+            throw LocalLibraryError.message("不是有效的 JSON 文件")
+        }
+        let fileName = UUID().uuidString + ".json"
+        try data.write(to: root.appendingPathComponent(fileName), options: .atomic)
+        let item = LocalSourceFile(
+            id: UUID().uuidString,
+            name: name,
+            kind: kind,
+            count: count,
+            file: fileName,
+            importedAt: Date().timeIntervalSince1970
+        )
+        files.insert(item, at: 0)
+        saveIndex()
+        return item
+    }
+
+    func delete(_ item: LocalSourceFile) {
+        try? FileManager.default.removeItem(at: fileURL(for: item))
+        files.removeAll { $0.id == item.id }
+        saveIndex()
+    }
+}

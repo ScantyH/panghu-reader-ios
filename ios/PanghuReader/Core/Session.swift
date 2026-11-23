@@ -49,14 +49,17 @@ final class Session: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         let storedInstance = defaults.string(forKey: "instance") ?? ""
+        let keep = defaults.object(forKey: "keepSignedIn") as? Bool ?? true
+        let remember = defaults.object(forKey: "rememberPassword") as? Bool ?? true
+        let local = defaults.bool(forKey: "localMode")
         instance = storedInstance.isEmpty ? Session.defaultInstance : storedInstance
-        keepSignedIn = defaults.object(forKey: "keepSignedIn") as? Bool ?? true
-        rememberPassword = defaults.object(forKey: "rememberPassword") as? Bool ?? true
-        localMode = defaults.bool(forKey: "localMode")
-        token = keepSignedIn ? (Keychain.read("token") ?? "") : ""
+        keepSignedIn = keep
+        rememberPassword = remember
+        localMode = local
+        token = keep ? (Keychain.read("token") ?? "") : ""
         username = defaults.string(forKey: "username") ?? ""
-        signedIn = keepSignedIn && defaults.bool(forKey: "signedIn")
-        if localMode {
+        signedIn = keep && defaults.bool(forKey: "signedIn")
+        if local {
             signedIn = true
             username = "本地用户"
         }
