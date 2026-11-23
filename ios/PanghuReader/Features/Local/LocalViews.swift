@@ -8,6 +8,8 @@ struct LocalMainView: View {
         TabView {
             LocalShelfView()
                 .tabItem { Label("书架", systemImage: "books.vertical") }
+            OfflineSearchView()
+                .tabItem { Label("发现", systemImage: "safari") }
             LocalSettingsView()
                 .tabItem { Label("我的", systemImage: "person") }
         }
@@ -408,7 +410,7 @@ struct LocalReaderView: View {
     }
 }
 
-private struct LocalReadingSettings: View {
+struct LocalReadingSettings: View {
     @Binding var fontSize: Double
     @Binding var lineHeight: Double
     @Binding var themeRaw: String
@@ -555,6 +557,7 @@ enum LocalBookTypes {
 
 struct LocalSourcesView: View {
     @ObservedObject private var store = LocalSourcesStore.shared
+    @ObservedObject private var sourceStore = OfflineSourceStore.shared
     @State private var importing = false
     @State private var showRemote = false
     @State private var remoteURL = ""
@@ -596,6 +599,34 @@ struct LocalSourcesView: View {
                 Text("已保存")
             } footer: {
                 Text("书源规则需要 reader-panghu 后端的运行时才能抓取；本地模式先把文件收好，连接服务器后可一键导入。")
+            }
+
+            Section {
+                if sourceStore.sources.isEmpty {
+                    Text("导入 JSON 后会在这里列出书源").foregroundStyle(.secondary)
+                } else {
+                    ForEach(sourceStore.sources) { source in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(source.name).font(.subheadline).lineLimit(1)
+                                Text(source.isWebViewSource ? "WebView 源 · 可离线运行" : "规则源 · 离线引擎接入中")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { sourceStore.isEnabled(source) },
+                                set: { sourceStore.setEnabled(source, enabled: $0) }
+                            ))
+                            .labelsHidden()
+                            .disabled(!source.isWebViewSource)
+                        }
+                    }
+                }
+            } header: {
+                Text("书源（\(sourceStore.executableSources.count) 个可离线）")
+            } footer: {
+                Text("WebView 源会在 App 内用离屏浏览器执行其 JS；连接服务器时仍优先走后端规则。")
             }
 
             Section("导入") {
@@ -663,6 +694,7 @@ struct LocalSourcesView: View {
         busy = true
         do {
             let item = try await store.importRemote(urlString: remoteURL)
+            OfflineSourceStore.shared.reload()
             message = "已保存《\(item.name)》，\(item.count) 条"
             showRemote = false
         } catch {
