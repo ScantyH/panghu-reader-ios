@@ -50,24 +50,7 @@ struct LocalShelfView: View {
                             Button {
                                 openingBook = book
                             } label: {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    LocalCoverView(book: book, library: library)
-                                        .aspectRatio(0.72, contentMode: .fit)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10)
-                                                .strokeBorder(Color.primary.opacity(0.06))
-                                        )
-                                        .shadow(color: .black.opacity(0.1), radius: 8, y: 4)
-                                    Text(book.title)
-                                        .font(.footnote.weight(.medium))
-                                        .lineLimit(2)
-                                        .foregroundStyle(.primary)
-                                    Text("\(book.chapters.count) 章 · 本地")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    ReadingProgressBar(value: book.readingProgress, height: 2)
-                                }
+                                LocalBookCell(book: book, coverURL: library.coverURL(for: book))
                             }
                             .buttonStyle(PressableCardStyle())
                             .contextMenu {
@@ -148,11 +131,11 @@ struct LocalShelfView: View {
 
 struct LocalCoverView: View {
     let book: LocalBook
-    let library: LocalLibrary
+    let coverURL: URL?
 
     var body: some View {
         Group {
-            if let url = library.coverURL(for: book) {
+            if let url = coverURL {
                 AsyncImage(url: url) { phase in
                     if let image = phase.image {
                         image.resizable().scaledToFill()
@@ -499,6 +482,33 @@ struct LocalSettingsView: View {
                 }
             }
             .navigationTitle("我的")
+        }
+    }
+}
+
+
+private struct LocalBookCell: View {
+    let book: LocalBook
+    let coverURL: URL?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            LocalCoverView(book: book, coverURL: coverURL)
+                .aspectRatio(0.72, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(Color.primary.opacity(0.06))
+                )
+                .shadow(color: .black.opacity(0.1), radius: 8, y: 4)
+            Text(book.title)
+                .font(.footnote.weight(.medium))
+                .lineLimit(2)
+                .foregroundStyle(.primary)
+            Text("\(book.chapters.count) 章 · 本地")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            ReadingProgressBar(value: book.readingProgress, height: 2)
         }
     }
 }

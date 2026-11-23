@@ -188,7 +188,10 @@ final class LocalLibrary: ObservableObject {
         ))
         if let text = String(data: data, encoding: gb) { return text }
         if let text = String(data: data, encoding: .utf16) { return text }
-        if let text = String(data: data, encoding: .big5) { return text }
+        let big5 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.big5.rawValue)
+        ))
+        if let text = String(data: data, encoding: big5) { return text }
         return nil
     }
 }
