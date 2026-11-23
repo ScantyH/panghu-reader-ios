@@ -78,13 +78,14 @@ struct ReaderView: View {
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.paper.rawValue
-    @AppStorage("reader.turnMode") private var turnMode = "scroll"
+    @AppStorage("reader.turnMode") private var turnMode = "curl"
+    @AppStorage("reader.turnModeVersion") private var turnModeVersion = 0
     @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
     @AppStorage("reader.textAlignment") private var textAlignment = "leading"
     @AppStorage("reader.titleScale") private var titleScale = 1.3
     @AppStorage("reader.fontName") private var fontName = ""
 
-    private var pageMode: Bool { false }
+    private var pageMode: Bool { turnMode != "scroll" }
     @AppStorage("reader.convert") private var convertMode = ""
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
     @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
@@ -110,7 +111,13 @@ struct ReaderView: View {
     var body: some View {
         ZStack(alignment: .top) {
             themeBackground
-            content
+            Group {
+                if turnMode != "scroll" {
+                    curlPager
+                } else {
+                    content
+                }
+            }
                 .opacity(loading ? 0.35 : 1)
                 .animation(.easeInOut(duration: 0.18), value: loading)
                 .overlay(alignment: .top) {
@@ -195,7 +202,11 @@ struct ReaderView: View {
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .onAppear {
-            if turnMode != "scroll" { turnMode = "scroll" }
+            // 1.2.1 曾把翻页方式强制成滚动；这里只迁移一次，恢复卷页动画。
+            if turnModeVersion < 2 {
+                turnMode = "curl"
+                turnModeVersion = 2
+            }
         }
         .task {
             await loadChapters()
@@ -1555,6 +1566,20 @@ private struct ReaderSettingsView: View {
                     Text("排版")
                 } footer: {
                     Text("所有排版/距离只保存在本机，不会同步到后端。")
+                }
+
+                Section {
+                    Picker("翻页方式", selection: $turnMode) {
+                        Text("滚动翻页").tag("scroll")
+                        Text("覆盖翻页").tag("cover")
+                        Text("平移翻页").tag("slide")
+                        Text("仿真翻页").tag("curl")
+                    }
+                    .pickerStyle(.inline)
+                } header: {
+                    Text("翻页方式")
+                } footer: {
+                    Text("覆盖/平移/仿真都是真实跟手卷页；滚动模式连续滚动。")
                 }
 
                 Section {
