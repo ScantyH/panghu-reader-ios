@@ -377,26 +377,19 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             ]
         } catch {
             Diagnostics.shared.record("SOURCE", "HTTP 失败 \(method) \(rawURL)：\(error.localizedDescription)")
-            // 胖虎源这类源在 http.Get 里会把异常吞成 null，然后访问 r.data 报
-            // “Cannot read properties of null”。这里做一次换线路重试，并返回
-            // 结构化响应而不是 reject，让源能给出可读错误。
-            let alternate = rawURL
-                .replacingOccurrences(of: "185.239.84.143", with: "103.236.89.98")
-                .replacingOccurrences(of: "103.236.89.98", with: "185.239.84.143")
-            if alternate != rawURL, let altURL = URL(string: alternate) {
-                var retry = request
-                retry.url = altURL
-                if let (data, response) = try? await URLSession.shared.data(for: retry) {
-                    let http = response as? HTTPURLResponse
-                    return [
-                        "statusCode": http?.statusCode ?? 0,
-                        "url": response.url?.absoluteString ?? alternate,
-                        "headers": [String: [String]](),
-                        "body": data.base64EncodedString(),
-                        "data": LocalLibrary.decodeText(data) ?? "",
-                        "statusMessage": "",
-                    ]
-                }
+            // 源脚本的 http.Get 会把异常吞成 null，再访问 r.data 时报
+            // “Cannot read properties of null”。这里重试一次，并返回结构化
+            // 响应而不是 reject，让源能给出可读错误，而不是抛 JS TypeError。
+            if let (data, response) = try? await URLSession.shared.data(for: request) {
+                let http = response as? HTTPURLResponse
+                return [
+                    "statusCode": http?.statusCode ?? 0,
+                    "url": response.url?.absoluteString ?? rawURL,
+                    "headers": [String: [String]](),
+                    "body": data.base64EncodedString(),
+                    "data": LocalLibrary.decodeText(data) ?? "",
+                    "statusMessage": "",
+                ]
             }
             return [
                 "statusCode": 0,
