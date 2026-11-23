@@ -67,7 +67,7 @@ struct BackupView: View {
             }
 
             Section("地址示例") {
-                Text("https://dav.example.com/remote.php/dav/files/me/reader-panghu.json")
+                Text("WebDAV 文件地址")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)

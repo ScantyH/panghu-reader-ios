@@ -83,7 +83,7 @@ struct RssView: View {
         NavigationStack {
             Form {
                 Section("订阅地址") {
-                    TextField("https://example.com/feed.xml", text: $newURL)
+                    TextField("RSS 地址", text: $newURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)

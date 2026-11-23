@@ -258,7 +258,7 @@ struct SourcesView: View {
         NavigationStack {
             Form {
                 Section("书源订阅链接") {
-                    TextField("https://…/book-sources.json", text: $urlText)
+                    TextField("书源订阅地址", text: $urlText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)

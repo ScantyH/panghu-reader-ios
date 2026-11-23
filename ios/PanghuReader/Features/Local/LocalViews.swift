@@ -695,7 +695,7 @@ struct LocalSourcesView: View {
             NavigationStack {
                 Form {
                     Section("订阅地址") {
-                        TextField("https://example.com/sources.json", text: $remoteURL)
+                        TextField("订阅地址", text: $remoteURL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
