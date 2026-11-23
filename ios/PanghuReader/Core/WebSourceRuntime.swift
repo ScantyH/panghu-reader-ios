@@ -74,10 +74,11 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             navigationContinuation = continuation
             navigationFinished = false
+            let html = rewrittenHTML()
             if let base = URL(string: source.bookSourceUrl) {
-                webView.loadHTMLString(source.html, baseURL: base)
+                webView.loadHTMLString(html, baseURL: base)
             } else {
-                webView.loadHTMLString(source.html, baseURL: nil)
+                webView.loadHTMLString(html, baseURL: nil)
             }
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
@@ -92,6 +93,17 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         _ = try? await webView.evaluateJavaScript(Self.exportShim)
         isReady = true
         Diagnostics.shared.record("SOURCE", "已载入书源 \(source.name)")
+    }
+
+    private func rewrittenHTML() -> String {
+        var html = source.html
+        for pair in source.rewrites {
+            let parts = pair.components(separatedBy: "=>")
+            if parts.count == 2, !parts[0].isEmpty {
+                html = html.replacingOccurrences(of: parts[0], with: parts[1])
+            }
+        }
+        return html
     }
 
     private func loadJQuery() -> String {
@@ -288,15 +300,28 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     private func cacheValue(_ key: String) -> String {
-        if let value = cache[key] { return value }
+        if let value = cache[key], !value.isEmpty { return value }
+        let keyValue = vars["key"] ?? ""
         switch key {
         case "pyqdKey", "qdAuthKey":
-            return vars["key"] ?? ""
+            return keyValue
         case "pyqdDid":
             return deviceID
+        case "qdAuthToken":
+            guard !keyValue.isEmpty else { return "" }
+            let stamp = Int(Date().timeIntervalSince1970 * 1000)
+            return Self.md5("\(keyValue)|\(stamp)")
+        case "LoginInfo":
+            guard !keyValue.isEmpty else { return "" }
+            return "{\"书源密钥\":\"\(keyValue)\",\"key\":\"\(keyValue)\"}"
         default:
             return ""
         }
+    }
+
+    private static func md5(_ text: String) -> String {
+        let digest = Insecure.MD5.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     private func performHTTP(_ args: [Any]) async -> Any {

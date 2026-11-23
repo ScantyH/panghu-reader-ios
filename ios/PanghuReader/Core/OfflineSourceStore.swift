@@ -11,6 +11,7 @@ struct OfflineSource: Identifiable, Hashable {
     let searchUrl: String
     let loginUrl: String
     let rawJSON: String
+    let rewrites: [String]
 
     var id: String { bookSourceUrl }
     var isWebViewSource: Bool { !html.isEmpty }
@@ -119,6 +120,12 @@ final class OfflineSourceStore: ObservableObject {
                 guard !sourceUrl.isEmpty else { continue }
                 let raw = (try? JSONSerialization.data(withJSONObject: dict))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                let runtime = dict["_runtime"] as? [String: Any]
+                let rewriteList = (runtime?["rewrites"] as? [[String: Any]] ?? []).compactMap { item -> String? in
+                    let from = Self.string(item["from"])
+                    let to = Self.string(item["to"])
+                    return from.isEmpty || to.isEmpty ? nil : "\(from)=>\(to)"
+                }
                 let source = OfflineSource(
                     bookSourceUrl: sourceUrl,
                     name: Self.string(dict["bookSourceName"]).isEmpty ? "未命名书源" : Self.string(dict["bookSourceName"]),
@@ -126,7 +133,8 @@ final class OfflineSourceStore: ObservableObject {
                     html: Self.string(dict["html"]),
                     searchUrl: Self.string(dict["searchUrl"]),
                     loginUrl: Self.string(dict["loginUrl"]),
-                    rawJSON: raw
+                    rawJSON: raw,
+                    rewrites: rewriteList
                 )
                 found[source.bookSourceUrl] = source
             }
@@ -137,8 +145,16 @@ final class OfflineSourceStore: ObservableObject {
             enabledIDs = Set(stored)
         } else {
             enabledIDs = Set(sources.filter(\.isExecutable).map(\.id))
-            UserDefaults.standard.set(Array(enabledIDs), forKey: enabledKey)
         }
+        // 新导入的书源自动启用；用户手动关掉的不会被重新打开
+        let seenKey = "offline.seenSources"
+        var seen = Set(UserDefaults.standard.array(forKey: seenKey) as? [String] ?? [])
+        for source in sources where source.isExecutable && !seen.contains(source.id) {
+            enabledIDs.insert(source.id)
+            seen.insert(source.id)
+        }
+        UserDefaults.standard.set(Array(seen), forKey: seenKey)
+        UserDefaults.standard.set(Array(enabledIDs), forKey: enabledKey)
     }
 
     private static func flatten(_ json: Any) -> [Any] {

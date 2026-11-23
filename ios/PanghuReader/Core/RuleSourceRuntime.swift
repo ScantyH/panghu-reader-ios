@@ -68,7 +68,13 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
                 }
             }
         }
-        let json = source.rawJSON.isEmpty ? "{}" : source.rawJSON
+        var json = source.rawJSON.isEmpty ? "{}" : source.rawJSON
+        for pair in source.rewrites {
+            let parts = pair.components(separatedBy: "=>")
+            if parts.count == 2, !parts[0].isEmpty {
+                json = json.replacingOccurrences(of: parts[0], with: parts[1])
+            }
+        }
         let vars = OfflineSourceVars.load(source.bookSourceUrl)
         let varsJSON = (try? JSONSerialization.data(withJSONObject: vars))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
