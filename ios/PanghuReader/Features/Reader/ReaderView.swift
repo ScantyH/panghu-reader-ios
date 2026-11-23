@@ -64,6 +64,9 @@ struct ReaderView: View {
     @State private var curlPageIndex = 0
     @State private var curlTargetOffset = 0
     @State private var lastCurlChapter = -1
+    @State private var chapterPage = 1
+    @State private var chapterPageCount = 1
+    @State private var pageStarts: [Int] = []
     @State private var showingCache = false
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
@@ -102,22 +105,12 @@ struct ReaderView: View {
         ZStack(alignment: .top) {
             themeBackground
             Group {
-                if turnMode == "curl" {
+                if turnMode != "scroll" {
                     curlPager
                 } else {
                     content
                 }
             }
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if showChrome {
-                        topBar.transition(.move(edge: .top).combined(with: .opacity))
-                    }
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if showChrome {
-                        bottomBar.transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
                 .opacity(loading ? 0.35 : 1)
                 .animation(.easeInOut(duration: 0.18), value: loading)
                 .overlay(alignment: .top) {
@@ -133,6 +126,38 @@ struct ReaderView: View {
                     }
                 }
                 .animation(.easeInOut(duration: 0.2), value: syncBanner)
+
+            if showChrome {
+                topBar
+                    .frame(maxWidth: .infinity, alignment: .top)
+                    .safeAreaPadding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(3)
+            }
+
+            if showChrome {
+                VStack {
+                    Spacer()
+                    bottomBar
+                }
+                .safeAreaPadding(.bottom, 6)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(3)
+            }
+
+            if !showChrome {
+                chapterHUD
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .safeAreaPadding(.top, 8)
+                    .allowsHitTesting(false)
+                    .zIndex(2)
+                pageHUD
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .safeAreaPadding(.bottom, 10)
+                    .allowsHitTesting(false)
+                    .zIndex(2)
+            }
+
             if let turnSnapshot {
                 Image(uiImage: turnSnapshot)
                     .resizable()
@@ -277,22 +302,24 @@ struct ReaderView: View {
     // MARK: - 仿真卷页
 
     private var curlPager: some View {
-        GeometryReader { geometry in
-            let text = paragraphs.joined(separator: "\n")
-            let config = CurlPageConfig(
-                fontSize: fontSize,
-                lineHeight: lineHeight,
-                paragraphSpacing: paragraphSpacing,
-                firstLineIndent: firstLineIndent,
-                alignment: textAlignment,
-                fontName: fontName,
-                theme: theme
-            )
-            let size = CGSize(
-                width: max(120, geometry.size.width - 40),
-                height: max(160, geometry.size.height - 150)
-            )
-            let pages = CurlPaginator.paginate(text: text, size: size, config: config)
+        let text = paragraphs.joined(separator: "\n")
+        let config = CurlPageConfig(
+            fontSize: fontSize,
+            lineHeight: lineHeight,
+            paragraphSpacing: paragraphSpacing,
+            firstLineIndent: firstLineIndent,
+            alignment: textAlignment,
+            fontName: fontName,
+            theme: theme,
+            textInsets: UIEdgeInsets(top: 106, left: 24, bottom: 126, right: 24)
+        )
+        let screen = UIScreen.main.bounds.size
+        let size = CGSize(
+            width: max(120, screen.width - config.textInsets.left - config.textInsets.right),
+            height: max(160, screen.height - config.textInsets.top - config.textInsets.bottom)
+        )
+        let pages = CurlPaginator.paginate(text: text, size: size, config: config)
+        return Group {
             if pages.isEmpty {
                 ProgressView().tint(theme.text.opacity(0.5))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -301,7 +328,9 @@ struct ReaderView: View {
                     pages: pages,
                     currentIndex: $curlPageIndex,
                     config: config,
-                    onPageChanged: { _, start in
+                    onPageChanged: { page, start in
+                        chapterPage = page + 1
+                        chapterPageCount = pages.count
                         let paragraph = text.prefix(start).filter { $0 == "\n" }.count
                         topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
                         scheduleSave()
@@ -318,7 +347,9 @@ struct ReaderView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.background)
+        .ignoresSafeArea()
     }
 
     private func syncCurlPage(_ pages: [CurlPage]) {
@@ -327,6 +358,8 @@ struct ReaderView: View {
         let target = curlTargetOffset
         let page = pages.lastIndex(where: { $0.start <= target }) ?? 0
         curlPageIndex = page
+        chapterPage = page + 1
+        chapterPageCount = pages.count
         let start = pages[page].start
         let text = paragraphs.joined(separator: "\n")
         let paragraph = text.prefix(start).filter { $0 == "\n" }.count
@@ -513,15 +546,80 @@ struct ReaderView: View {
         .animation(.easeInOut(duration: 0.2), value: showChrome)
     }
 
+    private var chapterHUD: some View {
+        Text(chapterTitle)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(theme.text.opacity(0.55))
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .panghuGlass(cornerRadius: 12)
+            .padding(.leading, 12)
+    }
+
+    private var pageHUD: some View {
+        HStack {
+            Text("\(displayedPage)/\(max(1, chapterPageCount))")
+            Spacer()
+            Text("\(Int(progressFraction * 100))%")
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(theme.text.opacity(0.55))
+        .padding(.horizontal, 18)
+    }
+
+    private var displayedPage: Int {
+        if turnMode != "scroll" { return min(max(1, chapterPage), max(1, chapterPageCount)) }
+        guard !pageStarts.isEmpty else { return 1 }
+        let offset = joinedOffset(ofParagraph: topParagraph)
+        let page = pageStarts.lastIndex(where: { $0 <= offset }) ?? 0
+        return min(pageStarts.count, page + 1)
+    }
+
+    private func joinedOffset(ofParagraph paragraph: Int) -> Int {
+        let count = max(0, min(paragraph, paragraphs.count))
+        return paragraphs.prefix(count).reduce(0) { $0 + $1.count } + max(0, count - 1)
+    }
+
+    private func refreshPageStats() {
+        guard !paragraphs.isEmpty else {
+            pageStarts = []
+            chapterPageCount = 1
+            return
+        }
+        let config = CurlPageConfig(
+            fontSize: fontSize,
+            lineHeight: lineHeight,
+            paragraphSpacing: paragraphSpacing,
+            firstLineIndent: firstLineIndent,
+            alignment: textAlignment,
+            fontName: fontName,
+            theme: theme
+        )
+        let width = max(160, UIScreen.main.bounds.width - horizontalPadding * 2 - 8)
+        let height = max(200, UIScreen.main.bounds.height - 250)
+        let pages = CurlPaginator.paginate(
+            text: paragraphs.joined(separator: "\n"),
+            size: CGSize(width: width, height: height),
+            config: config
+        )
+        pageStarts = pages.map(\.start)
+        chapterPageCount = max(1, pages.count)
+        chapterPage = min(chapterPage, chapterPageCount)
+    }
+
     private var topBar: some View {
         HStack(spacing: 12) {
             Button { dismiss() } label: {
-                Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 20, weight: .semibold))
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
             }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(book.name).font(.footnote.weight(.semibold)).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(book.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(chapters.isEmpty ? chapterTitle : "\(showingCache ? "离线 · " : "")\(chapterTitle) · \(index + 1)/\(chapters.count)")
-                    .font(.caption2)
+                    .font(.caption)
                     .opacity(0.6)
                     .lineLimit(1)
             }
@@ -530,6 +628,9 @@ struct ReaderView: View {
                 Task { await addBookmark() }
             } label: {
                 Image(systemName: "bookmark")
+                    .font(.system(size: 19, weight: .medium))
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
             Menu {
                 Button {
@@ -580,6 +681,9 @@ struct ReaderView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
         }
         .foregroundStyle(theme.text)
@@ -594,13 +698,15 @@ struct ReaderView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Text("\(displayedPage)/\(max(1, chapterPageCount))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(theme.text.opacity(0.6))
                 ReadingProgressBar(value: progressFraction)
                     .frame(maxWidth: .infinity)
                 Text("\(Int(progressFraction * 100))%")
-                    .font(.caption2)
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(theme.text.opacity(0.6))
-                    .monospacedDigit()
             }
             HStack {
                 Button { Task { await loadChapter(index - 1) } } label: {
@@ -625,13 +731,13 @@ struct ReaderView: View {
                 }
                 .disabled(index + 1 >= chapters.count)
             }
-            .font(.caption)
+            .font(.system(size: 13, weight: .medium))
             .labelStyle(.vstack)
             .foregroundStyle(theme.text)
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
         .panghuGlass(cornerRadius: 26)
         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(theme.text.opacity(0.08)))
         .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
@@ -887,6 +993,7 @@ struct ReaderView: View {
         paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        refreshPageStats()
         dpMarkers = []
         refreshParagraphComments()
         if paragraphs.isEmpty {
@@ -1569,10 +1676,13 @@ private extension LabelStyle where Self == VerticalLabelStyle {
 
 private struct VerticalLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
-        VStack(spacing: 3) {
-            configuration.icon.font(.system(size: 16))
-            configuration.title.font(.system(size: 10))
+        VStack(spacing: 4) {
+            configuration.icon.font(.system(size: 20, weight: .medium))
+            configuration.title.font(.system(size: 11.5, weight: .medium))
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
     }
 }
 

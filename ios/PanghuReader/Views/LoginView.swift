@@ -71,7 +71,7 @@ struct LoginView: View {
                     } header: {
                         Text("服务地址")
                     } footer: {
-                        Text("填你的 reader-panghu 服务地址，例如 https://your-server.example。也可以留空使用本地模式。")
+                        Text("填你的 reader-panghu 服务地址，例如 服务器地址:端口。也可以留空使用本地模式。")
                     }
                 }
                 .navigationTitle("更改地址")

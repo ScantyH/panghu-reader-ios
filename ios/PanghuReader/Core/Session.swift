@@ -7,7 +7,7 @@ import Combine
 final class Session: ObservableObject {
     /// 不内置任何人的后端地址：首次安装只显示模板，由用户自己填写。
     static let defaultInstance = ""
-    static let instancePlaceholder = "https://your-server.example"
+    static let instancePlaceholder = "服务器地址"
     private static let installIDKey = "install.id"
     private static let keychainOwnerKey = "credential.install"
 
@@ -181,7 +181,7 @@ final class Session: ObservableObject {
         if !text.contains("://") { text = "https://" + text }
         while text.hasSuffix("/") { text.removeLast() }
         guard let url = URL(string: text), url.host != nil else {
-            throw APIError(message: "实例地址不合法，例如 https://your-server.example")
+            throw APIError(message: "实例地址不合法，请填写完整的服务器地址")
         }
         localMode = false
 

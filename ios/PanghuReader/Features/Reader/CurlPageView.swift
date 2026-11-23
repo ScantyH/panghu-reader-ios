@@ -14,6 +14,7 @@ struct CurlPageConfig {
     var alignment: String
     var fontName: String
     var theme: ReaderTheme
+    var textInsets: UIEdgeInsets = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
 
     var font: UIFont {
         if !fontName.isEmpty, let custom = UIFont(name: fontName, size: fontSize) {
@@ -265,7 +266,7 @@ private final class CurlPageController: UIViewController {
         textView.isSelectable = false
         textView.isScrollEnabled = false
         textView.backgroundColor = .clear
-        textView.textContainerInset = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+        textView.textContainerInset = config.textInsets
         textView.textContainer.lineFragmentPadding = 0
         textView.attributedText = config.attributed(page.text)
         textView.translatesAutoresizingMaskIntoConstraints = false
