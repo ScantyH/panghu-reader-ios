@@ -15,6 +15,8 @@ struct CurlPageConfig {
     var fontName: String
     var theme: ReaderTheme
     var textInsets: UIEdgeInsets = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+    var title: String = ""
+    var titleFontSize: Double = 24
 
     var font: UIFont {
         if !fontName.isEmpty, let custom = UIFont(name: fontName, size: fontSize) {
@@ -33,7 +35,7 @@ struct CurlPageConfig {
         paragraph.paragraphSpacing = max(0, fontSize * paragraphSpacing)
         paragraph.alignment = alignment == "center" ? .center : .left
         paragraph.firstLineHeadIndent = max(0, firstLineIndent) * fontSize
-        return NSAttributedString(
+        let result = NSMutableAttributedString(
             string: text,
             attributes: [
                 .font: font,
@@ -41,6 +43,17 @@ struct CurlPageConfig {
                 .paragraphStyle: paragraph,
             ]
         )
+        if !title.isEmpty, text.hasPrefix(title) {
+            let titleParagraph = NSMutableParagraphStyle()
+            titleParagraph.lineSpacing = 6
+            titleParagraph.paragraphSpacing = max(10, fontSize * 0.8)
+            titleParagraph.alignment = alignment == "center" ? .center : .left
+            result.addAttributes([
+                .font: UIFont.boldSystemFont(ofSize: titleFontSize),
+                .paragraphStyle: titleParagraph,
+            ], range: (text as NSString).range(of: title))
+        }
+        return result
     }
 }
 

@@ -91,7 +91,7 @@ struct ReaderView: View {
     @AppStorage("reader.convert") private var convertMode = ""
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
     @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
-    @AppStorage("reader.horizontalPadding") private var horizontalPadding = 24.0
+    @AppStorage("reader.horizontalPadding") private var horizontalPadding = 8.0
 
     private var theme: ReaderTheme {
         if themeRaw == "auto" {
@@ -340,7 +340,9 @@ struct ReaderView: View {
     // MARK: - 仿真卷页
 
     private var curlPager: some View {
-        let text = paragraphs.joined(separator: "\n")
+        let bodyText = paragraphs.joined(separator: "\n")
+        let titlePrefix = chapterTitle.isEmpty ? "" : chapterTitle + "\n\n"
+        let text = titlePrefix + bodyText
         let config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
@@ -349,7 +351,9 @@ struct ReaderView: View {
             alignment: textAlignment,
             fontName: fontName,
             theme: theme,
-            textInsets: UIEdgeInsets(top: 106, left: 24, bottom: 126, right: 24)
+            textInsets: UIEdgeInsets(top: 84, left: 10, bottom: 92, right: 10),
+            title: chapterTitle,
+            titleFontSize: fontSize * titleScale
         )
         let screen = UIScreen.main.bounds.size
         let size = CGSize(
@@ -370,7 +374,8 @@ struct ReaderView: View {
                         chapterPage = page + 1
                         chapterPageCount = pages.count
                         titleScrolledOut = page > 0
-                        let paragraph = text.prefix(start).filter { $0 == "\n" }.count
+                        let raw = text.prefix(start).filter { $0 == "\n" }.count
+                        let paragraph = raw - (chapterTitle.isEmpty ? 0 : 2)
                         topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
                         scheduleSave()
                     },
@@ -394,7 +399,8 @@ struct ReaderView: View {
     private func syncCurlPage(_ pages: [CurlPage]) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
-        let target = curlTargetOffset
+        let titlePrefix = chapterTitle.isEmpty ? 0 : chapterTitle.count + 2
+        let target = curlTargetOffset + titlePrefix
         let page = pages.lastIndex(where: { $0.start <= target }) ?? 0
         curlPageIndex = page
         chapterPage = page + 1
@@ -402,7 +408,8 @@ struct ReaderView: View {
         titleScrolledOut = page > 0
         let start = pages[page].start
         let text = paragraphs.joined(separator: "\n")
-        let paragraph = text.prefix(start).filter { $0 == "\n" }.count
+        let raw = text.prefix(start).filter { $0 == "\n" }.count
+        let paragraph = raw - (chapterTitle.isEmpty ? 0 : 2)
         topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
     }
 
@@ -445,8 +452,8 @@ struct ReaderView: View {
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(.top, 14)
-                        .padding(.bottom, 6)
+                        .padding(.top, 2)
+                        .padding(.bottom, 4)
                         .id("title")
                     }
                     ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
@@ -520,7 +527,7 @@ struct ReaderView: View {
                 .transition(.opacity)
                 .animation(.easeInOut(duration: 0.18), value: index)
                 .padding(.horizontal, horizontalPadding)
-                .padding(.bottom, 28)
+                .padding(.bottom, 8)
             }
             .coordinateSpace(name: "reader")
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
@@ -1020,7 +1027,7 @@ struct ReaderView: View {
                 lastCurlChapter = -1
                 curlPageIndex = 0
             }
-            restoreTarget = offset > 0 ? paragraphIndex(for: offset) : -1
+            restoreTarget = offset > 0 ? (paragraphIndex(for: offset) > 0 ? paragraphIndex(for: offset) : -1) : -1
             if offset == 0 { saveProgress(force: true) }
             startPreload(after: next)
             return
@@ -1042,8 +1049,10 @@ struct ReaderView: View {
                 curlPageIndex = 0
             }
             if offset > 0 {
-                // 先还原到上次位置，还原完成前不写进度，避免把 0 写回服务端
-                restoreTarget = paragraphIndex(for: offset)
+                // 先还原到上次位置；如果还在第一段，就保留大章节标题，
+                // 否则开头只剩正文、章节名被滚出屏幕。
+                let paragraph = paragraphIndex(for: offset)
+                restoreTarget = paragraph > 0 ? paragraph : -1
             } else {
                 // 新章节必须回到顶部（连章节标题一起），否则会停在上一章的滚动位置
                 restoreTarget = -1
@@ -1617,7 +1626,7 @@ private struct ReaderSettingsView: View {
                     stepperRow("段距", value: $paragraphSpacing, range: 0.3...1.8, step: 0.05) { String(format: "%.2f", $0) }
                     stepperRow("首行缩进", value: $firstLineIndent, range: 0...2, step: 1) { "\(Int($0)) 字" }
                     stepperRow("字距", value: $letterSpacing, range: 0...2, step: 0.1) { String(format: "%.1f", $0) }
-                    stepperRow("页边距", value: $horizontalPadding, range: 12...40, step: 2) { "\(Int($0))" }
+                    stepperRow("页边距", value: $horizontalPadding, range: 0...40, step: 2) { "\(Int($0))" }
                 }
 
                 Section {
@@ -1786,7 +1795,7 @@ private struct AdvancedReaderSettingsView: View {
                     fontSize = 17
                     lineHeight = 1.6
                     paragraphSpacing = 0.55
-                    horizontalPadding = 18
+                    horizontalPadding = 8
                     firstLineIndent = 2
                     letterSpacing = 0
                 }
@@ -1794,7 +1803,7 @@ private struct AdvancedReaderSettingsView: View {
                     fontSize = 19
                     lineHeight = 1.9
                     paragraphSpacing = 0.85
-                    horizontalPadding = 24
+                    horizontalPadding = 8
                     firstLineIndent = 2
                     letterSpacing = 0
                 }
@@ -1802,7 +1811,7 @@ private struct AdvancedReaderSettingsView: View {
                     fontSize = 23
                     lineHeight = 2.1
                     paragraphSpacing = 1.0
-                    horizontalPadding = 26
+                    horizontalPadding = 10
                     firstLineIndent = 2
                     letterSpacing = 0.2
                 }
@@ -1813,7 +1822,7 @@ private struct AdvancedReaderSettingsView: View {
                     lineHeight = 1.9
                     paragraphSpacing = 0.85
                     firstLineIndent = 2
-                    horizontalPadding = 24
+                    horizontalPadding = 8
                     letterSpacing = 0
                 }
             }
