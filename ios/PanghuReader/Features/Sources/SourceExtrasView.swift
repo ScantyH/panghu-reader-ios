@@ -138,7 +138,7 @@ struct SourceLinesView: View {
                 Text("这个书源没有配置多线路").foregroundStyle(.secondary)
             } else {
                 Section {
-                    ForEach(lines, id: \.url) { line in
+                    ForEach(lines, id: \.self) { (line: SourceLine) in
                         Button {
                             Task { await select(line) }
                         } label: {
