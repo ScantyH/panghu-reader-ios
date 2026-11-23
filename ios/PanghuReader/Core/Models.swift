@@ -593,52 +593,165 @@ struct DpMarker: Identifiable, Decodable, Hashable {
     }
 }
 
+struct DpCard: Identifiable, Decodable, Hashable {
+    let paragraph: Int
+    let src: String
+    let alt: String
+    var id: String { "\(paragraph)-\(src)" }
+
+    enum CodingKeys: String, CodingKey { case paragraph, src, alt }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        paragraph = container.flexInt(.paragraph) ?? 0
+        src = container.flexString(.src) ?? ""
+        alt = container.flexString(.alt) ?? ""
+    }
+}
+
 struct DpCommentsResult: Decodable {
     let markers: [DpMarker]
-    let cards: [String]
+    let cards: [DpCard]
 
     enum CodingKeys: String, CodingKey { case markers, cards }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         markers = (try? container.decodeIfPresent([DpMarker].self, forKey: .markers)) ?? []
-        cards = (try? container.decodeIfPresent([String].self, forKey: .cards)) ?? []
+        cards = (try? container.decodeIfPresent([DpCard].self, forKey: .cards)) ?? []
     }
 }
 
 struct DpComment: Identifiable, Decodable, Hashable {
     let id: String
     let user: String
+    let avatar: String
     let content: String
     let quote: String
     let agree: Int
+    let disagree: Int
     let ip: String
     let time: Int
+    let images: [String]
+    let audio: String
+    let audioTime: Int
+    let floor: Int
+    let replyCount: Int
+    let titles: [String]
 
-    enum CodingKeys: String, CodingKey { case id, user, content, quote, agree, ip, time }
+    enum CodingKeys: String, CodingKey {
+        case id, user, avatar, content, quote, agree, disagree, ip, time
+        case images, audio, audioTime, floor, replyCount, titles
+    }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = container.flexString(.id) ?? UUID().uuidString
         user = container.flexString(.user) ?? "书友"
+        avatar = container.flexString(.avatar) ?? ""
         content = container.flexString(.content) ?? ""
         quote = container.flexString(.quote) ?? ""
         agree = container.flexInt(.agree) ?? 0
+        disagree = container.flexInt(.disagree) ?? 0
         ip = container.flexString(.ip) ?? ""
         time = container.flexInt(.time) ?? 0
+        images = (try? container.decodeIfPresent([String].self, forKey: .images)) ?? []
+        audio = container.flexString(.audio) ?? ""
+        audioTime = container.flexInt(.audioTime) ?? 0
+        floor = container.flexInt(.floor) ?? 0
+        replyCount = container.flexInt(.replyCount) ?? 0
+        titles = (try? container.decodeIfPresent([String].self, forKey: .titles)) ?? []
+    }
+}
+
+struct DpCounts: Decodable, Hashable {
+    let all: Int
+    let img: Int
+    let audio: Int
+
+    enum CodingKeys: String, CodingKey { case all, allCap = "All", img, imgCap = "Img", image, audio, audioCap = "Audio" }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        all = container.flexInt(.all) ?? container.flexInt(.allCap) ?? 0
+        img = container.flexInt(.img) ?? container.flexInt(.imgCap) ?? container.flexInt(.image) ?? 0
+        audio = container.flexInt(.audio) ?? container.flexInt(.audioCap) ?? 0
+    }
+
+    static let zero = DpCounts()
+    private init() {
+        all = 0
+        img = 0
+        audio = 0
     }
 }
 
 struct DpPanelResult: Decodable {
     let comments: [DpComment]
     let total: Int
+    let offset: Int
+    let limit: Int
+    let hasMore: Bool
+    let panelURL: String
+    let html: String
+    let counts: DpCounts
 
-    enum CodingKeys: String, CodingKey { case comments, total }
+    enum CodingKeys: String, CodingKey {
+        case comments, total, offset, limit, hasMore, panelUrl, html, counts
+    }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         comments = (try? container.decodeIfPresent([DpComment].self, forKey: .comments)) ?? []
         total = container.flexInt(.total) ?? 0
+        offset = container.flexInt(.offset) ?? 0
+        limit = container.flexInt(.limit) ?? 10
+        hasMore = (try? container.decodeIfPresent(Bool.self, forKey: .hasMore)) ?? false
+        panelURL = container.flexString(.panelUrl) ?? ""
+        html = container.flexString(.html) ?? ""
+        counts = (try? container.decodeIfPresent(DpCounts.self, forKey: .counts)) ?? .zero
+    }
+}
+
+struct DpReply: Identifiable, Decodable, Hashable {
+    let id: String
+    let user: String
+    let avatar: String
+    let content: String
+    let quote: String
+    let agree: Int
+    let time: Int
+    let floor: Int
+    let titles: [String]
+
+    enum CodingKeys: String, CodingKey { case id, user, avatar, content, quote, agree, time, floor, titles }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = container.flexString(.id) ?? UUID().uuidString
+        user = container.flexString(.user) ?? "书友"
+        avatar = container.flexString(.avatar) ?? ""
+        content = container.flexString(.content) ?? ""
+        quote = container.flexString(.quote) ?? ""
+        agree = container.flexInt(.agree) ?? 0
+        time = container.flexInt(.time) ?? 0
+        floor = container.flexInt(.floor) ?? 0
+        titles = (try? container.decodeIfPresent([String].self, forKey: .titles)) ?? []
+    }
+}
+
+struct DpRepliesResult: Decodable {
+    let replies: [DpReply]
+    let total: Int
+    let hasMore: Bool
+
+    enum CodingKeys: String, CodingKey { case replies, total, hasMore }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        replies = (try? container.decodeIfPresent([DpReply].self, forKey: .replies)) ?? []
+        total = container.flexInt(.total) ?? 0
+        hasMore = (try? container.decodeIfPresent(Bool.self, forKey: .hasMore)) ?? false
     }
 }
 

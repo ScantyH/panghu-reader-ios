@@ -6,6 +6,7 @@ struct DpSheet: View {
     let index: Int
     let markers: [DpMarker]
     let focus: Int?
+    let theme: ReaderTheme
 
     @Environment(\.dismiss) private var dismiss
 
@@ -29,7 +30,7 @@ struct DpSheet: View {
                     }
                     .listStyle(.plain)
                     .navigationDestination(for: DpMarker.self) { marker in
-                        DpCommentsView(book: book, index: index, marker: marker)
+                        DpPanelView(book: book, index: index, marker: marker, quote: "", theme: theme)
                     }
                 }
             }
@@ -41,70 +42,6 @@ struct DpSheet: View {
                 }
             }
         }
-    }
-}
-
-private struct DpCommentsView: View {
-    @EnvironmentObject private var session: Session
-    let book: Book
-    let index: Int
-    let marker: DpMarker
-
-    @State private var comments: [DpComment] = []
-    @State private var loading = true
-    @State private var error: String?
-
-    var body: some View {
-        Group {
-            if loading {
-                ProgressView()
-            } else if let error, comments.isEmpty {
-                ErrorState(message: error) { Task { await load() } }
-            } else if comments.isEmpty {
-                EmptyStateView(icon: "text.bubble", title: "没有段评", message: "这一段还没有人评论。")
-            } else {
-                List(comments) { comment in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Text(comment.user).font(.caption.weight(.medium))
-                            if !comment.ip.isEmpty {
-                                Text(comment.ip).font(.caption2).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text("赞 \(comment.agree)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        if !comment.quote.isEmpty {
-                            Text("「\(comment.quote)」")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                        Text(comment.content)
-                            .font(.callout)
-                    }
-                    .padding(.vertical, 3)
-                }
-                .listStyle(.plain)
-            }
-        }
-        .navigationTitle("第 \(marker.paragraph + 1) 段 · \(marker.count) 条")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
-    }
-
-    private func load() async {
-        guard let client = session.client else { return }
-        loading = true
-        error = nil
-        do {
-            let panel = try await client.paragraphCommentPanel(book: book, index: index, paragraph: marker.paragraph)
-            comments = panel.comments
-        } catch {
-            self.error = error.localizedDescription
-        }
-        loading = false
     }
 }
 

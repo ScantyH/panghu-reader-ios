@@ -606,12 +606,83 @@ struct APIClient {
         ])
     }
 
-    func paragraphCommentPanel(book: Book, index: Int, paragraph: Int) async throws -> DpPanelResult {
+    func paragraphCommentPanel(
+        book: Book,
+        index: Int,
+        paragraph: Int,
+        offset: Int = 0,
+        limit: Int = 10,
+        tab: String = "all",
+        sort: String = "default"
+    ) async throws -> DpPanelResult {
         try await post("reader3/getParagraphCommentPanel", body: [
             "bookUrl": book.bookUrl,
             "index": index,
             "paragraph": paragraph,
+            "offset": offset,
+            "limit": limit,
+            "tab": tab,
+            "sort": sort,
         ])
+    }
+
+    func commentReplies(
+        book: Book,
+        index: Int,
+        paragraph: Int,
+        rootReviewId: String,
+        page: Int = 1,
+        limit: Int = 6
+    ) async throws -> DpRepliesResult {
+        try await post("reader3/getCommentReplies", body: [
+            "bookUrl": book.bookUrl,
+            "index": index,
+            "paragraph": paragraph,
+            "rootReviewId": rootReviewId,
+            "page": page,
+            "limit": limit,
+        ])
+    }
+
+    /// 段评网页代理：后端把书源页面放同源 HTTPS 下，保留点赞、回复等全部交互。
+    func dpPageURL(panelURL: String, theme: String, background: String) -> URL? {
+        guard !panelURL.isEmpty,
+              var components = URLComponents(
+                url: baseURL.appendingPathComponent("reader3/dpPage"),
+                resolvingAgainstBaseURL: false
+              ) else { return nil }
+        var items = [
+            URLQueryItem(name: "url", value: panelURL),
+            URLQueryItem(name: "theme", value: theme),
+            URLQueryItem(name: "bg", value: background),
+        ]
+        if !token.isEmpty {
+            items.append(URLQueryItem(name: "token", value: token))
+        }
+        components.queryItems = items
+        return components.url
+    }
+
+    /// 正文卡片图 / 段评图片：返回带 token 的绝对地址，AsyncImage 不带请求头也能取。
+    func mediaURL(_ src: String) -> URL? {
+        guard !src.isEmpty else { return nil }
+        if src.hasPrefix("data:") { return URL(string: src) }
+        if let direct = URL(string: src), let scheme = direct.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            return urlWithToken(direct)
+        }
+        guard let relative = URL(string: src, relativeTo: baseURL)?.absoluteURL else { return nil }
+        return urlWithToken(relative)
+    }
+
+    private func urlWithToken(_ url: URL) -> URL {
+        guard !token.isEmpty,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var items = components.queryItems ?? []
+        if !items.contains(where: { $0.name == "token" }) {
+            items.append(URLQueryItem(name: "token", value: token))
+        }
+        components.queryItems = items
+        return components.url ?? url
     }
 
     func chapterNotes(bookUrl: String) async throws -> [ChapterNote] {

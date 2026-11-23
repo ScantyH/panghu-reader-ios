@@ -35,7 +35,10 @@ struct ReaderView: View {
     @State private var syncBanner: String?
     @State private var bannerTask: Task<Void, Never>?
     @State private var dpMarkers: [DpMarker] = []
+    @State private var dpCards: [DpCard] = []
     @State private var dpFocus: Int?
+    @State private var dpPanelTarget: DpMarker?
+    @State private var dpPanelQuote = ""
     @State private var notice: String?
     @State private var showChrome = true
     @State private var topParagraph = 0
@@ -181,7 +184,11 @@ struct ReaderView: View {
             .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showDpSheet) {
-            DpSheet(book: book, index: index, markers: dpMarkers, focus: dpFocus)
+            DpSheet(book: book, index: index, markers: dpMarkers, focus: dpFocus, theme: theme)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $dpPanelTarget) { marker in
+            DpPanelView(book: book, index: index, marker: marker, quote: dpPanelQuote, theme: theme)
                 .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showNotes) {
@@ -225,12 +232,31 @@ struct ReaderView: View {
                             }
                         )
                     if !chapterTitle.isEmpty {
-                        Text(chapterTitle)
-                            .font(.system(size: fontSize * 1.3, weight: .bold))
-                            .foregroundStyle(theme.text)
-                            .padding(.top, 14)
-                            .padding(.bottom, 6)
-                            .id("title")
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(chapterTitle)
+                                .font(.system(size: fontSize * 1.3, weight: .bold))
+                                .foregroundStyle(theme.text)
+                            if let titleMarker = dpMarkers.first(where: { $0.paragraph == -1 }) {
+                                Button {
+                                    dpPanelQuote = chapterTitle
+                                    dpPanelTarget = titleMarker
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "text.bubble")
+                                        Text("\(titleMarker.count)")
+                                    }
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.text.opacity(0.65))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(theme.text.opacity(0.08), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.top, 14)
+                        .padding(.bottom, 6)
+                        .id("title")
                     }
                     ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
                         VStack(alignment: .leading, spacing: 6) {
@@ -242,8 +268,8 @@ struct ReaderView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
                                 Button {
-                                    dpFocus = marker.paragraph
-                                    showDpSheet = true
+                                    dpPanelQuote = paragraph
+                                    dpPanelTarget = marker
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "text.bubble")
@@ -256,6 +282,9 @@ struct ReaderView: View {
                                     .background(theme.text.opacity(0.08), in: Capsule())
                                 }
                                 .buttonStyle(.plain)
+                            }
+                            ForEach(dpCards.filter { $0.paragraph == offset }) { card in
+                                DpCardView(card: card, theme: theme, client: session.client)
                             }
                         }
                         .id(offset)
@@ -280,6 +309,9 @@ struct ReaderView: View {
                                 Label("复制本段", systemImage: "doc.on.doc")
                             }
                         }
+                    }
+                    ForEach(dpCards.filter { $0.paragraph >= paragraphs.count }) { card in
+                        DpCardView(card: card, theme: theme, client: session.client)
                     }
                     Button {
                         Task { await loadChapter(index + 1) }
@@ -712,9 +744,10 @@ struct ReaderView: View {
         let currentBook = book
         let chapter = index
         Task {
-            let markers = (try? await client.paragraphComments(book: currentBook, index: chapter))?.markers ?? []
+            let result = (try? await client.paragraphComments(book: currentBook, index: chapter))
             if chapter == index {
-                dpMarkers = markers
+                dpMarkers = result?.markers ?? []
+                dpCards = result?.cards ?? []
             }
         }
     }
@@ -920,7 +953,7 @@ private struct ParagraphOffsetKey: PreferenceKey {
     }
 }
 
-private enum ReaderTheme: String, CaseIterable, Identifiable {
+enum ReaderTheme: String, CaseIterable, Identifiable {
     case paper, white, green, gray, dark
     var id: String { rawValue }
     var name: String {
@@ -939,6 +972,15 @@ private enum ReaderTheme: String, CaseIterable, Identifiable {
         case .green: return Color(red: 0.902, green: 0.941, blue: 0.886)
         case .gray: return Color(red: 0.925, green: 0.925, blue: 0.925)
         case .dark: return Color(red: 0.055, green: 0.055, blue: 0.062)
+        }
+    }
+    var hex: String {
+        switch self {
+        case .paper: return "#F3E9D2"
+        case .white: return "#FFFFFF"
+        case .green: return "#E6F0E2"
+        case .gray: return "#ECECEC"
+        case .dark: return "#0E0E10"
         }
     }
     var text: Color {
