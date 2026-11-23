@@ -45,13 +45,15 @@ struct Book: Identifiable, Hashable, Decodable {
     var durChapterTime: Int
     var durChapterTitle: String
     var latestChapterTitle: String
+    var hasUpdate: Bool
+    var newChapterCount: Int
 
     var id: String { bookUrl }
 
     enum CodingKeys: String, CodingKey {
         case bookUrl, name, author, intro, coverUrl, customCoverUrl, origin, originName
         case tocUrl, group, totalChapterNum, durChapterIndex, durChapterPos, durChapterTime
-        case durChapterTitle, latestChapterTitle
+        case durChapterTitle, latestChapterTitle, hasUpdate, newChapterCount
     }
 
     init(from decoder: Decoder) throws {
@@ -72,12 +74,15 @@ struct Book: Identifiable, Hashable, Decodable {
         durChapterTime = container.flexInt(.durChapterTime) ?? 0
         durChapterTitle = container.flexString(.durChapterTitle) ?? ""
         latestChapterTitle = container.flexString(.latestChapterTitle) ?? ""
+        hasUpdate = (try? container.decodeIfPresent(Bool.self, forKey: .hasUpdate)) ?? false
+        newChapterCount = container.flexInt(.newChapterCount) ?? 0
     }
 
     init(bookUrl: String, name: String, author: String = "", intro: String = "", coverUrl: String = "",
          customCoverUrl: String = "", origin: String = "", originName: String = "", tocUrl: String = "",
          group: Int = 0, totalChapterNum: Int = 0, durChapterIndex: Int = 0, durChapterPos: Int = 0,
-         durChapterTime: Int = 0, durChapterTitle: String = "", latestChapterTitle: String = "") {
+         durChapterTime: Int = 0, durChapterTitle: String = "", latestChapterTitle: String = "",
+         hasUpdate: Bool = false, newChapterCount: Int = 0) {
         self.bookUrl = bookUrl
         self.name = name
         self.author = author
@@ -94,6 +99,8 @@ struct Book: Identifiable, Hashable, Decodable {
         self.durChapterTime = durChapterTime
         self.durChapterTitle = durChapterTitle
         self.latestChapterTitle = latestChapterTitle
+        self.hasUpdate = hasUpdate
+        self.newChapterCount = newChapterCount
     }
 
     static let sample = Book(bookUrl: "sample", name: "长夜里的灯", author: "林舟", intro: "演示数据",

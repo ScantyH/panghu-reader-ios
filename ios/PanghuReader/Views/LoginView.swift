@@ -48,7 +48,7 @@ struct LoginView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             instance = session.instance
-            username = session.username
+            username = Keychain.read("savedUsername") ?? session.username
             if session.rememberPassword {
                 password = Keychain.read("password") ?? ""
             }

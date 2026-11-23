@@ -194,7 +194,17 @@ struct BookshelfView: View {
             .buttonStyle(PressableCardStyle())
         } else {
             NavigationLink(value: book) {
-                content
+                content.overlay(alignment: .topLeading) {
+                    if book.hasUpdate, book.newChapterCount > 0 {
+                        Text("更新 \(book.newChapterCount)")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color(red: 0.85, green: 0.26, blue: 0.22), in: Capsule())
+                            .padding(6)
+                    }
+                }
             }
             .buttonStyle(PressableCardStyle())
             .contextMenu {
