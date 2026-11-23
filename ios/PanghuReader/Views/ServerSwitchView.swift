@@ -18,7 +18,7 @@ struct ServerSwitchView: View {
                 }
 
                 Section {
-                    TextField("https://phyd.179613.xyz:16666", text: $instance)
+                    TextField("https://your-server.example", text: $instance)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)

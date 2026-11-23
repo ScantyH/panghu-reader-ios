@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct SourcesView: View {
     @EnvironmentObject private var session: Session
@@ -8,11 +9,11 @@ struct SourcesView: View {
     @State private var error: String?
     @State private var message: String?
     @State private var showURLImport = false
-    @State private var showJSONImport = false
+    @State private var showFileImport = false
+    @State private var expandedGroups: Set<String> = []
     @State private var showBatchTest = false
     @State private var exportURL: URL?
     @State private var urlText = ""
-    @State private var jsonText = ""
     @State private var busy = false
 
     private var grouped: [(String, [BookSourceRow])] {
@@ -39,7 +40,15 @@ struct SourcesView: View {
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $showURLImport) { urlImportSheet }
-        .sheet(isPresented: $showJSONImport) { jsonImportSheet }
+        .fileImporter(isPresented: $showFileImport, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                Task { await importFromFile(url) }
+            case .failure(let error):
+                message = error.localizedDescription
+            }
+        }
         .sheet(isPresented: $showBatchTest) {
             BatchTestView(sources: sources)
         }
@@ -92,19 +101,38 @@ struct SourcesView: View {
 
             ForEach(grouped, id: \.0) { group, items in
                 Section {
-                    ForEach(items) { source in
-                        row(source)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    Task { await delete(source) }
-                                } label: {
-                                    Label("删除", systemImage: "trash")
+                    if expandedGroups.contains(group) {
+                        ForEach(items) { source in
+                            row(source)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) {
+                                        Task { await delete(source) }
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
                                 }
-                            }
+                        }
                     }
                 } header: {
-                    HStack {
-                        Text(group)
+                    HStack(spacing: 8) {
+                        Button {
+                            if expandedGroups.contains(group) {
+                                expandedGroups.remove(group)
+                            } else {
+                                expandedGroups.insert(group)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: expandedGroups.contains(group) ? "chevron.down" : "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                Text(group)
+                                Text("\(items.count)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                         Spacer()
                         if isBundle(group, items: items) {
                             Button(allEnabled(items) ? "停用整批" : "启用整批") {
@@ -185,10 +213,9 @@ struct SourcesView: View {
                     Label("从订阅链接导入", systemImage: "link.badge.plus")
                 }
                 Button {
-                    jsonText = ""
-                    showJSONImport = true
+                    showFileImport = true
                 } label: {
-                    Label("粘贴书源 JSON", systemImage: "doc.on.clipboard")
+                    Label("从文件导入 JSON", systemImage: "doc.badge.plus")
                 }
                 Button {
                     UIPasteboard.general.string = session.client?.subscribeURL ?? ""
@@ -202,6 +229,15 @@ struct SourcesView: View {
                     Label("导出书源文件", systemImage: "square.and.arrow.up")
                 }
                 Divider()
+                Button {
+                    if expandedGroups.count == grouped.count {
+                        expandedGroups.removeAll()
+                    } else {
+                        expandedGroups = Set(grouped.map(\.0))
+                    }
+                } label: {
+                    Label(expandedGroups.count == grouped.count ? "收起全部批次" : "展开全部批次", systemImage: "chevron.up.chevron.down")
+                }
                 Button {
                     showBatchTest = true
                 } label: {
@@ -244,31 +280,6 @@ struct SourcesView: View {
                         Task { await importFromURL() }
                     }
                     .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-    }
-
-    private var jsonImportSheet: some View {
-        NavigationStack {
-            Form {
-                Section("书源 JSON") {
-                    TextEditor(text: $jsonText)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(minHeight: 220)
-                }
-            }
-            .navigationTitle("粘贴导入")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showJSONImport = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("导入") {
-                        Task { await importFromJSON() }
-                    }
-                    .disabled(jsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -320,6 +331,43 @@ struct SourcesView: View {
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func importFromFile(_ url: URL) async {
+        guard let client = session.client else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        busy = true
+        do {
+            let data = try Data(contentsOf: url)
+            let json = try JSONSerialization.jsonObject(with: data)
+            let normalized = Self.normalizeSources(json)
+            guard !normalized.isEmpty else {
+                throw LocalLibraryError.message("文件里没有可导入的书源")
+            }
+            try await client.importSources(json: normalized)
+            await load()
+            message = "已导入 \(normalized.count) 个书源"
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
+    }
+
+    /// 和后端一致：数组、{sources:[…]}、单个书源对象都接受。
+    private static func normalizeSources(_ json: Any) -> [Any] {
+        if let array = json as? [Any] {
+            return array.filter { $0 is [String: Any] }
+        }
+        if let dict = json as? [String: Any] {
+            if let sources = dict["sources"] as? [Any] {
+                return sources.filter { $0 is [String: Any] }
+            }
+            if dict["bookSourceUrl"] != nil {
+                return [dict]
+            }
+        }
+        return []
     }
 
     private func delete(_ source: BookSourceRow) async {
@@ -385,27 +433,5 @@ struct SourcesView: View {
         busy = false
     }
 
-    private func importFromJSON() async {
-        guard let client = session.client else { return }
-        let text = jsonText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let data = text.data(using: .utf8) else {
-            message = "内容为空"
-            return
-        }
-        guard let object = try? JSONSerialization.jsonObject(with: data) else {
-            message = "不是合法的 JSON"
-            return
-        }
-        let items = object as? [Any] ?? [object]
-        busy = true
-        do {
-            try await client.importSources(json: items)
-            showJSONImport = false
-            await load()
-            message = "已导入 \(items.count) 个书源"
-        } catch {
-            message = error.localizedDescription
-        }
-        busy = false
-    }
+
 }

@@ -56,12 +56,21 @@ struct ReaderView: View {
     @State private var scrollUpAccum: CGFloat = 0
     @State private var lastScrollAt = Date.distantPast
     @State private var loadingChapter = false
+    @State private var turnSnapshot: UIImage?
+    @State private var turnOffset: CGFloat = 0
+    @State private var turnRotation: Double = 0
+    @State private var turnOpacity: Double = 1
+    @State private var turnForward = true
     @State private var showingCache = false
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.paper.rawValue
-    @AppStorage("reader.pageMode") private var pageMode = false
+    @AppStorage("reader.turnMode") private var turnMode = "scroll"
+    @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
+    @AppStorage("reader.textAlignment") private var textAlignment = "leading"
+
+    private var pageMode: Bool { turnMode != "scroll" }
     @AppStorage("reader.convert") private var convertMode = ""
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
     @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
@@ -113,6 +122,22 @@ struct ReaderView: View {
                     }
                 }
                 .animation(.easeInOut(duration: 0.2), value: syncBanner)
+            if let turnSnapshot {
+                Image(uiImage: turnSnapshot)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: UIScreen.main.bounds.width, height: UIScreen.main.bounds.height)
+                    .offset(x: turnOffset)
+                    .rotation3DEffect(
+                        .degrees(turnRotation),
+                        axis: (x: 0, y: 1, z: 0),
+                        anchor: turnForward ? .leading : .trailing,
+                        perspective: 0.8
+                    )
+                    .opacity(turnOpacity)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
             if loading { ProgressView().tint(theme.text.opacity(0.5)) }
             if let error, paragraphs.isEmpty {
                 ErrorState(message: error) { Task { await loadChapters() } }
@@ -160,7 +185,9 @@ struct ReaderView: View {
                 fontSize: $fontSize,
                 lineHeight: $lineHeight,
                 themeRaw: $themeRaw,
-                pageMode: $pageMode,
+                turnMode: $turnMode,
+                firstLineIndent: $firstLineIndent,
+                textAlignment: $textAlignment,
                 paragraphSpacing: $paragraphSpacing,
                 letterSpacing: $letterSpacing,
                 horizontalPadding: $horizontalPadding
@@ -278,9 +305,10 @@ struct ReaderView: View {
                     }
                     ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(paragraph)
+                            Text(indented(paragraph))
                                 .font(.system(size: fontSize))
                                 .lineSpacing(fontSize * (lineHeight - 1))
+                                .multilineTextAlignment(textAlignment == "center" ? .center : .leading)
                                 .tracking(letterSpacing)
                                 .foregroundStyle(theme.text)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -556,8 +584,55 @@ struct ReaderView: View {
     }
 
     /// 按页翻动：把视口下方最近的段落顶到顶部，约等于翻一页。
+    private func indented(_ paragraph: String) -> String {
+        let count = max(0, min(2, Int(firstLineIndent.rounded())))
+        return String(repeating: "　", count: count) + paragraph
+    }
+
+    private func capturePageSnapshot() -> UIImage? {
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap({ $0.windows })
+            .first(where: { $0.isKeyWindow }) else { return nil }
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        return renderer.image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+    }
+
+    private func playTurn(_ snapshot: UIImage, forward: Bool) {
+        guard turnMode != "none" else { return }
+        turnSnapshot = snapshot
+        turnForward = forward
+        turnOffset = 0
+        turnRotation = 0
+        turnOpacity = 1
+        let width = UIScreen.main.bounds.width
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+            withAnimation(.easeInOut(duration: 0.38)) {
+                switch turnMode {
+                case "cover":
+                    turnOffset = forward ? -width : width
+                    turnOpacity = 0.12
+                case "slide":
+                    turnOffset = forward ? -width : width
+                case "curl":
+                    turnRotation = forward ? -78 : 78
+                    turnOffset = forward ? -width * 0.35 : width * 0.35
+                    turnOpacity = 0.18
+                default:
+                    turnOpacity = 0
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) {
+                turnSnapshot = nil
+            }
+        }
+    }
+
     private func pageForward() {
         Haptics.tap()
+        let snapshot = pageMode ? capturePageSnapshot() : nil
         let viewport = UIScreen.main.bounds.height
         let candidates = offsetsBox.values
             .filter { $0.value > viewport * 0.72 }
@@ -567,10 +642,12 @@ struct ReaderView: View {
         } else if index + 1 < chapters.count {
             Task { await loadChapter(index + 1) }
         }
+        if let snapshot { playTurn(snapshot, forward: true) }
     }
 
     private func pageBackward() {
         Haptics.tap()
+        let snapshot = pageMode ? capturePageSnapshot() : nil
         let viewport = UIScreen.main.bounds.height
         let candidates = offsetsBox.values
             .filter { $0.value < -viewport * 0.35 }
@@ -580,6 +657,7 @@ struct ReaderView: View {
         } else if index > 0 {
             Task { await loadChapter(index - 1) }
         }
+        if let snapshot { playTurn(snapshot, forward: false) }
     }
 
     private func updateTopParagraph(_ values: [Int: CGFloat]) {
@@ -1115,7 +1193,9 @@ private struct ReaderSettingsView: View {
     @Binding var fontSize: Double
     @Binding var lineHeight: Double
     @Binding var themeRaw: String
-    @Binding var pageMode: Bool
+    @Binding var turnMode: String
+    @Binding var firstLineIndent: Double
+    @Binding var textAlignment: String
     @Binding var paragraphSpacing: Double
     @Binding var letterSpacing: Double
     @Binding var horizontalPadding: Double
@@ -1157,10 +1237,26 @@ private struct ReaderSettingsView: View {
                     }
                     .pickerStyle(.inline)
                 }
-                Section {
-                    Toggle("点按左右按页翻动", isOn: $pageMode)
+                Section("翻页方式") {
+                    Picker("翻页方式", selection: $turnMode) {
+                        Text("滚动翻页").tag("scroll")
+                        Text("覆盖翻页").tag("cover")
+                        Text("平移翻页").tag("slide")
+                        Text("仿真翻页").tag("curl")
+                        Text("无动画").tag("none")
+                    }
+                    .pickerStyle(.inline)
                 } footer: {
-                    Text("关闭时点左侧/右侧直接切换上一章/下一章；开启后先按屏幕翻页，到底再换章。")
+                    Text("滚动模式连续滚动；其余模式按整屏翻页，左右滑动或点击左右三分之一区域翻页，点击中间区域打开菜单。")
+                }
+
+                Section("段落") {
+                    Stepper("首行缩进 \(Int(firstLineIndent)) 字", value: $firstLineIndent, in: 0...2, step: 1)
+                    Picker("对齐", selection: $textAlignment) {
+                        Text("居左").tag("leading")
+                        Text("居中").tag("center")
+                    }
+                    .pickerStyle(.segmented)
                 }
             }
             .navigationTitle("阅读设置")

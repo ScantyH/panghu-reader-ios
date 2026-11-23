@@ -196,14 +196,16 @@ struct LoginPayload: Decodable {
 struct UserInfo: Decodable {
     let username: String
     let role: String
+    let avatar: String
     let authEnabled: Bool
 
-    enum CodingKeys: String, CodingKey { case username, role, authEnabled }
+    enum CodingKeys: String, CodingKey { case username, role, avatar, authEnabled }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         username = container.flexString(.username) ?? ""
         role = container.flexString(.role) ?? "user"
+        avatar = container.flexString(.avatar) ?? ""
         authEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .authEnabled)) ?? true
     }
 }

@@ -476,12 +476,28 @@ struct LocalReadingSettings: View {
 struct LocalSettingsView: View {
     @EnvironmentObject private var session: Session
     @ObservedObject private var library = LocalLibrary.shared
-    @AppStorage("app.appearance") private var appearance = "system"
+    @ObservedObject private var avatars = UserAvatarStore.shared
     @State private var showSwitchServer = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    NavigationLink {
+                        AccountView()
+                    } label: {
+                        HStack(spacing: 14) {
+                            UserAvatarView(localImage: avatars.image, remoteAvatar: "", size: 54)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(session.username.isEmpty ? "本地用户" : session.username).font(.headline)
+                                Text("本地模式").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
                 Section {
                     LabeledContent("模式", value: "本地模式（无后端）")
                     LabeledContent("本地书", value: "\(library.books.count) 本")
@@ -492,14 +508,6 @@ struct LocalSettingsView: View {
                     } label: {
                         Label("本地书源与订阅", systemImage: "link")
                     }
-                }
-                Section("显示") {
-                    Picker("外观", selection: $appearance) {
-                        Text("跟随系统").tag("system")
-                        Text("浅色").tag("light")
-                        Text("深色").tag("dark")
-                    }
-                    .pickerStyle(.segmented)
                 }
                 Section("服务器") {
                     Button {

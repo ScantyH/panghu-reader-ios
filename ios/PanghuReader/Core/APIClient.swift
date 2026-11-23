@@ -405,6 +405,12 @@ struct APIClient {
         try await post("reader3/register", body: ["username": username, "password": password])
     }
 
+    func setAvatar(dataURL: String) async throws -> String {
+        struct Result: Decodable { let avatar: String }
+        let result: Result = try await post("reader3/setAvatar", body: ["avatar": dataURL])
+        return result.avatar
+    }
+
     func changePassword(old: String, new: String) async throws {
         try await postIgnoringResult("reader3/changePassword", body: [
             "oldPassword": old,

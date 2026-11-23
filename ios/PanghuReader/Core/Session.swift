@@ -5,7 +5,9 @@ import Combine
 /// 无后端时 `localMode` 为真，`client` 返回 nil，界面走本地书库。
 @MainActor
 final class Session: ObservableObject {
-    static let defaultInstance = "https://phyd.179613.xyz:16666"
+    /// 不内置任何人的后端地址：首次安装只显示模板，由用户自己填写。
+    static let defaultInstance = ""
+    static let instancePlaceholder = "https://your-server.example"
 
     @Published var instance: String {
         didSet { UserDefaults.standard.set(instance, forKey: "instance") }
@@ -52,7 +54,7 @@ final class Session: ObservableObject {
         let keep = defaults.object(forKey: "keepSignedIn") as? Bool ?? true
         let remember = defaults.object(forKey: "rememberPassword") as? Bool ?? true
         let local = defaults.bool(forKey: "localMode")
-        instance = storedInstance.isEmpty ? Session.defaultInstance : storedInstance
+        instance = storedInstance
         keepSignedIn = keep
         rememberPassword = remember
         localMode = local
@@ -135,7 +137,7 @@ final class Session: ObservableObject {
         if !text.contains("://") { text = "https://" + text }
         while text.hasSuffix("/") { text.removeLast() }
         guard let url = URL(string: text), url.host != nil else {
-            throw APIError(message: "实例地址不合法，例如 https://phyd.179613.xyz:16666")
+            throw APIError(message: "实例地址不合法，例如 https://your-server.example")
         }
         localMode = false
 

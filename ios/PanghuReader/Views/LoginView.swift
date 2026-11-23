@@ -2,7 +2,7 @@ import SwiftUI
 
 struct LoginView: View {
     @EnvironmentObject private var session: Session
-    @State private var instance = Session.defaultInstance
+    @State private var instance = ""
     @State private var username = ""
     @State private var password = ""
     @State private var busy = false
@@ -57,14 +57,14 @@ struct LoginView: View {
             NavigationStack {
                 Form {
                     Section {
-                        TextField("https://phyd.179613.xyz:16666", text: $instance)
+                        TextField(Session.instancePlaceholder, text: $instance)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
                     } header: {
                         Text("服务地址")
                     } footer: {
-                        Text("填你的 reader-panghu 服务地址，例如 https://phyd.179613.xyz:16666。也可以留空使用本地模式。")
+                        Text("填你的 reader-panghu 服务地址，例如 https://your-server.example。也可以留空使用本地模式。")
                     }
                 }
                 .navigationTitle("更改地址")
@@ -173,7 +173,7 @@ struct LoginView: View {
                 Image(systemName: "server.rack")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(Color(red: 0.62, green: 0.5, blue: 1))
-                Text(session.instance.isEmpty ? "未设置服务地址" : session.instance)
+                Text(session.instance.isEmpty ? "填写服务器地址（例如 \(Session.instancePlaceholder)）" : session.instance)
                     .font(.footnote.monospaced())
                     .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(1)

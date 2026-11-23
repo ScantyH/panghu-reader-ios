@@ -3,10 +3,8 @@ import SwiftUI
 struct MeView: View {
     @EnvironmentObject private var session: Session
     @State private var info: UserInfo?
-    @State private var confirmLogout = false
     @State private var cacheMessage: String?
     @State private var showSwitchServer = false
-    @AppStorage("app.appearance") private var appearance = "system"
 
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -18,32 +16,28 @@ struct MeView: View {
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 14) {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.system(size: 46))
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(session.username.isEmpty ? "未登录" : session.username)
-                                .font(.headline)
-                            Text(info?.role == "admin" ? "管理员" : "普通用户")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    NavigationLink {
+                        AccountView()
+                    } label: {
+                        HStack(spacing: 14) {
+                            UserAvatarView(
+                                localImage: session.localMode ? UserAvatarStore.shared.image : nil,
+                                remoteAvatar: info?.avatar ?? "",
+                                size: 54
+                            )
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(session.username.isEmpty ? (session.localMode ? "本地用户" : "未登录") : session.username)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                Text(session.localMode ? "本地模式" : (info?.role == "admin" ? "管理员" : "普通用户"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
                         }
-                        Spacer()
+                        .padding(.vertical, 4)
                     }
-                    .padding(.vertical, 4)
-                }
-
-                Section("账号") {
-                    NavigationLink { AccountView() } label: {
-                        Label("账号与密码", systemImage: "person.badge.key")
-                    }
-                    if info?.role == "admin" {
-                        NavigationLink { UsersView() } label: {
-                            Label("用户管理", systemImage: "person.2")
-                        }
-                    }
-                    Button("退出登录", role: .destructive) { confirmLogout = true }
+                    .buttonStyle(PlainButtonStyle())
                 }
 
                 Section("阅读") {
@@ -92,15 +86,6 @@ struct MeView: View {
                     }
                 }
 
-                Section("显示") {
-                    Picker("外观", selection: $appearance) {
-                        Text("跟随系统").tag("system")
-                        Text("浅色").tag("light")
-                        Text("深色").tag("dark")
-                    }
-                    .pickerStyle(.segmented)
-                }
-
                 Section("关于") {
                     LabeledContent("应用", value: "胖虎阅读")
                     LabeledContent("版本", value: version)
@@ -114,12 +99,6 @@ struct MeView: View {
             }
             .navigationTitle("我的")
             .task { await load() }
-            .confirmationDialog("退出后回到连接页，可以换服务器或换账号；本地阅读缓存会保留。", isPresented: $confirmLogout, titleVisibility: .visible) {
-                Button("退出登录", role: .destructive) {
-                    Task { await session.signOutRemotely() }
-                }
-                Button("取消", role: .cancel) {}
-            }
             .sheet(isPresented: $showSwitchServer) {
                 ServerSwitchView()
             }
