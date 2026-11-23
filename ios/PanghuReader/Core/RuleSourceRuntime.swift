@@ -69,8 +69,12 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
             }
         }
         let json = source.rawJSON.isEmpty ? "{}" : source.rawJSON
+        let vars = OfflineSourceVars.load(source.bookSourceUrl)
+        let varsJSON = (try? JSONSerialization.data(withJSONObject: vars))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         _ = try? await webView.evaluateJavaScript("""
         window.__ruleRuntime = new window.__ruleEngine.RuleSourceRuntime(\(json));
+        window.__ruleRuntime.vars = \(varsJSON);
         window.__ruleRuntimeReady = true;
         """)
         let ready = try? await webView.evaluateJavaScript("!!window.__ruleRuntime")

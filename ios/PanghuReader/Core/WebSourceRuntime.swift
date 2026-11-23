@@ -23,8 +23,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
 
     init(source: OfflineSource) throws {
         self.source = source
-        let defaults = UserDefaults.standard
-        vars = defaults.dictionary(forKey: "offline.vars.\(source.bookSourceUrl)") as? [String: String] ?? [:]
+        vars = OfflineSourceVars.load(source.bookSourceUrl)
         cache = defaults.dictionary(forKey: "offline.cache.\(source.bookSourceUrl)") as? [String: String] ?? [:]
         if let existing = cache["pyqdDid"], !existing.isEmpty {
             deviceID = existing
@@ -386,7 +385,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     private func persistVars() {
-        UserDefaults.standard.set(vars, forKey: "offline.vars.\(source.bookSourceUrl)")
+        OfflineSourceVars.save(source.bookSourceUrl, vars)
     }
 
     private func persistCache() {

@@ -95,6 +95,12 @@ final class OfflineSourceStore: ObservableObject {
         UserDefaults.standard.set(Array(enabledIDs), forKey: enabledKey)
     }
 
+    func resetRuntime(_ sourceID: String) {
+        if let runtime = runtimes.removeValue(forKey: sourceID) {
+            runtime.dispose()
+        }
+    }
+
     func reload() {
         runtimes.values.forEach { $0.dispose() }
         runtimes.removeAll()
@@ -201,7 +207,7 @@ final class OfflineSourceStore: ObservableObject {
     func chapters(for book: OfflineSearchBook, runtime: any OfflineBookRuntime) async throws -> [OfflineChapter] {
         var tocUrl = book.tocUrl
         if tocUrl.isEmpty {
-            let info = try await runtime.info(book.bookUrl)
+            let info = try? await runtime.info(book.bookUrl)
             if let dict = info as? [String: Any] {
                 tocUrl = Self.string(dict["tocUrl"])
             }
@@ -257,12 +263,12 @@ final class OfflineSourceStore: ObservableObject {
         }
         return list.enumerated().compactMap { offset, item in
             guard let dict = item as? [String: Any] else { return nil }
-            let title = string(dict["name"]).isEmpty
-                ? (string(dict["title"]).isEmpty ? "第 \(offset + 1) 章" : string(dict["title"]))
-                : string(dict["name"])
-            let raw = string(dict["url"]).isEmpty
-                ? (string(dict["chapterUrl"]).isEmpty ? string(dict["chapterId"]) : string(dict["chapterUrl"]))
-                : string(dict["url"])
+            let title = Self.string(dict["name"]).isEmpty
+                ? (Self.string(dict["title"]).isEmpty ? "第 \(offset + 1) 章" : Self.string(dict["title"]))
+                : Self.string(dict["name"])
+            let raw = Self.string(dict["url"]).isEmpty
+                ? (Self.string(dict["chapterUrl"]).isEmpty ? Self.string(dict["chapterId"]) : Self.string(dict["chapterUrl"]))
+                : Self.string(dict["url"])
             guard !raw.isEmpty else { return nil }
             let index = (dict["index"] as? Int) ?? offset
             let resolved = raw.hasPrefix("http") ? raw : (URL(string: raw, relativeTo: URL(string: base))?.absoluteString ?? raw)
@@ -281,7 +287,7 @@ final class OfflineSourceStore: ObservableObject {
         if let text = value as? String,
            let data = text.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) {
-            return mapResults(json)
+            return Self.mapResults(json)
         }
         return []
     }

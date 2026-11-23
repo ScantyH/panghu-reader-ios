@@ -501,6 +501,11 @@ struct LocalSettingsView: View {
                     .pickerStyle(.segmented)
                 }
                 Section("服务器") {
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
+                        Label("诊断日志", systemImage: "list.bullet.rectangle")
+                    }
                     Button("连接服务器 / 退出本地模式", role: .destructive) {
                         session.exitLocalMode()
                     }
@@ -562,6 +567,7 @@ struct LocalSourcesView: View {
     @State private var showRemote = false
     @State private var remoteURL = ""
     @State private var busy = false
+    @State private var editingSource: OfflineSource?
     @State private var message: String?
 
     var body: some View {
@@ -614,6 +620,13 @@ struct LocalSourcesView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
+                            Button {
+                                editingSource = source
+                            } label: {
+                                Image(systemName: "key")
+                                    .font(.footnote)
+                            }
+                            .buttonStyle(.borderless)
                             Toggle("", isOn: Binding(
                                 get: { sourceStore.isEnabled(source) },
                                 set: { sourceStore.setEnabled(source, enabled: $0) }
@@ -653,6 +666,9 @@ struct LocalSourcesView: View {
                     message = error.localizedDescription
                 }
             }
+        }
+        .sheet(item: $editingSource) { source in
+            OfflineSourceVarsView(source: source)
         }
         .sheet(isPresented: $showRemote) {
             NavigationStack {
