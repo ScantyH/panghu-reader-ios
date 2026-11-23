@@ -150,7 +150,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard let controller, !pages.isEmpty else { return }
             let index = min(max(0, current), pages.count - 1)
             self.current = index
-            let vc = controller(for: index)
+            let vc = pageController(for: index)
             controller.setViewControllers([vc], direction: .forward, animated: false)
         }
 
@@ -159,14 +159,14 @@ struct CurlPagerView: UIViewControllerRepresentable {
             let target = min(max(0, index), pageList.count - 1)
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
             turning = true
-            controller?.setViewControllers([controller(for: target)], direction: direction, animated: animated) { [weak self] _ in
+            controller?.setViewControllers([pageController(for: target)], direction: direction, animated: animated) { [weak self] _ in
                 guard let self else { return }
                 self.current = target
                 self.turning = false
             }
         }
 
-        private func controller(for index: Int) -> CurlPageController {
+        private func pageController(for index: Int) -> CurlPageController {
             if let existing = pageControllers[index] { return existing }
             let vc = CurlPageController(page: pageList[index], config: parent.config)
             vc.onTap = { [weak self] x in
@@ -192,7 +192,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard target != current else { return }
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
             turning = true
-            controller?.setViewControllers([controller(for: target)], direction: direction, animated: true) { [weak self] _ in
+            controller?.setViewControllers([pageController(for: target)], direction: direction, animated: true) { [weak self] _ in
                 guard let self else { return }
                 self.current = target
                 self.turning = false
@@ -208,7 +208,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard let vc = viewController as? CurlPageController,
                   let index = pageList.firstIndex(where: { $0.start == vc.page.start }),
                   index > 0 else { return nil }
-            return controller(for: index - 1)
+            return pageController(for: index - 1)
         }
 
         func pageViewController(
@@ -218,7 +218,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard let vc = viewController as? CurlPageController,
                   let index = pageList.firstIndex(where: { $0.start == vc.page.start }),
                   index + 1 < pageList.count else { return nil }
-            return controller(for: index + 1)
+            return pageController(for: index + 1)
         }
 
         func pageViewController(
