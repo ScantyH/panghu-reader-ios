@@ -5,6 +5,7 @@ struct MeView: View {
     @State private var info: UserInfo?
     @State private var confirmLogout = false
     @State private var cacheMessage: String?
+    @State private var showSwitchServer = false
     @AppStorage("app.appearance") private var appearance = "system"
 
     private var version: String {
@@ -81,6 +82,11 @@ struct MeView: View {
 
                 Section("服务器") {
                     LabeledContent("实例", value: session.instance)
+                    Button {
+                        showSwitchServer = true
+                    } label: {
+                        Label("切换后端 / 本地模式", systemImage: "arrow.triangle.2.circlepath")
+                    }
                     NavigationLink { DiagnosticsView() } label: {
                         Label("诊断日志", systemImage: "list.bullet.rectangle")
                     }
@@ -113,6 +119,9 @@ struct MeView: View {
                     Task { await session.signOutRemotely() }
                 }
                 Button("取消", role: .cancel) {}
+            }
+            .sheet(isPresented: $showSwitchServer) {
+                ServerSwitchView()
             }
             .alert("提示", isPresented: Binding(
                 get: { cacheMessage != nil },

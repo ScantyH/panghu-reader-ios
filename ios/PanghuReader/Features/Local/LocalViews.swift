@@ -477,6 +477,7 @@ struct LocalSettingsView: View {
     @EnvironmentObject private var session: Session
     @ObservedObject private var library = LocalLibrary.shared
     @AppStorage("app.appearance") private var appearance = "system"
+    @State private var showSwitchServer = false
 
     var body: some View {
         NavigationStack {
@@ -501,12 +502,17 @@ struct LocalSettingsView: View {
                     .pickerStyle(.segmented)
                 }
                 Section("服务器") {
+                    Button {
+                        showSwitchServer = true
+                    } label: {
+                        Label("切换后端 / 连接服务器", systemImage: "arrow.triangle.2.circlepath")
+                    }
                     NavigationLink {
                         DiagnosticsView()
                     } label: {
                         Label("诊断日志", systemImage: "list.bullet.rectangle")
                     }
-                    Button("连接服务器 / 退出本地模式", role: .destructive) {
+                    Button("退出本地模式", role: .destructive) {
                         session.exitLocalMode()
                     }
                 }
@@ -516,6 +522,9 @@ struct LocalSettingsView: View {
                 }
             }
             .navigationTitle("我的")
+            .sheet(isPresented: $showSwitchServer) {
+                ServerSwitchView()
+            }
         }
     }
 }
