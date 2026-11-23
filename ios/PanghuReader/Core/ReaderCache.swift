@@ -42,6 +42,28 @@ enum ReaderCache {
         return (object["title"] ?? "", text)
     }
 
+    static func saveDP(bookUrl: String, index: Int, markers: [DpMarker], cards: [DpCard]) {
+        ensureFolder()
+        let payload: [String: Any] = [
+            "markers": markers.map { ["paragraph": $0.paragraph, "count": $0.count] },
+            "cards": cards.map { ["paragraph": $0.paragraph, "src": $0.src, "alt": $0.alt] },
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        try? data.write(to: file([bookUrl, "dp", String(index)]), options: .atomic)
+        pruneIfNeeded()
+    }
+
+    static func loadDP(bookUrl: String, index: Int) -> (markers: [DpMarker], cards: [DpCard])? {
+        let target = file([bookUrl, "dp", String(index)])
+        guard let data = try? Data(contentsOf: target) else { return nil }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let markerData = try? JSONSerialization.data(withJSONObject: object["markers"] ?? [])
+        let cardData = try? JSONSerialization.data(withJSONObject: object["cards"] ?? [])
+        let markers = markerData.flatMap { try? JSONDecoder().decode([DpMarker].self, from: $0) } ?? []
+        let cards = cardData.flatMap { try? JSONDecoder().decode([DpCard].self, from: $0) } ?? []
+        return (markers, cards)
+    }
+
     static func saveTOC(bookUrl: String, chapters: [Chapter]) {
         ensureFolder()
         let list = chapters.map { chapter -> [String: Any] in

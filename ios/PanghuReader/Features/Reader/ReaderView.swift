@@ -44,6 +44,7 @@ struct ReaderView: View {
     @State private var topParagraph = 0
     @State private var restoreTarget: Int?
     @State private var saveTask: Task<Void, Never>?
+    @State private var preloadTask: Task<Void, Never>?
     @State private var pollTask: Task<Void, Never>?
     @State private var speaking = false
     @State private var synthesizer = AVSpeechSynthesizer()
@@ -74,6 +75,7 @@ struct ReaderView: View {
     @AppStorage("reader.showPercentHUD") private var showPercentHUD = true
     @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
     @State private var showingCache = false
+    @State private var titleScrolledOut = false
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -153,24 +155,24 @@ struct ReaderView: View {
             }
 
             if !showChrome {
-                if showChapterHUD {
+                if showChapterHUD && smallChapterTitleVisible {
                     chapterHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudAlignment(chapterHUDAlign))
-                        .safeAreaPadding(.top, 8)
+                        .safeAreaPadding(.top, 2)
                         .allowsHitTesting(false)
                         .zIndex(2)
                 }
                 if showPageHUD {
                     pageHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(pageHUDAlign))
-                        .safeAreaPadding(.bottom, 10)
+                        .safeAreaPadding(.bottom, 2)
                         .allowsHitTesting(false)
                         .zIndex(2)
                 }
                 if showPercentHUD {
                     percentHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(percentHUDAlign))
-                        .safeAreaPadding(.bottom, 10)
+                        .safeAreaPadding(.bottom, 2)
                         .allowsHitTesting(false)
                         .zIndex(2)
                 }
@@ -233,6 +235,7 @@ struct ReaderView: View {
             flushReadingTime()
             stream.stop()
             pollTask?.cancel()
+            preloadTask?.cancel()
             synthesizer.stopSpeaking(at: .immediate)
         }
         .sheet(isPresented: $showTOC) {
@@ -264,6 +267,8 @@ struct ReaderView: View {
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+            .presentationBackground(.clear)
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSearch) {
             ReaderSearchSheet(paragraphs: paragraphs) { index in
@@ -285,10 +290,12 @@ struct ReaderView: View {
         .sheet(isPresented: $showDpSheet) {
             DpSheet(book: book, index: index, markers: dpMarkers, focus: dpFocus, theme: theme)
                 .presentationDetents([.medium, .large])
+                .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(item: $dpPanelTarget) { marker in
             DpPanelView(book: book, index: index, marker: marker, quote: dpPanelQuote, theme: theme)
                 .presentationDetents([.medium, .large])
+                .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showNotes) {
             NotesSheet(
@@ -362,6 +369,7 @@ struct ReaderView: View {
                     onPageChanged: { page, start in
                         chapterPage = page + 1
                         chapterPageCount = pages.count
+                        titleScrolledOut = page > 0
                         let paragraph = text.prefix(start).filter { $0 == "\n" }.count
                         topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
                         scheduleSave()
@@ -391,6 +399,7 @@ struct ReaderView: View {
         curlPageIndex = page
         chapterPage = page + 1
         chapterPageCount = pages.count
+        titleScrolledOut = page > 0
         let start = pages[page].start
         let text = paragraphs.joined(separator: "\n")
         let paragraph = text.prefix(start).filter { $0 == "\n" }.count
@@ -575,6 +584,11 @@ struct ReaderView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: showChrome)
+    }
+
+    private var smallChapterTitleVisible: Bool {
+        if turnMode != "scroll" { return chapterPage > 1 }
+        return titleScrolledOut
     }
 
     private var chapterHUD: some View {
@@ -993,12 +1007,31 @@ struct ReaderView: View {
         let next = lowestPaced(target, chapters.count)
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
+        if let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
+            index = next
+            showingCache = true
+            titleScrolledOut = false
+            applyContent(cached.text)
+            topParagraph = 0
+            loading = false
+            let offset = restorePosition ?? (restoring ? book.durChapterPos : 0)
+            if turnMode == "curl" {
+                curlTargetOffset = offset
+                lastCurlChapter = -1
+                curlPageIndex = 0
+            }
+            restoreTarget = offset > 0 ? paragraphIndex(for: offset) : -1
+            if offset == 0 { saveProgress(force: true) }
+            startPreload(after: next)
+            return
+        }
         do {
             let text = try await client.content(book: book, index: next, convert: convertMode.isEmpty ? nil : convertMode)
             let title = chapters.indices.contains(next) ? chapters[next].title : ""
             ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text)
             index = next
             showingCache = false
+            titleScrolledOut = false
             applyContent(text)
             let offset = restorePosition ?? (restoring ? book.durChapterPos : 0)
             topParagraph = 0
@@ -1016,6 +1049,7 @@ struct ReaderView: View {
                 restoreTarget = -1
                 saveProgress(force: true)
             }
+            startPreload(after: next)
         } catch {
             if let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
                 Diagnostics.shared.record("CACHE", "第 \(next + 1) 章使用本地缓存")
@@ -1053,6 +1087,8 @@ struct ReaderView: View {
     private func handleScroll(_ y: CGFloat) {
         defer { lastScrollY = y }
         lastScrollAt = Date()
+        let out = y < -34
+        if out != titleScrolledOut { titleScrolledOut = out }
         guard lastScrollY != 0 else { return }
         let delta = y - lastScrollY
         if delta < -6 {
@@ -1080,11 +1116,16 @@ struct ReaderView: View {
         guard let client = session.client else { return }
         let currentBook = book
         let chapter = index
+        if let cached = ReaderCache.loadDP(bookUrl: book.bookUrl, index: chapter) {
+            dpMarkers = cached.markers
+            dpCards = cached.cards
+        }
         Task {
             let result = (try? await client.paragraphComments(book: currentBook, index: chapter))
-            if chapter == index {
-                dpMarkers = result?.markers ?? []
-                dpCards = result?.cards ?? []
+            if chapter == index, let result {
+                dpMarkers = result.markers
+                dpCards = result.cards
+                ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: result.markers, cards: result.cards)
             }
         }
     }
@@ -1179,6 +1220,33 @@ struct ReaderView: View {
         } catch {
             Haptics.warning()
             notice = error.localizedDescription
+        }
+    }
+
+    private func startPreload(after chapter: Int) {
+        guard !chapters.isEmpty else { return }
+        preloadTask?.cancel()
+        let isLocal = book.origin.hasPrefix("local://") || book.bookUrl.hasPrefix("local://")
+        let count = isLocal ? 20 : 5
+        let start = chapter + 1
+        let end = min(chapters.count, start + count)
+        guard end > start, let client = session.client else { return }
+        let currentBook = book
+        let titles = chapters
+        preloadTask = Task {
+            for target in start..<end {
+                if Task.isCancelled { return }
+                if ReaderCache.loadChapter(bookUrl: currentBook.bookUrl, index: target) == nil {
+                    if let text = try? await client.content(book: currentBook, index: target, convert: nil) {
+                        let title = titles.indices.contains(target) ? titles[target].title : ""
+                        ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text)
+                    }
+                }
+                if Task.isCancelled { return }
+                if let dp = try? await client.paragraphComments(book: currentBook, index: target) {
+                    ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: target, markers: dp.markers, cards: dp.cards)
+                }
+            }
         }
     }
 
@@ -1328,6 +1396,8 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         default: return nil
         }
     }
+
+    var isDark: Bool { self == .dark }
 
     var hex: String {
         switch self {
@@ -1638,6 +1708,13 @@ private struct ReaderSettingsView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .scrollContentBackground(.hidden)
+            .background {
+                Rectangle()
+                    .fill(.clear)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 0))
+                    .ignoresSafeArea()
             }
         }
     }
