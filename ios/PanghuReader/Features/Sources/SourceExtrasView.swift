@@ -125,7 +125,8 @@ struct SourceLinesView: View {
     @EnvironmentObject private var session: Session
     let source: BookSourceRow
 
-    @State private var result: SourceLinesResult?
+    @State private var lines: [SourceLine] = []
+    @State private var current = ""
     @State private var loading = true
     @State private var error: String?
 
@@ -133,9 +134,11 @@ struct SourceLinesView: View {
         List {
             if loading {
                 ProgressView()
-            } else if let result {
+            } else if lines.isEmpty {
+                Text("这个书源没有配置多线路").foregroundStyle(.secondary)
+            } else {
                 Section {
-                    ForEach(result.lines) { line in
+                    ForEach(lines) { line in
                         Button {
                             Task { await select(line) }
                         } label: {
@@ -154,7 +157,7 @@ struct SourceLinesView: View {
                                     Text(line.ok ? "\(line.latency) ms" : "不可用")
                                         .font(.caption2)
                                         .foregroundStyle(line.ok ? .secondary : .red)
-                                    if line.url == result.current {
+                                    if line.url == current {
                                         Text("当前").font(.caption2.weight(.semibold))
                                     }
                                 }
@@ -188,7 +191,10 @@ struct SourceLinesView: View {
         guard let client = session.client else { return }
         loading = true
         do {
-            result = try await client.sourceLines(url: source.bookSourceUrl)
+            let result = try await client.sourceLines(url: source.bookSourceUrl)
+            lines = result.lines
+            current = result.current
+            error = nil
         } catch {
             self.error = error.localizedDescription
         }

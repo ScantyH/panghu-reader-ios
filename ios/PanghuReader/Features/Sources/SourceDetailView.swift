@@ -133,6 +133,15 @@ struct SourceDetailView: View {
         }
     }
 
+    private func toggle(_ value: Bool) async {
+        guard let client = session.client else { return }
+        do {
+            try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: value)
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
     private func saveKey() async {
         guard let client = session.client else { return }
         do {
