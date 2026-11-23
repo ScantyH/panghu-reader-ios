@@ -1,0 +1,504 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - 无后端主界面
+
+struct LocalMainView: View {
+    var body: some View {
+        TabView {
+            LocalShelfView()
+                .tabItem { Label("书架", systemImage: "books.vertical") }
+            LocalSettingsView()
+                .tabItem { Label("我的", systemImage: "person") }
+        }
+        .tint(.primary)
+    }
+}
+
+// MARK: - 本地书架
+
+struct LocalShelfView: View {
+    @EnvironmentObject private var session: Session
+    @ObservedObject private var library = LocalLibrary.shared
+    @State private var importing = false
+    @State private var message: String?
+    @State private var pendingDelete: LocalBook?
+    @State private var openingBook: LocalBook?
+
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 16)]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                if library.books.isEmpty {
+                    VStack(spacing: 14) {
+                        Image(systemName: "internaldrive")
+                            .font(.system(size: 44, weight: .light))
+                            .foregroundStyle(.secondary)
+                        Text("本地书架还是空的")
+                            .font(.headline)
+                        Text("点右上角导入 TXT（EPUB 支持正在接入），不需要后端也能直接阅读。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, 40)
+                    .padding(.top, 120)
+                } else {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                        ForEach(library.books) { book in
+                            Button {
+                                openingBook = book
+                            } label: {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    LocalCoverView(book: book, library: library)
+                                        .aspectRatio(0.72, contentMode: .fit)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .strokeBorder(Color.primary.opacity(0.06))
+                                        )
+                                        .shadow(color: .black.opacity(0.1), radius: 8, y: 4)
+                                    Text(book.title)
+                                        .font(.footnote.weight(.medium))
+                                        .lineLimit(2)
+                                        .foregroundStyle(.primary)
+                                    Text("\(book.chapters.count) 章 · 本地")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    ReadingProgressBar(value: book.readingProgress, height: 2)
+                                }
+                            }
+                            .buttonStyle(PressableCardStyle())
+                            .contextMenu {
+                                Button {
+                                    pendingDelete = book
+                                } label: {
+                                    Label("删除本地书", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                    .padding(20)
+                }
+            }
+            .navigationTitle("本地书架")
+            .fullScreenCover(item: $openingBook) { book in
+                BookOpeningView(coverURL: library.coverURL(for: book), title: book.title) {
+                    LocalReaderView(book: book)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        Button {
+                            importing = true
+                        } label: {
+                            Label("导入 TXT", systemImage: "doc.badge.plus")
+                        }
+                        Button {
+                            message = "本地书源与订阅导入正在接入，先把 TXT 放进来即可开始阅读。"
+                        } label: {
+                            Label("导入书源 / 订阅", systemImage: "link.badge.plus")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
+            .fileImporter(
+                isPresented: $importing,
+                allowedContentTypes: [.plainText, .text],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    do {
+                        let book = try LocalLibrary.shared.importTxt(url: url)
+                        message = "已导入《\(book.title)》，共 \(book.chapters.count) 章"
+                    } catch {
+                        message = error.localizedDescription
+                    }
+                case .failure(let error):
+                    message = error.localizedDescription
+                }
+            }
+            .confirmationDialog("删除后无法恢复，确定移除这本本地书？", isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ), titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    if let book = pendingDelete { library.delete(book) }
+                    pendingDelete = nil
+                }
+                Button("取消", role: .cancel) { pendingDelete = nil }
+            }
+            .alert("提示", isPresented: Binding(
+                get: { message != nil },
+                set: { if !$0 { message = nil } }
+            )) {
+                Button("好") { message = nil }
+            } message: {
+                Text(message ?? "")
+            }
+        }
+    }
+}
+
+struct LocalCoverView: View {
+    let book: LocalBook
+    let library: LocalLibrary
+
+    var body: some View {
+        Group {
+            if let url = library.coverURL(for: book) {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        generated
+                    }
+                }
+            } else {
+                generated
+            }
+        }
+    }
+
+    private var generated: some View {
+        ZStack(alignment: .bottomLeading) {
+            LinearGradient(
+                colors: [Color(red: 0.93, green: 0.87, blue: 0.74), Color(red: 0.85, green: 0.74, blue: 0.55)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Image(systemName: "book.closed.fill")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(Color.black.opacity(0.25))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text(book.title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color.black.opacity(0.55))
+                .lineLimit(3)
+                .padding(8)
+        }
+    }
+}
+
+// MARK: - 本地阅读器
+
+struct LocalReaderView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var library = LocalLibrary.shared
+
+    @State private var book: LocalBook
+    @State private var index: Int
+    @State private var showTOC = false
+    @State private var showSettings = false
+    @State private var showChrome = true
+
+    @AppStorage("reader.fontSize") private var fontSize = 19.0
+    @AppStorage("reader.lineHeight") private var lineHeight = 1.9
+    @AppStorage("reader.theme") private var themeRaw = "paper"
+    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
+    @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
+    @AppStorage("reader.horizontalPadding") private var horizontalPadding = 24.0
+
+    init(book: LocalBook) {
+        _book = State(initialValue: book)
+        _index = State(initialValue: min(max(0, book.progressIndex), max(0, book.chapters.count - 1)))
+    }
+
+    private var theme: ReaderTheme {
+        if themeRaw == "auto" {
+            return colorScheme == .dark ? .dark : .paper
+        }
+        return ReaderTheme(rawValue: themeRaw) ?? .paper
+    }
+
+    private var chapter: LocalChapter? {
+        book.chapters.indices.contains(index) ? book.chapters[index] : nil
+    }
+
+    private var paragraphs: [String] {
+        (chapter?.content ?? "")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            theme.background.ignoresSafeArea()
+            content
+            if showChrome {
+                topBar
+                    .frame(maxHeight: .infinity, alignment: .top)
+                bottomBar
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .animation(.easeInOut(duration: 0.2), value: showChrome)
+        .sheet(isPresented: $showTOC) {
+            NavigationStack {
+                List(book.chapters) { item in
+                    Button {
+                        jump(to: item.index)
+                        showTOC = false
+                    } label: {
+                        HStack {
+                            Text(item.title)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer()
+                            if item.index == index {
+                                Image(systemName: "checkmark").font(.caption)
+                            }
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .navigationTitle("目录 · \(book.chapters.count) 章")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("完成") { showTOC = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showSettings) {
+            LocalReadingSettings(
+                fontSize: $fontSize,
+                lineHeight: $lineHeight,
+                themeRaw: $themeRaw,
+                paragraphSpacing: $paragraphSpacing,
+                letterSpacing: $letterSpacing,
+                horizontalPadding: $horizontalPadding
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .onChange(of: index) { newValue in
+            library.saveProgress(book.id, index: newValue, chars: 0)
+        }
+        .onDisappear {
+            library.saveProgress(book.id, index: index, chars: 0)
+        }
+    }
+
+    private var content: some View {
+        ScrollViewReader { proxy in
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: max(4, fontSize * paragraphSpacing)) {
+                if let chapter, !chapter.title.isEmpty {
+                    Text(chapter.title)
+                        .font(.system(size: fontSize * 1.3, weight: .bold))
+                        .foregroundStyle(theme.text)
+                        .padding(.top, 78)
+                        .padding(.bottom, 6)
+                        .id("title")
+                }
+                ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                    Text(paragraph)
+                        .font(.system(size: fontSize))
+                        .lineSpacing(fontSize * (lineHeight - 1))
+                        .tracking(letterSpacing)
+                        .foregroundStyle(theme.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Button {
+                    jump(to: index + 1)
+                } label: {
+                    Text(index + 1 < book.chapters.count ? "下一章 →" : "已是最后一章")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(theme.text.opacity(0.7))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 34)
+                }
+                .disabled(index + 1 >= book.chapters.count)
+            }
+            .padding(.horizontal, horizontalPadding)
+            .padding(.bottom, 120)
+        }
+        .coordinateSpace(name: "localReader")
+        .onChange(of: index) { _ in
+            withAnimation(.easeInOut(duration: 0.15)) {
+                proxy.scrollTo("title", anchor: .top)
+            }
+        }
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.headline)
+                    .frame(width: 38, height: 38)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(book.title).font(.footnote.weight(.semibold)).lineLimit(1)
+                Text("\(chapter?.title ?? "") · \(index + 1)/\(book.chapters.count)")
+                    .font(.caption2)
+                    .opacity(0.6)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Text("\(Int(Double(index + 1) / Double(max(1, book.chapters.count)) * 100))%")
+                .font(.caption2)
+                .opacity(0.6)
+        }
+        .foregroundStyle(theme.text)
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(0.06)))
+        .padding(.horizontal, 10)
+    }
+
+    private var bottomBar: some View {
+        HStack {
+            Button("上一章") { jump(to: index - 1) }
+                .disabled(index == 0)
+            Spacer()
+            Button {
+                showTOC = true
+            } label: {
+                Label("目录", systemImage: "list.bullet")
+            }
+            Spacer()
+            Button {
+                showSettings = true
+            } label: {
+                Label("设置", systemImage: "textformat.size")
+            }
+            Spacer()
+            Button("下一章") { jump(to: index + 1) }
+                .disabled(index + 1 >= book.chapters.count)
+        }
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(theme.text)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(0.06)))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
+    }
+
+    private func jump(to newIndex: Int) {
+        guard book.chapters.indices.contains(newIndex) else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            index = newIndex
+        }
+    }
+}
+
+private struct LocalReadingSettings: View {
+    @Binding var fontSize: Double
+    @Binding var lineHeight: Double
+    @Binding var themeRaw: String
+    @Binding var paragraphSpacing: Double
+    @Binding var letterSpacing: Double
+    @Binding var horizontalPadding: Double
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("主题") {
+                    Picker("主题", selection: $themeRaw) {
+                        Text("跟随外观").tag("auto")
+                        ForEach(ReaderTheme.allCases) { theme in
+                            Text(theme.name).tag(theme.rawValue)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                }
+                Section("文字") {
+                    HStack {
+                        Text("字号")
+                        Spacer()
+                        Stepper("\(Int(fontSize))", value: $fontSize, in: 14...30, step: 1)
+                    }
+                    HStack {
+                        Text("行距")
+                        Slider(value: $lineHeight, in: 1.2...2.6)
+                        Text(String(format: "%.1f", lineHeight)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("段距")
+                        Slider(value: $paragraphSpacing, in: 0.2...1.8)
+                        Text(String(format: "%.1f", paragraphSpacing)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("字距")
+                        Slider(value: $letterSpacing, in: 0...3)
+                        Text(String(format: "%.1f", letterSpacing)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("页边距")
+                        Slider(value: $horizontalPadding, in: 12...40)
+                        Text("\(Int(horizontalPadding))").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("阅读设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 本地模式的「我的」
+
+struct LocalSettingsView: View {
+    @EnvironmentObject private var session: Session
+    @ObservedObject private var library = LocalLibrary.shared
+    @AppStorage("app.appearance") private var appearance = "system"
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("模式", value: "本地模式（无后端）")
+                    LabeledContent("本地书", value: "\(library.books.count) 本")
+                }
+                Section("显示") {
+                    Picker("外观", selection: $appearance) {
+                        Text("跟随系统").tag("system")
+                        Text("浅色").tag("light")
+                        Text("深色").tag("dark")
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Section("服务器") {
+                    Button("连接服务器 / 退出本地模式", role: .destructive) {
+                        session.exitLocalMode()
+                    }
+                }
+                Section("关于") {
+                    LabeledContent("应用", value: "胖虎阅读")
+                    LabeledContent("模式说明", value: "本地书与书源订阅都保存在本机")
+                }
+            }
+            .navigationTitle("我的")
+        }
+    }
+}

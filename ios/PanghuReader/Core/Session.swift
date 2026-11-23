@@ -2,6 +2,7 @@ import Foundation
 import Combine
 
 /// 登录态与全局连接信息。token 进 Keychain，其余进 UserDefaults。
+/// 无后端时 `localMode` 为真，`client` 返回 nil，界面走本地书库。
 @MainActor
 final class Session: ObservableObject {
     static let defaultInstance = "https://phyd.179613.xyz:16666"
@@ -10,22 +11,55 @@ final class Session: ObservableObject {
         didSet { UserDefaults.standard.set(instance, forKey: "instance") }
     }
     @Published var token: String {
-        didSet { Keychain.save(token, for: "token") }
+        didSet {
+            if keepSignedIn {
+                Keychain.save(token, for: "token")
+            } else {
+                Keychain.delete("token")
+            }
+        }
     }
     @Published var username: String {
         didSet { UserDefaults.standard.set(username, forKey: "username") }
     }
     @Published var signedIn: Bool {
-        didSet { UserDefaults.standard.set(signedIn, forKey: "signedIn") }
+        didSet { UserDefaults.standard.set(keepSignedIn ? signedIn : false, forKey: "signedIn") }
+    }
+    @Published var keepSignedIn: Bool {
+        didSet {
+            UserDefaults.standard.set(keepSignedIn, forKey: "keepSignedIn")
+            UserDefaults.standard.set(keepSignedIn ? signedIn : false, forKey: "signedIn")
+            if !keepSignedIn { Keychain.delete("token") }
+        }
+    }
+    @Published var rememberPassword: Bool {
+        didSet {
+            UserDefaults.standard.set(rememberPassword, forKey: "rememberPassword")
+            if !rememberPassword {
+                Keychain.delete("password")
+                Keychain.delete("savedUsername")
+            }
+        }
+    }
+    @Published var localMode: Bool {
+        didSet { UserDefaults.standard.set(localMode, forKey: "localMode") }
     }
     @Published var authEnabled: Bool?
 
     init() {
-        let storedInstance = UserDefaults.standard.string(forKey: "instance") ?? ""
+        let defaults = UserDefaults.standard
+        let storedInstance = defaults.string(forKey: "instance") ?? ""
         instance = storedInstance.isEmpty ? Session.defaultInstance : storedInstance
-        token = Keychain.read("token") ?? ""
-        username = UserDefaults.standard.string(forKey: "username") ?? ""
-        signedIn = UserDefaults.standard.bool(forKey: "signedIn")
+        keepSignedIn = defaults.object(forKey: "keepSignedIn") as? Bool ?? true
+        rememberPassword = defaults.object(forKey: "rememberPassword") as? Bool ?? true
+        localMode = defaults.bool(forKey: "localMode")
+        token = keepSignedIn ? (Keychain.read("token") ?? "") : ""
+        username = defaults.string(forKey: "username") ?? ""
+        signedIn = keepSignedIn && defaults.bool(forKey: "signedIn")
+        if localMode {
+            signedIn = true
+            username = "本地用户"
+        }
     }
 
     var baseURL: URL? {
@@ -38,7 +72,7 @@ final class Session: ObservableObject {
     }
 
     var client: APIClient? {
-        guard let baseURL else { return nil }
+        guard !localMode, let baseURL else { return nil }
         return APIClient(baseURL: baseURL, token: token)
     }
 
@@ -57,11 +91,39 @@ final class Session: ObservableObject {
         signedIn = true
     }
 
+    /// 进入无后端模式：本地书库 + 本地导入的书源/订阅。
+    func enterLocalMode() {
+        localMode = true
+        token = ""
+        username = "本地用户"
+        signedIn = true
+        authEnabled = nil
+    }
+
+    func exitLocalMode() {
+        localMode = false
+        token = ""
+        username = ""
+        signedIn = false
+        authEnabled = nil
+    }
+
+    func persistCredentials(password: String) {
+        guard rememberPassword else {
+            Keychain.delete("password")
+            Keychain.delete("savedUsername")
+            return
+        }
+        Keychain.save(username, for: "savedUsername")
+        Keychain.save(password, for: "password")
+    }
+
     func signOut() {
         token = ""
         username = ""
         signedIn = false
         authEnabled = nil
+        localMode = false
     }
 
     /// 登录：先探测实例是否开启账号体系；单用户实例直接进入。
@@ -72,6 +134,7 @@ final class Session: ObservableObject {
         guard let url = URL(string: text), url.host != nil else {
             throw APIError(message: "实例地址不合法，例如 https://phyd.179613.xyz:16666")
         }
+        localMode = false
 
         let probe = APIClient(baseURL: url, token: "")
         let mode = try await probe.authMode()

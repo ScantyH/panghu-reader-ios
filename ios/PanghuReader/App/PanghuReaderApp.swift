@@ -16,7 +16,9 @@ struct PanghuReaderApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if session.signedIn, session.client != nil {
+                if session.signedIn, session.localMode {
+                    LocalMainView()
+                } else if session.signedIn, session.client != nil {
                     MainTabView()
                 } else {
                     LoginView()

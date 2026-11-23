@@ -1,0 +1,204 @@
+import Foundation
+import CoreFoundation
+
+struct LocalChapter: Codable, Identifiable, Hashable {
+    var index: Int
+    var title: String
+    var content: String
+    var id: Int { index }
+}
+
+struct LocalBook: Codable, Identifiable, Hashable {
+    var id: String
+    var title: String
+    var author: String
+    var intro: String
+    var coverFile: String?
+    var chapters: [LocalChapter]
+    var progressIndex: Int
+    var progressChars: Int
+    var createdAt: Double
+
+    var readingProgress: Double {
+        guard !chapters.isEmpty else { return 0 }
+        return min(1, (Double(progressIndex) + 0.02) / Double(chapters.count))
+    }
+}
+
+/// 无后端模式的本地书库：书、章节、封面、进度都落在 Application Support。
+@MainActor
+final class LocalLibrary: ObservableObject {
+    static let shared = LocalLibrary()
+
+    @Published private(set) var books: [LocalBook] = []
+
+    private let folderName = "LocalLibrary"
+
+    private var root: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent(folderName, isDirectory: true)
+    }
+
+    private var libraryFile: URL { root.appendingPathComponent("library.json") }
+    private var coversFolder: URL { root.appendingPathComponent("covers", isDirectory: true) }
+
+    private init() {
+        createFolders()
+        load()
+    }
+
+    private func createFolders() {
+        try? FileManager.default.createDirectory(at: coversFolder, withIntermediateDirectories: true)
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: libraryFile),
+              let list = try? JSONDecoder().decode([LocalBook].self, from: data) else {
+            books = []
+            return
+        }
+        books = list
+    }
+
+    private func save() {
+        guard let data = try? JSONEncoder().encode(books) else { return }
+        try? data.write(to: libraryFile, options: .atomic)
+    }
+
+    func coverURL(for book: LocalBook) -> URL? {
+        guard let name = book.coverFile else { return nil }
+        let url = coversFolder.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    @discardableResult
+    func importTxt(url: URL) throws -> LocalBook {
+        let needsStop = url.startAccessingSecurityScopedResource()
+        defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
+
+        let data = try Data(contentsOf: url)
+        guard let text = Self.decodeText(data), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw LocalLibraryError.message("读不出文本内容，可能不是 TXT 或编码不受支持")
+        }
+        let name = url.deletingPathExtension().lastPathComponent
+        let book = Self.makeBook(title: name, text: text)
+        books.insert(book, at: 0)
+        save()
+        return book
+    }
+
+    func delete(_ book: LocalBook) {
+        books.removeAll { $0.id == book.id }
+        if let cover = book.coverFile {
+            try? FileManager.default.removeItem(at: coversFolder.appendingPathComponent(cover))
+        }
+        save()
+    }
+
+    func saveProgress(_ id: String, index: Int, chars: Int) {
+        guard let position = books.firstIndex(where: { $0.id == id }) else { return }
+        books[position].progressIndex = max(0, index)
+        books[position].progressChars = max(0, chars)
+        save()
+    }
+
+    func update(_ book: LocalBook) {
+        guard let position = books.firstIndex(where: { $0.id == book.id }) else { return }
+        books[position] = book
+        save()
+    }
+
+    // MARK: - 解析
+
+    private static func makeBook(title: String, text: String) -> LocalBook {
+        let chapters = splitChapters(text)
+        return LocalBook(
+            id: UUID().uuidString,
+            title: title,
+            author: "本地书籍",
+            intro: chapters.first?.content.prefix(120).description ?? "",
+            coverFile: nil,
+            chapters: chapters,
+            progressIndex: 0,
+            progressChars: 0,
+            createdAt: Date().timeIntervalSince1970
+        )
+    }
+
+    static func splitChapters(_ text: String) -> [LocalChapter] {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        let pattern = "(?m)^[ \\t]*(?:第[0-9零一二三四五六七八九十百千万两]{1,8}[章节回卷集部篇][^\\n]{0,40}|序章[^\\n]{0,30}|序言[^\\n]{0,30}|楔子[^\\n]{0,30}|引子[^\\n]{0,30}|前言[^\\n]{0,30}|后记[^\\n]{0,30}|尾声[^\\n]{0,30})[ \\t]*$"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            return fallbackChapters(normalized)
+        }
+        let ns = normalized as NSString
+        let matches = regex.matches(in: normalized, range: NSRange(location: 0, length: ns.length))
+        guard matches.count >= 2 else {
+            return fallbackChapters(normalized)
+        }
+
+        var chapters: [LocalChapter] = []
+        // 第一个标题之前的内容作为「前言」
+        if let first = matches.first {
+            let head = ns.substring(to: first.range.location).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !head.isEmpty {
+                chapters.append(LocalChapter(index: 0, title: "前言", content: head))
+            }
+        }
+        for (offset, match) in matches.enumerated() {
+            let titleRange = match.range
+            let title = ns.substring(with: titleRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            let start = titleRange.location + titleRange.length
+            let end = offset + 1 < matches.count ? matches[offset + 1].range.location : ns.length
+            guard end > start else { continue }
+            let body = ns.substring(with: NSRange(location: start, length: end - start))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            chapters.append(LocalChapter(index: chapters.count, title: title, content: body))
+        }
+        if chapters.isEmpty {
+            return fallbackChapters(normalized)
+        }
+        return chapters
+    }
+
+    private static func fallbackChapters(_ text: String) -> [LocalChapter] {
+        let size = 6000
+        let characters = Array(text)
+        guard !characters.isEmpty else {
+            return [LocalChapter(index: 0, title: "正文", content: "")]
+        }
+        var chapters: [LocalChapter] = []
+        var start = 0
+        var number = 1
+        while start < characters.count {
+            let end = min(start + size, characters.count)
+            let body = String(characters[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            chapters.append(LocalChapter(index: chapters.count, title: "第 \(number) 节", content: body))
+            start = end
+            number += 1
+        }
+        return chapters
+    }
+
+    static func decodeText(_ data: Data) -> String? {
+        if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
+        let gb = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        ))
+        if let text = String(data: data, encoding: gb) { return text }
+        if let text = String(data: data, encoding: .utf16) { return text }
+        if let text = String(data: data, encoding: .big5) { return text }
+        return nil
+    }
+}
+
+enum LocalLibraryError: LocalizedError {
+    case message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .message(let text): return text
+        }
+    }
+}

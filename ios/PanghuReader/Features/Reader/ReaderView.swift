@@ -121,6 +121,7 @@ struct ReaderView: View {
         .animation(.easeInOut(duration: 0.2), value: showChrome)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
         .task {
             await loadChapters()
             startProgressStream()
@@ -165,6 +166,7 @@ struct ReaderView: View {
                 horizontalPadding: $horizontalPadding
             )
             .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSearch) {
             ReaderSearchSheet(paragraphs: paragraphs) { index in

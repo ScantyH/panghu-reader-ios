@@ -10,6 +10,7 @@ struct BookDetailView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var showEdit = false
+    @State private var showReader = false
 
     init(book: Book) {
         self.book = book
@@ -97,8 +98,8 @@ struct BookDetailView: View {
 
     private var actions: some View {
         VStack(spacing: 12) {
-            NavigationLink {
-                ReaderView(book: detail)
+            Button {
+                showReader = true
             } label: {
                 Text(detail.durChapterTime > 0 ? "继续阅读" : "开始阅读")
                     .font(.body.weight(.semibold))
@@ -108,6 +109,14 @@ struct BookDetailView: View {
                     .background(Color.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
+            .fullScreenCover(isPresented: $showReader) {
+                BookOpeningView(
+                    coverURL: session.client?.coverURL(for: detail),
+                    title: detail.name
+                ) {
+                    ReaderView(book: detail)
+                }
+            }
 
             HStack(spacing: 12) {
                 if !inShelf {
