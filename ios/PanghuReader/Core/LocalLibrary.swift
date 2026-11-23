@@ -88,6 +88,51 @@ final class LocalLibrary: ObservableObject {
         return book
     }
 
+    @discardableResult
+    func importEpub(url: URL) throws -> LocalBook {
+        let needsStop = url.startAccessingSecurityScopedResource()
+        defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
+
+        let data = try Data(contentsOf: url)
+        let parsed = try EpubParser.parse(data: data)
+        let chapters = parsed.chapters.enumerated().map { offset, entry in
+            LocalChapter(index: offset, title: entry.title, content: entry.text)
+        }
+        var coverFile: String?
+        if let cover = parsed.coverData, !cover.isEmpty {
+            let name = UUID().uuidString + ".img"
+            let target = coversFolder.appendingPathComponent(name)
+            do {
+                try cover.write(to: target, options: .atomic)
+                coverFile = name
+            } catch {
+                coverFile = nil
+            }
+        }
+        let book = LocalBook(
+            id: UUID().uuidString,
+            title: parsed.title,
+            author: parsed.author,
+            intro: chapters.first?.content.prefix(120).description ?? "",
+            coverFile: coverFile,
+            chapters: chapters,
+            progressIndex: 0,
+            progressChars: 0,
+            createdAt: Date().timeIntervalSince1970
+        )
+        books.insert(book, at: 0)
+        save()
+        return book
+    }
+
+    @discardableResult
+    func importFile(url: URL) throws -> LocalBook {
+        if url.pathExtension.lowercased() == "epub" {
+            return try importEpub(url: url)
+        }
+        return try importTxt(url: url)
+    }
+
     func delete(_ book: LocalBook) {
         books.removeAll { $0.id == book.id }
         if let cover = book.coverFile {

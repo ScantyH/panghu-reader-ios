@@ -37,7 +37,7 @@ struct LocalShelfView: View {
                             .foregroundStyle(.secondary)
                         Text("本地书架还是空的")
                             .font(.headline)
-                        Text("点右上角导入 TXT（EPUB 支持正在接入），不需要后端也能直接阅读。")
+                        Text("点右上角导入 TXT 或 EPUB，不需要后端也能直接阅读；EPUB 会读取封面和目录。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -77,7 +77,7 @@ struct LocalShelfView: View {
                         Button {
                             importing = true
                         } label: {
-                            Label("导入 TXT", systemImage: "doc.badge.plus")
+                            Label("导入 TXT / EPUB", systemImage: "doc.badge.plus")
                         }
                         Button {
                             message = "本地书源与订阅导入正在接入，先把 TXT 放进来即可开始阅读。"
@@ -91,14 +91,14 @@ struct LocalShelfView: View {
             }
             .fileImporter(
                 isPresented: $importing,
-                allowedContentTypes: [.plainText, .text],
+                allowedContentTypes: LocalBookTypes.allowed,
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
                 case .success(let urls):
                     guard let url = urls.first else { return }
                     do {
-                        let book = try LocalLibrary.shared.importTxt(url: url)
+                        let book = try LocalLibrary.shared.importFile(url: url)
                         message = "已导入《\(book.title)》，共 \(book.chapters.count) 章"
                     } catch {
                         message = error.localizedDescription
@@ -508,7 +508,18 @@ private struct LocalBookCell: View {
             Text("\(book.chapters.count) 章 · 本地")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-            ReadingProgressBar(value: book.readingProgress, height: 2)
+            ReadingProgressBar(value: book.readingProgress)
         }
+    }
+}
+
+
+enum LocalBookTypes {
+    static var allowed: [UTType] {
+        var types: [UTType] = [.plainText, .text]
+        if let epub = UTType(filenameExtension: "epub") {
+            types.append(epub)
+        }
+        return types
     }
 }
