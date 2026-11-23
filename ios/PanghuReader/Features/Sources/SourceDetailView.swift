@@ -62,6 +62,17 @@ struct SourceDetailView: View {
                 } label: {
                     Label("分类探索", systemImage: "square.grid.2x2")
                 }
+                NavigationLink {
+                    SourceVariablesView(source: source)
+                } label: {
+                    Label("书源变量", systemImage: "curlybraces.square")
+                }
+                NavigationLink {
+                    SourceLinesView(source: source)
+                } label: {
+                    Label("书源线路", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+
                 Button {
                     Task { await runTest() }
                 } label: {
@@ -125,31 +136,12 @@ struct SourceDetailView: View {
     private func saveKey() async {
         guard let client = session.client else { return }
         do {
-            let raw = try await client.bookSourceRaw(url: source.bookSourceUrl)
-            guard var object = raw as? [String: Any] else {
-                message = "书源数据格式不对"
-                return
-            }
-            var runtime = object["_runtime"] as? [String: Any] ?? [:]
-            if keyDraft.isEmpty {
-                runtime.removeValue(forKey: "key")
-            } else {
-                runtime["key"] = keyDraft
-            }
-            object["_runtime"] = runtime
-            object.removeValue(forKey: "hasKey")
-            object.removeValue(forKey: "keyHint")
-            try await client.saveBookSourceRaw(json: object)
+            _ = try await client.setSourceKey(url: source.bookSourceUrl, key: keyDraft)
             showKeyEditor = false
-            message = "密钥已保存"
+            message = keyDraft.isEmpty ? "已清除密钥" : "密钥已保存"
         } catch {
             message = error.localizedDescription
         }
-    }
-
-    private func toggle(_ value: Bool) async {
-        guard let client = session.client else { return }
-        try? await client.setSourceEnabled(url: source.bookSourceUrl, enabled: value)
     }
 
     private func runTest() async {

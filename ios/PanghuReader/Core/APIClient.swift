@@ -685,6 +685,41 @@ struct APIClient {
         return components.url ?? url
     }
 
+
+    func setSourceKey(url: String, key: String) async throws -> SourceKeyResult {
+        try await post("reader3/setSourceKey", body: [
+            "bookSourceUrl": url,
+            "key": key,
+        ])
+    }
+
+    func sourceVariables(url: String) async throws -> [String: String] {
+        try await get("reader3/getSourceVariables", query: ["bookSourceUrl": url])
+    }
+
+    func setSourceVariable(url: String, name: String, value: String) async throws {
+        let _: SimpleResult = try await post("reader3/setSourceVariable", body: [
+            "bookSourceUrl": url,
+            "name": name,
+            "value": value,
+        ])
+    }
+
+    func sourceLines(url: String) async throws -> SourceLinesResult {
+        try await get("reader3/getSourceLines", query: ["bookSourceUrl": url])
+    }
+
+    func setSourceLine(url: String, lineURL: String) async throws {
+        let _: SimpleResult = try await post("reader3/setSourceLine", body: [
+            "bookSourceUrl": url,
+            "url": lineURL,
+        ])
+    }
+
+    func disableUnsearchableSources() async throws {
+        let _: SimpleResult = try await post("reader3/disableUnsearchableSources", body: [:])
+    }
+
     func chapterNotes(bookUrl: String) async throws -> [ChapterNote] {
         try await get("reader3/getChapterNotes", query: ["bookUrl": bookUrl])
     }

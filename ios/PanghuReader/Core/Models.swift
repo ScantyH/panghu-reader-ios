@@ -755,6 +755,59 @@ struct DpRepliesResult: Decodable {
     }
 }
 
+
+struct SourceLine: Identifiable, Decodable, Hashable {
+    let name: String
+    let url: String
+    let latency: Int
+    let ok: Bool
+
+    var id: String { url }
+
+    enum CodingKeys: String, CodingKey { case name, url, latency, ok }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = container.flexString(.name) ?? ""
+        url = container.flexString(.url) ?? ""
+        latency = container.flexInt(.latency) ?? -1
+        ok = (try? container.decodeIfPresent(Bool.self, forKey: .ok)) ?? false
+    }
+}
+
+struct SourceLinesResult: Decodable {
+    let sourceName: String
+    let current: String
+    let lines: [SourceLine]
+
+    enum CodingKeys: String, CodingKey { case sourceName, current, lines }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sourceName = container.flexString(.sourceName) ?? ""
+        current = container.flexString(.current) ?? ""
+        lines = (try? container.decodeIfPresent([SourceLine].self, forKey: .lines)) ?? []
+    }
+}
+
+struct SourceKeyResult: Decodable {
+    let hasKey: Bool
+    let keyHint: String
+
+    enum CodingKeys: String, CodingKey { case hasKey, keyHint }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        hasKey = (try? container.decodeIfPresent(Bool.self, forKey: .hasKey)) ?? false
+        keyHint = container.flexString(.keyHint) ?? ""
+    }
+}
+
+struct SimpleResult: Decodable {
+    let ok: Bool
+    init(from decoder: Decoder) throws { ok = true }
+}
+
 struct ChapterNote: Identifiable, Decodable, Hashable {
     let id: String
     let chapterIndex: Int
