@@ -17,7 +17,6 @@ struct AccountView: View {
     @State private var avatarOverride = ""
     @State private var confirmLogout = false
     @ObservedObject private var avatars = UserAvatarStore.shared
-    @AppStorage("app.appearance") private var appearance = "system"
 
     private var localAvatar: UIImage? {
         session.localMode ? avatars.image : nil
@@ -96,15 +95,6 @@ struct AccountView: View {
                 Text("修改密码")
             } footer: {
                 Text("首次设置密码时原密码可留空；修改后需要重新登录。")
-            }
-
-            Section("显示") {
-                Picker("外观", selection: $appearance) {
-                    Text("跟随系统").tag("system")
-                    Text("浅色").tag("light")
-                    Text("深色").tag("dark")
-                }
-                .pickerStyle(.segmented)
             }
 
             if !session.localMode {

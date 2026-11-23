@@ -61,6 +61,9 @@ struct ReaderView: View {
     @State private var turnRotation: Double = 0
     @State private var turnOpacity: Double = 1
     @State private var turnForward = true
+    @State private var curlPageIndex = 0
+    @State private var curlTargetOffset = 0
+    @State private var lastCurlChapter = -1
     @State private var showingCache = false
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
@@ -98,7 +101,13 @@ struct ReaderView: View {
     var body: some View {
         ZStack(alignment: .top) {
             themeBackground
-            content
+            Group {
+                if turnMode == "curl" {
+                    curlPager
+                } else {
+                    content
+                }
+            }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if showChrome {
                         topBar.transition(.move(edge: .top).combined(with: .opacity))
@@ -263,6 +272,65 @@ struct ReaderView: View {
         } else {
             theme.background.ignoresSafeArea()
         }
+    }
+
+    // MARK: - 仿真卷页
+
+    private var curlPager: some View {
+        GeometryReader { geometry in
+            let text = paragraphs.joined(separator: "\n")
+            let config = CurlPageConfig(
+                fontSize: fontSize,
+                lineHeight: lineHeight,
+                paragraphSpacing: paragraphSpacing,
+                firstLineIndent: firstLineIndent,
+                alignment: textAlignment,
+                fontName: fontName,
+                theme: theme
+            )
+            let size = CGSize(
+                width: max(120, geometry.size.width - 40),
+                height: max(160, geometry.size.height - 150)
+            )
+            let pages = CurlPaginator.paginate(text: text, size: size, config: config)
+            if pages.isEmpty {
+                ProgressView().tint(theme.text.opacity(0.5))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                CurlPagerView(
+                    pages: pages,
+                    currentIndex: $curlPageIndex,
+                    config: config,
+                    onPageChanged: { _, start in
+                        let paragraph = text.prefix(start).filter { $0 == "\n" }.count
+                        topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
+                        scheduleSave()
+                    },
+                    onBoundary: { forward in
+                        Task { await loadChapter(index + (forward ? 1 : -1)) }
+                    },
+                    onCenterTap: {
+                        withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
+                    }
+                )
+                .task(id: "\(index)-\(pages.count)") {
+                    syncCurlPage(pages)
+                }
+            }
+        }
+        .background(theme.background)
+    }
+
+    private func syncCurlPage(_ pages: [CurlPage]) {
+        guard lastCurlChapter != index, !pages.isEmpty else { return }
+        lastCurlChapter = index
+        let target = curlTargetOffset
+        let page = pages.lastIndex(where: { $0.start <= target }) ?? 0
+        curlPageIndex = page
+        let start = pages[page].start
+        let text = paragraphs.joined(separator: "\n")
+        let paragraph = text.prefix(start).filter { $0 == "\n" }.count
+        topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
     }
 
     // MARK: - 正文
@@ -781,6 +849,11 @@ struct ReaderView: View {
             let offset = restorePosition ?? (restoring ? book.durChapterPos : 0)
             topParagraph = 0
             loading = false
+            if turnMode == "curl" {
+                curlTargetOffset = offset
+                lastCurlChapter = -1
+                curlPageIndex = 0
+            }
             if offset > 0 {
                 // 先还原到上次位置，还原完成前不写进度，避免把 0 写回服务端
                 restoreTarget = paragraphIndex(for: offset)

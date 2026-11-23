@@ -6,6 +6,7 @@ struct MeView: View {
     @State private var cacheMessage: String?
     @State private var showSwitchServer = false
     @ObservedObject private var avatars = UserAvatarStore.shared
+    @AppStorage("app.appearance") private var appearance = "system"
 
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -39,6 +40,15 @@ struct MeView: View {
                         .padding(.vertical, 4)
                     }
                     .buttonStyle(PlainButtonStyle())
+                }
+
+                Section("显示") {
+                    Picker("外观", selection: $appearance) {
+                        Text("跟随系统").tag("system")
+                        Text("浅色").tag("light")
+                        Text("深色").tag("dark")
+                    }
+                    .pickerStyle(.segmented)
                 }
 
                 Section("阅读") {

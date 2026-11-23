@@ -476,6 +476,7 @@ struct LocalSettingsView: View {
     @ObservedObject private var library = LocalLibrary.shared
     @ObservedObject private var avatars = UserAvatarStore.shared
     @State private var showSwitchServer = false
+    @AppStorage("app.appearance") private var appearance = "system"
 
     var body: some View {
         NavigationStack {
@@ -495,6 +496,14 @@ struct LocalSettingsView: View {
                         .padding(.vertical, 4)
                     }
                     .buttonStyle(PlainButtonStyle())
+                }
+                Section("显示") {
+                    Picker("外观", selection: $appearance) {
+                        Text("跟随系统").tag("system")
+                        Text("浅色").tag("light")
+                        Text("深色").tag("dark")
+                    }
+                    .pickerStyle(.segmented)
                 }
                 Section {
                     LabeledContent("模式", value: "本地模式（无后端）")
