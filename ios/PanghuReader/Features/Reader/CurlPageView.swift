@@ -29,6 +29,33 @@ struct CurlPageConfig {
         UIColor(theme.text)
     }
 
+    static func dpAttachment(count: Int, color: UIColor) -> NSAttributedString? {
+        let label = "\(count)"
+        let font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        let textWidth = (label as NSString).size(withAttributes: [.font: font]).width
+        let width = 24 + textWidth
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: 18))
+        let image = renderer.image { _ in
+            let rect = CGRect(x: 0, y: 0, width: width, height: 18)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: 9)
+            color.withAlphaComponent(0.10).setFill()
+            path.fill()
+            if let symbol = UIImage(systemName: "text.bubble")?.withTintColor(color.withAlphaComponent(0.65), renderingMode: .alwaysOriginal) {
+                symbol.draw(in: CGRect(x: 5, y: 4, width: 10, height: 10))
+            }
+            (label as NSString).draw(
+                at: CGPoint(x: 18, y: 3),
+                withAttributes: [.font: font, .foregroundColor: color.withAlphaComponent(0.7)]
+            )
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(x: 0, y: -3, width: width, height: 18)
+        let attributed = NSMutableAttributedString(attachment: attachment)
+        attributed.addAttribute(.link, value: "panghu-dp://\(count)", range: NSRange(location: 0, length: attributed.length))
+        return attributed
+    }
+
     func attributed(_ text: String) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = max(0, fontSize * (lineHeight - 1))
@@ -43,17 +70,14 @@ struct CurlPageConfig {
                 .paragraphStyle: paragraph,
             ]
         )
-        // 段评气泡：页面文本里用 💬数量 表示，点击打开段评。
+        // 段评气泡做成真正的悬浮胶囊附件，排在该段末尾。
         if let regex = try? NSRegularExpression(pattern: "💬(\\d+)") {
             let ns = text as NSString
-            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                let range = match.range
-                result.addAttributes([
-                    .font: UIFont.systemFont(ofSize: max(11, fontSize * 0.68), weight: .medium),
-                    .foregroundColor: textColor,
-                    .backgroundColor: textColor.withAlphaComponent(0.10),
-                    .link: "panghu-dp://\(ns.substring(with: match.range(at: 1)))",
-                ], range: range)
+            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+                let count = Int(ns.substring(with: match.range(at: 1))) ?? 0
+                if let attachment = Self.dpAttachment(count: count, color: textColor) {
+                    result.replaceCharacters(in: match.range, with: attachment)
+                }
             }
         }
         if !title.isEmpty, text.hasPrefix(title) {
