@@ -1,0 +1,55 @@
+workflows:
+  ios-unsigned:
+    name: 胖虎阅读 无签名 IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+      vars:
+        LANG: en_US.UTF-8
+    scripts:
+      - name: 安装 XcodeGen
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: 生成 Xcode 工程
+        script: |
+          cd ios
+          xcodegen generate
+
+      - name: 构建无签名 App
+        script: |
+          set -o pipefail
+          cd ios
+          xcodebuild \
+            -project PanghuReader.xcodeproj \
+            -scheme PanghuReader \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: 打包 IPA
+        script: |
+          set -euo pipefail
+          cd ios
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)
+          echo "app: $APP"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+          NAME="PanghuReader-${VERSION}-${BUILD}-unsigned.ipa"
+          rm -rf dist && mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          (cd dist && zip -qry "$NAME" Payload)
+          mv "dist/$NAME" "dist/PanghuReader-unsigned.ipa"
+          shasum -a 256 dist/PanghuReader-unsigned.ipa
+          ls -lh dist
+    artifacts:
+      - ios/dist/PanghuReader-unsigned.ipa

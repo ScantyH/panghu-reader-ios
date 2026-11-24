@@ -1,10 +1,8 @@
 name: ios-build
 
 on:
+  # 只允许手动触发：普通 push 不再自动构建，避免消耗 GitHub Actions 额度。
   workflow_dispatch:
-  push:
-    branches: [main]
-    tags: ["v*"]
 
 concurrency:
   group: ios-build-${{ github.ref }}
