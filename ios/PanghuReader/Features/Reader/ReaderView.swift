@@ -26,6 +26,9 @@ struct ReaderView: View {
     @State private var showSettings = false
     @State private var showAppearance = false
     @State private var styleRevision = 0
+    @State private var sourceLines: [SourceLine] = []
+    @State private var currentLineURL = ""
+    @State private var lineNotice: String?
     @State private var showSearch = false
     @State private var showSourceSwitch = false
     @State private var sourceCandidates: [SwitchCandidate] = []
@@ -241,6 +244,19 @@ struct ReaderView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
+        .task {
+            await refreshSourceLines()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3600_000_000_000)
+                guard !Task.isCancelled else { return }
+                await refreshSourceLines()
+            }
+        }
+        .onChange(of: lineNotice) { value in
+            guard let value else { return }
+            notice = value
+            lineNotice = nil
+        }
         .onAppear {
             // 1.2.1 曾把翻页方式强制成滚动；这里只迁移一次，恢复卷页动画。
             if turnModeVersion < 2 {
@@ -857,6 +873,25 @@ struct ReaderView: View {
                 } label: {
                     Label(convertMode == "tw" ? "转回简体" : "繁体转换", systemImage: "character.book.closed")
                 }
+                if !sourceLines.isEmpty {
+                    Menu {
+                        ForEach(sourceLines) { line in
+                            Button {
+                                Task { await switchLine(line) }
+                            } label: {
+                                HStack {
+                                    Text(line.name)
+                                    Spacer()
+                                    Text(line.ok ? "\(line.latency)ms" : "失败")
+                                    if line.url == currentLineURL { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                        Button("重新测速") { Task { await refreshSourceLines() } }
+                    } label: {
+                        Label("线路 · \(currentLineName)", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                }
                 Divider()
                 Button {
                     openWebReader()
@@ -927,6 +962,36 @@ struct ReaderView: View {
         .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
         .padding(.horizontal, 10)
         .padding(.bottom, 4)
+    }
+
+    private var currentLineName: String {
+        sourceLines.first(where: { $0.url == currentLineURL })?.name ?? "自动"
+    }
+
+    private func refreshSourceLines() async {
+        guard let client = session.client, !book.origin.isEmpty else { return }
+        guard let result = try? await client.sourceLines(url: book.origin) else { return }
+        sourceLines = result.lines
+        currentLineURL = result.current
+        let usable = result.lines.filter { $0.ok && $0.latency > 0 }.sorted { $0.latency < $1.latency }
+        if let best = usable.first, best.url != result.current {
+            try? await client.setSourceLine(url: book.origin, lineURL: best.url)
+            currentLineURL = best.url
+            lineNotice = "已切到低延迟线路：\(best.name)（\(best.latency)ms）"
+            refreshParagraphComments()
+        }
+    }
+
+    private func switchLine(_ line: SourceLine) async {
+        guard let client = session.client else { return }
+        do {
+            try await client.setSourceLine(url: book.origin, lineURL: line.url)
+            currentLineURL = line.url
+            lineNotice = "已切换线路：\(line.name)"
+            refreshParagraphComments()
+        } catch {
+            lineNotice = error.localizedDescription
+        }
     }
 
     // MARK: - 行为
