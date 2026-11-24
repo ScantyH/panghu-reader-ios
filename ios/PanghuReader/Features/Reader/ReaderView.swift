@@ -32,6 +32,7 @@ struct ReaderView: View {
     @State private var sourceLines: [SourceLine] = []
     @State private var currentLineURL = ""
     @State private var lineNotice: String?
+    @State private var lastDPTap = Date.distantPast
     @State private var showSearch = false
     @State private var showSourceSwitch = false
     @State private var sourceCandidates: [SwitchCandidate] = []
@@ -459,7 +460,7 @@ struct ReaderView: View {
         )
         let size = CGSize(
             width: max(120, screen.width - config.textInsets.left - config.textInsets.right),
-            height: max(160, screen.height - config.textInsets.top - config.textInsets.bottom)
+            height: max(160, screen.height - config.textInsets.top - config.textInsets.bottom - 14)
         )
         let pages = CurlPaginator.paginate(text: text, size: size, config: config)
         return Group {
@@ -484,9 +485,11 @@ struct ReaderView: View {
                         Task { await loadChapter(index + (forward ? 1 : -1)) }
                     },
                     onCenterTap: {
+                        if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
                         withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
                     },
                     onDpTap: { count in
+                        lastDPTap = Date()
                         if let marker = dpMarkers.first(where: { $0.count == count }) {
                             dpPanelQuote = ""
                             dpPanelTarget = marker
@@ -543,6 +546,7 @@ struct ReaderView: View {
                                 .foregroundStyle(theme.text)
                             if let titleMarker = dpMarkers.first(where: { $0.paragraph == -1 }) {
                                 Button {
+                                    lastDPTap = Date()
                                     dpPanelQuote = chapterTitle
                                     dpPanelTarget = titleMarker
                                 } label: {
@@ -575,6 +579,7 @@ struct ReaderView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
                                 Button {
+                                    lastDPTap = Date()
                                     dpPanelQuote = paragraph
                                     dpPanelTarget = marker
                                 } label: {
@@ -582,11 +587,12 @@ struct ReaderView: View {
                                         Image(systemName: "text.bubble")
                                         Text("\(marker.count)")
                                     }
-                                    .font(.caption2)
-                                    .foregroundStyle(theme.text.opacity(0.65))
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(theme.text.opacity(0.8))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
                                     .background(theme.text.opacity(0.08), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(theme.text.opacity(0.10)))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -989,6 +995,7 @@ struct ReaderView: View {
     // MARK: - 行为
 
     private func handleTap(_ x: CGFloat) {
+        if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
         let width = UIScreen.main.bounds.width
         if x < width * 0.3 {
             if pageMode {
@@ -1557,10 +1564,10 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     var name: String {
         switch self {
         case .paper: return "米黄"
-        case .paper1: return "旧纸"
-        case .paper2: return "牛皮纸"
-        case .mist: return "远山"
-        case .leaf: return "疏枝"
+        case .paper1: return "预设1"
+        case .paper2: return "预设2"
+        case .mist: return "预设3"
+        case .leaf: return "预设4"
         case .white: return "白纸"
         case .green: return "浅绿"
         case .gray: return "灰调"
@@ -1733,7 +1740,7 @@ struct ReaderAppearanceView: View {
     @AppStorage("reader.customBackground") private var customBackground = false
     @State private var photoItem: PhotosPickerItem?
 
-    private let backgrounds: [ReaderTheme] = [.green, .white, .paper, .lilac, .leaf]
+    private let backgrounds: [ReaderTheme] = [.paper1, .paper2, .mist, .leaf, .lilac, .dark]
     private let turnModes: [(id: String, title: String, icon: String)] = [
         ("cover", "覆盖", "rectangle.on.rectangle"),
         ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),
@@ -1878,8 +1885,9 @@ struct ReaderAppearanceView: View {
 
     private var backgroundPicker: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 8) {
-                ForEach(backgrounds) { theme in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(backgrounds) { theme in
                     Button {
                         withAnimation(.easeInOut(duration: 0.15)) {
                             themeRaw = theme.rawValue
@@ -1903,8 +1911,9 @@ struct ReaderAppearanceView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                             .padding(8)
                     }
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
 

@@ -52,7 +52,7 @@ struct DpPanelView: View {
                     nativePanel
                 }
             }
-            .navigationTitle("段评 · 本章说")
+            .navigationTitle("段评")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -384,12 +384,6 @@ private struct DpCommentCard: View {
                 Spacer()
             }
 
-            if !comment.quote.isEmpty {
-                Text("「\(comment.quote)」")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-            }
             if !comment.content.isEmpty {
                 Text(comment.content)
                     .font(.callout)

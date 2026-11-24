@@ -31,26 +31,26 @@ struct CurlPageConfig {
 
     static func dpAttachment(count: Int, color: UIColor) -> NSAttributedString? {
         let label = "\(count)"
-        let font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        let font = UIFont.systemFont(ofSize: 12, weight: .semibold)
         let textWidth = (label as NSString).size(withAttributes: [.font: font]).width
-        let width = 24 + textWidth
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: 18))
+        let width = 38 + textWidth
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: 26))
         let image = renderer.image { _ in
-            let rect = CGRect(x: 0, y: 0, width: width, height: 18)
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: 9)
+            let rect = CGRect(x: 0, y: 0, width: width, height: 26)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: 13)
             color.withAlphaComponent(0.10).setFill()
             path.fill()
             if let symbol = UIImage(systemName: "text.bubble")?.withTintColor(color.withAlphaComponent(0.65), renderingMode: .alwaysOriginal) {
-                symbol.draw(in: CGRect(x: 5, y: 4, width: 10, height: 10))
+                symbol.draw(in: CGRect(x: 9, y: 7, width: 12, height: 12))
             }
             (label as NSString).draw(
-                at: CGPoint(x: 18, y: 3),
+                at: CGPoint(x: 25, y: 6),
                 withAttributes: [.font: font, .foregroundColor: color.withAlphaComponent(0.7)]
             )
         }
         let attachment = NSTextAttachment()
         attachment.image = image
-        attachment.bounds = CGRect(x: 0, y: -3, width: width, height: 18)
+        attachment.bounds = CGRect(x: 0, y: -6, width: width, height: 26)
         let attributed = NSMutableAttributedString(attachment: attachment)
         attributed.addAttribute(.link, value: "panghu-dp://\(count)", range: NSRange(location: 0, length: attributed.length))
         return attributed

@@ -34,7 +34,7 @@ struct DpSheet: View {
                     }
                 }
             }
-            .navigationTitle("段评 · 本章")
+            .navigationTitle("段评")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
