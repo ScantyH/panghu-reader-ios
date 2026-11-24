@@ -1495,10 +1495,7 @@ private struct ChapterListView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") {
-                        onApply()
-                        dismiss()
-                    }
+                    Button("完成") { dismiss() }
                 }
             }
             .onAppear {

@@ -14,6 +14,12 @@ enum OfflineSourceVars {
         UserDefaults.standard.set(vars, forKey: storageKey(sourceURL))
     }
 
+    static func key(for sourceURL: String) -> String {
+        let vars = load(sourceURL)
+        return (vars["密钥"] ?? vars["key"] ?? vars["pyqdKey"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func value(_ sourceURL: String, _ key: String) -> String {
         load(sourceURL)[key] ?? ""
     }
