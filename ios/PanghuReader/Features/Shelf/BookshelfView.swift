@@ -75,10 +75,10 @@ struct BookshelfView: View {
     private var shelf: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
-                if activeGroup == 0, viewMode == 0, let continueBook {
+                viewModeBar
+                if activeGroup == 0, let continueBook {
                     ContinueReadingCard(book: continueBook, coverURL: session.client?.coverURL(for: continueBook))
                 }
-                viewModeBar
                 if groups.contains(where: { $0.groupId != 0 }) {
                     groupChips
                 }

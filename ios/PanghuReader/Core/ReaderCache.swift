@@ -45,6 +45,7 @@ enum ReaderCache {
     static func saveDP(bookUrl: String, index: Int, markers: [DpMarker], cards: [DpCard]) {
         ensureFolder()
         let payload: [String: Any] = [
+            "bookUrl": bookUrl,
             "markers": markers.map { ["paragraph": $0.paragraph, "count": $0.count] },
             "cards": cards.map { ["paragraph": $0.paragraph, "src": $0.src, "alt": $0.alt] },
         ]
@@ -71,10 +72,18 @@ enum ReaderCache {
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else { return }
+        // 旧版本缓存没有 bookUrl；用目录里的章节标题认领旧正文缓存。
+        let tocTitles: Set<String> = {
+            guard let data = try? Data(contentsOf: file([bookUrl, "toc"])),
+                  let list = try? JSONDecoder().decode([Chapter].self, from: data) else { return [] }
+            return Set(list.map { $0.title })
+        }()
         for url in names {
             guard let data = try? Data(contentsOf: url),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            if object["bookUrl"] as? String == bookUrl {
+            let owner = object["bookUrl"] as? String
+            let title = object["title"] as? String
+            if owner == bookUrl || (owner == nil && title != nil && tocTitles.contains(title!)) {
                 try? FileManager.default.removeItem(at: url)
             }
         }

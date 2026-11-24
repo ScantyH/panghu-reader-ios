@@ -374,6 +374,11 @@ struct ReaderView: View {
         let bodyText = paragraphs.joined(separator: "\n")
         let titlePrefix = chapterTitle.isEmpty ? "" : chapterTitle + "\n\n"
         let text = titlePrefix + bodyText
+        let screen = UIScreen.main.bounds.size
+        let safe = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?.safeAreaInsets ?? UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
         let config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
@@ -382,11 +387,10 @@ struct ReaderView: View {
             alignment: textAlignment,
             fontName: fontName,
             theme: theme,
-            textInsets: UIEdgeInsets(top: 84 + topPadding, left: leftPadding, bottom: 92 + bottomPadding, right: rightPadding),
+            textInsets: UIEdgeInsets(top: safe.top + 2 + topPadding, left: leftPadding, bottom: safe.bottom + 8 + bottomPadding, right: rightPadding),
             title: chapterTitle,
             titleFontSize: fontSize * titleScale
         )
-        let screen = UIScreen.main.bounds.size
         let size = CGSize(
             width: max(120, screen.width - config.textInsets.left - config.textInsets.right),
             height: max(160, screen.height - config.textInsets.top - config.textInsets.bottom)
@@ -1072,7 +1076,7 @@ struct ReaderView: View {
         loading = true
         if let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
             index = next
-            showingCache = true
+            showingCache = false
             titleScrolledOut = false
             applyContent(cached.text)
             topParagraph = 0
