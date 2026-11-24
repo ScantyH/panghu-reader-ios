@@ -173,6 +173,21 @@ struct ReaderView: View {
                         .allowsHitTesting(false)
                         .zIndex(2)
                 }
+                if turnMode != "scroll", chapterPage == 1 {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.text.opacity(0.8))
+                            .frame(width: 24, height: 24)
+                            .background(theme.text.opacity(0.06), in: Circle())
+                            .overlay(Circle().strokeBorder(theme.text.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .safeAreaPadding(.top, 2)
+                    .padding(.leading, leftPadding)
+                    .zIndex(3)
+                }
                 if showPercentHUD {
                     percentHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(percentHUDAlign))
@@ -291,7 +306,8 @@ struct ReaderView: View {
                 leftPadding: $leftPadding,
                 rightPadding: $rightPadding,
                 topPadding: $topPadding,
-                bottomPadding: $bottomPadding
+                bottomPadding: $bottomPadding,
+                onApply: { refreshPageStats() }
             )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -372,7 +388,7 @@ struct ReaderView: View {
 
     private var curlPager: some View {
         let bodyText = paragraphs.joined(separator: "\n")
-        let titlePrefix = chapterTitle.isEmpty ? "" : chapterTitle + "\n\n"
+        let titlePrefix = chapterTitle.isEmpty ? "" : "　" + chapterTitle + "\n\n"
         let text = titlePrefix + bodyText
         let screen = UIScreen.main.bounds.size
         let safe = UIApplication.shared.connectedScenes
@@ -388,7 +404,7 @@ struct ReaderView: View {
             fontName: fontName,
             theme: theme,
             textInsets: UIEdgeInsets(top: safe.top + 2 + topPadding, left: leftPadding, bottom: safe.bottom + 8 + bottomPadding, right: rightPadding),
-            title: chapterTitle,
+            title: chapterTitle.isEmpty ? "" : "　" + chapterTitle,
             titleFontSize: fontSize * titleScale
         )
         let size = CGSize(
@@ -434,7 +450,7 @@ struct ReaderView: View {
     private func syncCurlPage(_ pages: [CurlPage]) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
-        let titlePrefix = chapterTitle.isEmpty ? 0 : chapterTitle.count + 2
+        let titlePrefix = chapterTitle.isEmpty ? 0 : chapterTitle.count + 3
         let target = curlTargetOffset + titlePrefix
         let page = pages.lastIndex(where: { $0.start <= target }) ?? 0
         curlPageIndex = page
@@ -1553,6 +1569,7 @@ private struct ChapterListView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .toolbarBackground(.hidden, for: .navigationBar)
                 .background {
                     Rectangle().fill(.clear)
                         .glassEffect(.regular, in: .rect(cornerRadius: 0))
@@ -1604,6 +1621,7 @@ struct ReaderAppearanceView: View {
     @Binding var rightPadding: Double
     @Binding var topPadding: Double
     @Binding var bottomPadding: Double
+    let onApply: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     private let backgrounds: [ReaderTheme] = [.green, .white, .paper, .lilac, .leaf]
@@ -1664,7 +1682,7 @@ struct ReaderAppearanceView: View {
                 .foregroundStyle(.white)
             HStack {
                 Spacer()
-                Button("完成") { dismiss() }
+                Button("完成") { onApply(); dismiss() }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 18)
@@ -1973,6 +1991,7 @@ private struct ReaderSettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .background {
                 Rectangle()
                     .fill(.clear)

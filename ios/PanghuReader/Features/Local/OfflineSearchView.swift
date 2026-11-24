@@ -283,6 +283,13 @@ struct WebBookReaderView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .background {
+                    Rectangle().fill(.clear)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 0))
+                        .ignoresSafeArea()
+                }
                 .navigationTitle("目录 · \(chapters.count) 章")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -310,7 +317,8 @@ struct WebBookReaderView: View {
                 leftPadding: $leftPadding,
                 rightPadding: $rightPadding,
                 topPadding: $topPadding,
-                bottomPadding: $bottomPadding
+                bottomPadding: $bottomPadding,
+                onApply: {}
             )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
