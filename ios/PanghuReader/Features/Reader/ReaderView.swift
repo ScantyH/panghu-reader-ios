@@ -1564,9 +1564,9 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     var name: String {
         switch self {
         case .paper: return "米黄"
-        case .paper1: return "预设1"
-        case .paper2: return "预设2"
-        case .mist: return "预设3"
+        case .paper1: return "旧纸"
+        case .paper2: return "牛皮纸"
+        case .mist: return "远山"
         case .leaf: return "疏枝"
         case .preset1: return "预设1"
         case .preset2: return "预设2"
@@ -1586,6 +1586,10 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return Color(red: 0.906, green: 0.863, blue: 0.753)
         case .mist: return Color(red: 0.898, green: 0.922, blue: 0.937)
         case .leaf: return Color(red: 0.914, green: 0.922, blue: 0.875)
+        case .preset1: return Color(red: 0.95, green: 0.93, blue: 0.86)
+        case .preset2: return Color(red: 0.93, green: 0.89, blue: 0.78)
+        case .preset3: return Color(red: 0.88, green: 0.91, blue: 0.92)
+        case .preset4: return Color(red: 0.90, green: 0.90, blue: 0.84)
         case .white: return .white
         case .green: return Color(red: 0.902, green: 0.941, blue: 0.886)
         case .gray: return Color(red: 0.925, green: 0.925, blue: 0.925)
@@ -1599,6 +1603,10 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return "ReaderPaper2"
         case .mist: return "ReaderMist"
         case .leaf: return "ReaderLeaf"
+        case .preset1: return "ReaderPreset1"
+        case .preset2: return "ReaderPreset2"
+        case .preset3: return "ReaderPreset3"
+        case .preset4: return "ReaderPreset4"
         default: return nil
         }
     }
@@ -1612,6 +1620,10 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return "#E7DCC0"
         case .mist: return "#E5EBEF"
         case .leaf: return "#E9EBDF"
+        case .preset1: return "#F2EDDB"
+        case .preset2: return "#EDE3C7"
+        case .preset3: return "#E0E8EB"
+        case .preset4: return "#E6E6D6"
         case .white: return "#FFFFFF"
         case .green: return "#E6F0E2"
         case .gray: return "#ECECEC"
@@ -1626,6 +1638,10 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return Color(red: 0.255, green: 0.204, blue: 0.149)
         case .mist: return Color(red: 0.243, green: 0.290, blue: 0.322)
         case .leaf: return Color(red: 0.227, green: 0.247, blue: 0.208)
+        case .preset1: return Color(red: 0.20, green: 0.17, blue: 0.12)
+        case .preset2: return Color(red: 0.20, green: 0.16, blue: 0.10)
+        case .preset3: return Color(red: 0.14, green: 0.18, blue: 0.20)
+        case .preset4: return Color(red: 0.16, green: 0.18, blue: 0.15)
         case .white: return Color(red: 0.14, green: 0.14, blue: 0.14)
         case .green: return Color(red: 0.17, green: 0.23, blue: 0.16)
         case .gray: return Color(red: 0.17, green: 0.17, blue: 0.17)
