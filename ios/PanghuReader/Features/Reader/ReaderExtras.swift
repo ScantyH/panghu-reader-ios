@@ -172,3 +172,43 @@ struct AddNoteView: View {
         dismiss()
     }
 }
+
+/// 正文里的神评论/本章说卡片图：按段落顺序展示，点击图片可保存/分享。
+struct DpCardsSheet: View {
+    let cards: [DpCard]
+    let theme: ReaderTheme
+    let client: APIClient?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(spacing: 16) {
+                    ForEach(cards) { card in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(card.alt.isEmpty ? "神评论 / 本章说" : card.alt)
+                                .font(.caption)
+                                .foregroundStyle(theme.text.opacity(0.6))
+                            DpCardView(card: card, theme: theme, client: client)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .scrollContentBackground(.hidden)
+            .background {
+                Rectangle().fill(.clear)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 0))
+                    .ignoresSafeArea()
+            }
+            .navigationTitle("神评论 · 本章说")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(theme.isDark ? .dark : .light)
+    }
+}

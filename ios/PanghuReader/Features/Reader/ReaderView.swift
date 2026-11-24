@@ -37,6 +37,7 @@ struct ReaderView: View {
     @State private var sourceCandidates: [SwitchCandidate] = []
     @State private var sourceLoading = false
     @State private var showDpSheet = false
+    @State private var showCardsSheet = false
     @State private var showNotes = false
     @State private var showQuickNote = false
     @State private var quickQuote = ""
@@ -350,6 +351,11 @@ struct ReaderView: View {
                 }
             )
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showCardsSheet) {
+            DpCardsSheet(cards: dpCards, theme: theme, client: session.client)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showDpSheet) {
             DpSheet(book: book, index: index, markers: dpMarkers, focus: dpFocus, theme: theme)
@@ -826,6 +832,13 @@ struct ReaderView: View {
                     showDpSheet = true
                 } label: {
                     Label("段评", systemImage: "text.bubble")
+                }
+                if !dpCards.isEmpty {
+                    Button {
+                        showCardsSheet = true
+                    } label: {
+                        Label("神评论 / 本章说", systemImage: "photo.on.rectangle")
+                    }
                 }
                 Button {
                     showNotes = true
