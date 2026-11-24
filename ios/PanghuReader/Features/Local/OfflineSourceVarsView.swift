@@ -8,12 +8,29 @@ struct OfflineSourceVarsView: View {
     @State private var showAdd = false
     @State private var draftName = ""
     @State private var draftValue = ""
+    @State private var keyValue = ""
 
     private var keys: [String] { vars.keys.sorted() }
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    TextField("粘贴书源密钥（例如胖虎源的 key）", text: $keyValue, axis: .vertical)
+                        .lineLimit(1...4)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: keyValue) { value in
+                            vars["密钥"] = value
+                            vars["key"] = value
+                            persist()
+                        }
+                } header: {
+                    Text("书源密钥")
+                } footer: {
+                    Text("胖虎这类 WebView 源需要密钥；保存后自动用于搜索和正文。")
+                }
+
                 Section {
                     if keys.isEmpty {
                         Text("还没有设置变量").foregroundStyle(.secondary)
@@ -99,6 +116,7 @@ struct OfflineSourceVarsView: View {
             }
             .onAppear {
                 vars = OfflineSourceVars.load(source.bookSourceUrl)
+                keyValue = OfflineSourceVars.key(for: source.bookSourceUrl)
             }
         }
     }

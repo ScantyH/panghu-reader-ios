@@ -13,7 +13,7 @@ struct LocalMainView: View {
             LocalSettingsView()
                 .tabItem { Label("我的", systemImage: "person") }
         }
-        .tint(.primary)
+        .tint(.accentColor)
     }
 }
 
@@ -682,6 +682,12 @@ struct LocalSourcesView: View {
             if case .success(let urls) = result, let url = urls.first {
                 do {
                     let item = try store.importFile(url: url)
+                    OfflineSourceStore.shared.reload()
+                    if let keySource = sourceStore.sources.first(where: {
+                        $0.requiresKey && OfflineSourceVars.key(for: $0.bookSourceUrl).isEmpty
+                    }) {
+                        editingSource = keySource
+                    }
                     message = "已保存《\(item.name)》，\(item.count) 条"
                 } catch {
                     message = error.localizedDescription
@@ -741,6 +747,12 @@ struct LocalSourcesView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            if source.requiresKey,
+               OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty {
+                Text("需要密钥")
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            }
             Spacer()
             Button {
                 editingSource = source
@@ -750,7 +762,13 @@ struct LocalSourcesView: View {
             .buttonStyle(.borderless)
             Toggle("", isOn: Binding(
                 get: { sourceStore.isEnabled(source) },
-                set: { sourceStore.setEnabled(source, enabled: $0) }
+                set: { enabled in
+                    sourceStore.setEnabled(source, enabled: enabled)
+                    if enabled, source.requiresKey,
+                       OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty {
+                        editingSource = source
+                    }
+                }
             ))
             .labelsHidden()
             .disabled(!source.isExecutable)

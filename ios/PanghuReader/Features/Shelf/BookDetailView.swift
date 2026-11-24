@@ -21,9 +21,9 @@ struct BookDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 header
-                if !detail.intro.isEmpty { intro }
                 actions
                 meta
+                if !detail.intro.isEmpty { intro }
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.red)
                 }
@@ -74,12 +74,14 @@ struct BookDetailView: View {
                         Text("已读 \(Int(detail.progressFraction * 100))%").font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                if let group = groups.first(where: { $0.groupId == detail.group }) {
-                    Text(group.groupName).font(.caption2).foregroundStyle(.secondary)
-                }
+                Text("分组：\(groupName)").font(.caption2).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
         }
+    }
+
+    private var groupName: String {
+        groups.first(where: { $0.groupId == detail.group })?.groupName ?? "未分组"
     }
 
     private var intro: some View {
@@ -143,7 +145,7 @@ struct BookDetailView: View {
                         }
                     }
                 } label: {
-                    Label("分组", systemImage: "folder")
+                    Label(groupName, systemImage: "folder")
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
                 }

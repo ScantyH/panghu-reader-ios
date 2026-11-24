@@ -40,7 +40,7 @@ struct ReaderView: View {
     @State private var dpPanelTarget: DpMarker?
     @State private var dpPanelQuote = ""
     @State private var notice: String?
-    @State private var showChrome = true
+    @State private var showChrome = false
     @State private var topParagraph = 0
     @State private var restoreTarget: Int?
     @State private var saveTask: Task<Void, Never>?
@@ -263,7 +263,8 @@ struct ReaderView: View {
                 percentHUDAlign: $percentHUDAlign,
                 paragraphSpacing: $paragraphSpacing,
                 letterSpacing: $letterSpacing,
-                horizontalPadding: $horizontalPadding
+                horizontalPadding: $horizontalPadding,
+                onApply: { refreshPageStats() }
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -1132,9 +1133,20 @@ struct ReaderView: View {
         Task {
             let result = (try? await client.paragraphComments(book: currentBook, index: chapter))
             if chapter == index, let result {
-                dpMarkers = result.markers
-                dpCards = result.cards
-                ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: result.markers, cards: result.cards)
+                if !result.markers.isEmpty || !result.cards.isEmpty {
+                    dpMarkers = result.markers
+                    dpCards = result.cards
+                    ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: result.markers, cards: result.cards)
+                } else if dpMarkers.isEmpty {
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    if chapter == index,
+                       let retry = try? await client.paragraphComments(book: currentBook, index: chapter),
+                       !retry.markers.isEmpty || !retry.cards.isEmpty {
+                        dpMarkers = retry.markers
+                        dpCards = retry.cards
+                        ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: retry.markers, cards: retry.cards)
+                    }
+                }
             }
         }
     }
@@ -1252,7 +1264,8 @@ struct ReaderView: View {
                     }
                 }
                 if Task.isCancelled { return }
-                if let dp = try? await client.paragraphComments(book: currentBook, index: target) {
+                if let dp = try? await client.paragraphComments(book: currentBook, index: target),
+                   !dp.markers.isEmpty || !dp.cards.isEmpty {
                     ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: target, markers: dp.markers, cards: dp.cards)
                 }
             }
@@ -1482,7 +1495,10 @@ private struct ChapterListView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button("完成") {
+                        onApply()
+                        dismiss()
+                    }
                 }
             }
             .onAppear {
@@ -1528,6 +1544,7 @@ private struct ReaderSettingsView: View {
     @Binding var paragraphSpacing: Double
     @Binding var letterSpacing: Double
     @Binding var horizontalPadding: Double
+    let onApply: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1715,7 +1732,10 @@ private struct ReaderSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button("完成") {
+                        onApply()
+                        dismiss()
+                    }
                 }
             }
             .scrollContentBackground(.hidden)

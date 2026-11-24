@@ -18,6 +18,13 @@ struct OfflineSource: Identifiable, Hashable {
     var isRuleSource: Bool { html.isEmpty && !searchUrl.isEmpty }
     var isExecutable: Bool { isWebViewSource || isRuleSource }
 
+    /// 胖虎这一类 WebView 源需要先填 key 才能搜索/读正文。
+    var requiresKey: Bool {
+        guard isWebViewSource else { return false }
+        return html.contains("pyqdGetKey") || html.contains("qdEnsureKey")
+            || html.contains("source/check") || html.contains("source/hotfix")
+    }
+
     static func == (lhs: OfflineSource, rhs: OfflineSource) -> Bool {
         lhs.bookSourceUrl == rhs.bookSourceUrl
     }
@@ -181,6 +188,11 @@ final class OfflineSourceStore: ObservableObject {
         guard !word.isEmpty else { return ([], []) }
 
         for source in executableSources {
+            if source.requiresKey,
+               OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty {
+                errors.append("\(source.name)：需要先填写书源密钥")
+                continue
+            }
             do {
                 let runtime = try await runtime(for: source)
                 let value = try await runtime.search(word, page: 1)

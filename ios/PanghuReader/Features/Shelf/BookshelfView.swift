@@ -364,9 +364,10 @@ struct BookshelfView: View {
 private struct ContinueReadingCard: View {
     let book: Book
     let coverURL: URL?
+    @State private var showReader = false
 
     var body: some View {
-        NavigationLink(value: book) {
+        Button { showReader = true } label: {
             HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(book.name)
@@ -405,6 +406,9 @@ private struct ContinueReadingCard: View {
                         in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
         .buttonStyle(PressableCardStyle())
+        .fullScreenCover(isPresented: $showReader) {
+            ReaderView(book: book)
+        }
     }
 }
 
