@@ -12,12 +12,19 @@ struct BookshelfView: View {
     @State private var updateChecking = false
     @State private var updateMessage: String?
     @AppStorage("shelf.viewMode") private var viewMode = 0
-    private var isList: Bool { viewMode != 0 }
+    private var isList: Bool { viewMode == 1 }
 
     private let columns = [
         GridItem(.flexible(), spacing: 14, alignment: .top),
         GridItem(.flexible(), spacing: 14, alignment: .top),
         GridItem(.flexible(), spacing: 14, alignment: .top),
+    ]
+
+    private let compactColumns = [
+        GridItem(.flexible(), spacing: 10, alignment: .top),
+        GridItem(.flexible(), spacing: 10, alignment: .top),
+        GridItem(.flexible(), spacing: 10, alignment: .top),
+        GridItem(.flexible(), spacing: 10, alignment: .top),
     ]
 
     var body: some View {
@@ -68,14 +75,14 @@ struct BookshelfView: View {
     private var shelf: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
-                if activeGroup == 0, !isList, let continueBook {
+                if activeGroup == 0, viewMode == 0, let continueBook {
                     ContinueReadingCard(book: continueBook, coverURL: session.client?.coverURL(for: continueBook))
                 }
                 viewModeBar
                 if groups.contains(where: { $0.groupId != 0 }) {
                     groupChips
                 }
-                if isList {
+                if viewMode == 1 {
                     VStack(spacing: 0) {
                         ForEach(visibleBooks) { book in
                             bookItem(book, asRow: true)
@@ -85,7 +92,7 @@ struct BookshelfView: View {
                     .background(Color(uiColor: .secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 } else {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                    LazyVGrid(columns: viewMode == 2 ? compactColumns : columns, alignment: .leading, spacing: viewMode == 2 ? 14 : 22) {
                         ForEach(visibleBooks) { book in
                             bookItem(book, asRow: false)
                         }
@@ -244,9 +251,9 @@ struct BookshelfView: View {
                     }
                 }
                 Button {
-                    ReaderCache.clear()
+                    ReaderCache.clear(bookUrl: book.bookUrl)
                 } label: {
-                    Label("清除阅读缓存", systemImage: "trash.slash")
+                    Label("清除本书缓存", systemImage: "trash.slash")
                 }
                 Button(role: .destructive) {
                     Task { await remove(book) }

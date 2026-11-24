@@ -28,7 +28,7 @@ enum ReaderCache {
 
     static func saveChapter(bookUrl: String, index: Int, title: String, text: String) {
         ensureFolder()
-        let payload: [String: String] = ["title": title, "text": text]
+        let payload: [String: String] = ["bookUrl": bookUrl, "title": title, "text": text]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
         try? data.write(to: file([bookUrl, "chapter", String(index)]), options: .atomic)
         pruneIfNeeded()
@@ -62,6 +62,22 @@ enum ReaderCache {
         let markers = markerData.flatMap { try? JSONDecoder().decode([DpMarker].self, from: $0) } ?? []
         let cards = cardData.flatMap { try? JSONDecoder().decode([DpCard].self, from: $0) } ?? []
         return (markers, cards)
+    }
+
+    /// 只清除这本书的正文缓存；没有 bookUrl 的旧缓存无法归属，会保留。
+    static func clear(bookUrl: String) {
+        guard let names = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for url in names {
+            guard let data = try? Data(contentsOf: url),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            if object["bookUrl"] as? String == bookUrl {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     static func saveTOC(bookUrl: String, chapters: [Chapter]) {

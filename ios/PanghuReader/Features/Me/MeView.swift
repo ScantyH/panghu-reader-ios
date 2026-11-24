@@ -79,7 +79,7 @@ struct MeView: View {
                     NavigationLink { WarehouseView() } label: {
                         Label("书仓", systemImage: "books.vertical")
                     }
-                    Button("清除本地阅读缓存") {
+                    Button("清除所有阅读缓存") {
                         ReaderCache.clear()
                         cacheMessage = "已清除本地阅读缓存（已读章节的离线副本）"
                     }
