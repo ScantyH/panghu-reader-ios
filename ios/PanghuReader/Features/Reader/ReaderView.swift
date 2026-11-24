@@ -406,8 +406,22 @@ struct ReaderView: View {
     // MARK: - 仿真卷页
 
     private var curlPager: some View {
-        let bodyText = paragraphs.joined(separator: "\n")
-        let titlePrefix = chapterTitle.isEmpty ? "" : "　" + chapterTitle + "\n\n"
+        var bodyText = ""
+        for (offset, paragraph) in paragraphs.enumerated() {
+            bodyText += paragraph
+            if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
+                bodyText += " 💬\(marker.count)"
+            }
+            if offset + 1 < paragraphs.count { bodyText += "\n" }
+        }
+        var titlePrefix = ""
+        if !chapterTitle.isEmpty {
+            titlePrefix = "　" + chapterTitle
+            if let marker = dpMarkers.first(where: { $0.paragraph == -1 }) {
+                titlePrefix += " 💬\(marker.count)"
+            }
+            titlePrefix += "\n\n"
+        }
         let text = titlePrefix + bodyText
         let screen = UIScreen.main.bounds.size
         let safe = UIApplication.shared.connectedScenes
@@ -454,6 +468,12 @@ struct ReaderView: View {
                     },
                     onCenterTap: {
                         withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
+                    },
+                    onDpTap: { count in
+                        if let marker = dpMarkers.first(where: { $0.count == count }) {
+                            dpPanelQuote = ""
+                            dpPanelTarget = marker
+                        }
                     }
                 )
                 .task(id: "\(index)-\(pages.count)") {

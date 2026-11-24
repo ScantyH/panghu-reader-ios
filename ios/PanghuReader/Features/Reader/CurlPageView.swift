@@ -43,6 +43,19 @@ struct CurlPageConfig {
                 .paragraphStyle: paragraph,
             ]
         )
+        // 段评气泡：页面文本里用 💬数量 表示，点击打开段评。
+        if let regex = try? NSRegularExpression(pattern: "💬(\\d+)") {
+            let ns = text as NSString
+            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                let range = match.range
+                result.addAttributes([
+                    .font: UIFont.systemFont(ofSize: max(11, fontSize * 0.68), weight: .medium),
+                    .foregroundColor: textColor,
+                    .backgroundColor: textColor.withAlphaComponent(0.10),
+                    .link: "panghu-dp://\(ns.substring(with: match.range(at: 1)))",
+                ], range: range)
+            }
+        }
         if !title.isEmpty, text.hasPrefix(title) {
             let titleParagraph = NSMutableParagraphStyle()
             titleParagraph.lineSpacing = 6
@@ -115,6 +128,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
     let onPageChanged: (Int, Int) -> Void
     let onBoundary: (Bool) -> Void
     let onCenterTap: () -> Void
+    let onDpTap: (Int) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -183,6 +197,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private func pageController(for index: Int) -> CurlPageController {
             if let existing = pageControllers[index] { return existing }
             let vc = CurlPageController(page: pageList[index], config: parent.config)
+            vc.onDpTap = parent.onDpTap
             vc.onTap = { [weak self] x in
                 guard let self else { return }
                 let width = self.controller?.view.bounds.width ?? 1
@@ -263,6 +278,7 @@ private final class CurlPageController: UIViewController {
     private let config: CurlPageConfig
     private let textView = UITextView()
     var onTap: ((CGFloat) -> Void)?
+    var onDpTap: ((Int) -> Void)?
 
     init(page: CurlPage, config: CurlPageConfig) {
         self.page = page
@@ -276,7 +292,8 @@ private final class CurlPageController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = UIColor(config.theme.background)
         textView.isEditable = false
-        textView.isSelectable = false
+        textView.isSelectable = true
+        textView.delegate = self
         textView.isScrollEnabled = false
         textView.insetsLayoutMarginsFromSafeArea = false
         view.insetsLayoutMarginsFromSafeArea = false
@@ -302,6 +319,21 @@ private final class CurlPageController: UIViewController {
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
         let x = recognizer.location(in: view).x
         onTap?(x)
+    }
+}
+
+extension CurlPageController: UITextViewDelegate {
+    func textView(
+        _ textView: UITextView,
+        shouldInteractWith URL: URL,
+        in characterRange: NSRange,
+        interaction: UITextItemInteraction
+    ) -> Bool {
+        if URL.scheme == "panghu-dp", let count = Int(URL.host ?? "") {
+            onDpTap?(count)
+            return false
+        }
+        return true
     }
 }
 
