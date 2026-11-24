@@ -1830,131 +1830,33 @@ private struct ReaderSettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    HStack(spacing: 10) {
-                        Button {
-                            themeRaw = "paper"
-                        } label: {
-                            dayNightChip("日间", active: !["dark"].contains(themeRaw))
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            themeRaw = "dark"
-                        } label: {
-                            dayNightChip("夜间", active: themeRaw == "dark")
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
-                        Button {
-                            themeRaw = "auto"
-                        } label: {
-                            Text("跟随外观")
-                                .font(.caption)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(themeRaw == "auto" ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 14) {
-                            ForEach(ReaderTheme.allCases) { theme in
-                                Button {
-                                    themeRaw = theme.rawValue
-                                } label: {
-                                    VStack(spacing: 6) {
-                                        ZStack {
-                                            Circle().fill(theme.background)
-                                            Text("文")
-                                                .font(.system(size: 17, weight: .semibold))
-                                                .foregroundStyle(theme.text)
-                                        }
-                                        .frame(width: 38, height: 38)
-                                        .overlay(
-                                            Circle().strokeBorder(
-                                                themeRaw == theme.rawValue ? Color.accentColor : Color.primary.opacity(0.1),
-                                                lineWidth: themeRaw == theme.rawValue ? 2 : 1
-                                            )
-                                        )
-                                        Text(theme.name)
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 6)
+                    NavigationLink {
+                        AdvancedReaderSettingsView(
+                            titleScale: $titleScale,
+                            fontName: $fontName,
+                            fontSize: $fontSize,
+                            lineHeight: $lineHeight,
+                            paragraphSpacing: $paragraphSpacing,
+                            firstLineIndent: $firstLineIndent,
+                            horizontalPadding: $horizontalPadding,
+                            letterSpacing: $letterSpacing
+                        )
+                    } label: {
+                        Label("字体、标题与预设", systemImage: "textformat")
                     }
                 } header: {
-                    Text("主题")
+                    Text("更多排版")
                 } footer: {
-                    Text("日间/夜间只切换常用底色；也可以直接点下面的主题。")
+                    Text("字号、行距、段距、背景、翻页动画和正文边距在「外观 → 阅读样式」里调。")
                 }
 
-                Section("文字") {
-                    HStack(spacing: 18) {
-                        Button {
-                            fontSize = max(14, fontSize - 1)
-                        } label: {
-                            Image(systemName: "textformat.size.smaller")
-                                .frame(width: 38, height: 34)
-                                .background(Color.primary.opacity(0.06), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        Text("\(Int(fontSize))")
-                            .font(.system(size: 22, weight: .medium))
-                            .monospacedDigit()
-                            .frame(maxWidth: .infinity)
-                        Button {
-                            fontSize = min(30, fontSize + 1)
-                        } label: {
-                            Image(systemName: "textformat.size.larger")
-                                .frame(width: 38, height: 34)
-                                .background(Color.primary.opacity(0.06), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .foregroundStyle(.primary)
-                    Slider(value: $fontSize, in: 14...30)
-
-                    stepperRow("行距", value: $lineHeight, range: 0...2.4, step: 0.05) { String(format: "%.2f", $0) }
-                    stepperRow("段距", value: $paragraphSpacing, range: 0...1.8, step: 0.05) { String(format: "%.2f", $0) }
-                    stepperRow("首行缩进", value: $firstLineIndent, range: 0...2, step: 1) { "\(Int($0)) 字" }
-                    stepperRow("字距", value: $letterSpacing, range: 0...2, step: 0.1) { String(format: "%.1f", $0) }
-                    stepperRow("页边距", value: $horizontalPadding, range: 0...40, step: 2) { "\(Int($0))" }
-                }
-
-                Section {
-                    Picker("对齐", selection: $textAlignment) {
-                        Text("居左").tag("leading")
-                        Text("居中").tag("center")
-                    }
-                    .pickerStyle(.segmented)
+                Section("简繁") {
                     Picker("简繁", selection: $convertMode) {
                         Text("不转换").tag("")
                         Text("繁體").tag("tw")
                         Text("简体").tag("cn")
                     }
                     .pickerStyle(.segmented)
-                } header: {
-                    Text("排版")
-                } footer: {
-                    Text("所有排版/距离只保存在本机，不会同步到后端。")
-                }
-
-                Section {
-                    Picker("翻页方式", selection: $turnMode) {
-                        Text("滚动翻页").tag("scroll")
-                        Text("覆盖翻页").tag("cover")
-                        Text("平移翻页").tag("slide")
-                        Text("仿真翻页").tag("curl")
-                    }
-                    .pickerStyle(.inline)
-                } header: {
-                    Text("翻页方式")
-                } footer: {
-                    Text("覆盖/平移/仿真都是真实跟手卷页；滚动模式连续滚动。")
                 }
 
                 Section {
@@ -1987,27 +1889,33 @@ private struct ReaderSettingsView: View {
                 } header: {
                     Text("阅读状态显示")
                 } footer: {
-                    Text("控制左上角章节名、左下角页码、右下角百分比的显示和位置。")
+                    Text("控制章节名、页码、百分比的显示和位置。")
+                }
+
+                Section("预加载") {
+                    LabeledContent("网络小说", value: "自动预加载后 5 章")
+                    LabeledContent("本地小说", value: "自动预加载后 20 章")
+                    LabeledContent("段评", value: "预加载标记与本章说")
                 }
 
                 Section {
-                    NavigationLink {
-                        AdvancedReaderSettingsView(
-                            titleScale: $titleScale,
-                            fontName: $fontName,
-                            fontSize: $fontSize,
-                            lineHeight: $lineHeight,
-                            paragraphSpacing: $paragraphSpacing,
-                            firstLineIndent: $firstLineIndent,
-                            horizontalPadding: $horizontalPadding,
-                            letterSpacing: $letterSpacing
-                        )
-                    } label: {
-                        Label("更多排版（字体、标题、预设）", systemImage: "textformat")
+                    Button("恢复默认阅读样式", role: .destructive) {
+                        fontSize = 19
+                        lineHeight = 1.9
+                        paragraphSpacing = 0.85
+                        firstLineIndent = 2
+                        letterSpacing = 0
+                        horizontalPadding = 8
+                        titleScale = 1.3
+                        fontName = ""
+                        textAlignment = "leading"
+                        themeRaw = "paper"
+                        turnMode = "curl"
+                        onApply()
                     }
                 }
             }
-            .navigationTitle("阅读设置")
+            .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -2024,36 +1932,6 @@ private struct ReaderSettingsView: View {
                     .glassEffect(.regular, in: .rect(cornerRadius: 0))
                     .ignoresSafeArea()
             }
-        }
-    }
-
-    private func dayNightChip(_ title: String, active: Bool) -> some View {
-        Text(title)
-            .font(.caption.weight(active ? .semibold : .regular))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(active ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
-            .foregroundStyle(.primary)
-    }
-
-    private func stepperRow(
-        _ title: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        step: Double,
-        display: @escaping (Double) -> String
-    ) -> some View {
-        VStack(spacing: 4) {
-            HStack {
-                Text(title).font(.subheadline)
-                Spacer()
-                Text(display(value.wrappedValue))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            Slider(value: value, in: range)
-                .tint(.accentColor)
         }
     }
 }
