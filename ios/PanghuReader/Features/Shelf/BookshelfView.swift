@@ -43,7 +43,8 @@ struct BookshelfView: View {
                 }
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("书架")
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
             .safeAreaInset(edge: .bottom) {
                 if selecting && !books.isEmpty {
@@ -75,7 +76,13 @@ struct BookshelfView: View {
     private var shelf: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
-                viewModeBar
+                HStack(alignment: .center) {
+                    Text("书架")
+                        .font(.system(size: 34, weight: .bold))
+                    Spacer(minLength: 12)
+                    viewModeBar
+                }
+                .padding(.top, 2)
                 if activeGroup == 0, let continueBook {
                     ContinueReadingCard(book: continueBook, coverURL: session.client?.coverURL(for: continueBook))
                 }
@@ -110,10 +117,8 @@ struct BookshelfView: View {
             viewModeButton(1, icon: "list.bullet", title: "列表")
             viewModeButton(2, icon: "rectangle.grid.1x2", title: "紧凑")
         }
-        .padding(5)
-        .panghuGlass(cornerRadius: 18)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.horizontal, 20)
+        .padding(4)
+        .panghuGlass(cornerRadius: 16)
     }
 
     private func viewModeButton(_ mode: Int, icon: String, title: String) -> some View {
