@@ -345,6 +345,15 @@ private final class CurlPageController: UIViewController {
     }
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+        // 点在段评链接上时交给 UITextViewDelegate，不再触发中间的显隐菜单。
+        let point = recognizer.location(in: textView)
+        if let position = textView.closestPosition(to: point) {
+            let index = textView.offset(from: textView.beginningOfDocument, to: position)
+            if index < textView.attributedText.length,
+               textView.attributedText.attribute(.link, at: index, effectiveRange: nil) != nil {
+                return
+            }
+        }
         let x = recognizer.location(in: view).x
         onTap?(x)
     }

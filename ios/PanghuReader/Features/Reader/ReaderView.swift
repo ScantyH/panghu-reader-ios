@@ -491,7 +491,13 @@ struct ReaderView: View {
                     onDpTap: { count in
                         lastDPTap = Date()
                         if let marker = dpMarkers.first(where: { $0.count == count }) {
-                            dpPanelQuote = ""
+                            if marker.paragraph < 0 {
+                                dpPanelQuote = chapterTitle
+                            } else if paragraphs.indices.contains(marker.paragraph) {
+                                dpPanelQuote = paragraphs[marker.paragraph]
+                            } else {
+                                dpPanelQuote = ""
+                            }
                             dpPanelTarget = marker
                         }
                     }
@@ -561,6 +567,7 @@ struct ReaderView: View {
                                     .background(theme.text.opacity(0.08), in: Capsule())
                                 }
                                 .buttonStyle(.plain)
+                                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                             }
                         }
                         .padding(.leading, 30)
@@ -595,6 +602,7 @@ struct ReaderView: View {
                                     .overlay(Capsule().strokeBorder(theme.text.opacity(0.10)))
                                 }
                                 .buttonStyle(.plain)
+                                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                             }
                             ForEach(dpCards.filter { $0.paragraph == offset }) { card in
                                 DpCardView(card: card, theme: theme, client: session.client)
