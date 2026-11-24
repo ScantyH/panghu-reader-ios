@@ -172,7 +172,12 @@ struct WebBookReaderView: View {
     @AppStorage("reader.theme") private var themeRaw = "paper"
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
     @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
-    @AppStorage("reader.horizontalPadding") private var horizontalPadding = 24.0
+    @AppStorage("reader.horizontalPadding") private var horizontalPadding = 8.0
+    @AppStorage("reader.leftPadding") private var leftPadding = 8.0
+    @AppStorage("reader.rightPadding") private var rightPadding = 8.0
+    @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
+    @AppStorage("reader.textAlignment") private var textAlignment = "leading"
+    @AppStorage("reader.turnMode") private var turnMode = "curl"
 
     private var theme: ReaderTheme {
         if themeRaw == "auto" {
@@ -241,7 +246,8 @@ struct WebBookReaderView: View {
                             .disabled(index + 1 >= chapters.count)
                         }
                     }
-                    .padding(.horizontal, horizontalPadding)
+                    .padding(.leading, leftPadding)
+                    .padding(.trailing, rightPadding)
                     .padding(.bottom, 120)
                 }
                 .onChange(of: index) { _ in
@@ -288,11 +294,22 @@ struct WebBookReaderView: View {
                 .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showAppearance) {
-            ReaderAppearanceView(fontSize: $fontSize, themeRaw: $themeRaw)
-                .presentationDetents([.medium])
+            ReaderAppearanceView(
+                fontSize: $fontSize,
+                lineHeight: $lineHeight,
+                paragraphSpacing: $paragraphSpacing,
+                letterSpacing: $letterSpacing,
+                firstLineIndent: $firstLineIndent,
+                textAlignment: $textAlignment,
+                themeRaw: $themeRaw,
+                turnMode: $turnMode,
+                leftPadding: $leftPadding,
+                rightPadding: $rightPadding
+            )
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.clear)
-                .preferredColorScheme(theme.isDark ? .dark : .light)
+                .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showSettings) {
             LocalReadingSettings(

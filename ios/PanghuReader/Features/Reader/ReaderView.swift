@@ -93,6 +93,8 @@ struct ReaderView: View {
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
     @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
     @AppStorage("reader.horizontalPadding") private var horizontalPadding = 8.0
+    @AppStorage("reader.leftPadding") private var leftPadding = 8.0
+    @AppStorage("reader.rightPadding") private var rightPadding = 8.0
 
     private var theme: ReaderTheme {
         if themeRaw == "auto" {
@@ -273,11 +275,22 @@ struct ReaderView: View {
             .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showAppearance) {
-            ReaderAppearanceView(fontSize: $fontSize, themeRaw: $themeRaw)
-                .presentationDetents([.medium])
+            ReaderAppearanceView(
+                fontSize: $fontSize,
+                lineHeight: $lineHeight,
+                paragraphSpacing: $paragraphSpacing,
+                letterSpacing: $letterSpacing,
+                firstLineIndent: $firstLineIndent,
+                textAlignment: $textAlignment,
+                themeRaw: $themeRaw,
+                turnMode: $turnMode,
+                leftPadding: $leftPadding,
+                rightPadding: $rightPadding
+            )
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.clear)
-                .preferredColorScheme(theme.isDark ? .dark : .light)
+                .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showSearch) {
             ReaderSearchSheet(paragraphs: paragraphs) { index in
@@ -360,7 +373,7 @@ struct ReaderView: View {
             alignment: textAlignment,
             fontName: fontName,
             theme: theme,
-            textInsets: UIEdgeInsets(top: 84, left: 10, bottom: 92, right: 10),
+            textInsets: UIEdgeInsets(top: 84, left: leftPadding, bottom: 92, right: rightPadding),
             title: chapterTitle,
             titleFontSize: fontSize * titleScale
         )
@@ -535,7 +548,8 @@ struct ReaderView: View {
                 .id("chapter-\(index)")
                 .transition(.opacity)
                 .animation(.easeInOut(duration: 0.18), value: index)
-                .padding(.horizontal, horizontalPadding)
+                .padding(.leading, leftPadding)
+                .padding(.trailing, rightPadding)
                 .padding(.bottom, 8)
             }
             .coordinateSpace(name: "reader")
@@ -674,7 +688,7 @@ struct ReaderView: View {
             fontName: fontName,
             theme: theme
         )
-        let width = max(160, UIScreen.main.bounds.width - horizontalPadding * 2 - 8)
+        let width = max(160, UIScreen.main.bounds.width - leftPadding - rightPadding - 8)
         let height = max(200, UIScreen.main.bounds.height - 250)
         let pages = CurlPaginator.paginate(
             text: paragraphs.joined(separator: "\n"),
@@ -1389,7 +1403,7 @@ private struct ParagraphOffsetKey: PreferenceKey {
 }
 
 enum ReaderTheme: String, CaseIterable, Identifiable {
-    case paper, paper1, paper2, mist, leaf, white, green, gray, dark
+    case paper, paper1, paper2, mist, leaf, white, green, gray, lilac, dark
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -1401,6 +1415,7 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .white: return "白纸"
         case .green: return "浅绿"
         case .gray: return "灰调"
+        case .lilac: return "淡紫"
         case .dark: return "夜间"
         }
     }
@@ -1414,6 +1429,7 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .white: return .white
         case .green: return Color(red: 0.902, green: 0.941, blue: 0.886)
         case .gray: return Color(red: 0.925, green: 0.925, blue: 0.925)
+        case .lilac: return Color(red: 0.93, green: 0.88, blue: 0.95)
         case .dark: return Color(red: 0.055, green: 0.055, blue: 0.062)
         }
     }
@@ -1439,6 +1455,7 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .white: return "#FFFFFF"
         case .green: return "#E6F0E2"
         case .gray: return "#ECECEC"
+        case .lilac: return "#EDE0F2"
         case .dark: return "#0E0E10"
         }
     }
@@ -1452,6 +1469,7 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .white: return Color(red: 0.14, green: 0.14, blue: 0.14)
         case .green: return Color(red: 0.17, green: 0.23, blue: 0.16)
         case .gray: return Color(red: 0.17, green: 0.17, blue: 0.17)
+        case .lilac: return Color(red: 0.24, green: 0.17, blue: 0.25)
         case .dark: return Color(red: 0.85, green: 0.83, blue: 0.79)
         }
     }
@@ -1532,73 +1550,256 @@ private struct ChapterListView: View {
 
 struct ReaderAppearanceView: View {
     @Binding var fontSize: Double
+    @Binding var lineHeight: Double
+    @Binding var paragraphSpacing: Double
+    @Binding var letterSpacing: Double
+    @Binding var firstLineIndent: Double
+    @Binding var textAlignment: String
     @Binding var themeRaw: String
+    @Binding var turnMode: String
+    @Binding var leftPadding: Double
+    @Binding var rightPadding: Double
     @Environment(\.dismiss) private var dismiss
 
+    private let backgrounds: [ReaderTheme] = [.green, .white, .paper, .lilac, .leaf]
+    private let turnModes: [(id: String, title: String, icon: String)] = [
+        ("cover", "覆盖", "rectangle.on.rectangle"),
+        ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),
+        ("curl", "仿真", "book.pages"),
+        ("scroll", "滚动", "arrow.up.and.down"),
+        ("none", "无动", "rectangle"),
+    ]
+
+    private var justified: Binding<Bool> {
+        Binding(
+            get: { textAlignment == "justify" },
+            set: { textAlignment = $0 ? "justify" : "leading" }
+        )
+    }
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    HStack(spacing: 10) {
-                        Button { themeRaw = "paper" } label: {
-                            Text("日间").font(.caption.weight(.semibold))
-                                .padding(.horizontal, 14).padding(.vertical, 7)
-                                .background(themeRaw == "dark" ? Color.primary.opacity(0.06) : Color.primary.opacity(0.14), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        Button { themeRaw = "dark" } label: {
-                            Text("夜间").font(.caption.weight(.semibold))
-                                .padding(.horizontal, 14).padding(.vertical, 7)
-                                .background(themeRaw == "dark" ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
-                    }
+        ZStack(alignment: .top) {
+            LinearGradient(
+                colors: [Color(red: 0.33, green: 0.28, blue: 0.21).opacity(0.94), Color(red: 0.25, green: 0.21, blue: 0.16).opacity(0.94)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 16) {
-                            ForEach(ReaderTheme.allCases) { theme in
-                                Button { themeRaw = theme.rawValue } label: {
-                                    VStack(spacing: 6) {
-                                        ZStack {
-                                            Circle().fill(theme.background)
-                                            Text("文").font(.system(size: 17, weight: .semibold)).foregroundStyle(theme.text)
-                                        }
-                                        .frame(width: 42, height: 42)
-                                        .overlay(Circle().strokeBorder(themeRaw == theme.rawValue ? Color.accentColor : Color.primary.opacity(0.1), lineWidth: themeRaw == theme.rawValue ? 2 : 1))
-                                        Text(theme.name).font(.system(size: 10)).foregroundStyle(.secondary)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    section("快速排版") {
+                        quickLayout
                     }
-
-                    HStack(spacing: 18) {
-                        Button { fontSize = max(10, fontSize - 1) } label: {
-                            Image(systemName: "textformat.size.smaller").frame(width: 40, height: 36).background(Color.primary.opacity(0.06), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        Text("\(Int(fontSize))").font(.system(size: 24, weight: .medium)).monospacedDigit().frame(maxWidth: .infinity)
-                        Button { fontSize = min(40, fontSize + 1) } label: {
-                            Image(systemName: "textformat.size.larger").frame(width: 40, height: 36).background(Color.primary.opacity(0.06), in: Circle())
-                        }
-                        .buttonStyle(.plain)
+                    section("阅读背景") {
+                        backgroundPicker
                     }
-                    Slider(value: $fontSize, in: 10...40)
+                    section("文字") {
+                        textControls
+                    }
+                    section("翻页动画") {
+                        turnPicker
+                    }
+                    section("正文边距") {
+                        marginControls
+                    }
                 }
-                .padding(20)
-            }
-            .scrollContentBackground(.hidden)
-            .navigationTitle("外观")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) { Button("完成") { dismiss() } }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 34)
             }
         }
-        .background {
-            Rectangle().fill(.clear).glassEffect(.regular, in: .rect(cornerRadius: 0)).ignoresSafeArea()
+        .preferredColorScheme(.dark)
+    }
+
+    private var header: some View {
+        ZStack {
+            Text("阅读样式")
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(.white)
+            HStack {
+                Spacer()
+                Button("完成") { dismiss() }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 9)
+                    .background(.white.opacity(0.13), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.18)))
+            }
+        }
+        .padding(.top, 18)
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.72))
+                .padding(.leading, 4)
+            content()
+                .padding(16)
+                .background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(.white.opacity(0.10)))
+        }
+    }
+
+    private var quickLayout: some View {
+        VStack(spacing: 14) {
+            HStack {
+                Button { fontSize = max(10, fontSize - 1) } label: {
+                    Image(systemName: "textformat.size.smaller")
+                        .font(.system(size: 19, weight: .medium))
+                        .frame(width: 54, height: 54)
+                        .background(.white.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                VStack(spacing: 2) {
+                    Text("字号").font(.caption2).foregroundStyle(.white.opacity(0.65))
+                    Text("\(Int(fontSize))").font(.system(size: 23, weight: .semibold)).monospacedDigit()
+                }
+                .foregroundStyle(.white)
+                Spacer()
+                Button { fontSize = min(40, fontSize + 1) } label: {
+                    Image(systemName: "textformat.size.larger")
+                        .font(.system(size: 19, weight: .medium))
+                        .frame(width: 54, height: 54)
+                        .background(.white.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .foregroundStyle(.white)
+
+            Divider().overlay(.white.opacity(0.12))
+
+            HStack {
+                Text("行距").font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                Spacer()
+                HStack(spacing: 6) {
+                    quickPreset("紧凑", value: 1.5)
+                    quickPreset("标准", value: 1.9)
+                    quickPreset("宽松", value: 2.2)
+                }
+            }
+
+            Divider().overlay(.white.opacity(0.12))
+
+            Toggle(isOn: justified) {
+                Text("两端对齐").font(.subheadline).foregroundStyle(.white.opacity(0.85))
+            }
+            .tint(Color(red: 0.32, green: 0.78, blue: 0.38))
+        }
+    }
+
+    private func quickPreset(_ title: String, value: Double) -> some View {
+        let active = abs(lineHeight - value) < 0.12
+        return Button {
+            withAnimation(.easeInOut(duration: 0.15)) { lineHeight = value }
+        } label: {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(active ? .white : .white.opacity(0.8))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(active ? Color(red: 0.23, green: 0.31, blue: 0.42) : .white.opacity(0.06), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var backgroundPicker: some View {
+        HStack(spacing: 8) {
+            ForEach(backgrounds) { theme in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { themeRaw = theme.rawValue }
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(theme.background)
+                            .frame(height: 68)
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.16)))
+                        if themeRaw == theme.rawValue {
+                            Image(systemName: "checkmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(theme.text)
+                                .padding(6)
+                        }
+                        Text("文字")
+                            .font(.caption2)
+                            .foregroundStyle(theme.text)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                            .padding(8)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var textControls: some View {
+        VStack(spacing: 18) {
+            sliderRow("字号", value: $fontSize, range: 10...40, display: "\(Int(fontSize))")
+            sliderRow("字间距", value: $letterSpacing, range: 0...2, display: String(format: "%.2f", letterSpacing))
+            sliderRow("行间距", value: Binding(
+                get: { max(0, fontSize * (lineHeight - 1)) },
+                set: { lineHeight = 1 + $0 / max(1, fontSize) }
+            ), range: 0...30, display: "\(Int(fontSize * max(0, lineHeight - 1)))")
+            sliderRow("段距", value: Binding(
+                get: { paragraphSpacing * 2 },
+                set: { paragraphSpacing = $0 / 2 }
+            ), range: 0...4, display: String(format: "%.1f", paragraphSpacing * 2))
+            HStack {
+                Text("首行缩进").font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                Spacer()
+                Text("\(Int(firstLineIndent)) 字").font(.caption).foregroundStyle(.white.opacity(0.65))
+            }
+            Slider(value: $firstLineIndent, in: 0...2, step: 1)
+                .tint(.white.opacity(0.85))
+        }
+    }
+
+    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, display: String) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title).font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                Spacer()
+                Text(display).font(.caption).foregroundStyle(.white.opacity(0.65)).monospacedDigit()
+            }
+            Slider(value: value, in: range)
+                .tint(.white.opacity(0.85))
+        }
+    }
+
+    private var turnPicker: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                ForEach(turnModes, id: \.id) { mode in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) { turnMode = mode.id }
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: mode.icon).font(.system(size: 19, weight: .medium))
+                            Text(mode.title).font(.system(size: 10))
+                        }
+                        .foregroundStyle(turnMode == mode.id ? .white : .white.opacity(0.72))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 58)
+                        .background(turnMode == mode.id ? Color(red: 0.23, green: 0.29, blue: 0.38) : .white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text("当前模式按整屏翻页；左右滑动或点击左右三分之一区域翻页，点击中间区域打开菜单。")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var marginControls: some View {
+        VStack(spacing: 18) {
+            sliderRow("左边距", value: $leftPadding, range: 0...40, display: "\(Int(leftPadding))")
+            sliderRow("右边距", value: $rightPadding, range: 0...40, display: "\(Int(rightPadding))")
         }
     }
 }
