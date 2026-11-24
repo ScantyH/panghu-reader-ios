@@ -364,7 +364,7 @@ struct ReaderView: View {
                 .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(item: $dpPanelTarget) { marker in
-            DpPanelView(book: book, index: index, marker: marker, quote: dpPanelQuote, theme: theme)
+            DpPanelView(book: book, index: index, marker: marker, quote: dpPanelQuote, theme: theme, cards: dpCards)
                 .presentationDetents([.medium, .large])
                 .preferredColorScheme(theme.isDark ? .dark : .light)
         }
@@ -1559,7 +1559,7 @@ private struct ParagraphOffsetKey: PreferenceKey {
 }
 
 enum ReaderTheme: String, CaseIterable, Identifiable {
-    case paper, paper1, paper2, mist, leaf, white, green, gray, lilac, dark
+    case paper, paper1, paper2, mist, leaf, preset1, preset2, preset3, preset4, white, green, gray, lilac, dark
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -1567,7 +1567,11 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper1: return "预设1"
         case .paper2: return "预设2"
         case .mist: return "预设3"
-        case .leaf: return "预设4"
+        case .leaf: return "疏枝"
+        case .preset1: return "预设1"
+        case .preset2: return "预设2"
+        case .preset3: return "预设3"
+        case .preset4: return "预设4"
         case .white: return "白纸"
         case .green: return "浅绿"
         case .gray: return "灰调"
@@ -1740,7 +1744,7 @@ struct ReaderAppearanceView: View {
     @AppStorage("reader.customBackground") private var customBackground = false
     @State private var photoItem: PhotosPickerItem?
 
-    private let backgrounds: [ReaderTheme] = [.paper1, .paper2, .mist, .leaf, .lilac, .dark]
+    private let backgrounds: [ReaderTheme] = [.paper1, .paper2, .mist, .leaf, .preset1, .preset2, .preset3, .preset4, .lilac, .dark]
     private let turnModes: [(id: String, title: String, icon: String)] = [
         ("cover", "覆盖", "rectangle.on.rectangle"),
         ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),

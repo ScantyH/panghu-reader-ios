@@ -13,6 +13,7 @@ struct DpPanelView: View {
     let marker: DpMarker
     let quote: String
     let theme: ReaderTheme
+    var cards: [DpCard] = []
 
     private struct ReplyState {
         var items: [DpReply] = []
