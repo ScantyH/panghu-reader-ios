@@ -11,7 +11,8 @@ struct BookshelfView: View {
     @State private var selected = Set<String>()
     @State private var updateChecking = false
     @State private var updateMessage: String?
-    @AppStorage("shelf.isList") private var isList = false
+    @AppStorage("shelf.viewMode") private var viewMode = 0
+    private var isList: Bool { viewMode != 0 }
 
     private let columns = [
         GridItem(.flexible(), spacing: 14, alignment: .top),
@@ -70,6 +71,7 @@ struct BookshelfView: View {
                 if activeGroup == 0, !isList, let continueBook {
                     ContinueReadingCard(book: continueBook, coverURL: session.client?.coverURL(for: continueBook))
                 }
+                viewModeBar
                 if groups.contains(where: { $0.groupId != 0 }) {
                     groupChips
                 }
@@ -93,6 +95,34 @@ struct BookshelfView: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 28)
         }
+    }
+
+    private var viewModeBar: some View {
+        HStack(spacing: 6) {
+            viewModeButton(0, icon: "square.grid.2x2", title: "网格")
+            viewModeButton(1, icon: "list.bullet", title: "列表")
+            viewModeButton(2, icon: "rectangle.grid.1x2", title: "紧凑")
+        }
+        .padding(5)
+        .panghuGlass(cornerRadius: 18)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal, 20)
+    }
+
+    private func viewModeButton(_ mode: Int, icon: String, title: String) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.18)) { viewMode = mode }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 13, weight: .medium))
+                if viewMode == mode { Text(title).font(.caption2.weight(.medium)) }
+            }
+            .foregroundStyle(viewMode == mode ? Color.accentColor : .secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(viewMode == mode ? Color.accentColor.opacity(0.14) : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var groupChips: some View {
@@ -151,11 +181,6 @@ struct BookshelfView: View {
                     Label(updateChecking ? "检查更新中…" : "检查连载更新", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(updateChecking)
-                Button {
-                    isList.toggle()
-                } label: {
-                    Label(isList ? "网格视图" : "列表视图", systemImage: isList ? "square.grid.2x2" : "list.bullet")
-                }
                 if let url = session.client?.webURL(path: "bookshelf") {
                     Link(destination: url) {
                         Label("在浏览器打开网页版", systemImage: "safari")
@@ -208,6 +233,21 @@ struct BookshelfView: View {
             }
             .buttonStyle(PressableCardStyle())
             .contextMenu {
+                Menu("移到分组") {
+                    Button("未分组") { Task { await move(book, to: 0) } }
+                    ForEach(groups.filter { $0.groupId != 0 }) { group in
+                        Button(group.groupName) { Task { await move(book, to: group.groupId) } }
+                    }
+                    if book.group != 0 {
+                        Divider()
+                        Button("移出分组") { Task { await move(book, to: 0) } }
+                    }
+                }
+                Button {
+                    ReaderCache.clear()
+                } label: {
+                    Label("清除阅读缓存", systemImage: "trash.slash")
+                }
                 Button(role: .destructive) {
                     Task { await remove(book) }
                 } label: {
@@ -253,6 +293,12 @@ struct BookshelfView: View {
         } else {
             selected.insert(book.bookUrl)
         }
+    }
+
+    private func move(_ book: Book, to groupId: Int) async {
+        guard let client = session.client else { return }
+        try? await client.saveBookGroupId(bookUrl: book.bookUrl, groupId: groupId)
+        await load()
     }
 
     private func moveSelected(to groupId: Int) async {

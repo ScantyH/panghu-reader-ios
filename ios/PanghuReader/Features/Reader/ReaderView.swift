@@ -95,6 +95,8 @@ struct ReaderView: View {
     @AppStorage("reader.horizontalPadding") private var horizontalPadding = 8.0
     @AppStorage("reader.leftPadding") private var leftPadding = 8.0
     @AppStorage("reader.rightPadding") private var rightPadding = 8.0
+    @AppStorage("reader.topPadding") private var topPadding = 0.0
+    @AppStorage("reader.bottomPadding") private var bottomPadding = 0.0
 
     private var theme: ReaderTheme {
         if themeRaw == "auto" {
@@ -162,7 +164,6 @@ struct ReaderView: View {
                     chapterHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudAlignment(chapterHUDAlign))
                         .safeAreaPadding(.top, 2)
-                        .allowsHitTesting(false)
                         .zIndex(2)
                 }
                 if showPageHUD {
@@ -246,6 +247,9 @@ struct ReaderView: View {
                 showTOC = false
                 Task { await loadChapter(target) }
             }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(.clear)
         }
         .sheet(isPresented: $showSettings) {
             ReaderSettingsView(
@@ -285,7 +289,9 @@ struct ReaderView: View {
                 themeRaw: $themeRaw,
                 turnMode: $turnMode,
                 leftPadding: $leftPadding,
-                rightPadding: $rightPadding
+                rightPadding: $rightPadding,
+                topPadding: $topPadding,
+                bottomPadding: $bottomPadding
             )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -345,6 +351,7 @@ struct ReaderView: View {
 
     @ViewBuilder
     private var themeBackground: some View {
+        Group {
         if let name = theme.backgroundImage {
             GeometryReader { geometry in
                 Image(name)
@@ -357,6 +364,8 @@ struct ReaderView: View {
         } else {
             theme.background.ignoresSafeArea()
         }
+        }
+        .id(themeRaw)
     }
 
     // MARK: - 仿真卷页
@@ -373,7 +382,7 @@ struct ReaderView: View {
             alignment: textAlignment,
             fontName: fontName,
             theme: theme,
-            textInsets: UIEdgeInsets(top: 84, left: leftPadding, bottom: 92, right: rightPadding),
+            textInsets: UIEdgeInsets(top: 84 + topPadding, left: leftPadding, bottom: 92 + bottomPadding, right: rightPadding),
             title: chapterTitle,
             titleFontSize: fontSize * titleScale
         )
@@ -550,7 +559,8 @@ struct ReaderView: View {
                 .animation(.easeInOut(duration: 0.18), value: index)
                 .padding(.leading, leftPadding)
                 .padding(.trailing, rightPadding)
-                .padding(.bottom, 8)
+                .padding(.top, topPadding)
+                .padding(.bottom, 8 + bottomPadding)
             }
             .coordinateSpace(name: "reader")
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
@@ -622,12 +632,21 @@ struct ReaderView: View {
     }
 
     private var chapterHUD: some View {
-        Text(chapterTitle)
-            .font(.caption.weight(.medium))
+        Button { dismiss() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.left").font(.caption2.weight(.semibold))
+                Text(chapterTitle)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+            }
             .foregroundStyle(theme.text.opacity(0.62))
-            .lineLimit(1)
-            .padding(.horizontal, 12)
+            .padding(.leading, leftPadding)
+            .padding(.trailing, 10)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
             .shadow(color: theme.background.opacity(0.6), radius: 2)
+        }
+        .buttonStyle(.plain)
     }
 
     private var pageHUD: some View {
@@ -1515,6 +1534,12 @@ private struct ChapterListView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background {
+                    Rectangle().fill(.clear)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 0))
+                        .ignoresSafeArea()
+                }
                 .searchable(text: $query, prompt: "搜索章节")
             }
             .navigationTitle("目录 · \(chapters.count) 章")
@@ -1559,6 +1584,8 @@ struct ReaderAppearanceView: View {
     @Binding var turnMode: String
     @Binding var leftPadding: Double
     @Binding var rightPadding: Double
+    @Binding var topPadding: Double
+    @Binding var bottomPadding: Double
     @Environment(\.dismiss) private var dismiss
 
     private let backgrounds: [ReaderTheme] = [.green, .white, .paper, .lilac, .leaf]
@@ -1800,6 +1827,8 @@ struct ReaderAppearanceView: View {
         VStack(spacing: 18) {
             sliderRow("左边距", value: $leftPadding, range: 0...40, display: "\(Int(leftPadding))")
             sliderRow("右边距", value: $rightPadding, range: 0...40, display: "\(Int(rightPadding))")
+            sliderRow("上边距", value: $topPadding, range: 0...60, display: "\(Int(topPadding))")
+            sliderRow("下边距", value: $bottomPadding, range: 0...60, display: "\(Int(bottomPadding))")
         }
     }
 }

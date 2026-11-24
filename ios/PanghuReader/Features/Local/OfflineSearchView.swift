@@ -175,6 +175,8 @@ struct WebBookReaderView: View {
     @AppStorage("reader.horizontalPadding") private var horizontalPadding = 8.0
     @AppStorage("reader.leftPadding") private var leftPadding = 8.0
     @AppStorage("reader.rightPadding") private var rightPadding = 8.0
+    @AppStorage("reader.topPadding") private var topPadding = 0.0
+    @AppStorage("reader.bottomPadding") private var bottomPadding = 0.0
     @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
     @AppStorage("reader.textAlignment") private var textAlignment = "leading"
     @AppStorage("reader.turnMode") private var turnMode = "curl"
@@ -248,6 +250,8 @@ struct WebBookReaderView: View {
                     }
                     .padding(.leading, leftPadding)
                     .padding(.trailing, rightPadding)
+                    .padding(.top, topPadding)
+                    .padding(.bottom, bottomPadding)
                     .padding(.bottom, 120)
                 }
                 .onChange(of: index) { _ in
@@ -304,7 +308,9 @@ struct WebBookReaderView: View {
                 themeRaw: $themeRaw,
                 turnMode: $turnMode,
                 leftPadding: $leftPadding,
-                rightPadding: $rightPadding
+                rightPadding: $rightPadding,
+                topPadding: $topPadding,
+                bottomPadding: $bottomPadding
             )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)

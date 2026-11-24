@@ -141,7 +141,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             context.coordinator.rebuild(pages: pages, current: currentIndex)
             return
         }
-        context.coordinator.sync(to: currentIndex, animated: true)
+        context.coordinator.sync(to: currentIndex, animated: false)
     }
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
