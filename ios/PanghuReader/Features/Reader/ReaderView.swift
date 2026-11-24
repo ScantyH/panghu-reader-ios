@@ -1655,19 +1655,28 @@ private struct ChapterListView: View {
             VStack(spacing: 0) {
                 jumpHeader
                 Divider()
-                List(filtered) { chapter in
-                    Button {
-                        select(chapter.index)
-                    } label: {
-                        HStack {
-                            Text(chapter.title)
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Spacer()
-                            if chapter.index == current {
-                                Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(.tint)
+                ScrollViewReader { proxy in
+                    List(filtered) { chapter in
+                        Button {
+                            select(chapter.index)
+                        } label: {
+                            HStack {
+                                Text(chapter.title)
+                                    .font(.subheadline)
+                                    .foregroundStyle(chapter.index == current ? Color.accentColor : .primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if chapter.index == current {
+                                    Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(.tint)
+                                }
                             }
+                        }
+                        .listRowBackground(Color.clear)
+                        .id(chapter.index)
+                    }
+                    .onAppear {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            proxy.scrollTo(current, anchor: .center)
                         }
                     }
                 }
@@ -1746,12 +1755,10 @@ struct ReaderAppearanceView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            LinearGradient(
-                colors: [Color(red: 0.33, green: 0.28, blue: 0.21).opacity(0.94), Color(red: 0.25, green: 0.21, blue: 0.16).opacity(0.94)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
+            Rectangle()
+                .fill(.clear)
+                .glassEffect(.regular, in: .rect(cornerRadius: 0))
+                .ignoresSafeArea()
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
@@ -1776,23 +1783,23 @@ struct ReaderAppearanceView: View {
                 .padding(.bottom, 34)
             }
         }
-        .preferredColorScheme(.dark)
+        
     }
 
     private var header: some View {
         ZStack {
             Text("阅读样式")
                 .font(.headline.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
             HStack {
                 Spacer()
                 Button("完成") { onApply(); dismiss() }
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 9)
-                    .background(.white.opacity(0.13), in: Capsule())
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.18)))
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+                    
             }
         }
         .padding(.top, 18)
@@ -1802,12 +1809,11 @@ struct ReaderAppearanceView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.72))
+                .foregroundStyle(.secondary)
                 .padding(.leading, 4)
             content()
                 .padding(16)
-                .background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(.white.opacity(0.10)))
+                .glassEffect(.regular, in: .rect(cornerRadius: 26))
         }
     }
 
@@ -1818,30 +1824,30 @@ struct ReaderAppearanceView: View {
                     Image(systemName: "textformat.size.smaller")
                         .font(.system(size: 19, weight: .medium))
                         .frame(width: 54, height: 54)
-                        .background(.white.opacity(0.12), in: Circle())
+                        .background(Color.primary.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.plain)
                 Spacer()
                 VStack(spacing: 2) {
-                    Text("字号").font(.caption2).foregroundStyle(.white.opacity(0.65))
+                    Text("字号").font(.caption2).foregroundStyle(.secondary)
                     Text("\(Int(fontSize))").font(.system(size: 23, weight: .semibold)).monospacedDigit()
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
                 Spacer()
                 Button { fontSize = min(40, fontSize + 1) } label: {
                     Image(systemName: "textformat.size.larger")
                         .font(.system(size: 19, weight: .medium))
                         .frame(width: 54, height: 54)
-                        .background(.white.opacity(0.12), in: Circle())
+                        .background(Color.primary.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.plain)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(.primary)
 
-            Divider().overlay(.white.opacity(0.12))
+            Divider().overlay(Color.primary.opacity(0.08))
 
             HStack {
-                Text("行距").font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                Text("行距").font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
                 HStack(spacing: 6) {
                     quickPreset("紧凑", value: 1.5)
@@ -1850,10 +1856,10 @@ struct ReaderAppearanceView: View {
                 }
             }
 
-            Divider().overlay(.white.opacity(0.12))
+            Divider().overlay(Color.primary.opacity(0.08))
 
             Toggle(isOn: justified) {
-                Text("两端对齐").font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                Text("两端对齐").font(.subheadline).foregroundStyle(.secondary)
             }
             .tint(Color(red: 0.32, green: 0.78, blue: 0.38))
         }
@@ -1866,10 +1872,10 @@ struct ReaderAppearanceView: View {
         } label: {
             Text(title)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(active ? .white : .white.opacity(0.8))
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .background(active ? Color(red: 0.23, green: 0.31, blue: 0.42) : .white.opacity(0.06), in: Capsule())
+                .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05), in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -1884,7 +1890,7 @@ struct ReaderAppearanceView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(theme.background)
                             .frame(height: 68)
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.16)))
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.10)))
                         if themeRaw == theme.rawValue {
                             Image(systemName: "checkmark")
                                 .font(.caption2.weight(.bold))
@@ -1916,24 +1922,24 @@ struct ReaderAppearanceView: View {
                 set: { paragraphSpacing = $0 / 2 }
             ), range: 0...4, display: String(format: "%.1f", paragraphSpacing * 2))
             HStack {
-                Text("首行缩进").font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                Text("首行缩进").font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
-                Text("\(Int(firstLineIndent)) 字").font(.caption).foregroundStyle(.white.opacity(0.65))
+                Text("\(Int(firstLineIndent)) 字").font(.caption).foregroundStyle(.secondary)
             }
             Slider(value: $firstLineIndent, in: 0...2, step: 1)
-                .tint(.white.opacity(0.85))
+                .tint(.accentColor)
         }
     }
 
     private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, display: String) -> some View {
         VStack(spacing: 6) {
             HStack {
-                Text(title).font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                Text(title).font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
-                Text(display).font(.caption).foregroundStyle(.white.opacity(0.65)).monospacedDigit()
+                Text(display).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             Slider(value: value, in: range)
-                .tint(.white.opacity(0.85))
+                .tint(.accentColor)
         }
     }
 
@@ -1948,17 +1954,17 @@ struct ReaderAppearanceView: View {
                             Image(systemName: mode.icon).font(.system(size: 19, weight: .medium))
                             Text(mode.title).font(.system(size: 10))
                         }
-                        .foregroundStyle(turnMode == mode.id ? .white : .white.opacity(0.72))
+                        .foregroundStyle(turnMode == mode.id ? Color.accentColor : Color.secondary)
                         .frame(maxWidth: .infinity)
                         .frame(height: 58)
-                        .background(turnMode == mode.id ? Color(red: 0.23, green: 0.29, blue: 0.38) : .white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+                        .background(turnMode == mode.id ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
                     }
                     .buttonStyle(.plain)
                 }
             }
             Text("当前模式按整屏翻页；左右滑动或点击左右三分之一区域翻页，点击中间区域打开菜单。")
                 .font(.caption2)
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -2095,7 +2101,9 @@ private struct ReaderSettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .listRowBackground(Color.clear)
             .toolbarBackground(.hidden, for: .navigationBar)
+            .background(Color.clear)
             .background {
                 Rectangle()
                     .fill(.clear)
