@@ -47,6 +47,8 @@ final class Session: ObservableObject {
             if !rememberPassword {
                 Keychain.delete("password")
                 Keychain.delete("savedUsername")
+                UserDefaults.standard.removeObject(forKey: "savedPassword")
+                UserDefaults.standard.removeObject(forKey: "savedUsername")
             }
         }
     }
@@ -159,8 +161,14 @@ final class Session: ObservableObject {
         guard rememberPassword else {
             Keychain.delete("password")
             Keychain.delete("savedUsername")
+            UserDefaults.standard.removeObject(forKey: "savedPassword")
+            UserDefaults.standard.removeObject(forKey: "savedUsername")
             return
         }
+        // 账号密码保存在本机 UserDefaults：覆盖安装/重签后仍在，删除 App 后随容器一起清掉。
+        // 这样既不会把凭据打进 IPA，也不会像 Keychain 那样在卸载重装后被带回来。
+        UserDefaults.standard.set(username, forKey: "savedUsername")
+        UserDefaults.standard.set(password, forKey: "savedPassword")
         tagKeychain()
         Keychain.save(username, for: "savedUsername")
         Keychain.save(password, for: "password")
@@ -172,6 +180,8 @@ final class Session: ObservableObject {
         signedIn = false
         authEnabled = nil
         localMode = false
+        UserDefaults.standard.removeObject(forKey: "savedPassword")
+        UserDefaults.standard.removeObject(forKey: "savedUsername")
         Self.purgeKeychainCredentials()
     }
 

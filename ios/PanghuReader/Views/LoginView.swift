@@ -54,9 +54,11 @@ struct LoginView: View {
                 username = ""
                 password = ""
             } else {
-                username = Keychain.read("savedUsername") ?? session.username
+                username = UserDefaults.standard.string(forKey: "savedUsername")
+                    ?? Keychain.read("savedUsername") ?? session.username
                 if session.rememberPassword {
-                    password = Keychain.read("password") ?? ""
+                    password = UserDefaults.standard.string(forKey: "savedPassword")
+                        ?? Keychain.read("password") ?? ""
                 }
             }
         }

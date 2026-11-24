@@ -190,7 +190,7 @@ struct WebBookReaderView: View {
             themeBackground
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: max(4, fontSize * paragraphSpacing)) {
+                    LazyVStack(alignment: .leading, spacing: max(0, fontSize * paragraphSpacing)) {
                         if chapters.indices.contains(index) {
                             Text(chapters[index].title)
                                 .font(.system(size: fontSize * 1.3, weight: .bold))
@@ -207,7 +207,7 @@ struct WebBookReaderView: View {
                             ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
                                 Text(paragraph)
                                     .font(.system(size: fontSize))
-                                    .lineSpacing(fontSize * (lineHeight - 1))
+                                    .lineSpacing(max(0, fontSize * (lineHeight - 1)))
                                     .tracking(letterSpacing)
                                     .foregroundStyle(theme.text)
                                     .frame(maxWidth: .infinity, alignment: .leading)

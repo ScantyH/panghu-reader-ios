@@ -18,6 +18,9 @@ struct LocalBook: Codable, Identifiable, Hashable {
     var progressIndex: Int
     var progressChars: Int
     var createdAt: Double
+    var group: String? = nil
+
+    var groupName: String { (group?.isEmpty == false) ? group! : "未分组" }
 
     var readingProgress: Double {
         guard !chapters.isEmpty else { return 0 }
@@ -31,7 +34,9 @@ final class LocalLibrary: ObservableObject {
     static let shared = LocalLibrary()
 
     @Published private(set) var books: [LocalBook] = []
+    @Published private(set) var groups: [String] = []
 
+    private let groupsKey = "local.bookGroups"
     private let folderName = "LocalLibrary"
 
     private var root: URL {
@@ -45,6 +50,7 @@ final class LocalLibrary: ObservableObject {
 
     private init() {
         createFolders()
+        groups = UserDefaults.standard.stringArray(forKey: groupsKey) ?? []
         load()
     }
 
@@ -145,6 +151,29 @@ final class LocalLibrary: ObservableObject {
         guard let position = books.firstIndex(where: { $0.id == id }) else { return }
         books[position].progressIndex = max(0, index)
         books[position].progressChars = max(0, chars)
+        save()
+    }
+
+    func addGroup(_ name: String) {
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !groups.contains(value) else { return }
+        groups.append(value)
+        groups.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+        UserDefaults.standard.set(groups, forKey: groupsKey)
+    }
+
+    func deleteGroup(_ name: String) {
+        groups.removeAll { $0 == name }
+        UserDefaults.standard.set(groups, forKey: groupsKey)
+        for i in books.indices where books[i].group == name {
+            books[i].group = nil
+        }
+        save()
+    }
+
+    func setGroup(_ group: String?, for book: LocalBook) {
+        guard let position = books.firstIndex(where: { $0.id == book.id }) else { return }
+        books[position].group = group
         save()
     }
 

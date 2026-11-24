@@ -24,6 +24,7 @@ struct ReaderView: View {
     @State private var error: String?
     @State private var showTOC = false
     @State private var showSettings = false
+    @State private var showAppearance = false
     @State private var showSearch = false
     @State private var showSourceSwitch = false
     @State private var sourceCandidates: [SwitchCandidate] = []
@@ -271,6 +272,13 @@ struct ReaderView: View {
             .presentationBackground(.clear)
             .preferredColorScheme(theme.isDark ? .dark : .light)
         }
+        .sheet(isPresented: $showAppearance) {
+            ReaderAppearanceView(fontSize: $fontSize, themeRaw: $themeRaw)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(.clear)
+                .preferredColorScheme(theme.isDark ? .dark : .light)
+        }
         .sheet(isPresented: $showSearch) {
             ReaderSearchSheet(paragraphs: paragraphs) { index in
                 showSearch = false
@@ -419,7 +427,7 @@ struct ReaderView: View {
     private var content: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: max(4, fontSize * paragraphSpacing)) {
+                LazyVStack(alignment: .leading, spacing: max(0, fontSize * paragraphSpacing)) {
                     Color.clear
                         .frame(height: 0)
                         .background(
@@ -461,7 +469,7 @@ struct ReaderView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(indented(paragraph))
                                 .font(bodyFont(size: fontSize))
-                                .lineSpacing(fontSize * (lineHeight - 1))
+                                .lineSpacing(max(0, fontSize * (lineHeight - 1)))
                                 .multilineTextAlignment(textAlignment == "center" ? .center : .leading)
                                 .tracking(letterSpacing)
                                 .foregroundStyle(theme.text)
@@ -788,8 +796,8 @@ struct ReaderView: View {
                     Label("目录", systemImage: "list.bullet")
                 }
                 Spacer()
-                Button { toggleSpeech() } label: {
-                    Label(speaking ? "停止" : "朗读", systemImage: speaking ? "stop.fill" : "speaker.wave.2")
+                Button { showAppearance = true } label: {
+                    Label("外观", systemImage: "circle.lefthalf.filled")
                 }
                 Spacer()
                 Button { showSettings = true } label: {
@@ -1522,6 +1530,79 @@ private struct ChapterListView: View {
     }
 }
 
+private struct ReaderAppearanceView: View {
+    @Binding var fontSize: Double
+    @Binding var themeRaw: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    HStack(spacing: 10) {
+                        Button { themeRaw = "paper" } label: {
+                            Text("日间").font(.caption.weight(.semibold))
+                                .padding(.horizontal, 14).padding(.vertical, 7)
+                                .background(themeRaw == "dark" ? Color.primary.opacity(0.06) : Color.primary.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        Button { themeRaw = "dark" } label: {
+                            Text("夜间").font(.caption.weight(.semibold))
+                                .padding(.horizontal, 14).padding(.vertical, 7)
+                                .background(themeRaw == "dark" ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 16) {
+                            ForEach(ReaderTheme.allCases) { theme in
+                                Button { themeRaw = theme.rawValue } label: {
+                                    VStack(spacing: 6) {
+                                        ZStack {
+                                            Circle().fill(theme.background)
+                                            Text("文").font(.system(size: 17, weight: .semibold)).foregroundStyle(theme.text)
+                                        }
+                                        .frame(width: 42, height: 42)
+                                        .overlay(Circle().strokeBorder(themeRaw == theme.rawValue ? Color.accentColor : Color.primary.opacity(0.1), lineWidth: themeRaw == theme.rawValue ? 2 : 1))
+                                        Text(theme.name).font(.system(size: 10)).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    HStack(spacing: 18) {
+                        Button { fontSize = max(10, fontSize - 1) } label: {
+                            Image(systemName: "textformat.size.smaller").frame(width: 40, height: 36).background(Color.primary.opacity(0.06), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        Text("\(Int(fontSize))").font(.system(size: 24, weight: .medium)).monospacedDigit().frame(maxWidth: .infinity)
+                        Button { fontSize = min(40, fontSize + 1) } label: {
+                            Image(systemName: "textformat.size.larger").frame(width: 40, height: 36).background(Color.primary.opacity(0.06), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Slider(value: $fontSize, in: 10...40)
+                }
+                .padding(20)
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle("外观")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) { Button("完成") { dismiss() } }
+            }
+        }
+        .background {
+            Rectangle().fill(.clear).glassEffect(.regular, in: .rect(cornerRadius: 0)).ignoresSafeArea()
+        }
+    }
+}
+
 private struct ReaderSettingsView: View {
     @Binding var fontSize: Double
     @Binding var lineHeight: Double
@@ -1636,8 +1717,8 @@ private struct ReaderSettingsView: View {
                     .foregroundStyle(.primary)
                     Slider(value: $fontSize, in: 14...30)
 
-                    stepperRow("行距", value: $lineHeight, range: 1.3...2.4, step: 0.05) { String(format: "%.2f", $0) }
-                    stepperRow("段距", value: $paragraphSpacing, range: 0.3...1.8, step: 0.05) { String(format: "%.2f", $0) }
+                    stepperRow("行距", value: $lineHeight, range: 0...2.4, step: 0.05) { String(format: "%.2f", $0) }
+                    stepperRow("段距", value: $paragraphSpacing, range: 0...1.8, step: 0.05) { String(format: "%.2f", $0) }
                     stepperRow("首行缩进", value: $firstLineIndent, range: 0...2, step: 1) { "\(Int($0)) 字" }
                     stepperRow("字距", value: $letterSpacing, range: 0...2, step: 0.1) { String(format: "%.1f", $0) }
                     stepperRow("页边距", value: $horizontalPadding, range: 0...40, step: 2) { "\(Int($0))" }

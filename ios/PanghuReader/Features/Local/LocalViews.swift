@@ -27,6 +27,15 @@ struct LocalShelfView: View {
     @State private var pendingDelete: LocalBook?
     @State private var openingBook: LocalBook?
     @State private var showSources = false
+    @State private var selectedGroup: String? = nil
+    @State private var showNewGroup = false
+    @State private var newGroupName = ""
+
+    private var visibleBooks: [LocalBook] {
+        guard let selectedGroup else { return library.books }
+        if selectedGroup == "__none__" { return library.books.filter { $0.group == nil || $0.group?.isEmpty == true } }
+        return library.books.filter { $0.group == selectedGroup }
+    }
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 16)]
 
@@ -48,8 +57,19 @@ struct LocalShelfView: View {
                     .padding(.horizontal, 40)
                     .padding(.top, 120)
                 } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            groupChip("全部", value: nil)
+                            ForEach(library.groups, id: \.self) { group in
+                                groupChip(group, value: group)
+                            }
+                            groupChip("未分组", value: "__none__")
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 10)
+                    }
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
-                        ForEach(library.books) { book in
+                        ForEach(visibleBooks) { book in
                             Button {
                                 openingBook = book
                             } label: {
@@ -57,6 +77,12 @@ struct LocalShelfView: View {
                             }
                             .buttonStyle(PressableCardStyle())
                             .contextMenu {
+                                Menu("移到分组") {
+                                    Button("未分组") { library.setGroup(nil, for: book) }
+                                    ForEach(library.groups, id: \.self) { group in
+                                        Button(group) { library.setGroup(group, for: book) }
+                                    }
+                                }
                                 Button {
                                     pendingDelete = book
                                 } label: {
@@ -89,6 +115,12 @@ struct LocalShelfView: View {
                             showSources = true
                         } label: {
                             Label("书源与订阅", systemImage: "link.badge.plus")
+                        }
+                        Button {
+                            newGroupName = ""
+                            showNewGroup = true
+                        } label: {
+                            Label("新建分组", systemImage: "folder.badge.plus")
                         }
                     } label: {
                         Image(systemName: "plus")
@@ -123,6 +155,17 @@ struct LocalShelfView: View {
                 }
                 Button("取消", role: .cancel) { pendingDelete = nil }
             }
+            .alert("新建分组", isPresented: $showNewGroup) {
+                TextField("分组名称", text: $newGroupName)
+                Button("创建") {
+                    library.addGroup(newGroupName)
+                    selectedGroup = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    newGroupName = ""
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("分组只保存在本机。")
+            }
             .alert("提示", isPresented: Binding(
                 get: { message != nil },
                 set: { if !$0 { message = nil } }
@@ -132,6 +175,19 @@ struct LocalShelfView: View {
                 Text(message ?? "")
             }
         }
+    }
+
+    private func groupChip(_ title: String, value: String?) -> some View {
+        Button {
+            selectedGroup = value
+        } label: {
+            Text(title)
+                .font(.caption.weight(selectedGroup == value ? .semibold : .regular))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(selectedGroup == value ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.06), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -302,7 +358,7 @@ struct LocalReaderView: View {
     private var content: some View {
         ScrollViewReader { proxy in
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: max(4, fontSize * paragraphSpacing)) {
+            LazyVStack(alignment: .leading, spacing: max(0, fontSize * paragraphSpacing)) {
                 if let chapter, !chapter.title.isEmpty {
                     Text(chapter.title)
                         .font(.system(size: fontSize * 1.3, weight: .bold))
@@ -314,7 +370,7 @@ struct LocalReaderView: View {
                 ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
                     Text(paragraph)
                         .font(.system(size: fontSize))
-                        .lineSpacing(fontSize * (lineHeight - 1))
+                        .lineSpacing(max(0, fontSize * (lineHeight - 1)))
                         .tracking(letterSpacing)
                         .foregroundStyle(theme.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -438,12 +494,12 @@ struct LocalReadingSettings: View {
                     }
                     HStack {
                         Text("行距")
-                        Slider(value: $lineHeight, in: 1.2...2.6)
+                        Slider(value: $lineHeight, in: 0...2.6)
                         Text(String(format: "%.1f", lineHeight)).font(.caption).foregroundStyle(.secondary)
                     }
                     HStack {
                         Text("段距")
-                        Slider(value: $paragraphSpacing, in: 0.2...1.8)
+                        Slider(value: $paragraphSpacing, in: 0...1.8)
                         Text(String(format: "%.1f", paragraphSpacing)).font(.caption).foregroundStyle(.secondary)
                     }
                     HStack {
