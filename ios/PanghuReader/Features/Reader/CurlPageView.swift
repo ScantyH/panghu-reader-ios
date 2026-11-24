@@ -278,6 +278,8 @@ private final class CurlPageController: UIViewController {
         textView.isEditable = false
         textView.isSelectable = false
         textView.isScrollEnabled = false
+        textView.insetsLayoutMarginsFromSafeArea = false
+        view.insetsLayoutMarginsFromSafeArea = false
         textView.backgroundColor = .clear
         textView.textContainerInset = config.textInsets
         textView.textContainer.lineFragmentPadding = 0

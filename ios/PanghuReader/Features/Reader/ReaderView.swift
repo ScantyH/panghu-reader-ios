@@ -25,6 +25,7 @@ struct ReaderView: View {
     @State private var showTOC = false
     @State private var showSettings = false
     @State private var showAppearance = false
+    @State private var styleRevision = 0
     @State private var showSearch = false
     @State private var showSourceSwitch = false
     @State private var sourceCandidates: [SwitchCandidate] = []
@@ -120,7 +121,7 @@ struct ReaderView: View {
             themeBackground
             Group {
                 if turnMode != "scroll" {
-                    curlPager
+                    curlPager.id(styleRevision)
                 } else {
                     content
                 }
@@ -213,6 +214,24 @@ struct ReaderView: View {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
+            if !dpMarkers.isEmpty, !showChrome {
+                Button { showDpSheet = true } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.bubble")
+                        Text("\(dpMarkers.reduce(0) { $0 + max(0, $1.count) })")
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(theme.text.opacity(0.7))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .panghuGlass(cornerRadius: 12)
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .safeAreaPadding(.top, 2)
+                .padding(.trailing, 12)
+                .zIndex(4)
+            }
             if loading { ProgressView().tint(theme.text.opacity(0.5)) }
             if let error, paragraphs.isEmpty {
                 ErrorState(message: error) { Task { await loadChapters() } }
@@ -286,7 +305,7 @@ struct ReaderView: View {
                 paragraphSpacing: $paragraphSpacing,
                 letterSpacing: $letterSpacing,
                 horizontalPadding: $horizontalPadding,
-                onApply: { refreshPageStats() }
+                onApply: { styleRevision += 1; refreshPageStats() }
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -307,7 +326,7 @@ struct ReaderView: View {
                 rightPadding: $rightPadding,
                 topPadding: $topPadding,
                 bottomPadding: $bottomPadding,
-                onApply: { refreshPageStats() }
+                onApply: { styleRevision += 1; refreshPageStats() }
             )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
