@@ -319,7 +319,11 @@ private final class CurlPageController: UIViewController {
         textView.isSelectable = true
         textView.delegate = self
         textView.isScrollEnabled = false
+        textView.contentInsetAdjustmentBehavior = .never
+        textView.adjustsFontForContentSizeCategory = false
         textView.insetsLayoutMarginsFromSafeArea = false
+        additionalSafeAreaInsets = .zero
+        edgesForExtendedLayout = .all
         view.insetsLayoutMarginsFromSafeArea = false
         textView.backgroundColor = .clear
         textView.textContainerInset = config.textInsets
