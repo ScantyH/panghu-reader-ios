@@ -177,12 +177,12 @@ struct ReaderView: View {
                         .allowsHitTesting(false)
                         .zIndex(2)
                 }
-                if turnMode != "scroll", chapterPage == 1 {
+                if !showChrome {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(theme.text.opacity(0.8))
-                            .frame(width: 24, height: 24)
+                            .frame(width: 22, height: 22)
                             .background(theme.text.opacity(0.06), in: Circle())
                             .overlay(Circle().strokeBorder(theme.text.opacity(0.12)))
                     }
@@ -216,24 +216,6 @@ struct ReaderView: View {
                     .opacity(turnOpacity)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
-            }
-            if !dpMarkers.isEmpty, !showChrome {
-                Button { showDpSheet = true } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "text.bubble")
-                        Text("\(dpMarkers.reduce(0) { $0 + max(0, $1.count) })")
-                    }
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(theme.text.opacity(0.7))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .panghuGlass(cornerRadius: 12)
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .safeAreaPadding(.top, 2)
-                .padding(.trailing, 12)
-                .zIndex(4)
             }
             if loading { ProgressView().tint(theme.text.opacity(0.5)) }
             if let error, paragraphs.isEmpty {
@@ -347,7 +329,7 @@ struct ReaderView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.clear)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(.light)
         }
         .sheet(isPresented: $showSearch) {
             ReaderSearchSheet(paragraphs: paragraphs) { index in
@@ -537,15 +519,6 @@ struct ReaderView: View {
                         )
                     if !chapterTitle.isEmpty {
                         HStack(alignment: .center, spacing: 10) {
-                            Button { dismiss() } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: max(11, fontSize * 0.55), weight: .semibold))
-                                    .foregroundStyle(theme.text.opacity(0.8))
-                                    .frame(width: max(26, fontSize * 1.25), height: max(26, fontSize * 1.25))
-                                    .background(theme.text.opacity(0.06), in: Circle())
-                                    .overlay(Circle().strokeBorder(theme.text.opacity(0.12)))
-                            }
-                            .buttonStyle(.plain)
                             Text(chapterTitle)
                                 .font(bodyFont(size: fontSize * titleScale).weight(.bold))
                                 .foregroundStyle(theme.text)
@@ -567,6 +540,7 @@ struct ReaderView: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                        .padding(.leading, 30)
                         .padding(.top, 2)
                         .padding(.bottom, 4)
                         .id("title")
@@ -717,19 +691,11 @@ struct ReaderView: View {
 
     private var chapterHUD: some View {
         Button { dismiss() } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(theme.text.opacity(0.8))
-                    .frame(width: 22, height: 22)
-                    .background(theme.text.opacity(0.06), in: Circle())
-                    .overlay(Circle().strokeBorder(theme.text.opacity(0.12)))
-                Text(chapterTitle)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                    .foregroundStyle(theme.text.opacity(0.62))
-            }
-            .padding(.leading, leftPadding)
+            Text(chapterTitle)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .foregroundStyle(theme.text.opacity(0.62))
+                .padding(.leading, leftPadding + 30)
             .padding(.trailing, 10)
             .padding(.vertical, 2)
             .contentShape(Rectangle())
