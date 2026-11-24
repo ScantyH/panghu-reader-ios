@@ -1530,7 +1530,7 @@ private struct ChapterListView: View {
     }
 }
 
-private struct ReaderAppearanceView: View {
+struct ReaderAppearanceView: View {
     @Binding var fontSize: Double
     @Binding var themeRaw: String
     @Environment(\.dismiss) private var dismiss

@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 // MARK: - 离线书源搜索
 
@@ -160,8 +161,11 @@ struct WebBookReaderView: View {
     @State private var error: String?
     @State private var showTOC = false
     @State private var showSettings = false
+    @State private var showAppearance = false
     @State private var cache: [Int: String] = [:]
     @State private var notice: String?
+    @State private var dpMarkers: [LocalDpMarker] = []
+    @State private var dpTarget: LocalDpMarker?
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -192,25 +196,35 @@ struct WebBookReaderView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: max(0, fontSize * paragraphSpacing)) {
                         if chapters.indices.contains(index) {
-                            Text(chapters[index].title)
-                                .font(.system(size: fontSize * 1.3, weight: .bold))
-                                .foregroundStyle(theme.text)
-                                .padding(.top, 76)
-                                .padding(.bottom, 6)
-                                .id("title")
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(chapters[index].title)
+                                    .font(.system(size: fontSize * 1.3, weight: .bold))
+                                    .foregroundStyle(theme.text)
+                                if let marker = dpMarkers.first(where: { $0.paragraph == -1 }) {
+                                    dpBubble(marker)
+                                }
+                            }
+                            .padding(.top, 76)
+                            .padding(.bottom, 6)
+                            .id("title")
                         }
                         if loadingContent {
                             ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
                         } else if let error {
                             ErrorState(message: error) { Task { await loadContent(index, force: true) } }
                         } else {
-                            ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
-                                Text(paragraph)
-                                    .font(.system(size: fontSize))
-                                    .lineSpacing(max(0, fontSize * (lineHeight - 1)))
-                                    .tracking(letterSpacing)
-                                    .foregroundStyle(theme.text)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(paragraph)
+                                        .font(.system(size: fontSize))
+                                        .lineSpacing(max(0, fontSize * (lineHeight - 1)))
+                                        .tracking(letterSpacing)
+                                        .foregroundStyle(theme.text)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
+                                        dpBubble(marker)
+                                    }
+                                }
                             }
                             if paragraphs.isEmpty, !loadingContent {
                                 Text("这一章没有返回正文").font(.footnote).foregroundStyle(.secondary)
@@ -268,6 +282,17 @@ struct WebBookReaderView: View {
                 }
             }
             .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $dpTarget) { marker in
+            LocalDpPanelView(url: marker.url, theme: theme)
+                .preferredColorScheme(theme.isDark ? .dark : .light)
+        }
+        .sheet(isPresented: $showAppearance) {
+            ReaderAppearanceView(fontSize: $fontSize, themeRaw: $themeRaw)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(.clear)
+                .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSettings) {
             LocalReadingSettings(
@@ -340,6 +365,8 @@ struct WebBookReaderView: View {
             Spacer()
             Button { showTOC = true } label: { Label("目录", systemImage: "list.bullet") }
             Spacer()
+            Button { showAppearance = true } label: { Label("外观", systemImage: "circle.lefthalf.filled") }
+            Spacer()
             Button { showSettings = true } label: { Label("设置", systemImage: "textformat.size") }
             Spacer()
             Button("下一章") { Task { await jump(index + 1) } }
@@ -352,6 +379,23 @@ struct WebBookReaderView: View {
         .panghuGlass(cornerRadius: 18)
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
+    }
+
+    private func dpBubble(_ marker: LocalDpMarker) -> some View {
+        Button {
+            dpTarget = marker
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "text.bubble")
+                Text("\(marker.count)")
+            }
+            .font(.caption2)
+            .foregroundStyle(theme.text.opacity(0.65))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(theme.text.opacity(0.08), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func loadChapters() async {
@@ -384,7 +428,9 @@ struct WebBookReaderView: View {
     private func loadContent(_ target: Int, force: Bool = false) async {
         guard chapters.indices.contains(target) else { return }
         if !force, let cached = cache[target] {
-            text = cached
+            let parsed = LocalDpParser.parse(cached)
+            text = parsed.text
+            dpMarkers = parsed.markers
             UserDefaults.standard.set(target, forKey: progressKey)
             return
         }
@@ -394,11 +440,86 @@ struct WebBookReaderView: View {
             let runtime = try await store.runtime(forBook: book)
             let content = try await runtime.content(chapterUrl: chapters[target].url)
             cache[target] = content
-            text = content
+            let parsed = LocalDpParser.parse(content)
+            text = parsed.text
+            dpMarkers = parsed.markers
             UserDefaults.standard.set(target, forKey: progressKey)
         } catch {
             self.error = error.localizedDescription
         }
         loadingContent = false
+    }
+}
+
+/// 本地书源段评：直接打开源里的 qddp/段评网页，并套用阅读主题的深浅色。
+struct LocalDpPanelView: View {
+    let url: String
+    let theme: ReaderTheme
+    @Environment(\.dismiss) private var dismiss
+    @State private var loading = true
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                (theme.isDark ? Color(red: 0.06, green: 0.06, blue: 0.07) : Color(uiColor: .systemBackground))
+                    .ignoresSafeArea()
+                if let error {
+                    ErrorState(message: error) {}
+                } else {
+                    LocalDpWebView(url: url, dark: theme.isDark) { result in
+                        loading = false
+                        if let result { error = result }
+                    }
+                    if loading { ProgressView().tint(theme.text.opacity(0.5)) }
+                }
+            }
+            .navigationTitle("段评 · 本章说")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct LocalDpWebView: UIViewRepresentable {
+    let url: String
+    let dark: Bool
+    let onFinish: (String?) -> Void
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        let userScript = WKUserScript(
+            source: dark ? "document.documentElement.style.colorScheme='dark';document.documentElement.style.background='#111';document.body.style.background='#111';document.body.style.color='#ddd';" : "document.documentElement.style.colorScheme='light';",
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(userScript)
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.overrideUserInterfaceStyle = dark ? .dark : .light
+        webView.navigationDelegate = context.coordinator
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        if let target = URL(string: url) {
+            webView.load(URLRequest(url: target))
+        } else {
+            onFinish("段评地址无效")
+        }
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let onFinish: (String?) -> Void
+        init(onFinish: @escaping (String?) -> Void) { self.onFinish = onFinish }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onFinish(nil) }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { onFinish(error.localizedDescription) }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { onFinish(error.localizedDescription) }
     }
 }
