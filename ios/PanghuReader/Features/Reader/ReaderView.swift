@@ -26,6 +26,8 @@ struct ReaderView: View {
     @State private var showSettings = false
     @State private var showAppearance = false
     @State private var styleRevision = 0
+    @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
+    @AppStorage("reader.customBackground") private var customBackground = false
     @State private var sourceLines: [SourceLine] = []
     @State private var currentLineURL = ""
     @State private var lineNotice: String?
@@ -385,7 +387,17 @@ struct ReaderView: View {
     @ViewBuilder
     private var themeBackground: some View {
         Group {
-        if let name = theme.backgroundImage {
+        if customBackground, let image = customBackgrounds.image {
+            GeometryReader { geometry in
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+                    .overlay(Color.black.opacity(0.16))
+            }
+            .ignoresSafeArea()
+        } else if let name = theme.backgroundImage {
             GeometryReader { geometry in
                 Image(name)
                     .resizable()
@@ -398,7 +410,7 @@ struct ReaderView: View {
             theme.background.ignoresSafeArea()
         }
         }
-        .id(themeRaw)
+        .id("\(themeRaw)-\(customBackground)-\(customBackgrounds.image?.hashValue ?? 0)")
     }
 
     // MARK: - 仿真卷页
@@ -1703,6 +1715,10 @@ struct ReaderAppearanceView: View {
     let onApply: () -> Void
     @Environment(\.dismiss) private var dismiss
 
+    @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
+    @AppStorage("reader.customBackground") private var customBackground = false
+    @State private var photoItem: PhotosPickerItem?
+
     private let backgrounds: [ReaderTheme] = [.green, .white, .paper, .lilac, .leaf]
     private let turnModes: [(id: String, title: String, icon: String)] = [
         ("cover", "覆盖", "rectangle.on.rectangle"),
@@ -1847,11 +1863,15 @@ struct ReaderAppearanceView: View {
     }
 
     private var backgroundPicker: some View {
-        HStack(spacing: 8) {
-            ForEach(backgrounds) { theme in
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { themeRaw = theme.rawValue }
-                } label: {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                ForEach(backgrounds) { theme in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            themeRaw = theme.rawValue
+                            customBackground = false
+                        }
+                    } label: {
                     ZStack(alignment: .topTrailing) {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(theme.background)
@@ -1869,8 +1889,61 @@ struct ReaderAppearanceView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                             .padding(8)
                     }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    customBackground = true
+                } label: {
+                    ZStack(alignment: .bottomLeading) {
+                        if let image = customBackgrounds.image {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 62, height: 46)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        } else {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(Color.primary.opacity(0.06))
+                                .frame(width: 62, height: 46)
+                                .overlay(Image(systemName: "photo").foregroundStyle(.secondary))
+                        }
+                        Text("自定义")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.primary)
+                            .padding(4)
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(customBackground ? Color.accentColor : Color.clear, lineWidth: 2))
                 }
                 .buttonStyle(.plain)
+
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    Label("从相册上传", systemImage: "photo.badge.plus")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                if customBackgrounds.image != nil {
+                    Button("移除", role: .destructive) {
+                        customBackgrounds.remove()
+                        customBackground = false
+                    }
+                    .font(.caption)
+                }
+                Spacer()
+            }
+        }
+        .onChange(of: photoItem) { item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    customBackgrounds.save(data)
+                    customBackground = true
+                    themeRaw = "paper"
+                }
+                photoItem = nil
             }
         }
     }
