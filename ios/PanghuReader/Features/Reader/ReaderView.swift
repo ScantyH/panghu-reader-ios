@@ -460,7 +460,7 @@ struct ReaderView: View {
         )
         let size = CGSize(
             width: max(120, screen.width - config.textInsets.left - config.textInsets.right),
-            height: max(160, screen.height - config.textInsets.top - config.textInsets.bottom - 14)
+            height: max(160, screen.height - config.textInsets.top - config.textInsets.bottom - 80)
         )
         let pages = CurlPaginator.paginate(text: text, size: size, config: config)
         return Group {
