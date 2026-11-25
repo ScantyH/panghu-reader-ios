@@ -783,8 +783,21 @@ struct APIClient {
     /// 封面走服务端代理，token 放查询参数（<img> 不带自定义头）。
     func coverURL(for book: Book) -> URL? {
         if !book.customCoverUrl.isEmpty {
-            if book.customCoverUrl.hasPrefix("http") { return URL(string: book.customCoverUrl) }
-            return URL(string: book.customCoverUrl, relativeTo: baseURL)?.absoluteURL
+            if book.customCoverUrl.hasPrefix("http") {
+                return URL(string: book.customCoverUrl)
+            }
+            guard let absolute = URL(string: book.customCoverUrl, relativeTo: baseURL)?.absoluteURL,
+                  var components = URLComponents(url: absolute, resolvingAgainstBaseURL: false) else {
+                return nil
+            }
+            // 后端本地上传的封面是 /reader3/bookCover/...，同样需要 token 才能取到；
+            // 网页端用 withImageToken 补了 token，App 这里也必须补，否则 401 后只显示占位。
+            if !token.isEmpty {
+                var items = components.queryItems ?? []
+                items.append(URLQueryItem(name: "token", value: token))
+                components.queryItems = items
+            }
+            return components.url
         }
         guard !book.coverUrl.isEmpty else { return nil }
         return coverProxyURL(path: book.coverUrl)

@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 struct CoverImage: View {
     let url: URL?
@@ -10,7 +11,14 @@ struct CoverImage: View {
             case .success(let image):
                 image.resizable().scaledToFill()
             case .failure:
-                placeholder
+                ZStack {
+                    placeholder
+                    // 后端本地书的默认封面是 SVG（/reader3/bookCover/...），
+                    // UIImage 解不了 SVG；这里用 WebView 兜底渲染，嵌入的 JPG/PNG 仍走 AsyncImage。
+                    if let url, url.path.contains("/reader3/bookCover/") {
+                        SvgCoverView(url: url)
+                    }
+                }
             case .empty:
                 ZStack {
                     Color(uiColor: .tertiarySystemFill)
@@ -32,6 +40,39 @@ struct CoverImage: View {
                 .padding(6)
         }
     }
+}
+
+/// 只用于后端 bookCover 的兜底：SVG 无法用 UIImage 解码，交给 WKWebView。
+private struct SvgCoverView: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.suppressesIncrementalRendering = true
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.isScrollEnabled = false
+        webView.isUserInteractionEnabled = false
+
+        let source = url.absoluteString
+            .replacingOccurrences(of: "\"", with: "%22")
+            .replacingOccurrences(of: "'", with: "%27")
+        let html = """
+        <!doctype html><html><head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+        <style>
+        html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden}
+        img{width:100%;height:100%;object-fit:cover;display:block}
+        </style></head>
+        <body><img src="\(source)"></body></html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {}
 }
 
 struct ReadingProgressBar: View {

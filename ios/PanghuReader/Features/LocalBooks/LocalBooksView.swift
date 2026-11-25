@@ -46,9 +46,14 @@ struct LocalBooksView: View {
                     NavigationLink {
                         BookDetailView(book: book)
                     } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(book.name).font(.subheadline)
-                            Text("共 \(book.totalChapterNum) 章").font(.caption2).foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            CoverImage(url: session.client?.coverURL(for: book), name: book.name)
+                                .frame(width: 38, height: 52)
+                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(book.name).font(.subheadline)
+                                Text("共 \(book.totalChapterNum) 章").font(.caption2).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .swipeActions {
