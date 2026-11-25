@@ -482,7 +482,7 @@ struct ChapterDiscussSheet: View {
 }
 
 /// 一个段落的段评聚合；神评论取点赞最高的一条。
-struct ParagraphDiscussion: Identifiable {
+struct ParagraphDiscussion: Identifiable, Codable {
     let marker: DpMarker
     let comments: [DpComment]
     var id: Int { marker.paragraph }

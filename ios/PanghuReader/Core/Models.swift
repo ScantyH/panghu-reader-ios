@@ -563,7 +563,7 @@ struct SwitchCandidate: Identifiable, Decodable, Hashable {
     }
 }
 
-struct DpMarker: Identifiable, Decodable, Hashable {
+struct DpMarker: Identifiable, Codable, Hashable {
     let paragraph: Int
     let count: Int
     var id: Int { paragraph }
@@ -611,7 +611,7 @@ struct DpCommentsResult: Decodable {
     }
 }
 
-struct DpComment: Identifiable, Decodable, Hashable {
+struct DpComment: Identifiable, Codable, Hashable {
     let id: String
     let user: String
     let avatar: String

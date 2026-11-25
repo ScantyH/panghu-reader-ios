@@ -315,6 +315,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
     let layout: CurlChapterLayout
     let pages: [CurlPage]
     @Binding var currentIndex: Int
+    @Binding var boundaryRequest: Int
     let onPageChanged: (Int, Int) -> Void
     let onBoundary: (Bool) -> Void
     let onCenterTap: () -> Void
@@ -365,6 +366,13 @@ struct CurlPagerView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: UIPageViewController, context: Context) {
         context.coordinator.parent = self
+        if boundaryRequest != 0 {
+            let forward = boundaryRequest > 0
+            DispatchQueue.main.async {
+                boundaryRequest = 0
+                context.coordinator.performBoundaryTurn(forward: forward)
+            }
+        }
         let size = controller.view.bounds.size
         if size.width > 1, size.height > 1, size != context.coordinator.lastSize {
             context.coordinator.lastSize = size
@@ -388,6 +396,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private var pageControllers: [Int: UIViewController] = [:]
         private var current = 0
         private var turning = false
+        private var boundaryTurning = false
         var lastSize: CGSize = .zero
 
         var pageCount: Int { pageList.count }
@@ -419,15 +428,44 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard !pageList.isEmpty else { return }
             if recognizer.direction == .left {
                 if current >= pageList.count - 1 {
-                    parent.onBoundary(true)
+                    performBoundaryTurn(forward: true)
                 }
             } else if recognizer.direction == .right {
                 if current <= 0 {
-                    parent.onBoundary(false)
+                    performBoundaryTurn(forward: false)
                 } else if current >= pageList.count - 1 {
                     // 本章说已经是本章最后一页，向右滑也按“继续往下读”处理
-                    parent.onBoundary(true)
+                    performBoundaryTurn(forward: true)
                 }
+            }
+        }
+
+        /// 跨章节翻页：用系统 pageCurl 翻到当前页的快照，动画结束后再由外层加载相邻章节。
+        /// 这样翻页效果和章节内翻页完全一致，不是自定义的位移/旋转。
+        func performBoundaryTurn(forward: Bool) {
+            guard !boundaryTurning, let controller, !controller.view.bounds.isEmpty else { return }
+            boundaryTurning = true
+            let bounds = controller.view.bounds
+            let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+                controller.view.drawHierarchy(in: bounds, afterScreenUpdates: false)
+            }
+            let snapshot = CurlSnapshotController(image: image, background: parent.layout.theme.background)
+            controller.setViewControllers(
+                [snapshot],
+                direction: forward ? .forward : .reverse,
+                animated: true
+            ) { [weak self] completed in
+                guard let self else { return }
+                self.boundaryTurning = false
+                guard completed else {
+                    self.controller?.setViewControllers(
+                        [self.pageController(for: self.current)],
+                        direction: .reverse,
+                        animated: false
+                    )
+                    return
+                }
+                self.parent.onBoundary(forward)
             }
         }
 
@@ -476,10 +514,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 let width = self.controller?.view.bounds.width ?? 1
                 if x < width * 0.3 {
                     if self.current > 0 { self.go(to: self.current - 1) }
-                    else { self.parent.onBoundary(false) }
+                    else { self.performBoundaryTurn(forward: false) }
                 } else if x > width * 0.7 {
                     if self.current + 1 < self.pageList.count { self.go(to: self.current + 1) }
-                    else { self.parent.onBoundary(true) }
+                    else { self.performBoundaryTurn(forward: true) }
                 } else {
                     self.parent.onCenterTap()
                 }
@@ -635,9 +673,33 @@ private final class CurlTextPageController: UIViewController {
     }
 }
 
+/// 跨章节翻页用的静态页：系统 pageCurl 翻到当前页快照，动画结束后外层再加载相邻章节。
+private final class CurlSnapshotController: UIViewController {
+    private let image: UIImage?
+    private let background: Color
+
+    init(image: UIImage?, background: Color) {
+        self.image = image
+        self.background = background
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(background)
+        guard let image else { return }
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleAspectFill
+        imageView.frame = view.bounds
+        imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(imageView)
+    }
+}
+
 /// 卷页模式最后一页：章末本章说，直接铺卡片。
-private final class CurlCommentsController: UIViewController {
-    let page: CurlPage
+private final class CurlCommentsController: UIViewController {    let page: CurlPage
     private let content: AnyView
     private let background: Color
 

@@ -65,6 +65,27 @@ enum ReaderCache {
         return (markers, cards)
     }
 
+    private struct DiscussionsPayload: Codable {
+        let bookUrl: String
+        let discussions: [ParagraphDiscussion]
+    }
+
+    /// 段评/神评论/本章说内容也落本机缓存：读过一次后，回上一章本章说不用再等网络。
+    static func saveDiscussions(bookUrl: String, index: Int, discussions: [ParagraphDiscussion]) {
+        ensureFolder()
+        let payload = DiscussionsPayload(bookUrl: bookUrl, discussions: discussions)
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        try? data.write(to: file([bookUrl, "comments", String(index)]), options: .atomic)
+        pruneIfNeeded()
+    }
+
+    static func loadDiscussions(bookUrl: String, index: Int) -> [ParagraphDiscussion]? {
+        let target = file([bookUrl, "comments", String(index)])
+        guard let data = try? Data(contentsOf: target),
+              let payload = try? JSONDecoder().decode(DiscussionsPayload.self, from: data) else { return nil }
+        return payload.discussions
+    }
+
     /// 只清除这本书的本机缓存；没有 bookUrl 的旧缓存无法归属，会保留。
     static func clear(bookUrl: String) {
         guard let names = try? FileManager.default.contentsOfDirectory(

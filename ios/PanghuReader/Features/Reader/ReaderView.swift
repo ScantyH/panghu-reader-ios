@@ -76,11 +76,7 @@ struct ReaderView: View {
     @State private var curlPageIndex = 0
     @State private var curlViewSize: CGSize = .zero
     @State private var discussionsLoadedChapter = -1
-    @State private var chapterTurnSnapshot: UIImage?
-    @State private var chapterTurnOffset: CGFloat = 0
-    @State private var chapterTurnRotation: Double = 0
-    @State private var chapterTurnOpacity: Double = 1
-    @State private var chapterTurnForward = true
+    @State private var boundaryRequest = 0
     @State private var curlTargetOffset = 0
     @State private var lastCurlChapter = -1
     @State private var chapterPage = 1
@@ -259,25 +255,6 @@ struct ReaderView: View {
                     .opacity(turnOpacity)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
-            }
-
-            // 跨章节翻页：先把当前页盖住，等新章节就绪后再做卷页动画
-            if let chapterTurnSnapshot {
-                Image(uiImage: chapterTurnSnapshot)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: UIScreen.main.bounds.width, height: UIScreen.main.bounds.height)
-                    .offset(x: chapterTurnOffset)
-                    .rotation3DEffect(
-                        .degrees(chapterTurnRotation),
-                        axis: (x: 0, y: 1, z: 0),
-                        anchor: chapterTurnForward ? .leading : .trailing,
-                        perspective: 0.8
-                    )
-                    .opacity(chapterTurnOpacity)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                    .zIndex(6)
             }
             if loading { ProgressView().tint(theme.text.opacity(0.5)) }
             if let error, paragraphs.isEmpty {
@@ -661,6 +638,7 @@ struct ReaderView: View {
                     layout: layout,
                     pages: displayPages,
                     currentIndex: $curlPageIndex,
+                    boundaryRequest: $boundaryRequest,
                     onPageChanged: { page, _ in
                         chapterPage = page + 1
                         chapterPageCount = displayPages.count
@@ -670,7 +648,11 @@ struct ReaderView: View {
                         scheduleSave()
                     },
                     onBoundary: { forward in
-                        turnToChapter(forward: forward)
+                        if forward {
+                            Task { await loadChapter(index + 1) }
+                        } else {
+                            Task { await goToPreviousChapterComments() }
+                        }
                     },
                     onCenterTap: {
                         if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
@@ -698,14 +680,14 @@ struct ReaderView: View {
                             onOpen: { marker in openDpPanel(marker) },
                             onOpenAll: { showDpSheet = true },
                             onNextChapter: {
-                                turnToChapter(forward: true)
+                                boundaryRequest = 1
                             },
                             onZoneTap: { x, width in
                                 // 和卡片/按钮的点击错开：卡片会先设置 lastDPTap，这里就不再翻页
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                                     guard Date().timeIntervalSince(lastDPTap) >= 0.6 else { return }
                                     if x > width * 0.7 {
-                                        turnToChapter(forward: true)
+                                        boundaryRequest = 1
                                     } else if x < width * 0.3 {
                                         curlPageIndex = max(0, curlPageIndex - 1)
                                     } else {
@@ -1587,6 +1569,12 @@ struct ReaderView: View {
     /// 取本章评论最多的 3 段，分别拉热门评论：
     /// 点赞最高的一条作为「神评论」贴在对应段落后面，其余汇总到章末「本章说」。
     private func fetchChapterComments(_ markers: [DpMarker], force: Bool = false) {
+        // 先读本机缓存：读过一次的章节，回本章说不再等网络
+        if discussions.isEmpty,
+           let cached = ReaderCache.loadDiscussions(bookUrl: book.bookUrl, index: index) {
+            discussions = cached
+            discussionsLoadedChapter = index
+        }
         guard let client = session.client else {
             discussionsLoadedChapter = index
             return
@@ -1624,6 +1612,9 @@ struct ReaderView: View {
             }
             if chapter == index {
                 discussionsLoadedChapter = chapter
+                if !results.isEmpty {
+                    ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: chapter, discussions: discussions)
+                }
             }
         }
     }
@@ -1806,41 +1797,7 @@ struct ReaderView: View {
         curlPageIndex = -1
     }
 
-    /// 跨章节的翻页动画：盖住当前页 → 加载相邻章节 → 卷页揭开。
-    private func turnToChapter(forward: Bool) {
-        guard !loadingChapter else { return }
-        Haptics.tap()
-        chapterTurnForward = forward
-        chapterTurnSnapshot = capturePageSnapshot()
-        chapterTurnOffset = 0
-        chapterTurnRotation = 0
-        chapterTurnOpacity = 1
-
-        Task {
-            if forward {
-                await loadChapter(index + 1)
-            } else {
-                await goToPreviousChapterComments()
-            }
-            // 给 SwiftUI 一帧时间把新章节的页面放好，再揭开
-            try? await Task.sleep(nanoseconds: 140_000_000)
-            await MainActor.run {
-                withAnimation(.easeInOut(duration: 0.32)) {
-                    chapterTurnOffset = forward ? -UIScreen.main.bounds.width : UIScreen.main.bounds.width
-                    chapterTurnRotation = forward ? -78 : 78
-                    chapterTurnOpacity = 0.12
-                }
-            }
-            try? await Task.sleep(nanoseconds: 360_000_000)
-            await MainActor.run {
-                chapterTurnSnapshot = nil
-                chapterTurnOffset = 0
-                chapterTurnRotation = 0
-                chapterTurnOpacity = 1
-            }
-        }
-    }
-
+    /// 跨章节的翻页由分页器用系统 pageCurl 翻到一张当前页快照，再回调这里加载相邻章节。
     private func startPreload(after chapter: Int) {
         guard !chapters.isEmpty else { return }
         preloadTask?.cancel()
