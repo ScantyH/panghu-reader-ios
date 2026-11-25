@@ -359,7 +359,10 @@ struct WebBookReaderView: View {
                 themeRaw: $themeRaw,
                 paragraphSpacing: $paragraphSpacing,
                 letterSpacing: $letterSpacing,
-                horizontalPadding: $horizontalPadding
+                horizontalPadding: $horizontalPadding,
+                firstLineIndent: $firstLineIndent,
+                textAlignment: $textAlignment,
+                turnMode: $turnMode
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
