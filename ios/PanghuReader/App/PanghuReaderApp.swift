@@ -32,6 +32,14 @@ struct PanghuReaderApp: App {
                 await session.refreshUserInfo()
                 Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
             }
+            .task {
+                // 每小时醒一次；真正扫描按 24 小时间隔节流。
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 3600_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
+                }
+            }
             .onChange(of: scenePhase) { phase in
                 // 回到前台时确认会话还在；后端重启后旧 token 会返回 NEED_LOGIN，自动回登录页
                 if phase == .active {

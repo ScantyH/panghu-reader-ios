@@ -17,14 +17,17 @@ enum AppCache {
         }
     }
 
-    static let limitOptions = [100, 300, 500, 1024, 0]
-    static let defaultLimitMB = 500
-    private static var lastEnforced = Date.distantPast
+    static let limitOptions = [500, 1024, 5120, 10240, 0]
+    static let defaultLimitMB = 1024
+    /// 默认每 24 小时自动扫描一次缓存。
+    static let scanInterval: TimeInterval = 24 * 60 * 60
+    private static let scanTimestampKey = "cache.lastScanAt"
 
     /// 缓存大小限制，单位 MB；0 表示无限制。
     static var limitMB: Int {
         get {
-            if let value = UserDefaults.standard.object(forKey: "cache.limitMB") as? Int {
+            if let value = UserDefaults.standard.object(forKey: "cache.limitMB") as? Int,
+               limitOptions.contains(value) {
                 return value
             }
             return defaultLimitMB
@@ -32,7 +35,18 @@ enum AppCache {
         set {
             UserDefaults.standard.set(newValue, forKey: "cache.limitMB")
             enforceLimit()
+            markScanned(Date())
         }
+    }
+
+    static var lastScanAt: Date? {
+        let timestamp = UserDefaults.standard.double(forKey: scanTimestampKey)
+        guard timestamp > 0 else { return nil }
+        return Date(timeIntervalSince1970: timestamp)
+    }
+
+    private static func markScanned(_ date: Date) {
+        UserDefaults.standard.set(date.timeIntervalSince1970, forKey: scanTimestampKey)
     }
 
     static func usage() -> Usage {
@@ -55,15 +69,18 @@ enum AppCache {
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
             modifiedSince: .distantPast
         ) {}
+        markScanned(Date())
         return before
     }
 
-    /// 保存缓存后调用（带节流，避免每写一个文件都全量扫描）。
-    static func enforceLimitIfNeeded() {
+    /// 启动、回前台、以及读写缓存后都可以调用；默认 24 小时内只真正扫描一次。
+    static func enforceLimitIfNeeded(force: Bool = false) {
         let now = Date()
-        guard now.timeIntervalSince(lastEnforced) > 3 else { return }
-        lastEnforced = now
+        if !force, let last = lastScanAt, now.timeIntervalSince(last) < scanInterval {
+            return
+        }
         enforceLimit()
+        markScanned(now)
     }
 
     /// 超过上限时：先按修改时间删最旧的阅读缓存，再清图片/网络缓存，最后继续删阅读缓存。

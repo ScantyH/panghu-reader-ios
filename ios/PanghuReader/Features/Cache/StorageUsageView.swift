@@ -5,6 +5,7 @@ struct StorageUsageView: View {
     @State private var usage = AppCache.Usage()
     @State private var loading = true
     @State private var limitMB = AppCache.limitMB
+    @State private var lastScan = AppCache.lastScanAt
     @State private var confirmingClear = false
     @State private var message: String?
 
@@ -180,10 +181,10 @@ struct StorageUsageView: View {
                     .font(.headline)
                 Spacer()
                 Picker("缓存大小限制", selection: $limitMB) {
-                    Text("100 MB").tag(100)
-                    Text("300 MB").tag(300)
                     Text("500 MB").tag(500)
                     Text("1 GB").tag(1024)
+                    Text("5 GB").tag(5120)
+                    Text("10 GB").tag(10240)
                     Text("无限制").tag(0)
                 }
                 .labelsHidden()
@@ -196,11 +197,15 @@ struct StorageUsageView: View {
             }
 
             Text(limitMB > 0
-                 ? "当前已用 \(format(total))，上限 \(format(limitBytes))。超过上限时会优先删除最早的章节缓存，最后清除图片 / 网络缓存。"
-                 : "当前不限制缓存大小；只会在系统存储紧张时由系统清理。")
+                 ? "每 24 小时自动扫描一次；超过上限时优先删除最早的章节缓存，最后清除图片 / 网络缓存。"
+                 : "当前不限制缓存大小；仍会每 24 小时自动扫描一次缓存用量。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            Text(lastScan.map { "上次扫描：\($0.formatted(date: .abbreviated, time: .shortened))" } ?? "尚未扫描")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
         .padding(16)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -212,6 +217,7 @@ struct StorageUsageView: View {
             AppCache.usage()
         }.value
         usage = result
+        lastScan = AppCache.lastScanAt
         loading = false
     }
 
