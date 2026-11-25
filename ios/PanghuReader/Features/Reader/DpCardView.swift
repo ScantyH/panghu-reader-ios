@@ -8,6 +8,7 @@ struct DpCardView: View {
     let card: DpCard
     let theme: ReaderTheme
     let client: APIClient?
+    var onRetry: (() -> Void)? = nil
 
     @State private var image: UIImage?
     @State private var svg: String?
@@ -47,7 +48,10 @@ struct DpCardView: View {
                 .font(.caption2)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
-            Button("重试") { attempt += 1 }
+            Button("重试") {
+                onRetry?()
+                attempt += 1
+            }
                 .font(.caption2)
         }
         .foregroundStyle(theme.text.opacity(0.6))

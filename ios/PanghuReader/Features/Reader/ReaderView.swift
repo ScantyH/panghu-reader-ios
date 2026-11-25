@@ -720,6 +720,10 @@ struct ReaderView: View {
                         .padding(.bottom, 4)
                         .id("title")
                     }
+                    // 在正文第一行之前的神评论 / 本章说卡片，后端把段落序号标记成 -1
+                    ForEach(dpCards.filter { $0.paragraph < 0 }) { card in
+                        DpCardView(card: card, theme: theme, client: session.client, onRetry: { refreshParagraphComments() })
+                    }
                     ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(indented(paragraph))
@@ -758,7 +762,7 @@ struct ReaderView: View {
                                 .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                             }
                             ForEach(dpCards.filter { $0.paragraph == offset }) { card in
-                                DpCardView(card: card, theme: theme, client: session.client)
+                                DpCardView(card: card, theme: theme, client: session.client, onRetry: { refreshParagraphComments() })
                             }
                         }
                         .id(offset)
@@ -785,7 +789,7 @@ struct ReaderView: View {
                         }
                     }
                     ForEach(dpCards.filter { $0.paragraph >= paragraphs.count }) { card in
-                        DpCardView(card: card, theme: theme, client: session.client)
+                        DpCardView(card: card, theme: theme, client: session.client, onRetry: { refreshParagraphComments() })
                     }
                     if !dpMarkers.isEmpty {
                         ChapterCommentsSection(
