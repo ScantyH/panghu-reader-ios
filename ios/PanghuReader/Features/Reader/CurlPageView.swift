@@ -405,11 +405,13 @@ struct CurlPagerView: UIViewControllerRepresentable {
             self.current = index
             let vc = pageController(for: index)
             controller.setViewControllers([vc], direction: .forward, animated: false)
-            let start = pages[index].start
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.parent.currentIndex = index
-                self.parent.onPageChanged(index, start)
+            if current < 0 {
+                let start = pages[index].start
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.parent.currentIndex = index
+                    self.parent.onPageChanged(index, start)
+                }
             }
         }
 
@@ -438,13 +440,19 @@ struct CurlPagerView: UIViewControllerRepresentable {
 
         func sync(to index: Int, animated: Bool) {
             guard !turning, !pageList.isEmpty, index != current else { return }
+            guard let controller else { turning = false; return }
             let target = min(max(0, index), pageList.count - 1)
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
             turning = true
-            controller?.setViewControllers([pageController(for: target)], direction: direction, animated: animated) { [weak self] _ in
+            controller.setViewControllers([pageController(for: target)], direction: direction, animated: animated) { [weak self] _ in
                 guard let self else { return }
+                let changed = self.current != target
                 self.current = target
                 self.turning = false
+                if changed {
+                    self.parent.currentIndex = target
+                    self.parent.onPageChanged(target, self.pageList[target].start)
+                }
             }
         }
 
