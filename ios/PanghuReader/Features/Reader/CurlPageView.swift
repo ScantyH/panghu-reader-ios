@@ -91,15 +91,16 @@ struct CurlPageConfig {
         if let regex = try? NSRegularExpression(pattern: "💬(\\d+)") {
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
             for match in matches {
-                appendPlain(NSRange(location: cursor, length: match.location - cursor))
+                let matchRange = match.range
+                appendPlain(NSRange(location: cursor, length: matchRange.location - cursor))
                 let count = Int(nsText.substring(with: match.range(at: 1))) ?? 0
                 if let attachment = Self.dpAttachment(count: count, color: textColor) {
                     output.append(attachment)
-                    plainMap.append(match.location)
+                    plainMap.append(matchRange.location)
                 } else {
-                    appendPlain(match.range)
+                    appendPlain(matchRange)
                 }
-                cursor = match.location + match.length
+                cursor = matchRange.location + matchRange.length
             }
         }
         appendPlain(NSRange(location: cursor, length: nsText.length - cursor))
