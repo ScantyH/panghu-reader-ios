@@ -668,6 +668,7 @@ struct ReaderView: View {
                             markers: sortedMarkers,
                             paragraphs: paragraphs,
                             theme: theme,
+                            client: session.client,
                             hasNext: index + 1 < chapters.count,
                             onOpen: { marker in openDpPanel(marker) },
                             onOpenAll: { showDpSheet = true },
@@ -857,6 +858,7 @@ struct ReaderView: View {
                             markers: sortedMarkers,
                             paragraphs: paragraphs,
                             theme: theme,
+                            client: session.client,
                             onOpen: { marker in openDpPanel(marker) },
                             onOpenAll: { showDpSheet = true }
                         )

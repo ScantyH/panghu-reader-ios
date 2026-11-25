@@ -240,6 +240,7 @@ struct ChapterCommentsSection: View {
     let markers: [DpMarker]
     let paragraphs: [String]
     let theme: ReaderTheme
+    let client: APIClient?
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
 
@@ -346,6 +347,27 @@ struct ChapterCommentsSection: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @ViewBuilder
+    private func avatar(for comment: DpComment) -> some View {
+        if !comment.avatar.isEmpty, let url = client?.mediaURL(comment.avatar) {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    Image(systemName: "person.crop.circle.fill")
+                        .resizable()
+                        .foregroundStyle(theme.text.opacity(0.3))
+                }
+            }
+            .frame(width: 20, height: 20)
+            .clipShape(Circle())
+        } else {
+            Image(systemName: "person.crop.circle.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(theme.text.opacity(0.3))
+        }
+    }
+
     private func chapterCommentCard(_ item: Item) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
@@ -360,7 +382,8 @@ struct ChapterCommentsSection: View {
 
             QuoteOriginalCard(text: item.quote, theme: theme, lineLimit: 2)
 
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
+                avatar(for: item.comment)
                 Text(item.comment.user)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(theme.text.opacity(0.7))
@@ -421,6 +444,7 @@ struct ChapterDiscussSheet: View {
                             markers: markers,
                             paragraphs: paragraphs,
                             theme: theme,
+                            client: client,
                             onOpen: { marker in open(marker) },
                             onOpenAll: onShowAll
                         )
@@ -610,6 +634,7 @@ struct ChapterCommentsPage: View {
     let markers: [DpMarker]
     let paragraphs: [String]
     let theme: ReaderTheme
+    let client: APIClient?
     let hasNext: Bool
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
@@ -624,6 +649,7 @@ struct ChapterCommentsPage: View {
                     markers: markers,
                     paragraphs: paragraphs,
                     theme: theme,
+                    client: client,
                     onOpen: onOpen,
                     onOpenAll: onOpenAll
                 )
