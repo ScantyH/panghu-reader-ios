@@ -583,8 +583,8 @@ struct ReaderView: View {
         var bodyText = ""
         var paragraphMap: [Int] = []
         var cardImages: [Int: UIImage] = [:]
-        // 卡片单独占一行，会带首行缩进；把宽度让出来，避免卡片超出右边。
-        let cardWidth = max(140, size.width - CGFloat(max(0, firstLineIndent) * fontSize))
+        // 神评论卡片单独占一行，左右铺满正文宽度
+        let cardWidth = max(140, size.width)
 
         func appendText(_ value: String, paragraph: Int) {
             bodyText += value

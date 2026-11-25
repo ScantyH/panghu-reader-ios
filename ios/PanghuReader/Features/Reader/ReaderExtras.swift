@@ -571,6 +571,7 @@ struct GodCommentCard: View {
             .panghuGlass(cornerRadius: 18)
         }
         .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

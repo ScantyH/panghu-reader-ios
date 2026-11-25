@@ -152,10 +152,11 @@ struct CurlPageConfig {
         }
 
         var cursor = 0
-        if let regex = try? NSRegularExpression(pattern: "💬(\\d+)|\u{0003}CARD(\\d+)\u{0003}") {
+        if let regex = try? NSRegularExpression(pattern: "💬(\\d+)|\u{0003}CARD(\\d+)\u{0003}\n?") {
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
             for match in matches {
                 let matchRange = match.range
+                let matchedText = nsText.substring(with: matchRange)
                 appendPlain(NSRange(location: cursor, length: matchRange.location - cursor))
                 if match.range(at: 1).location != NSNotFound {
                     let count = Int(nsText.substring(with: match.range(at: 1))) ?? 0
@@ -167,12 +168,31 @@ struct CurlPageConfig {
                     }
                 } else if match.range(at: 2).location != NSNotFound {
                     let paragraph = Int(nsText.substring(with: match.range(at: 2))) ?? 0
+                    let cardParagraph = NSMutableParagraphStyle()
+                    cardParagraph.lineSpacing = max(0, fontSize * (lineHeight - 1))
+                    cardParagraph.paragraphSpacing = max(0, fontSize * paragraphSpacing)
+                    cardParagraph.alignment = .left
+                    // 神评论卡片单独占满一行，不跟正文首行缩进
+                    cardParagraph.firstLineHeadIndent = 0
+                    let cardAttributes: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .foregroundColor: textColor,
+                        .paragraphStyle: cardParagraph,
+                    ]
                     if let image = inlineCardImages[paragraph],
                        let attachment = Self.cardAttachment(image: image, width: inlineCardWidth, paragraph: paragraph) {
-                        output.append(attachment)
+                        let styled = NSMutableAttributedString(attributedString: attachment)
+                        styled.addAttribute(.paragraphStyle, value: cardParagraph, range: NSRange(location: 0, length: styled.length))
+                        output.append(styled)
                         plainMap.append(matchRange.location)
+                        if matchedText.hasSuffix("\n") {
+                            output.append(NSAttributedString(string: "\n", attributes: cardAttributes))
+                            plainMap.append(matchRange.location + matchRange.length - 1)
+                        }
+                    } else if matchedText.hasSuffix("\n") {
+                        output.append(NSAttributedString(string: "\n", attributes: baseAttributes))
+                        plainMap.append(matchRange.location + matchRange.length - 1)
                     }
-                    // 没有卡片图就丢掉标记，不把控制字符显示出来
                 } else {
                     appendPlain(matchRange)
                 }
