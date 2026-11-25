@@ -645,7 +645,11 @@ struct ReaderView: View {
                         scheduleSave()
                     },
                     onBoundary: { forward in
-                        Task { await loadChapter(index + (forward ? 1 : -1)) }
+                        if forward {
+                            Task { await loadChapter(index + 1) }
+                        } else {
+                            Task { await goToPreviousChapterComments() }
+                        }
                     },
                     onCenterTap: {
                         if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
@@ -675,8 +679,18 @@ struct ReaderView: View {
                             onNextChapter: {
                                 Task { await loadChapter(index + 1) }
                             },
-                            onCenterTap: {
-                                withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
+                            onZoneTap: { x, width in
+                                // 和卡片/按钮的点击错开：卡片会先设置 lastDPTap，这里就不再翻页
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                                    guard Date().timeIntervalSince(lastDPTap) >= 0.6 else { return }
+                                    if x > width * 0.7 {
+                                        Task { await loadChapter(index + 1) }
+                                    } else if x < width * 0.3 {
+                                        curlPageIndex = max(0, curlPageIndex - 1)
+                                    } else {
+                                        withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
+                                    }
+                                }
                             }
                         )
                     ),
@@ -1735,6 +1749,15 @@ struct ReaderView: View {
             Haptics.warning()
             notice = error.localizedDescription
         }
+    }
+
+    /// 从本章第一页往回翻：加载上一章，并直接落到上一章的最后一页（本章说）。
+    private func goToPreviousChapterComments() async {
+        guard index > 0 else { return }
+        let target = index - 1
+        await loadChapter(target)
+        guard index == target else { return }
+        curlPageIndex = -1
     }
 
     private func startPreload(after chapter: Int) {

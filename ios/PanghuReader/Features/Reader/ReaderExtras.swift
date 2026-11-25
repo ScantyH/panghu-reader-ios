@@ -640,35 +640,41 @@ struct ChapterCommentsPage: View {
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
     let onNextChapter: () -> Void
-    let onCenterTap: () -> Void
+    let onZoneTap: (CGFloat, CGFloat) -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                ChapterCommentsSection(
-                    discussions: discussions,
-                    markers: markers,
-                    paragraphs: paragraphs,
-                    theme: theme,
-                    client: client,
-                    onOpen: onOpen,
-                    onOpenAll: onOpenAll
-                )
-                Button(action: onNextChapter) {
-                    Text(hasNext ? "下一章 →" : "已是最后一章")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(theme.text.opacity(0.7))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
+        GeometryReader { geo in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    ChapterCommentsSection(
+                        discussions: discussions,
+                        markers: markers,
+                        paragraphs: paragraphs,
+                        theme: theme,
+                        client: client,
+                        onOpen: onOpen,
+                        onOpenAll: onOpenAll
+                    )
+                    Button(action: onNextChapter) {
+                        Text(hasNext ? "下一章 →" : "已是最后一章")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(theme.text.opacity(0.7))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 24)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!hasNext)
                 }
-                .buttonStyle(.plain)
-                .disabled(!hasNext)
+                .padding(20)
+                .padding(.top, 64)
+                .padding(.bottom, 28)
             }
-            .padding(20)
-            .padding(.top, 64)
-            .padding(.bottom, 28)
+            .background(theme.background)
+            .gesture(
+                SpatialTapGesture().onEnded { value in
+                    onZoneTap(value.location.x, max(1, geo.size.width))
+                }
+            )
         }
-        .background(theme.background)
-        .onTapGesture(perform: onCenterTap)
     }
 }

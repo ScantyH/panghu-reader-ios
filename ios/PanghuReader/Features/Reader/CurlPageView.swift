@@ -341,6 +341,18 @@ struct CurlPagerView: UIViewControllerRepresentable {
         context.coordinator.rebuild(pages: pages, current: currentIndex)
         let coordinator = context.coordinator
         let callback = onSizeChange
+
+        // 页面翻到头/翻到首页时，系统分页控制器不会再动；这里单独补左右边界手势，
+        // 到边界就交给外层去加载上一章/下一章。
+        let swipeLeft = UISwipeGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleBoundarySwipe(_:)))
+        swipeLeft.direction = .left
+        swipeLeft.delegate = coordinator
+        let swipeRight = UISwipeGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleBoundarySwipe(_:)))
+        swipeRight.direction = .right
+        swipeRight.delegate = coordinator
+        controller.view.addGestureRecognizer(swipeLeft)
+        controller.view.addGestureRecognizer(swipeRight)
+
         DispatchQueue.main.async {
             let size = controller.view.bounds.size
             if size.width > 1, size.height > 1 {
@@ -365,10 +377,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
             context.coordinator.rebuild(pages: pages, current: currentIndex)
             return
         }
-        context.coordinator.sync(to: currentIndex, animated: false)
+        let target = currentIndex < 0 ? max(0, pages.count - 1) : currentIndex
+        context.coordinator.sync(to: target, animated: false)
     }
 
-    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
         var parent: CurlPagerView
         weak var controller: UIPageViewController?
         private var pageList: [CurlPage] = []
@@ -387,10 +400,40 @@ struct CurlPagerView: UIViewControllerRepresentable {
             pageList = pages
             pageControllers.removeAll()
             guard let controller, !pages.isEmpty else { return }
-            let index = min(max(0, current), pages.count - 1)
+            // current < 0 表示“落到本章最后一页”（上一章回来时定位到本章说）
+            let index = current < 0 ? pages.count - 1 : min(max(0, current), pages.count - 1)
             self.current = index
             let vc = pageController(for: index)
             controller.setViewControllers([vc], direction: .forward, animated: false)
+            let start = pages[index].start
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.parent.currentIndex = index
+                self.parent.onPageChanged(index, start)
+            }
+        }
+
+        @objc func handleBoundarySwipe(_ recognizer: UISwipeGestureRecognizer) {
+            guard !pageList.isEmpty else { return }
+            if recognizer.direction == .left {
+                if current >= pageList.count - 1 {
+                    parent.onBoundary(true)
+                }
+            } else if recognizer.direction == .right {
+                if current <= 0 {
+                    parent.onBoundary(false)
+                } else if current >= pageList.count - 1 {
+                    // 本章说已经是本章最后一页，向右滑也按“继续往下读”处理
+                    parent.onBoundary(true)
+                }
+            }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
         }
 
         func sync(to index: Int, animated: Bool) {
