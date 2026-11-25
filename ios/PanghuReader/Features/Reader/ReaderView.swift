@@ -74,6 +74,7 @@ struct ReaderView: View {
     @State private var turnOpacity: Double = 1
     @State private var turnForward = true
     @State private var curlPageIndex = 0
+    @State private var curlViewSize: CGSize = .zero
     @State private var curlTargetOffset = 0
     @State private var lastCurlChapter = -1
     @State private var chapterPage = 1
@@ -573,10 +574,10 @@ struct ReaderView: View {
             titleFontSize: fontSize * titleScale
         )
         let size = CGSize(
-            width: max(120, screen.width - config.textInsets.left - config.textInsets.right),
-            // 和 CurlPageController 里 UITextView 的可见高度保持完全一致：
-            // 整屏高度减去上下 textContainerInset，只留 4pt 安全余量。
-            height: max(160, screen.height - config.textInsets.top - config.textInsets.bottom - 4)
+            width: max(120, (curlViewSize.width > 1 ? curlViewSize.width : screen.width) - config.textInsets.left - config.textInsets.right),
+            // 用分页控制器实际量到的页高来分页，和 UITextView 的可见高度保持一致。
+            // 之前用 UIScreen 高度，页面容器比屏幕矮一截时，底部会吞掉一行。
+            height: max(160, (curlViewSize.height > 1 ? curlViewSize.height : screen.height) - config.textInsets.top - config.textInsets.bottom - 8)
         )
 
         var bodyText = ""
@@ -676,7 +677,13 @@ struct ReaderView: View {
                                 withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
                             }
                         )
-                    )
+                    ),
+                    onSizeChange: { size in
+                        guard size.width > 1, size.height > 1 else { return }
+                        if abs(size.width - curlViewSize.width) > 1 || abs(size.height - curlViewSize.height) > 1 {
+                            curlViewSize = size
+                        }
+                    }
                 )
                 .task(id: "\(index)-\(displayPages.count)") {
                     syncCurlPage(displayPages)

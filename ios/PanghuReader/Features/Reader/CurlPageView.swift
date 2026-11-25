@@ -298,6 +298,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
     let onDpTap: (Int) -> Void
     let onCardTap: (Int) -> Void
     let commentsContent: AnyView?
+    let onSizeChange: (CGSize) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -315,11 +316,28 @@ struct CurlPagerView: UIViewControllerRepresentable {
         controller.view.backgroundColor = UIColor(config.theme.background)
         context.coordinator.controller = controller
         context.coordinator.rebuild(pages: pages, current: currentIndex)
+        let coordinator = context.coordinator
+        let callback = self.onSizeChange
+        DispatchQueue.main.async {
+            let size = controller.view.bounds.size
+            if size.width > 1, size.height > 1 {
+                coordinator.lastSize = size
+                callback(size)
+            }
+        }
         return controller
     }
 
     func updateUIViewController(_ controller: UIPageViewController, context: Context) {
         context.coordinator.parent = self
+        let size = controller.view.bounds.size
+        if size.width > 1, size.height > 1, size != context.coordinator.lastSize {
+            context.coordinator.lastSize = size
+            let callback = self.onSizeChange
+            DispatchQueue.main.async {
+                callback(size)
+            }
+        }
         if context.coordinator.pageCount != pages.count {
             context.coordinator.rebuild(pages: pages, current: currentIndex)
             return
@@ -334,6 +352,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private var pageControllers: [Int: UIViewController] = [:]
         private var current = 0
         private var turning = false
+        var lastSize: CGSize = .zero
 
         var pageCount: Int { pageList.count }
 

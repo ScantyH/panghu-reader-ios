@@ -91,10 +91,10 @@ struct DpPanelView: View {
     private var nativePanel: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
+                header
                 if !quote.isEmpty {
                     QuoteOriginalCard(text: quote, theme: theme)
                 }
-                header
                 Text("共 \(total) 条 · 已显示 \(comments.count) 条")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -163,14 +163,6 @@ struct DpPanelView: View {
                     .background(theme.text.opacity(0.07), in: Capsule())
                 }
             }
-            HStack(spacing: 6) {
-                Image(systemName: "text.bubble")
-                Text("第 \(marker.paragraph + 1) 段 · 本章说")
-                Spacer()
-                Text("起点")
-            }
-            .font(.caption2)
-            .foregroundStyle(theme.text.opacity(0.55))
         }
     }
 
