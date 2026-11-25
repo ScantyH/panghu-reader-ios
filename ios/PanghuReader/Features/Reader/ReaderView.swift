@@ -891,7 +891,7 @@ struct ReaderView: View {
             .onPreferenceChange(DPBubbleFrameKey.self) { frames in
                 dpBubbleFrames = frames
             }
-            .simultaneousGesture(
+            .gesture(
                 SpatialTapGesture().onEnded { value in
                     handleTap(at: value.location)
                 }
