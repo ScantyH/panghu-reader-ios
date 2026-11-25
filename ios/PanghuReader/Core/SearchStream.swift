@@ -9,6 +9,7 @@ final class SearchStream: NSObject {
 
     private var onBooks: (([SearchHit]) -> Void)?
     private var onEnd: (() -> Void)?
+    private var onSourceError: ((String) -> Void)?
     private var onError: ((String) -> Void)?
     private var finished = false
 
@@ -19,11 +20,13 @@ final class SearchStream: NSObject {
         bundle: String?,
         onBooks: @escaping ([SearchHit]) -> Void,
         onEnd: @escaping () -> Void,
+        onSourceError: @escaping (String) -> Void,
         onError: @escaping (String) -> Void
     ) {
         stop()
         self.onBooks = onBooks
         self.onEnd = onEnd
+        self.onSourceError = onSourceError
         self.onError = onError
         finished = false
 
@@ -63,6 +66,7 @@ final class SearchStream: NSObject {
         buffer.removeAll()
         onBooks = nil
         onEnd = nil
+        onSourceError = nil
         onError = nil
     }
 
@@ -101,8 +105,10 @@ extension SearchStream: URLSessionDataDelegate {
             guard json != "{}", let payload = json.data(using: .utf8) else { continue }
             if let envelope = try? JSONDecoder().decode(APIEnvelope<[SearchHit]>.self, from: payload) {
                 if envelope.isSuccess == false {
+                    // 单个书源失败（404/超时/解析失败）不影响其他书源：
+                    // 只通知 UI 记一笔，不终止整个搜索流。
                     let message = envelope.errorMsg ?? "搜索失败"
-                    DispatchQueue.main.async { [weak self] in self?.onError?(message) }
+                    DispatchQueue.main.async { [weak self] in self?.onSourceError?(message) }
                     continue
                 }
                 if let books = envelope.data, !books.isEmpty {

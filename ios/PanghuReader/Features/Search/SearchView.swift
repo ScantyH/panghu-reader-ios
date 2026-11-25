@@ -8,6 +8,7 @@ struct SearchView: View {
     @State private var scope = ""
     @State private var searching = false
     @State private var error: String?
+    @State private var sourceError: String?
     @State private var searched = false
     @State private var stream = SearchStream()
     @State private var timeoutTask: Task<Void, Never>?
@@ -21,7 +22,7 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if let error {
+                if let error, hits.isEmpty {
                     ErrorState(message: error) { runSearch() }
                 } else if hits.isEmpty {
                     EmptyStateView(
@@ -40,7 +41,7 @@ struct SearchView: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
-                    .padding(.bottom, 28)
+                    statusFooter
                 }
             }
             .background(Color(uiColor: .systemGroupedBackground))
@@ -103,6 +104,7 @@ struct SearchView: View {
         searching = true
         searched = true
         error = nil
+        sourceError = nil
         hits = []
         stream.start(
             baseURL: client.baseURL,
@@ -114,9 +116,21 @@ struct SearchView: View {
             },
             onEnd: {
                 searching = false
+                // 有结果就保留；只有一条结果都没有时才把书源错误当成整页错误。
+                if hits.isEmpty, error == nil, let message = sourceError {
+                    error = message
+                }
+            },
+            onSourceError: { message in
+                // 单个书源连不上：只记下来，不打断其他书源，也不清掉已出的结果。
+                sourceError = message
             },
             onError: { message in
-                self.error = message
+                if hits.isEmpty {
+                    error = message
+                } else {
+                    sourceError = message
+                }
                 searching = false
             }
         )
@@ -132,6 +146,32 @@ struct SearchView: View {
             next.append(book)
         }
         hits = next
+    }
+
+    @ViewBuilder
+    private var statusFooter: some View {
+        if searching {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在搜索其他书源…")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
+            .padding(.bottom, 20)
+        } else if sourceError != nil {
+            Text("部分书源暂时不可用，已跳过；已找到的结果不受影响")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .padding(.bottom, 20)
+        } else {
+            Color.clear.frame(height: 24)
+        }
     }
 }
 
