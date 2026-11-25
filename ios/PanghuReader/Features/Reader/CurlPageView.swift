@@ -2,11 +2,11 @@ import SwiftUI
 import UIKit
 
 struct CurlPage {
-    let text: String
+    /// 已经是排好版的富文本（段评气泡是附件），控制器直接显示，不再二次排版，
+    /// 否则页内换行会和分页时不一致，底部正文被裁掉。
+    let attributed: NSAttributedString
+    /// 本页在纯文本里的起始偏移，用于进度上报。
     let start: Int
-    /// 本页第一行是否正好是段落开头；只有段落开头才加首行缩进，
-    /// 否则续页的第一行会被多缩进两个字、多折一行，最后一行被吞掉。
-    var startsParagraph: Bool = true
 }
 
 struct CurlPageConfig {
@@ -59,50 +59,75 @@ struct CurlPageConfig {
         return attributed
     }
 
-    func attributed(_ text: String, firstLineIndent indent: Bool = true) -> NSAttributedString {
+    /// 生成排版用的富文本，同时记录「富文本下标 → 纯文本下标」的映射。
+    /// 段评气泡会被替换成附件，两者长度不同；分页和渲染必须共用这一份富文本，
+    /// 否则用富文本下标去切纯文本会错位，每页底部会少一截字。
+    func makeAttributed(_ text: String) -> (attributed: NSMutableAttributedString, plainMap: [Int]) {
+        let nsText = text as NSString
+
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = max(0, fontSize * (lineHeight - 1))
         paragraph.paragraphSpacing = max(0, fontSize * paragraphSpacing)
         paragraph.alignment = alignment == "center" ? .center : .left
-        paragraph.firstLineHeadIndent = indent ? max(0, firstLineIndent) * fontSize : 0
-        let result = NSMutableAttributedString(
-            string: text,
-            attributes: [
-                .font: font,
-                .foregroundColor: textColor,
-                .paragraphStyle: paragraph,
-            ]
-        )
-        // 段评气泡做成真正的悬浮胶囊附件，排在该段末尾。
-        if let regex = try? NSRegularExpression(pattern: "💬(\\d+)") {
-            let ns = text as NSString
-            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
-                let count = Int(ns.substring(with: match.range(at: 1))) ?? 0
-                if let attachment = Self.dpAttachment(count: count, color: textColor) {
-                    result.replaceCharacters(in: match.range, with: attachment)
-                }
+        paragraph.firstLineHeadIndent = max(0, firstLineIndent) * fontSize
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: textColor,
+            .paragraphStyle: paragraph,
+        ]
+
+        let output = NSMutableAttributedString()
+        var plainMap: [Int] = []
+
+        func appendPlain(_ range: NSRange) {
+            guard range.length > 0 else { return }
+            output.append(NSAttributedString(string: nsText.substring(with: range), attributes: baseAttributes))
+            for offset in 0..<range.length {
+                plainMap.append(range.location + offset)
             }
         }
+
+        var cursor = 0
+        if let regex = try? NSRegularExpression(pattern: "💬(\\d+)") {
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+            for match in matches {
+                appendPlain(NSRange(location: cursor, length: match.location - cursor))
+                let count = Int(nsText.substring(with: match.range(at: 1))) ?? 0
+                if let attachment = Self.dpAttachment(count: count, color: textColor) {
+                    output.append(attachment)
+                    plainMap.append(match.location)
+                } else {
+                    appendPlain(match.range)
+                }
+                cursor = match.location + match.length
+            }
+        }
+        appendPlain(NSRange(location: cursor, length: nsText.length - cursor))
+        plainMap.append(nsText.length)
+
         if !title.isEmpty, text.hasPrefix(title) {
             let titleParagraph = NSMutableParagraphStyle()
             titleParagraph.lineSpacing = 6
             titleParagraph.paragraphSpacing = max(10, fontSize * 0.8)
             titleParagraph.alignment = alignment == "center" ? .center : .left
-            result.addAttributes([
-                .font: UIFont.boldSystemFont(ofSize: titleFontSize),
-                .paragraphStyle: titleParagraph,
-            ], range: (text as NSString).range(of: title))
+            let range = (output.string as NSString).range(of: title)
+            if range.location != NSNotFound {
+                output.addAttributes([
+                    .font: UIFont.boldSystemFont(ofSize: titleFontSize),
+                    .paragraphStyle: titleParagraph,
+                ], range: range)
+            }
         }
-        return result
+        return (output, plainMap)
     }
 }
 
 /// TextKit 分页：按行高把整章切成页，供 UIPageViewController 做真实卷页。
+/// 分页和渲染共用同一份富文本；续页首行会去掉首行缩进，避免多折一行把末行挤出屏幕。
 enum CurlPaginator {
     static func paginate(text: String, size: CGSize, config: CurlPageConfig) -> [CurlPage] {
         guard size.width > 40, size.height > 80, !text.isEmpty else { return [] }
-        let nsText = text as NSString
-        let attributed = config.attributed(text)
+        let (attributed, plainMap) = config.makeAttributed(text)
         let storage = NSTextStorage(attributedString: attributed)
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: CGSize(width: size.width, height: .greatestFiniteMagnitude))
@@ -112,13 +137,17 @@ enum CurlPaginator {
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
 
-        let startsParagraph: (Int) -> Bool = { location in
-            guard location > 0, location <= nsText.length else { return true }
-            return nsText.substring(with: NSRange(location: location - 1, length: 1)) == "\n"
+        let nsAttributed = attributed.string as NSString
+        let isParagraphStart: (Int) -> Bool = { index in
+            guard index > 0, index <= nsAttributed.length else { return true }
+            return nsAttributed.substring(with: NSRange(location: index - 1, length: 1)) == "\n"
         }
 
+        let totalLength = attributed.length
+        let fallback = { makePage(attributed: attributed, plainMap: plainMap, from: 0, to: totalLength) }
+
         let glyphCount = layout.numberOfGlyphs
-        guard glyphCount > 0 else { return [CurlPage(text: text, start: 0, startsParagraph: true)] }
+        guard glyphCount > 0 else { return [fallback()] }
 
         var pages: [CurlPage] = []
         var pageStart = 0
@@ -135,24 +164,66 @@ enum CurlPaginator {
             if bottom > limit {
                 let charRange = layout.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
                 if charRange.location > pageStart {
-                    pages.append(CurlPage(
-                        text: nsText.substring(with: NSRange(location: pageStart, length: charRange.location - pageStart)),
-                        start: pageStart,
-                        startsParagraph: startsParagraph(pageStart)
+                    pages.append(makePage(
+                        attributed: attributed,
+                        plainMap: plainMap,
+                        from: pageStart,
+                        to: charRange.location,
+                        startsParagraph: isParagraphStart(pageStart)
                     ))
                     pageStart = charRange.location
                     pageTop = rect.minY
                 }
             }
         }
-        if pageStart < nsText.length {
-            pages.append(CurlPage(
-                text: nsText.substring(from: pageStart),
-                start: pageStart,
-                startsParagraph: startsParagraph(pageStart)
+        if pageStart < totalLength {
+            pages.append(makePage(
+                attributed: attributed,
+                plainMap: plainMap,
+                from: pageStart,
+                to: totalLength,
+                startsParagraph: isParagraphStart(pageStart)
             ))
         }
-        return pages.isEmpty ? [CurlPage(text: text, start: 0, startsParagraph: true)] : pages
+        return pages.isEmpty ? [fallback()] : pages
+    }
+
+    private static func makePage(
+        attributed: NSAttributedString,
+        plainMap: [Int],
+        from start: Int,
+        to end: Int,
+        startsParagraph: Bool = true
+    ) -> CurlPage {
+        let safeStart = max(0, min(start, attributed.length))
+        let safeEnd = max(safeStart, min(end, attributed.length))
+        let slice = NSMutableAttributedString(attributedString: attributed.attributedSubstring(
+            from: NSRange(location: safeStart, length: safeEnd - safeStart)
+        ))
+        if !startsParagraph, slice.length > 0 {
+            clearFirstLineIndent(slice)
+        }
+        let plainStart = plainMap.indices.contains(safeStart) ? plainMap[safeStart] : 0
+        return CurlPage(attributed: slice, start: plainStart)
+    }
+
+    /// 续页第一行不是段落开头：把首行缩进清零，让它的换行和整章排版时完全一致。
+    private static func clearFirstLineIndent(_ string: NSMutableAttributedString) {
+        let ns = string.string as NSString
+        let newline = ns.range(of: "\n")
+        let length = newline.location == NSNotFound ? string.length : newline.location
+        guard length > 0 else { return }
+        let range = NSRange(location: 0, length: length)
+        var updates: [(NSRange, NSMutableParagraphStyle)] = []
+        string.enumerateAttribute(.paragraphStyle, in: range, options: []) { value, attrRange, _ in
+            guard let style = value as? NSParagraphStyle,
+                  let copy = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+            copy.firstLineHeadIndent = 0
+            updates.append((attrRange, copy))
+        }
+        for (attrRange, style) in updates {
+            string.addAttribute(.paragraphStyle, value: style, range: attrRange)
+        }
     }
 }
 
@@ -340,7 +411,7 @@ private final class CurlPageController: UIViewController {
         textView.backgroundColor = .clear
         textView.textContainerInset = config.textInsets
         textView.textContainer.lineFragmentPadding = 0
-        textView.attributedText = config.attributed(page.text, firstLineIndent: page.startsParagraph)
+        textView.attributedText = page.attributed
         textView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(textView)
         NSLayoutConstraint.activate([
