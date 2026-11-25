@@ -10,6 +10,8 @@ struct LocalMainView: View {
                 .tabItem { Label("书架", systemImage: "books.vertical") }
             OfflineSearchView()
                 .tabItem { Label("发现", systemImage: "safari") }
+            LocalStatsView()
+                .tabItem { Label("统计", systemImage: "chart.bar") }
             LocalSettingsView()
                 .tabItem { Label("我的", systemImage: "person") }
         }
@@ -25,7 +27,7 @@ struct LocalShelfView: View {
     @State private var importing = false
     @State private var message: String?
     @State private var pendingDelete: LocalBook?
-    @State private var openingBook: LocalBook?
+    @State private var detailBook: LocalBook?
     @State private var showSources = false
     @State private var selectedGroup: String? = nil
     @State private var showNewGroup = false
@@ -49,7 +51,7 @@ struct LocalShelfView: View {
                             .foregroundStyle(.secondary)
                         Text("本地书架还是空的")
                             .font(.headline)
-                        Text("点右上角导入 TXT 或 EPUB，不需要后端也能直接阅读；EPUB 会读取封面和目录。")
+                        Text("点右上角导入 TXT / EPUB / DOCX / PDF，不需要后端也能直接阅读；EPUB 会读取封面和目录。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -62,6 +64,12 @@ struct LocalShelfView: View {
                             groupChip("全部", value: nil)
                             ForEach(library.groups, id: \.self) { group in
                                 groupChip(group, value: group)
+                                    .contextMenu {
+                                        Button("删除分组", role: .destructive) {
+                                            library.deleteGroup(group)
+                                            if selectedGroup == group { selectedGroup = nil }
+                                        }
+                                    }
                             }
                             groupChip("未分组", value: "__none__")
                         }
@@ -71,7 +79,7 @@ struct LocalShelfView: View {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                         ForEach(visibleBooks) { book in
                             Button {
-                                openingBook = book
+                                detailBook = book
                             } label: {
                                 LocalBookCell(book: book, coverURL: library.coverURL(for: book))
                             }
@@ -98,9 +106,9 @@ struct LocalShelfView: View {
             .sheet(isPresented: $showSources) {
                 NavigationStack { LocalSourcesView() }
             }
-            .fullScreenCover(item: $openingBook) { book in
-                BookOpeningView(coverURL: library.coverURL(for: book), title: book.title) {
-                    LocalReaderView(book: book)
+            .sheet(item: $detailBook) { book in
+                NavigationStack {
+                    LocalBookDetailView(book: book)
                 }
             }
             .toolbar {
@@ -109,7 +117,7 @@ struct LocalShelfView: View {
                         Button {
                             importing = true
                         } label: {
-                            Label("导入 TXT / EPUB", systemImage: "doc.badge.plus")
+                            Label("导入 TXT / EPUB / DOCX / PDF", systemImage: "doc.badge.plus")
                         }
                         Button {
                             showSources = true
@@ -240,6 +248,7 @@ struct LocalReaderView: View {
 
     @State private var book: LocalBook
     @State private var index: Int
+    @State private var topParagraph: Int
     @State private var showTOC = false
     @State private var showSettings = false
     @State private var showChrome = true
@@ -254,6 +263,7 @@ struct LocalReaderView: View {
     init(book: LocalBook) {
         _book = State(initialValue: book)
         _index = State(initialValue: min(max(0, book.progressIndex), max(0, book.chapters.count - 1)))
+        _topParagraph = State(initialValue: max(0, book.progressParagraph ?? 0))
     }
 
     private var theme: ReaderTheme {
@@ -332,10 +342,10 @@ struct LocalReaderView: View {
             .presentationDragIndicator(.visible)
         }
         .onChange(of: index) { newValue in
-            library.saveProgress(book.id, index: newValue, chars: 0)
+            library.saveProgress(book.id, index: newValue, chars: 0, paragraph: topParagraph)
         }
         .onDisappear {
-            library.saveProgress(book.id, index: index, chars: 0)
+            library.saveProgress(book.id, index: index, chars: 0, paragraph: topParagraph)
         }
     }
 
@@ -367,13 +377,22 @@ struct LocalReaderView: View {
                         .padding(.bottom, 6)
                         .id("title")
                 }
-                ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
                     Text(paragraph)
                         .font(.system(size: fontSize))
                         .lineSpacing(max(0, fontSize * (lineHeight - 1)))
                         .tracking(letterSpacing)
                         .foregroundStyle(theme.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .id("p\(offset)")
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: LocalParagraphOffsetKey.self,
+                                    value: [offset: proxy.frame(in: .named("localReader")).minY]
+                                )
+                            }
+                        )
                 }
                 Button {
                     jump(to: index + 1)
@@ -390,6 +409,23 @@ struct LocalReaderView: View {
             .padding(.bottom, 120)
         }
         .coordinateSpace(name: "localReader")
+        .onPreferenceChange(LocalParagraphOffsetKey.self) { values in
+            let threshold: CGFloat = 120
+            let visible = values.filter { $0.value <= threshold && $0.value > -500 }
+            if let top = visible.max(by: { $0.value < $1.value }) {
+                if topParagraph != top.key { topParagraph = top.key }
+            } else {
+                if topParagraph != 0 { topParagraph = 0 }
+            }
+        }
+        .onAppear {
+            guard topParagraph > 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    proxy.scrollTo("p\(topParagraph)", anchor: .top)
+                }
+            }
+        }
         .onChange(of: index) { _ in
             withAnimation(.easeInOut(duration: 0.15)) {
                 proxy.scrollTo("title", anchor: .top)
@@ -458,9 +494,17 @@ struct LocalReaderView: View {
 
     private func jump(to newIndex: Int) {
         guard book.chapters.indices.contains(newIndex) else { return }
+        topParagraph = 0
         withAnimation(.easeInOut(duration: 0.2)) {
             index = newIndex
         }
+    }
+}
+
+private struct LocalParagraphOffsetKey: PreferenceKey {
+    static var defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
     }
 }
 
@@ -571,6 +615,11 @@ struct LocalSettingsView: View {
                     } label: {
                         Label("本地书源与订阅", systemImage: "link")
                     }
+                    NavigationLink {
+                        LocalStorageUsageView()
+                    } label: {
+                        Label("存储用量", systemImage: "internaldrive")
+                    }
                 }
                 Section("服务器") {
                     Button {
@@ -630,9 +679,11 @@ private struct LocalBookCell: View {
 
 enum LocalBookTypes {
     static var allowed: [UTType] {
-        var types: [UTType] = [.plainText, .text]
-        if let epub = UTType(filenameExtension: "epub") {
-            types.append(epub)
+        var types: [UTType] = [.plainText, .text, .pdf]
+        for ext in ["epub", "docx"] {
+            if let type = UTType(filenameExtension: ext) {
+                types.append(type)
+            }
         }
         return types
     }
@@ -650,6 +701,12 @@ struct LocalSourcesView: View {
     @State private var editingSource: OfflineSource?
     @State private var expandedSourceGroups: Set<String> = []
     @State private var message: String?
+
+    /// 不用只限 public.json：不少来源保存下来的 .json 被系统标成 public.data，
+    /// 只给 .json 时文件选择器会把它置灰。这里允许所有文件，导入后再校验内容。
+    private var importSourceTypes: [UTType] {
+        [.json, .text, .data, .item]
+    }
 
     var body: some View {
         List {
@@ -685,7 +742,7 @@ struct LocalSourcesView: View {
             } header: {
                 Text("已保存")
             } footer: {
-                Text("书源规则需要 reader-panghu 后端的运行时才能抓取；本地模式先把文件收好，连接服务器后可一键导入。")
+                Text("WebView 源和规则源都可以离线运行；胖虎这类 WebView 源导入后需要填写密钥。连接服务器后也可以一键导入。")
             }
 
             Section {
@@ -734,8 +791,10 @@ struct LocalSourcesView: View {
             }
         }
         .navigationTitle("本地书源")
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
-            if case .success(let urls) = result, let url = urls.first {
+        .fileImporter(isPresented: $importing, allowedContentTypes: importSourceTypes, allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
                 do {
                     let item = try store.importFile(url: url)
                     OfflineSourceStore.shared.reload()
@@ -743,11 +802,15 @@ struct LocalSourcesView: View {
                         $0.requiresKey && OfflineSourceVars.key(for: $0.bookSourceUrl).isEmpty
                     }) {
                         editingSource = keySource
+                        message = "已保存《\(item.name)》，\(item.count) 条；该源需要密钥，请填写后使用"
+                    } else {
+                        message = "已保存《\(item.name)》，\(item.count) 条"
                     }
-                    message = "已保存《\(item.name)》，\(item.count) 条"
                 } catch {
                     message = error.localizedDescription
                 }
+            case .failure(let error):
+                message = error.localizedDescription
             }
         }
         .sheet(item: $editingSource) { source in

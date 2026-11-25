@@ -35,6 +35,8 @@ final class SearchStream: NSObject {
             resolvingAgainstBaseURL: false
         ) else { return }
         var items = [URLQueryItem(name: "key", value: key)]
+        // 后端 SSE 支持并发搜索（默认 4，上限 30）；App 显式要 6 路，结果仍然是按源陆续推送。
+        items.append(URLQueryItem(name: "concurrency", value: "6"))
         if let bundle, !bundle.isEmpty {
             items.append(URLQueryItem(name: "bookSourceBundle", value: bundle))
         }

@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import PDFKit
 
 struct LocalChapter: Codable, Identifiable, Hashable {
     var index: Int
@@ -17,6 +18,7 @@ struct LocalBook: Codable, Identifiable, Hashable {
     var chapters: [LocalChapter]
     var progressIndex: Int
     var progressChars: Int
+    var progressParagraph: Int? = nil
     var createdAt: Double
     var group: String? = nil
 
@@ -132,11 +134,109 @@ final class LocalLibrary: ObservableObject {
     }
 
     @discardableResult
-    func importFile(url: URL) throws -> LocalBook {
-        if url.pathExtension.lowercased() == "epub" {
-            return try importEpub(url: url)
+    func importDocx(url: URL) throws -> LocalBook {
+        let needsStop = url.startAccessingSecurityScopedResource()
+        defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
+
+        let data = try Data(contentsOf: url)
+        let parsed = try DocxParser.parse(data: data)
+        let chapters = Self.splitChapters(parsed.text)
+        guard !chapters.isEmpty else {
+            throw LocalLibraryError.message("DOCX 里没有解析出章节")
         }
-        return try importTxt(url: url)
+        let fallback = url.deletingPathExtension().lastPathComponent
+        let book = LocalBook(
+            id: UUID().uuidString,
+            title: parsed.title.isEmpty ? fallback : parsed.title,
+            author: parsed.author,
+            intro: String(parsed.text.prefix(120)),
+            coverFile: parsed.cover.flatMap { saveCoverData($0) },
+            chapters: chapters,
+            progressIndex: 0,
+            progressChars: 0,
+            createdAt: Date().timeIntervalSince1970
+        )
+        books.insert(book, at: 0)
+        save()
+        return book
+    }
+
+    @discardableResult
+    func importPdf(url: URL) throws -> LocalBook {
+        let needsStop = url.startAccessingSecurityScopedResource()
+        defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
+
+        guard let document = PDFDocument(url: url) else {
+            throw LocalLibraryError.message("PDF 打不开或文件损坏")
+        }
+        var parts: [String] = []
+        for index in 0..<document.pageCount {
+            if let text = document.page(at: index)?.string, !text.isEmpty {
+                parts.append(text)
+            }
+        }
+        let text = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            throw LocalLibraryError.message("PDF 里没有可提取的文字（可能是扫描版）")
+        }
+        let chapters = Self.splitChapters(text)
+        guard !chapters.isEmpty else {
+            throw LocalLibraryError.message("PDF 里没有解析出章节")
+        }
+        let attributes = document.documentAttributes
+        let title = (attributes?[PDFDocumentAttribute.titleAttribute] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let author = (attributes?[PDFDocumentAttribute.authorAttribute] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var coverFile: String?
+        if let page = document.page(at: 0) {
+            let image = page.thumbnail(of: CGSize(width: 480, height: 640), for: .cropBox)
+            if let jpeg = UserAvatarStore.resizedJPEG(image, maxSide: 1200, quality: 0.86) {
+                coverFile = saveCoverData(jpeg)
+            }
+        }
+        let fallback = url.deletingPathExtension().lastPathComponent
+        let book = LocalBook(
+            id: UUID().uuidString,
+            title: (title?.isEmpty == false) ? title! : fallback,
+            author: author ?? "",
+            intro: String(text.prefix(120)),
+            coverFile: coverFile,
+            chapters: chapters,
+            progressIndex: 0,
+            progressChars: 0,
+            createdAt: Date().timeIntervalSince1970
+        )
+        books.insert(book, at: 0)
+        save()
+        return book
+    }
+
+    private func saveCoverData(_ data: Data) -> String? {
+        let name = UUID().uuidString + ".img"
+        let target = coversFolder.appendingPathComponent(name)
+        do {
+            try data.write(to: target, options: .atomic)
+            return name
+        } catch {
+            return nil
+        }
+    }
+
+    @discardableResult
+    func importFile(url: URL) throws -> LocalBook {
+        switch url.pathExtension.lowercased() {
+        case "epub":
+            return try importEpub(url: url)
+        case "docx":
+            return try importDocx(url: url)
+        case "pdf":
+            return try importPdf(url: url)
+        case "mobi", "azw3", "azw":
+            throw LocalLibraryError.message("本地模式暂不支持 MOBI / AZW3，请在后端模式导入，或先转成 EPUB")
+        default:
+            return try importTxt(url: url)
+        }
     }
 
     func delete(_ book: LocalBook) {
@@ -147,10 +247,11 @@ final class LocalLibrary: ObservableObject {
         save()
     }
 
-    func saveProgress(_ id: String, index: Int, chars: Int) {
+    func saveProgress(_ id: String, index: Int, chars: Int, paragraph: Int = 0) {
         guard let position = books.firstIndex(where: { $0.id == id }) else { return }
         books[position].progressIndex = max(0, index)
         books[position].progressChars = max(0, chars)
+        books[position].progressParagraph = max(0, paragraph)
         save()
     }
 
@@ -181,6 +282,46 @@ final class LocalLibrary: ObservableObject {
         guard let position = books.firstIndex(where: { $0.id == book.id }) else { return }
         books[position] = book
         save()
+    }
+
+    @discardableResult
+    func setCover(data: Data, for book: LocalBook) -> LocalBook? {
+        guard let position = books.firstIndex(where: { $0.id == book.id }) else { return nil }
+        let name = UUID().uuidString + ".img"
+        let target = coversFolder.appendingPathComponent(name)
+        guard (try? data.write(to: target, options: .atomic)) != nil else { return nil }
+        if let old = books[position].coverFile {
+            try? FileManager.default.removeItem(at: coversFolder.appendingPathComponent(old))
+        }
+        books[position].coverFile = name
+        save()
+        return books[position]
+    }
+
+    func removeCover(for book: LocalBook) {
+        guard let position = books.firstIndex(where: { $0.id == book.id }) else { return }
+        if let old = books[position].coverFile {
+            try? FileManager.default.removeItem(at: coversFolder.appendingPathComponent(old))
+        }
+        books[position].coverFile = nil
+        save()
+    }
+
+    /// 本地书库占用的磁盘空间（书库 JSON + 章节 + 封面）。
+    func storageBytes() -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in enumerator {
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true,
+                  let size = values.fileSize else { continue }
+            total += Int64(size)
+        }
+        return total
     }
 
     // MARK: - 解析

@@ -89,6 +89,16 @@ struct OfflineSearchView: View {
                                 }
                             }
                         }
+                        if searching {
+                            Section {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("正在并行搜索其他书源…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                     }
                     .listStyle(.plain)
                 }
@@ -96,12 +106,12 @@ struct OfflineSearchView: View {
             .navigationTitle("发现")
             .searchable(text: $keyword, prompt: "搜索书名或作者")
             .onSubmit(of: .search) {
-                Task { await runSearch() }
+                runSearch()
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        Task { await runSearch() }
+                        runSearch()
                     } label: {
                         if searching {
                             ProgressView()
@@ -128,19 +138,36 @@ struct OfflineSearchView: View {
         }
     }
 
-    private func runSearch() async {
+    private func runSearch() {
         let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !word.isEmpty, !searching else { return }
         searching = true
         errors = []
         results = []
-        let outcome = await store.search(word)
-        results = outcome.results
-        errors = outcome.errors
-        if results.isEmpty, !errors.isEmpty {
-            message = errors.first
+        store.searchStreaming(
+            word,
+            concurrency: 4,
+            onBooks: { books in
+                append(books)
+            },
+            onError: { message in
+                errors.append(message)
+            },
+            onEnd: {
+                searching = false
+                if results.isEmpty, let first = errors.first {
+                    message = first
+                }
+            }
+        )
+    }
+
+    private func append(_ books: [OfflineSearchBook]) {
+        var seen = Set(results.map(\.id))
+        for book in books where !seen.contains(book.id) {
+            seen.insert(book.id)
+            results.append(book)
         }
-        searching = false
     }
 }
 

@@ -181,6 +181,76 @@ final class OfflineSourceStore: ObservableObject {
 
     // MARK: - 搜索
 
+    private struct SearchOutcome {
+        let source: OfflineSource
+        let books: [OfflineSearchBook]
+        let error: String?
+    }
+
+    /// 并行搜索：最多 concurrency 个书源同时跑，谁先出结果谁先回调。
+    func searchStreaming(
+        _ keyword: String,
+        concurrency: Int = 4,
+        onBooks: @escaping ([OfflineSearchBook]) -> Void,
+        onError: @escaping (String) -> Void,
+        onEnd: @escaping () -> Void
+    ) {
+        let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sources = executableSources
+        guard !word.isEmpty, !sources.isEmpty else {
+            onEnd()
+            return
+        }
+        Task { @MainActor in
+            await withTaskGroup(of: SearchOutcome.self) { group in
+                var next = 0
+                let workers = max(1, min(concurrency, sources.count))
+                for _ in 0..<workers {
+                    let source = sources[next]
+                    next += 1
+                    group.addTask { @MainActor in
+                        await self.searchOne(source, word: word)
+                    }
+                }
+                while let outcome = await group.next() {
+                    if !outcome.books.isEmpty { onBooks(outcome.books) }
+                    if let error = outcome.error { onError(error) }
+                    if next < sources.count {
+                        let source = sources[next]
+                        next += 1
+                        group.addTask { @MainActor in
+                            await self.searchOne(source, word: word)
+                        }
+                    }
+                }
+            }
+            onEnd()
+        }
+    }
+
+    private func searchOne(_ source: OfflineSource, word: String) async -> SearchOutcome {
+        if source.requiresKey,
+           OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty {
+            return SearchOutcome(
+                source: source,
+                books: [],
+                error: "\(source.name)：需要先填写书源密钥"
+            )
+        }
+        do {
+            let runtime = try await runtime(for: source)
+            let value = try await runtime.search(word, page: 1)
+            let books = value.compactMap { makeBook($0, source: source) }
+            return SearchOutcome(source: source, books: books, error: nil)
+        } catch {
+            return SearchOutcome(
+                source: source,
+                books: [],
+                error: "\(source.name)：\(error.localizedDescription)"
+            )
+        }
+    }
+
     func search(_ keyword: String) async -> (results: [OfflineSearchBook], errors: [String]) {
         var results: [OfflineSearchBook] = []
         var errors: [String] = []

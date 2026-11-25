@@ -15,6 +15,10 @@ struct LocalBooksView: View {
         books.filter { $0.origin.hasPrefix("local://") }
     }
 
+    private var groupNames: [Int: String] {
+        Dictionary(uniqueKeysWithValues: groups.map { ($0.groupId, $0.groupName) })
+    }
+
     private var importTypes: [UTType] {
         var types: [UTType] = [.plainText, .pdf]
         for ext in ["epub", "docx", "mobi", "azw3", "azw"] {
@@ -52,7 +56,9 @@ struct LocalBooksView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(book.name).font(.subheadline)
-                                Text("共 \(book.totalChapterNum) 章").font(.caption2).foregroundStyle(.secondary)
+                                Text("\(groupNames[book.group] ?? "未分组") · 共 \(book.totalChapterNum) 章")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
