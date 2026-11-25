@@ -60,7 +60,7 @@ struct BookshelfView: View {
                 }
             }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
-            .alert("连载更新", isPresented: Binding(
+            .alert("提示", isPresented: Binding(
                 get: { updateMessage != nil },
                 set: { if !$0 { updateMessage = nil } }
             )) {
@@ -256,7 +256,7 @@ struct BookshelfView: View {
                     }
                 }
                 Button {
-                    ReaderCache.clear(bookUrl: book.bookUrl)
+                    Task { await clearCache(book) }
                 } label: {
                     Label("清除本书缓存", systemImage: "trash.slash")
                 }
@@ -413,6 +413,22 @@ struct BookshelfView: View {
             books.removeAll { $0.bookUrl == book.bookUrl }
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    /// 长按封面「清除本书缓存」：本地离线副本和服务端章节缓存一起清，
+    /// 只清本地会让人以为没生效（缓存管理页清的是服务端缓存）。
+    private func clearCache(_ book: Book) async {
+        ReaderCache.clear(bookUrl: book.bookUrl)
+        guard let client = session.client else {
+            updateMessage = "已清除《\(book.name)》的本地缓存"
+            return
+        }
+        do {
+            try await client.clearBookCache(bookUrl: book.bookUrl)
+            updateMessage = "已清除《\(book.name)》的缓存"
+        } catch {
+            updateMessage = "本地缓存已清除；服务端缓存清除失败：\(error.localizedDescription)"
         }
     }
 }

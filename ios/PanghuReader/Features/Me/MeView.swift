@@ -3,7 +3,6 @@ import SwiftUI
 struct MeView: View {
     @EnvironmentObject private var session: Session
     @State private var info: UserInfo?
-    @State private var cacheMessage: String?
     @State private var showSwitchServer = false
     @ObservedObject private var avatars = UserAvatarStore.shared
     @AppStorage("app.appearance") private var appearance = "system"
@@ -58,9 +57,6 @@ struct MeView: View {
                     NavigationLink { BookmarksView() } label: {
                         Label("书签", systemImage: "bookmark")
                     }
-                    NavigationLink { CacheView() } label: {
-                        Label("缓存管理", systemImage: "internaldrive")
-                    }
                     NavigationLink { RssView() } label: {
                         Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
                     }
@@ -73,15 +69,14 @@ struct MeView: View {
                     NavigationLink { LocalBooksView() } label: {
                         Label("本地书与分组", systemImage: "folder.badge.plus")
                     }
-                    NavigationLink { BackupView() } label: {
-                        Label("WebDAV 备份与恢复", systemImage: "externaldrive")
-                    }
                     NavigationLink { WarehouseView() } label: {
                         Label("书仓", systemImage: "books.vertical")
                     }
-                    Button("清除所有阅读缓存") {
-                        ReaderCache.clear()
-                        cacheMessage = "已清除本地阅读缓存（已读章节的离线副本）"
+                    NavigationLink { BackupView() } label: {
+                        Label("WebDAV 备份与恢复", systemImage: "externaldrive")
+                    }
+                    NavigationLink { CacheView() } label: {
+                        Label("缓存管理", systemImage: "internaldrive")
                     }
                 }
 
@@ -112,14 +107,6 @@ struct MeView: View {
             .task { await load() }
             .sheet(isPresented: $showSwitchServer) {
                 ServerSwitchView()
-            }
-            .alert("提示", isPresented: Binding(
-                get: { cacheMessage != nil },
-                set: { if !$0 { cacheMessage = nil } }
-            )) {
-                Button("好") { cacheMessage = nil }
-            } message: {
-                Text(cacheMessage ?? "")
             }
         }
     }

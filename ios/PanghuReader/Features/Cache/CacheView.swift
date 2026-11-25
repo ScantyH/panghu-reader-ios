@@ -6,6 +6,7 @@ struct CacheView: View {
     @State private var loading = true
     @State private var busy: String?
     @State private var message: String?
+    @State private var confirmingClearAll = false
 
     var body: some View {
         Group {
@@ -15,8 +16,23 @@ struct CacheView: View {
                 EmptyStateView(icon: "internaldrive", title: "书架还是空的", message: "先加入书籍，再来缓存章节。")
             } else {
                 List {
-                    ForEach(books) { book in
-                        row(book)
+                    Section {
+                        ForEach(books) { book in
+                            row(book)
+                        }
+                    } footer: {
+                        Text("清除本书缓存会同时清掉服务器上的章节缓存和本机离线副本。")
+                    }
+
+                    Section {
+                        Button(role: .destructive) {
+                            confirmingClearAll = true
+                        } label: {
+                            Label("清除所有阅读缓存", systemImage: "trash")
+                        }
+                        .disabled(busy != nil)
+                    } footer: {
+                        Text("清空所有书籍在服务器上的章节缓存，并删除本机全部离线正文。")
                     }
                 }
                 .listStyle(.insetGrouped)
@@ -36,6 +52,14 @@ struct CacheView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+        .confirmationDialog("清除所有阅读缓存？", isPresented: $confirmingClearAll, titleVisibility: .visible) {
+            Button("清除全部", role: .destructive) {
+                Task { await clearAll() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会清除服务器上所有书籍的章节缓存，并删除本机全部离线正文。")
+        }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -104,10 +128,36 @@ struct CacheView: View {
         guard let client = session.client else { return }
         do {
             try await client.clearBookCache(bookUrl: book.bookUrl)
+            ReaderCache.clear(bookUrl: book.bookUrl)
             await load()
             message = "已清除《\(book.name)》的缓存"
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func clearAll() async {
+        guard let client = session.client else {
+            ReaderCache.clear()
+            message = "已清除本机阅读缓存"
+            return
+        }
+        busy = "正在清除所有阅读缓存…"
+        var cleared = 0
+        var failed = 0
+        for book in books {
+            do {
+                try await client.clearBookCache(bookUrl: book.bookUrl)
+                cleared += 1
+            } catch {
+                failed += 1
+            }
+        }
+        ReaderCache.clear()
+        await load()
+        busy = nil
+        message = failed == 0
+            ? "已清除 \(cleared) 本书的阅读缓存"
+            : "已清除 \(cleared) 本，\(failed) 本失败，可稍后重试"
     }
 }

@@ -4,6 +4,9 @@ import UIKit
 struct CurlPage {
     let text: String
     let start: Int
+    /// 本页第一行是否正好是段落开头；只有段落开头才加首行缩进，
+    /// 否则续页的第一行会被多缩进两个字、多折一行，最后一行被吞掉。
+    var startsParagraph: Bool = true
 }
 
 struct CurlPageConfig {
@@ -56,12 +59,12 @@ struct CurlPageConfig {
         return attributed
     }
 
-    func attributed(_ text: String) -> NSAttributedString {
+    func attributed(_ text: String, firstLineIndent indent: Bool = true) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = max(0, fontSize * (lineHeight - 1))
         paragraph.paragraphSpacing = max(0, fontSize * paragraphSpacing)
         paragraph.alignment = alignment == "center" ? .center : .left
-        paragraph.firstLineHeadIndent = max(0, firstLineIndent) * fontSize
+        paragraph.firstLineHeadIndent = indent ? max(0, firstLineIndent) * fontSize : 0
         let result = NSMutableAttributedString(
             string: text,
             attributes: [
@@ -98,6 +101,7 @@ struct CurlPageConfig {
 enum CurlPaginator {
     static func paginate(text: String, size: CGSize, config: CurlPageConfig) -> [CurlPage] {
         guard size.width > 40, size.height > 80, !text.isEmpty else { return [] }
+        let nsText = text as NSString
         let attributed = config.attributed(text)
         let storage = NSTextStorage(attributedString: attributed)
         let layout = NSLayoutManager()
@@ -108,13 +112,19 @@ enum CurlPaginator {
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
 
+        let startsParagraph: (Int) -> Bool = { location in
+            guard location > 0, location <= nsText.length else { return true }
+            return nsText.substring(with: NSRange(location: location - 1, length: 1)) == "\n"
+        }
+
         let glyphCount = layout.numberOfGlyphs
-        guard glyphCount > 0 else { return [CurlPage(text: text, start: 0)] }
+        guard glyphCount > 0 else { return [CurlPage(text: text, start: 0, startsParagraph: true)] }
 
         var pages: [CurlPage] = []
         var pageStart = 0
         var pageTop: CGFloat = 0
         var started = false
+        let limit = size.height - 0.5
 
         layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: glyphCount)) { rect, _, _, glyphRange, _ in
             if !started {
@@ -122,25 +132,27 @@ enum CurlPaginator {
                 pageTop = rect.minY
             }
             let bottom = rect.maxY - pageTop
-            if bottom > size.height {
+            if bottom > limit {
                 let charRange = layout.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
                 if charRange.location > pageStart {
                     pages.append(CurlPage(
-                        text: (text as NSString).substring(with: NSRange(location: pageStart, length: charRange.location - pageStart)),
-                        start: pageStart
+                        text: nsText.substring(with: NSRange(location: pageStart, length: charRange.location - pageStart)),
+                        start: pageStart,
+                        startsParagraph: startsParagraph(pageStart)
                     ))
                     pageStart = charRange.location
                     pageTop = rect.minY
                 }
             }
         }
-        if pageStart < (text as NSString).length {
+        if pageStart < nsText.length {
             pages.append(CurlPage(
-                text: (text as NSString).substring(from: pageStart),
-                start: pageStart
+                text: nsText.substring(from: pageStart),
+                start: pageStart,
+                startsParagraph: startsParagraph(pageStart)
             ))
         }
-        return pages.isEmpty ? [CurlPage(text: text, start: 0)] : pages
+        return pages.isEmpty ? [CurlPage(text: text, start: 0, startsParagraph: true)] : pages
     }
 }
 
@@ -328,7 +340,7 @@ private final class CurlPageController: UIViewController {
         textView.backgroundColor = .clear
         textView.textContainerInset = config.textInsets
         textView.textContainer.lineFragmentPadding = 0
-        textView.attributedText = config.attributed(page.text)
+        textView.attributedText = config.attributed(page.text, firstLineIndent: page.startsParagraph)
         textView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(textView)
         NSLayoutConstraint.activate([

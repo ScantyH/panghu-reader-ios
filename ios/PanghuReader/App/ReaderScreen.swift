@@ -1,0 +1,102 @@
+import SwiftUI
+import UIKit
+import ObjectiveC
+
+/// 阅读界面可选的屏幕方向。
+enum ReaderOrientation: String, CaseIterable, Identifiable {
+    case system
+    case portrait
+    case landscape
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .portrait: return "竖屏"
+        case .landscape: return "横屏"
+        }
+    }
+
+    var mask: UIInterfaceOrientationMask {
+        switch self {
+        case .portrait: return .portrait
+        case .landscape: return .landscape
+        default: return .allButUpsideDown
+        }
+    }
+}
+
+/// 阅读界面的屏幕控制：方向、Home 小横条、自动锁屏由这里统一下发。
+/// 退出阅读器时全部复原，避免影响书架/设置等其它页面。
+final class ReaderScreenController {
+    static let shared = ReaderScreenController()
+
+    private(set) var mask: UIInterfaceOrientationMask = .portrait
+    private(set) var homeIndicatorHidden = false
+    static var homeIndicatorSwizzled = false
+
+    private init() {}
+
+    func applyOrientation(_ raw: String) {
+        mask = (ReaderOrientation(rawValue: raw) ?? .system).mask
+        applyGeometry()
+    }
+
+    func restoreOrientation() {
+        mask = .portrait
+        applyGeometry()
+    }
+
+    private func applyGeometry() {
+        guard let scene = activeScene else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+    }
+
+    func setHomeIndicator(hidden: Bool) {
+        homeIndicatorHidden = hidden
+        activeScene?.windows.first?.rootViewController?.setNeedsUpdateOfHomeIndicatorAutoHidden()
+    }
+
+    private var activeScene: UIWindowScene? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive })
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    }
+}
+
+final class PanghuAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        ReaderScreenController.shared.mask
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+    ) -> Bool {
+        UIViewController.panghuInstallHomeIndicatorSwizzle()
+        return true
+    }
+}
+
+extension UIViewController {
+    /// SwiftUI 没有隐藏 Home 小横条的公开接口，这里换掉 prefersHomeIndicatorAutoHidden 的 getter，
+    /// 由 ReaderScreenController 决定返回值。
+    static func panghuInstallHomeIndicatorSwizzle() {
+        guard !ReaderScreenController.homeIndicatorSwizzled else { return }
+        ReaderScreenController.homeIndicatorSwizzled = true
+        let original = #selector(getter: UIViewController.prefersHomeIndicatorAutoHidden)
+        let replacement = #selector(getter: UIViewController.panghuPrefersHomeIndicatorAutoHidden)
+        guard let a = class_getInstanceMethod(UIViewController.self, original),
+              let b = class_getInstanceMethod(UIViewController.self, replacement) else { return }
+        method_exchangeImplementations(a, b)
+    }
+
+    @objc fileprivate var panghuPrefersHomeIndicatorAutoHidden: Bool {
+        ReaderScreenController.shared.homeIndicatorHidden
+    }
+}

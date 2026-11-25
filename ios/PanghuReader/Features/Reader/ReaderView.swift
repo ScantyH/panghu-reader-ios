@@ -38,7 +38,7 @@ struct ReaderView: View {
     @State private var sourceCandidates: [SwitchCandidate] = []
     @State private var sourceLoading = false
     @State private var showDpSheet = false
-    @State private var showCardsSheet = false
+    @State private var showDiscussSheet = false
     @State private var showNotes = false
     @State private var showQuickNote = false
     @State private var quickQuote = ""
@@ -46,6 +46,7 @@ struct ReaderView: View {
     @State private var bannerTask: Task<Void, Never>?
     @State private var dpMarkers: [DpMarker] = []
     @State private var dpCards: [DpCard] = []
+    @State private var dpBubbleFrames: [Int: CGRect] = [:]
     @State private var dpFocus: Int?
     @State private var dpPanelTarget: DpMarker?
     @State private var dpPanelQuote = ""
@@ -86,6 +87,10 @@ struct ReaderView: View {
     @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
     @State private var showingCache = false
     @State private var titleScrolledOut = false
+    @State private var chapterComments: [DpComment] = []
+    @State private var chapterHotComment: DpComment?
+    @State private var chapterCommentMarker: DpMarker?
+    @State private var commentsFetchedChapter = -1
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -106,6 +111,16 @@ struct ReaderView: View {
     @AppStorage("reader.rightPadding") private var rightPadding = 8.0
     @AppStorage("reader.topPadding") private var topPadding = 0.0
     @AppStorage("reader.bottomPadding") private var bottomPadding = 0.0
+
+    // MARK: - 屏幕设置（对应设置 → 屏幕）
+    @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderOrientation.system.rawValue
+    @AppStorage("reader.screen.keepAwake") private var keepScreenAwake = false
+    @AppStorage("reader.screen.hideHomeIndicator") private var hideReaderHomeIndicator = false
+    @AppStorage("reader.screen.hideStatusBar") private var hideReaderStatusBar = false
+    @AppStorage("reader.screen.showBrightness") private var showBrightnessControl = true
+    @AppStorage("reader.screen.followSystemBrightness") private var followSystemBrightness = true
+    @AppStorage("reader.screen.brightness") private var readerBrightness = 0.65
+    @State private var systemBrightness: Double?
 
     private var theme: ReaderTheme {
         if themeRaw == "auto" {
@@ -149,6 +164,33 @@ struct ReaderView: View {
                     }
                 }
                 .animation(.easeInOut(duration: 0.2), value: syncBanner)
+
+            if showBrightnessControl, !followSystemBrightness {
+                brightnessStrip
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .padding(.leading, 2)
+                    .zIndex(1)
+            }
+
+            // 卷页模式看不到正文里的卡片，在最后一页给一个「本章说」入口
+            if turnMode != "scroll", !dpMarkers.isEmpty, chapterPage >= max(1, chapterPageCount) {
+                Button {
+                    showDiscussSheet = true
+                } label: {
+                    Label("本章说 \(dpMarkers.reduce(0) { $0 + $1.count })", systemImage: "text.bubble")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.text)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(theme.text.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding(.trailing, 16)
+                .padding(.bottom, 54)
+                .zIndex(2)
+            }
 
             if showChrome {
                 topBar
@@ -231,6 +273,7 @@ struct ReaderView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
+        .statusBarHidden(hideReaderStatusBar && !showChrome)
         .task {
             await refreshSourceLines()
             while !Task.isCancelled {
@@ -250,7 +293,11 @@ struct ReaderView: View {
                 turnMode = "curl"
                 turnModeVersion = 2
             }
+            applyScreenSettings()
         }
+        .onChange(of: readerBrightness) { _ in applyScreenBrightness() }
+        .onChange(of: followSystemBrightness) { _ in applyScreenBrightness() }
+        .onChange(of: showBrightnessControl) { _ in applyScreenBrightness() }
         .task {
             await loadChapters()
             startProgressStream()
@@ -278,6 +325,7 @@ struct ReaderView: View {
             pollTask?.cancel()
             preloadTask?.cancel()
             synthesizer.stopSpeaking(at: .immediate)
+            restoreScreenSettings()
         }
         .sheet(isPresented: $showTOC) {
             ChapterListView(chapters: chapters, current: index) { target in
@@ -288,7 +336,7 @@ struct ReaderView: View {
             .presentationDragIndicator(.visible)
             .presentationBackground(.clear)
         }
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: { applyScreenSettings() }) {
             ReaderSettingsView(
                 fontSize: $fontSize,
                 lineHeight: $lineHeight,
@@ -308,6 +356,13 @@ struct ReaderView: View {
                 paragraphSpacing: $paragraphSpacing,
                 letterSpacing: $letterSpacing,
                 horizontalPadding: $horizontalPadding,
+                screenOrientation: $screenOrientation,
+                keepScreenAwake: $keepScreenAwake,
+                hideHomeIndicator: $hideReaderHomeIndicator,
+                hideStatusBar: $hideReaderStatusBar,
+                showBrightnessControl: $showBrightnessControl,
+                followSystemBrightness: $followSystemBrightness,
+                brightness: $readerBrightness,
                 onApply: { styleRevision += 1; refreshPageStats() }
             )
             .presentationDetents([.medium, .large])
@@ -353,10 +408,27 @@ struct ReaderView: View {
             )
             .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showCardsSheet) {
-            DpCardsSheet(cards: dpCards, theme: theme, client: session.client)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+        .sheet(isPresented: $showDiscussSheet) {
+            ChapterDiscussSheet(
+                book: book,
+                index: index,
+                markers: dpMarkers,
+                paragraphs: paragraphs,
+                cards: dpCards,
+                comments: chapterComments,
+                hotComment: chapterHotComment,
+                target: chapterCommentMarker,
+                theme: theme,
+                client: session.client,
+                onShowAll: {
+                    showDiscussSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        showDpSheet = true
+                    }
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showDpSheet) {
             DpSheet(book: book, index: index, markers: dpMarkers, focus: dpFocus, theme: theme)
@@ -421,8 +493,71 @@ struct ReaderView: View {
         .id("\(themeRaw)-\(customBackground)-\(customBackgrounds.image?.hashValue ?? 0)")
     }
 
-    // MARK: - 仿真卷页
+    // MARK: - 屏幕设置
 
+    private func applyScreenSettings() {
+        ReaderScreenController.shared.applyOrientation(screenOrientation)
+        ReaderScreenController.shared.setHomeIndicator(hidden: hideReaderHomeIndicator)
+        UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
+        applyScreenBrightness()
+    }
+
+    private func applyScreenBrightness() {
+        if showBrightnessControl, !followSystemBrightness {
+            if systemBrightness == nil { systemBrightness = UIScreen.main.brightness }
+            UIScreen.main.brightness = CGFloat(min(1, max(0.01, readerBrightness)))
+        } else if let original = systemBrightness {
+            UIScreen.main.brightness = original
+            systemBrightness = nil
+        }
+    }
+
+    private func restoreScreenSettings() {
+        ReaderScreenController.shared.restoreOrientation()
+        ReaderScreenController.shared.setHomeIndicator(hidden: false)
+        UIApplication.shared.isIdleTimerDisabled = false
+        if let original = systemBrightness {
+            UIScreen.main.brightness = original
+        }
+        systemBrightness = nil
+    }
+
+    /// 左侧竖直亮度条：打开「显示亮度调节」且不跟随系统亮度时出现。
+    private var brightnessStrip: some View {
+        let height: CGFloat = 168
+        return VStack(spacing: 0) {
+            ZStack(alignment: .bottom) {
+                Capsule()
+                    .fill(theme.text.opacity(0.10))
+                    .frame(width: 4, height: height)
+                Capsule()
+                    .fill(theme.text.opacity(0.45))
+                    .frame(width: 4, height: max(8, height * CGFloat(readerBrightness)))
+                Circle()
+                    .fill(theme.text.opacity(0.8))
+                    .frame(width: 13, height: 13)
+                    .offset(y: -max(8, height * CGFloat(readerBrightness)) + 6)
+            }
+            .frame(width: 30, height: height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0).onChanged { value in
+                    let ratio = Double(1 - min(max(0, value.location.y / height), 1))
+                    readerBrightness = ratio
+                    UIScreen.main.brightness = CGFloat(min(1, max(0.01, ratio)))
+                }
+            )
+            Image(systemName: "sun.max.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(theme.text.opacity(0.5))
+                .padding(.top, 8)
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 3)
+        .frame(width: 34)
+    }
+
+    // MARK: - 仿真卷页
     private var curlPager: some View {
         var bodyText = ""
         for (offset, paragraph) in paragraphs.enumerated() {
@@ -460,7 +595,9 @@ struct ReaderView: View {
         )
         let size = CGSize(
             width: max(120, screen.width - config.textInsets.left - config.textInsets.right),
-            height: max(160, screen.height - config.textInsets.top - config.textInsets.bottom - 80)
+            // 和 CurlPageController 里 UITextView 的可见高度保持完全一致：
+            // 整屏高度减去上下 textContainerInset，只留 4pt 安全余量。
+            height: max(160, screen.height - config.textInsets.top - config.textInsets.bottom - 4)
         )
         let pages = CurlPaginator.paginate(text: text, size: size, config: config)
         return Group {
@@ -567,6 +704,14 @@ struct ReaderView: View {
                                     .background(theme.text.opacity(0.08), in: Capsule())
                                 }
                                 .buttonStyle(.plain)
+                                .background(
+                                    GeometryReader { geometry in
+                                        Color.clear.preference(
+                                            key: DPBubbleFrameKey.self,
+                                            value: [-1: geometry.frame(in: .named("reader"))]
+                                        )
+                                    }
+                                )
                                 .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                             }
                         }
@@ -602,6 +747,14 @@ struct ReaderView: View {
                                     .overlay(Capsule().strokeBorder(theme.text.opacity(0.10)))
                                 }
                                 .buttonStyle(.plain)
+                                .background(
+                                    GeometryReader { geometry in
+                                        Color.clear.preference(
+                                            key: DPBubbleFrameKey.self,
+                                            value: [offset: geometry.frame(in: .named("reader"))]
+                                        )
+                                    }
+                                )
                                 .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                             }
                             ForEach(dpCards.filter { $0.paragraph == offset }) { card in
@@ -634,6 +787,20 @@ struct ReaderView: View {
                     ForEach(dpCards.filter { $0.paragraph >= paragraphs.count }) { card in
                         DpCardView(card: card, theme: theme, client: session.client)
                     }
+                    if !dpMarkers.isEmpty {
+                        ChapterCommentsSection(
+                            markers: dpMarkers,
+                            paragraphs: paragraphs,
+                            comments: chapterComments,
+                            hotComment: chapterHotComment,
+                            target: chapterCommentMarker,
+                            theme: theme,
+                            onOpen: { marker in openDpPanel(marker) },
+                            onOpenAll: { showDpSheet = true },
+                            onRetry: { fetchChapterComments(dpMarkers, force: true) }
+                        )
+                        .padding(.top, 10)
+                    }
                     Button {
                         Task { await loadChapter(index + 1) }
                     } label: {
@@ -660,9 +827,12 @@ struct ReaderView: View {
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
             }
+            .onPreferenceChange(DPBubbleFrameKey.self) { frames in
+                dpBubbleFrames = frames
+            }
             .simultaneousGesture(
                 SpatialTapGesture().onEnded { value in
-                    handleTap(value.location.x)
+                    handleTap(at: value.location)
                 }
             )
             .simultaneousGesture(
@@ -833,11 +1003,6 @@ struct ReaderView: View {
             }
             Menu {
                 Button {
-                    showTOC = true
-                } label: {
-                    Label("目录", systemImage: "list.bullet")
-                }
-                Button {
                     showSearch = true
                 } label: {
                     Label("正文查找", systemImage: "magnifyingglass")
@@ -847,11 +1012,11 @@ struct ReaderView: View {
                 } label: {
                     Label("段评", systemImage: "text.bubble")
                 }
-                if !dpCards.isEmpty {
+                if !dpMarkers.isEmpty || !dpCards.isEmpty {
                     Button {
-                        showCardsSheet = true
+                        showDiscussSheet = true
                     } label: {
-                        Label("神评论 / 本章说", systemImage: "photo.on.rectangle")
+                        Label("神评论 / 本章说", systemImage: "text.bubble")
                     }
                 }
                 Button {
@@ -860,14 +1025,9 @@ struct ReaderView: View {
                     Label("笔记", systemImage: "note.text")
                 }
                 Button {
-                    Task { await cacheCurrentChapter() }
+                    Task { await cacheNextChapters(count: 20) }
                 } label: {
-                    Label("缓存本章", systemImage: "arrow.down.circle")
-                }
-                Button {
-                    Task { await downloadOfflineChapters(count: 20) }
-                } label: {
-                    Label("下载后 20 章到本地", systemImage: "arrow.down.to.line")
+                    Label("缓存后 20 章", systemImage: "arrow.down.circle")
                 }
                 Button {
                     Task { await findSources() }
@@ -879,8 +1039,10 @@ struct ReaderView: View {
                 } label: {
                     Label(convertMode == "tw" ? "转回简体" : "繁体转换", systemImage: "character.book.closed")
                 }
-                if !sourceLines.isEmpty {
-                    Menu {
+                Menu {
+                    if sourceLines.isEmpty {
+                        Button("检测书源线路") { Task { await refreshSourceLines(announce: true) } }
+                    } else {
                         ForEach(sourceLines) { line in
                             Button {
                                 Task { await switchLine(line) }
@@ -888,15 +1050,25 @@ struct ReaderView: View {
                                 HStack {
                                     Text(line.name)
                                     Spacer()
-                                    Text(line.ok ? "\(line.latency)ms" : "失败")
+                                    if line.ok {
+                                        Text("\(line.latency)ms")
+                                    } else {
+                                        Text("延迟超时")
+                                    }
                                     if line.url == currentLineURL { Image(systemName: "checkmark") }
                                 }
                             }
                         }
-                        Button("重新测速") { Task { await refreshSourceLines() } }
-                    } label: {
-                        Label("线路 · \(currentLineName)", systemImage: "antenna.radiowaves.left.and.right")
+                        Divider()
+                        Button("重新检测延迟") { Task { await refreshSourceLines(announce: true) } }
                     }
+                } label: {
+                    Label(
+                        sourceLines.isEmpty
+                            ? "检测书源线路"
+                            : "线路检测 · \(sourceLines.count) 条",
+                        systemImage: "antenna.radiowaves.left.and.right"
+                    )
                 }
                 Divider()
                 Button {
@@ -970,15 +1142,28 @@ struct ReaderView: View {
         .padding(.bottom, 4)
     }
 
-    private var currentLineName: String {
-        sourceLines.first(where: { $0.url == currentLineURL })?.name ?? "自动"
-    }
-
-    private func refreshSourceLines() async {
-        guard let client = session.client, !book.origin.isEmpty else { return }
-        guard let result = try? await client.sourceLines(url: book.origin) else { return }
+    private func refreshSourceLines(announce: Bool = false) async {
+        guard let client = session.client else { return }
+        if book.origin.isEmpty || book.origin.hasPrefix("local://") {
+            if announce { notice = "本地书籍没有书源线路" }
+            return
+        }
+        guard let result = try? await client.sourceLines(url: book.origin) else {
+            if announce { notice = "检测失败：书源线路接口没有返回数据" }
+            return
+        }
         sourceLines = result.lines
         currentLineURL = result.current
+        guard !result.lines.isEmpty else {
+            if announce { notice = "这个书源没有内置线路，只能走默认地址" }
+            return
+        }
+        if announce {
+            let detail = result.lines
+                .map { $0.ok ? "\($0.name) \($0.latency)ms" : "\($0.name) 超时" }
+                .joined(separator: "、")
+            notice = "共 \(result.lines.count) 条线路：\(detail)"
+        }
         let usable = result.lines.filter { $0.ok && $0.latency > 0 }.sorted { $0.latency < $1.latency }
         if let best = usable.first, best.url != result.current {
             try? await client.setSourceLine(url: book.origin, lineURL: best.url)
@@ -1002,8 +1187,14 @@ struct ReaderView: View {
 
     // MARK: - 行为
 
-    private func handleTap(_ x: CGFloat) {
+    private func handleTap(at point: CGPoint) {
         if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
+        // 段评气泡自己有按钮，但翻页手势是 simultaneous 的：先按气泡的实际
+        // 坐标做一次命中测试，命中就只开段评，不算左/右半区翻页。
+        for rect in dpBubbleFrames.values where rect.insetBy(dx: -8, dy: -8).contains(point) {
+            return
+        }
+        let x = point.x
         let width = UIScreen.main.bounds.width
         if x < width * 0.3 {
             if pageMode {
@@ -1273,9 +1464,51 @@ struct ReaderView: View {
             .filter { !$0.isEmpty }
         refreshPageStats()
         dpMarkers = []
+        dpCards = []
+        chapterComments = []
+        chapterHotComment = nil
+        chapterCommentMarker = nil
+        commentsFetchedChapter = -1
         refreshParagraphComments()
         if paragraphs.isEmpty {
             notice = "本章内容为空，可能是书源没有返回正文"
+        }
+    }
+
+    private func openDpPanel(_ marker: DpMarker) {
+        lastDPTap = Date()
+        if marker.paragraph < 0 {
+            dpPanelQuote = chapterTitle
+        } else if paragraphs.indices.contains(marker.paragraph) {
+            dpPanelQuote = paragraphs[marker.paragraph]
+        } else {
+            dpPanelQuote = ""
+        }
+        dpPanelTarget = marker
+    }
+
+    /// 章末「神评论 / 本章说」：取本章评论最多的那一段，拉几条热门评论。
+    private func fetchChapterComments(_ markers: [DpMarker], force: Bool = false) {
+        guard let client = session.client else { return }
+        if !force, commentsFetchedChapter == index { return }
+        guard let hottest = markers.filter({ $0.paragraph >= 0 }).max(by: { $0.count < $1.count }) else { return }
+        commentsFetchedChapter = index
+        chapterCommentMarker = hottest
+        let chapter = index
+        let currentBook = book
+        Task {
+            let panel = try? await client.paragraphCommentPanel(
+                book: currentBook,
+                index: chapter,
+                paragraph: hottest.paragraph,
+                limit: 6,
+                sort: "hot"
+            )
+            guard chapter == index else { return }
+            let list = (panel?.comments ?? []).filter { !$0.content.isEmpty }
+            guard !list.isEmpty else { return }
+            chapterComments = Array(list.prefix(3))
+            chapterHotComment = list.max { $0.agree < $1.agree }
         }
     }
 
@@ -1315,6 +1548,7 @@ struct ReaderView: View {
         if let cached = ReaderCache.loadDP(bookUrl: book.bookUrl, index: chapter) {
             dpMarkers = cached.markers
             dpCards = cached.cards
+            if !cached.markers.isEmpty { fetchChapterComments(cached.markers) }
         }
         Task {
             let result = (try? await client.paragraphComments(book: currentBook, index: chapter))
@@ -1323,6 +1557,7 @@ struct ReaderView: View {
                     dpMarkers = result.markers
                     dpCards = result.cards
                     ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: result.markers, cards: result.cards)
+                    if !result.markers.isEmpty { fetchChapterComments(result.markers) }
                 } else if dpMarkers.isEmpty {
                     try? await Task.sleep(nanoseconds: 1_200_000_000)
                     if chapter == index,
@@ -1331,6 +1566,7 @@ struct ReaderView: View {
                         dpMarkers = retry.markers
                         dpCards = retry.cards
                         ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: retry.markers, cards: retry.cards)
+                        if !retry.markers.isEmpty { fetchChapterComments(retry.markers) }
                     }
                 }
             }
@@ -1458,14 +1694,19 @@ struct ReaderView: View {
         }
     }
 
-    private func cacheCurrentChapter() async {
-        guard let client = session.client else { return }
+    /// 三点菜单里的「缓存后 20 章」：服务端章节缓存 + 本机离线副本一起做。
+    private func cacheNextChapters(count: Int = 20) async {
+        guard let client = session.client, !chapters.isEmpty else { return }
+        let start = index
+        let end = min(chapters.count, start + count)
+        guard end > start else { return }
+        showSyncBanner("正在缓存后 \(end - start) 章…")
         do {
-            try await client.cacheBook(bookUrl: book.bookUrl, count: 1, start: index)
-            notice = "已缓存本章"
+            try await client.cacheBook(bookUrl: book.bookUrl, count: end - start, start: start)
         } catch {
-            notice = error.localizedDescription
+            notice = "服务端缓存失败：\(error.localizedDescription)"
         }
+        await downloadOfflineChapters(count: count)
     }
 
     /// 把从当前章开始的 N 章抓到本地，供断网时阅读。
@@ -1562,6 +1803,13 @@ private struct ScrollOffsetKey: PreferenceKey {
 private struct ParagraphOffsetKey: PreferenceKey {
     static var defaultValue: [Int: CGFloat] = [:]
     static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+private struct DPBubbleFrameKey: PreferenceKey {
+    static var defaultValue: [Int: CGRect] = [:]
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
     }
 }
@@ -2088,12 +2336,48 @@ private struct ReaderSettingsView: View {
     @Binding var paragraphSpacing: Double
     @Binding var letterSpacing: Double
     @Binding var horizontalPadding: Double
+    @Binding var screenOrientation: String
+    @Binding var keepScreenAwake: Bool
+    @Binding var hideHomeIndicator: Bool
+    @Binding var hideStatusBar: Bool
+    @Binding var showBrightnessControl: Bool
+    @Binding var followSystemBrightness: Bool
+    @Binding var brightness: Double
     let onApply: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("屏幕方向", selection: $screenOrientation) {
+                        ForEach(ReaderOrientation.allCases) { option in
+                            Text(option.title).tag(option.rawValue)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    Toggle("阅读时不自动锁屏", isOn: $keepScreenAwake)
+                    Toggle("阅读时隐藏小横条", isOn: $hideHomeIndicator)
+                    Toggle("隐藏状态栏", isOn: $hideStatusBar)
+                    Toggle("显示亮度调节", isOn: $showBrightnessControl)
+                    Toggle("跟随系统亮度", isOn: $followSystemBrightness)
+                        .disabled(!showBrightnessControl)
+
+                    if showBrightnessControl, !followSystemBrightness {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sun.min")
+                            Slider(value: $brightness, in: 0.05...1)
+                            Image(systemName: "sun.max.fill")
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("屏幕")
+                } footer: {
+                    Text("屏幕方向、小横条与状态栏只在本阅读界面生效；打开「显示亮度调节」后可在阅读时拖左侧亮度条。")
+                }
+
                 Section {
                     NavigationLink {
                         AdvancedReaderSettingsView(

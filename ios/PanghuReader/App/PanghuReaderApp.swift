@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct PanghuReaderApp: App {
+    @UIApplicationDelegateAdaptor(PanghuAppDelegate.self) private var appDelegate
     @StateObject private var session = Session()
     @AppStorage("app.appearance") private var appearance = "system"
     @Environment(\.scenePhase) private var scenePhase

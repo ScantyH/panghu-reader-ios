@@ -550,32 +550,3 @@ private struct DpWebView: UIViewRepresentable {
     }
 }
 
-/// 正文里的神评论 / 本章说卡片：后端已经把原图缓存成 /reader3/contentImage?id=…
-struct DpCardView: View {
-    let card: DpCard
-    let theme: ReaderTheme
-    let client: APIClient?
-
-    var body: some View {
-        Group {
-            if let url = client?.mediaURL(card.src) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFit()
-                    case .failure:
-                        EmptyView()
-                    default:
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(theme.text.opacity(0.05))
-                            .frame(height: 120)
-                            .overlay(ProgressView())
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .accessibilityLabel(card.alt.isEmpty ? "神评论" : card.alt)
-    }
-}
