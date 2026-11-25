@@ -368,19 +368,6 @@ private struct DpCommentCard: View {
                 Spacer()
             }
 
-            if !comment.quote.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Rectangle()
-                        .fill(theme.text.opacity(0.16))
-                        .frame(width: 2)
-                    Text(comment.quote)
-                        .font(.caption2)
-                        .foregroundStyle(theme.text.opacity(0.6))
-                        .lineLimit(3)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-
             if !comment.content.isEmpty {
                 Text(comment.content)
                     .font(.callout)
