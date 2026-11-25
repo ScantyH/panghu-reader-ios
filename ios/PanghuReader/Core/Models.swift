@@ -321,31 +321,6 @@ struct BookSourceRow: Identifiable, Decodable, Hashable {
     }
 }
 
-struct CacheBook: Identifiable, Decodable, Hashable {
-    let bookUrl: String
-    let name: String
-    let author: String
-    let coverUrl: String
-    let customCoverUrl: String
-    let totalChapterNum: Int
-    let cachedChapterCount: Int
-    var id: String { bookUrl }
-
-    enum CodingKeys: String, CodingKey {
-        case bookUrl, name, author, coverUrl, customCoverUrl, totalChapterNum, cachedChapterCount
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        bookUrl = container.flexString(.bookUrl) ?? ""
-        name = container.flexString(.name) ?? "未命名"
-        author = container.flexString(.author) ?? ""
-        coverUrl = container.flexString(.coverUrl) ?? ""
-        customCoverUrl = container.flexString(.customCoverUrl) ?? ""
-        totalChapterNum = container.flexInt(.totalChapterNum) ?? 0
-        cachedChapterCount = container.flexInt(.cachedChapterCount) ?? 0
-    }
-}
 struct ReplaceRule: Identifiable, Decodable, Hashable {
     let name: String
     let pattern: String

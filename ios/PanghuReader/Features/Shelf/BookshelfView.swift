@@ -416,20 +416,11 @@ struct BookshelfView: View {
         }
     }
 
-    /// 长按封面「清除本书缓存」：本地离线副本和服务端章节缓存一起清，
-    /// 只清本地会让人以为没生效（缓存管理页清的是服务端缓存）。
+    /// 长按封面「清除本书缓存」：只清这台设备上的离线正文。
+    /// 服务器缓存与阅读进度保持不动，两端缓存互不打通。
     private func clearCache(_ book: Book) async {
         ReaderCache.clear(bookUrl: book.bookUrl)
-        guard let client = session.client else {
-            updateMessage = "已清除《\(book.name)》的本地缓存"
-            return
-        }
-        do {
-            try await client.clearBookCache(bookUrl: book.bookUrl)
-            updateMessage = "已清除《\(book.name)》的缓存"
-        } catch {
-            updateMessage = "本地缓存已清除；服务端缓存清除失败：\(error.localizedDescription)"
-        }
+        updateMessage = "已清除《\(book.name)》的本机缓存（服务器缓存和阅读进度不受影响）"
     }
 }
 

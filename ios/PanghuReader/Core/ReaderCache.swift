@@ -65,7 +65,7 @@ enum ReaderCache {
         return (markers, cards)
     }
 
-    /// 只清除这本书的正文缓存；没有 bookUrl 的旧缓存无法归属，会保留。
+    /// 只清除这本书的本机缓存；没有 bookUrl 的旧缓存无法归属，会保留。
     static func clear(bookUrl: String) {
         guard let names = try? FileManager.default.contentsOfDirectory(
             at: root,
@@ -112,6 +112,25 @@ enum ReaderCache {
 
     static func clear() {
         try? FileManager.default.removeItem(at: root)
+    }
+
+    /// 本机已缓存正文的章节数，按 bookUrl 汇总。
+    /// 只统计带正文的章节文件；段评、目录等附属文件不算。
+    static func chapterCounts() -> [String: Int] {
+        guard let names = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return [:] }
+        var counts: [String: Int] = [:]
+        for url in names {
+            guard let data = try? Data(contentsOf: url),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let owner = object["bookUrl"] as? String,
+                  object["text"] is String else { continue }
+            counts[owner, default: 0] += 1
+        }
+        return counts
     }
 
     /// 缓存目录最多保留 400 个文件，超出按修改时间删最旧的。

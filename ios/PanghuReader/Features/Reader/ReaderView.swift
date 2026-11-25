@@ -1698,18 +1698,13 @@ struct ReaderView: View {
         }
     }
 
-    /// 三点菜单里的「缓存后 20 章」：服务端章节缓存 + 本机离线副本一起做。
+    /// 三点菜单里的「缓存后 20 章」：只把正文下载到本机，不碰后端缓存。
     private func cacheNextChapters(count: Int = 20) async {
-        guard let client = session.client, !chapters.isEmpty else { return }
+        guard session.client != nil, !chapters.isEmpty else { return }
         let start = index
         let end = min(chapters.count, start + count)
         guard end > start else { return }
         showSyncBanner("正在缓存后 \(end - start) 章…")
-        do {
-            try await client.cacheBook(bookUrl: book.bookUrl, count: end - start, start: start)
-        } catch {
-            notice = "服务端缓存失败：\(error.localizedDescription)"
-        }
         await downloadOfflineChapters(count: count)
     }
 

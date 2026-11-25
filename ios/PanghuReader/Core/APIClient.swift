@@ -321,25 +321,6 @@ struct APIClient {
         return value
     }
 
-    // MARK: - 缓存
-
-    func cachedBooks() async throws -> [CacheBook] {
-        try await get("reader3/getShelfBookWithCacheInfo")
-    }
-
-    func cacheBook(bookUrl: String, count: Int = 20, start: Int = 0) async throws {
-        try await postIgnoringResult("reader3/cacheBook", body: [
-            "bookUrl": bookUrl,
-            "count": count,
-            "refresh": false,
-            "start": start,
-        ])
-    }
-
-    func clearBookCache(bookUrl: String) async throws {
-        try await postIgnoringResult("reader3/deleteBookCache", body: ["bookUrl": bookUrl])
-    }
-
     // MARK: - 替换规则
 
     func replaceRules() async throws -> [ReplaceRule] {
