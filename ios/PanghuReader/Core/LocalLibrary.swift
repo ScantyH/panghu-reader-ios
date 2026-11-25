@@ -212,6 +212,34 @@ final class LocalLibrary: ObservableObject {
         return book
     }
 
+    @discardableResult
+    func importMobi(url: URL) throws -> LocalBook {
+        let needsStop = url.startAccessingSecurityScopedResource()
+        defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
+
+        let data = try Data(contentsOf: url)
+        let parsed = try MobiParser.parse(data: data)
+        let chapters = Self.splitChapters(parsed.text)
+        guard !chapters.isEmpty else {
+            throw LocalLibraryError.message("MOBI/AZW3 里没有解析出章节")
+        }
+        let fallback = url.deletingPathExtension().lastPathComponent
+        let book = LocalBook(
+            id: UUID().uuidString,
+            title: parsed.title.isEmpty ? fallback : parsed.title,
+            author: "",
+            intro: String(parsed.text.prefix(120)),
+            coverFile: nil,
+            chapters: chapters,
+            progressIndex: 0,
+            progressChars: 0,
+            createdAt: Date().timeIntervalSince1970
+        )
+        books.insert(book, at: 0)
+        save()
+        return book
+    }
+
     private func saveCoverData(_ data: Data) -> String? {
         let name = UUID().uuidString + ".img"
         let target = coversFolder.appendingPathComponent(name)
@@ -233,7 +261,7 @@ final class LocalLibrary: ObservableObject {
         case "pdf":
             return try importPdf(url: url)
         case "mobi", "azw3", "azw":
-            throw LocalLibraryError.message("本地模式暂不支持 MOBI / AZW3，请在后端模式导入，或先转成 EPUB")
+            return try importMobi(url: url)
         default:
             return try importTxt(url: url)
         }

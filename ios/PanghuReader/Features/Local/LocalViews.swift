@@ -51,7 +51,7 @@ struct LocalShelfView: View {
                             .foregroundStyle(.secondary)
                         Text("本地书架还是空的")
                             .font(.headline)
-                        Text("点右上角导入 TXT / EPUB / DOCX / PDF，不需要后端也能直接阅读；EPUB 会读取封面和目录。")
+                        Text("点右上角导入 TXT / EPUB / DOCX / PDF / MOBI / AZW3，不需要后端也能直接阅读；EPUB 会读取封面和目录。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -117,7 +117,7 @@ struct LocalShelfView: View {
                         Button {
                             importing = true
                         } label: {
-                            Label("导入 TXT / EPUB / DOCX / PDF", systemImage: "doc.badge.plus")
+                            Label("导入 TXT / EPUB / DOCX / PDF / MOBI", systemImage: "doc.badge.plus")
                         }
                         Button {
                             showSources = true
@@ -853,6 +853,11 @@ struct LocalSettingsView: View {
                     } label: {
                         Label("替换规则", systemImage: "wand.and.stars")
                     }
+                    NavigationLink {
+                        LocalRssView()
+                    } label: {
+                        Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
+                    }
                 }
                 Section("数据") {
                     NavigationLink {
@@ -920,7 +925,7 @@ private struct LocalBookCell: View {
 enum LocalBookTypes {
     static var allowed: [UTType] {
         var types: [UTType] = [.plainText, .text, .pdf]
-        for ext in ["epub", "docx"] {
+        for ext in ["epub", "docx", "mobi", "azw3", "azw"] {
             if let type = UTType(filenameExtension: ext) {
                 types.append(type)
             }
