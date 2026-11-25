@@ -87,10 +87,8 @@ struct ReaderView: View {
     @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
     @State private var showingCache = false
     @State private var titleScrolledOut = false
-    @State private var chapterComments: [DpComment] = []
-    @State private var chapterHotComment: DpComment?
-    @State private var chapterCommentMarker: DpMarker?
-    @State private var commentsFetchedChapter = -1
+    @State private var discussions: [ParagraphDiscussion] = []
+    @State private var discussionsFetchedChapter = -1
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -131,6 +129,17 @@ struct ReaderView: View {
     private var chapterTitle: String {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
     }
+
+    /// 段评标记去重并按段落顺序排好，气泡/章末/全部段评都用它，避免重复段落导致顺序乱。
+    private var sortedMarkers: [DpMarker] {
+        var counts: [Int: Int] = [:]
+        for marker in dpMarkers {
+            counts[marker.paragraph, default: 0] += marker.count
+        }
+        return counts
+            .map { DpMarker(paragraph: $0.key, count: $0.value) }
+            .sorted { $0.paragraph < $1.paragraph }
+    }
     private var progressFraction: Double {
         guard !chapters.isEmpty else { return 0 }
         let chars = paragraphs.reduce(0) { $0 + $1.count }
@@ -170,26 +179,6 @@ struct ReaderView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .padding(.leading, 2)
                     .zIndex(1)
-            }
-
-            // 卷页模式看不到正文里的卡片，在最后一页给一个「本章说」入口
-            if turnMode != "scroll", !dpMarkers.isEmpty, chapterPage >= max(1, chapterPageCount) {
-                Button {
-                    showDiscussSheet = true
-                } label: {
-                    Label("本章说 \(dpMarkers.reduce(0) { $0 + $1.count })", systemImage: "text.bubble")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(theme.text)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(theme.text.opacity(0.08)))
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .padding(.trailing, 16)
-                .padding(.bottom, 54)
-                .zIndex(2)
             }
 
             if showChrome {
@@ -412,12 +401,11 @@ struct ReaderView: View {
             ChapterDiscussSheet(
                 book: book,
                 index: index,
-                markers: dpMarkers,
+                markers: sortedMarkers,
                 paragraphs: paragraphs,
+                chapterTitle: chapterTitle,
                 cards: dpCards,
-                comments: chapterComments,
-                hotComment: chapterHotComment,
-                target: chapterCommentMarker,
+                discussions: discussions,
                 theme: theme,
                 client: session.client,
                 onShowAll: {
@@ -431,9 +419,17 @@ struct ReaderView: View {
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showDpSheet) {
-            DpSheet(book: book, index: index, markers: dpMarkers, focus: dpFocus, theme: theme)
-                .presentationDetents([.medium, .large])
-                .preferredColorScheme(theme.isDark ? .dark : .light)
+            DpSheet(
+                book: book,
+                index: index,
+                markers: sortedMarkers,
+                paragraphs: paragraphs,
+                chapterTitle: chapterTitle,
+                focus: dpFocus,
+                theme: theme
+            )
+            .presentationDetents([.medium, .large])
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(item: $dpPanelTarget) { marker in
             DpPanelView(book: book, index: index, marker: marker, quote: dpPanelQuote, theme: theme, cards: dpCards)
@@ -559,29 +555,12 @@ struct ReaderView: View {
 
     // MARK: - 仿真卷页
     private var curlPager: some View {
-        var bodyText = ""
-        for (offset, paragraph) in paragraphs.enumerated() {
-            bodyText += paragraph
-            if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
-                bodyText += " 💬\(marker.count)"
-            }
-            if offset + 1 < paragraphs.count { bodyText += "\n" }
-        }
-        var titlePrefix = ""
-        if !chapterTitle.isEmpty {
-            titlePrefix = "　" + chapterTitle
-            if let marker = dpMarkers.first(where: { $0.paragraph == -1 }) {
-                titlePrefix += " 💬\(marker.count)"
-            }
-            titlePrefix += "\n\n"
-        }
-        let text = titlePrefix + bodyText
         let screen = UIScreen.main.bounds.size
         let safe = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
             .first(where: { $0.isKeyWindow })?.safeAreaInsets ?? UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
-        let config = CurlPageConfig(
+        var config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
             paragraphSpacing: paragraphSpacing,
@@ -599,22 +578,67 @@ struct ReaderView: View {
             // 整屏高度减去上下 textContainerInset，只留 4pt 安全余量。
             height: max(160, screen.height - config.textInsets.top - config.textInsets.bottom - 4)
         )
-        let pages = CurlPaginator.paginate(text: text, size: size, config: config)
+
+        var bodyText = ""
+        var paragraphMap: [Int] = []
+        var cardImages: [Int: UIImage] = [:]
+        // 卡片单独占一行，会带首行缩进；把宽度让出来，避免卡片超出右边。
+        let cardWidth = max(140, size.width - CGFloat(max(0, firstLineIndent) * fontSize))
+
+        func appendText(_ value: String, paragraph: Int) {
+            bodyText += value
+            let length = (value as NSString).length
+            if length > 0 {
+                paragraphMap.append(contentsOf: Array(repeating: paragraph, count: length))
+            }
+        }
+
+        var titlePrefix = ""
+        if !chapterTitle.isEmpty {
+            titlePrefix = "　" + chapterTitle
+            if let marker = sortedMarkers.first(where: { $0.paragraph == -1 }) {
+                titlePrefix += " 💬\(marker.count)"
+            }
+            titlePrefix += "\n\n"
+        }
+        appendText(titlePrefix, paragraph: 0)
+
+        for (offset, paragraph) in paragraphs.enumerated() {
+            appendText(paragraph, paragraph: offset)
+            if let marker = sortedMarkers.first(where: { $0.paragraph == offset }) {
+                appendText(" 💬\(marker.count)", paragraph: offset)
+            }
+            if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
+               let hot = discussion.hot,
+               let image = godCommentImage(hot, width: cardWidth) {
+                cardImages[offset] = image
+                appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
+            }
+            if offset + 1 < paragraphs.count { appendText("\n", paragraph: offset) }
+        }
+        config.inlineCardImages = cardImages
+        config.inlineCardWidth = cardWidth
+        let text = bodyText
+        let textLength = (text as NSString).length
+        var pages = CurlPaginator.paginate(text: text, size: size, config: config, paragraphMap: paragraphMap)
+        if !sortedMarkers.isEmpty, !pages.isEmpty {
+            pages.append(.comments(start: textLength, paragraph: max(0, paragraphs.count - 1)))
+        }
+        let displayPages = pages
         return Group {
-            if pages.isEmpty {
+            if displayPages.isEmpty {
                 ProgressView().tint(theme.text.opacity(0.5))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 CurlPagerView(
-                    pages: pages,
+                    pages: displayPages,
                     currentIndex: $curlPageIndex,
                     config: config,
-                    onPageChanged: { page, start in
+                    onPageChanged: { page, _ in
                         chapterPage = page + 1
-                        chapterPageCount = pages.count
+                        chapterPageCount = displayPages.count
                         titleScrolledOut = page > 0
-                        let raw = text.prefix(start).filter { $0 == "\n" }.count
-                        let paragraph = raw - (chapterTitle.isEmpty ? 0 : 2)
+                        let paragraph = displayPages.indices.contains(page) ? displayPages[page].paragraph : 0
                         topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
                         scheduleSave()
                     },
@@ -627,21 +651,37 @@ struct ReaderView: View {
                     },
                     onDpTap: { count in
                         lastDPTap = Date()
-                        if let marker = dpMarkers.first(where: { $0.count == count }) {
-                            if marker.paragraph < 0 {
-                                dpPanelQuote = chapterTitle
-                            } else if paragraphs.indices.contains(marker.paragraph) {
-                                dpPanelQuote = paragraphs[marker.paragraph]
-                            } else {
-                                dpPanelQuote = ""
-                            }
-                            dpPanelTarget = marker
+                        if let marker = sortedMarkers.first(where: { $0.count == count }) {
+                            openDpPanel(marker)
                         }
-                    }
+                    },
+                    onCardTap: { paragraph in
+                        if let marker = sortedMarkers.first(where: { $0.paragraph == paragraph }) {
+                            openDpPanel(marker)
+                        }
+                    },
+                    commentsContent: sortedMarkers.isEmpty ? nil : AnyView(
+                        ChapterCommentsPage(
+                            discussions: discussions,
+                            markers: sortedMarkers,
+                            paragraphs: paragraphs,
+                            theme: theme,
+                            hasNext: index + 1 < chapters.count,
+                            onOpen: { marker in openDpPanel(marker) },
+                            onOpenAll: { showDpSheet = true },
+                            onNextChapter: {
+                                Task { await loadChapter(index + 1) }
+                            },
+                            onCenterTap: {
+                                withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
+                            }
+                        )
+                    )
                 )
-                .task(id: "\(index)-\(pages.count)") {
-                    syncCurlPage(pages)
+                .task(id: "\(index)-\(displayPages.count)") {
+                    syncCurlPage(displayPages)
                 }
+                .id("curl-\(index)-\(displayPages.count)-\(discussions.count)-\(dpMarkers.count)")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -649,21 +689,26 @@ struct ReaderView: View {
         .ignoresSafeArea()
     }
 
+    private func godCommentImage(_ comment: DpComment, width: CGFloat) -> UIImage? {
+        guard width > 0 else { return nil }
+        let renderer = ImageRenderer(content: GodCommentArtCard(comment: comment, theme: theme, width: width))
+        renderer.scale = UIScreen.main.scale
+        return renderer.uiImage
+    }
+
     private func syncCurlPage(_ pages: [CurlPage]) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
         let titlePrefix = chapterTitle.isEmpty ? 0 : chapterTitle.count + 3
         let target = curlTargetOffset + titlePrefix
-        let page = pages.lastIndex(where: { $0.start <= target }) ?? 0
+        let textPages = pages.enumerated().filter { $0.element.kind == .text }
+        guard let match = textPages.last(where: { $0.element.start <= target }) ?? textPages.first else { return }
+        let page = match.offset
         curlPageIndex = page
         chapterPage = page + 1
         chapterPageCount = pages.count
         titleScrolledOut = page > 0
-        let start = pages[page].start
-        let text = paragraphs.joined(separator: "\n")
-        let raw = text.prefix(start).filter { $0 == "\n" }.count
-        let paragraph = raw - (chapterTitle.isEmpty ? 0 : 2)
-        topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
+        topParagraph = min(max(0, pages[page].paragraph), max(0, paragraphs.count - 1))
     }
 
     // MARK: - 正文
@@ -764,6 +809,13 @@ struct ReaderView: View {
                             ForEach(dpCards.filter { $0.paragraph == offset }) { card in
                                 DpCardView(card: card, theme: theme, client: session.client, onRetry: { refreshParagraphComments() })
                             }
+                            if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
+                               let hot = discussion.hot {
+                                GodCommentCard(comment: hot, theme: theme) {
+                                    openDpPanel(discussion.marker)
+                                }
+                                .padding(.top, 2)
+                            }
                         }
                         .id(offset)
                         .background(
@@ -791,17 +843,14 @@ struct ReaderView: View {
                     ForEach(dpCards.filter { $0.paragraph >= paragraphs.count }) { card in
                         DpCardView(card: card, theme: theme, client: session.client, onRetry: { refreshParagraphComments() })
                     }
-                    if !dpMarkers.isEmpty {
+                    if !sortedMarkers.isEmpty {
                         ChapterCommentsSection(
-                            markers: dpMarkers,
+                            discussions: discussions,
+                            markers: sortedMarkers,
                             paragraphs: paragraphs,
-                            comments: chapterComments,
-                            hotComment: chapterHotComment,
-                            target: chapterCommentMarker,
                             theme: theme,
                             onOpen: { marker in openDpPanel(marker) },
-                            onOpenAll: { showDpSheet = true },
-                            onRetry: { fetchChapterComments(dpMarkers, force: true) }
+                            onOpenAll: { showDpSheet = true }
                         )
                         .padding(.top, 10)
                     }
@@ -1048,19 +1097,8 @@ struct ReaderView: View {
                         Button("检测书源线路") { Task { await refreshSourceLines(announce: true) } }
                     } else {
                         ForEach(sourceLines) { line in
-                            Button {
+                            Button(lineTitle(line)) {
                                 Task { await switchLine(line) }
-                            } label: {
-                                HStack {
-                                    Text(line.name)
-                                    Spacer()
-                                    if line.ok {
-                                        Text("\(line.latency)ms")
-                                    } else {
-                                        Text("延迟超时")
-                                    }
-                                    if line.url == currentLineURL { Image(systemName: "checkmark") }
-                                }
                             }
                         }
                         Divider()
@@ -1175,6 +1213,12 @@ struct ReaderView: View {
             lineNotice = "已切到低延迟线路：\(best.name)（\(best.latency)ms）"
             refreshParagraphComments()
         }
+    }
+
+    private func lineTitle(_ line: SourceLine) -> String {
+        let latency = line.ok ? "\(line.latency)ms" : "超时"
+        let mark = line.url == currentLineURL ? " ✓" : ""
+        return "\(line.name) · \(latency)\(mark)"
     }
 
     private func switchLine(_ line: SourceLine) async {
@@ -1469,10 +1513,8 @@ struct ReaderView: View {
         refreshPageStats()
         dpMarkers = []
         dpCards = []
-        chapterComments = []
-        chapterHotComment = nil
-        chapterCommentMarker = nil
-        commentsFetchedChapter = -1
+        discussions = []
+        discussionsFetchedChapter = -1
         refreshParagraphComments()
         if paragraphs.isEmpty {
             notice = "本章内容为空，可能是书源没有返回正文"
@@ -1491,28 +1533,38 @@ struct ReaderView: View {
         dpPanelTarget = marker
     }
 
-    /// 章末「神评论 / 本章说」：取本章评论最多的那一段，拉几条热门评论。
+    /// 取本章评论最多的 3 段，分别拉热门评论：
+    /// 点赞最高的一条作为「神评论」贴在对应段落后面，其余汇总到章末「本章说」。
     private func fetchChapterComments(_ markers: [DpMarker], force: Bool = false) {
         guard let client = session.client else { return }
-        if !force, commentsFetchedChapter == index { return }
-        guard let hottest = markers.filter({ $0.paragraph >= 0 }).max(by: { $0.count < $1.count }) else { return }
-        commentsFetchedChapter = index
-        chapterCommentMarker = hottest
+        if !force, discussionsFetchedChapter == index { return }
+        let targets = markers
+            .filter { $0.paragraph >= 0 }
+            .sorted { $0.count > $1.count }
+            .prefix(3)
+            .sorted { $0.paragraph < $1.paragraph }
+        guard !targets.isEmpty else { return }
+        discussionsFetchedChapter = index
         let chapter = index
         let currentBook = book
+        let list = Array(targets)
         Task {
-            let panel = try? await client.paragraphCommentPanel(
-                book: currentBook,
-                index: chapter,
-                paragraph: hottest.paragraph,
-                limit: 6,
-                sort: "hot"
-            )
-            guard chapter == index else { return }
-            let list = (panel?.comments ?? []).filter { !$0.content.isEmpty }
-            guard !list.isEmpty else { return }
-            chapterComments = Array(list.prefix(3))
-            chapterHotComment = list.max { $0.agree < $1.agree }
+            var results: [ParagraphDiscussion] = []
+            for marker in list {
+                guard chapter == index else { return }
+                guard let panel = try? await client.paragraphCommentPanel(
+                    book: currentBook,
+                    index: chapter,
+                    paragraph: marker.paragraph,
+                    limit: 6,
+                    sort: "hot"
+                ) else { continue }
+                let comments = panel.comments.filter { !$0.content.isEmpty }
+                guard !comments.isEmpty else { continue }
+                results.append(ParagraphDiscussion(marker: marker, comments: comments))
+                guard chapter == index else { return }
+                discussions = results.sorted { $0.marker.paragraph < $1.marker.paragraph }
+            }
         }
     }
 
@@ -1552,7 +1604,7 @@ struct ReaderView: View {
         if let cached = ReaderCache.loadDP(bookUrl: book.bookUrl, index: chapter) {
             dpMarkers = cached.markers
             dpCards = cached.cards
-            if !cached.markers.isEmpty { fetchChapterComments(cached.markers) }
+            if !cached.markers.isEmpty { fetchChapterComments(sortedMarkers) }
         }
         Task {
             let result = (try? await client.paragraphComments(book: currentBook, index: chapter))
@@ -1561,7 +1613,7 @@ struct ReaderView: View {
                     dpMarkers = result.markers
                     dpCards = result.cards
                     ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: result.markers, cards: result.cards)
-                    if !result.markers.isEmpty { fetchChapterComments(result.markers) }
+                    if !result.markers.isEmpty { fetchChapterComments(sortedMarkers) }
                 } else if dpMarkers.isEmpty {
                     try? await Task.sleep(nanoseconds: 1_200_000_000)
                     if chapter == index,
@@ -1570,7 +1622,7 @@ struct ReaderView: View {
                         dpMarkers = retry.markers
                         dpCards = retry.cards
                         ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: retry.markers, cards: retry.cards)
-                        if !retry.markers.isEmpty { fetchChapterComments(retry.markers) }
+                        if !retry.markers.isEmpty { fetchChapterComments(sortedMarkers) }
                     }
                 }
             }

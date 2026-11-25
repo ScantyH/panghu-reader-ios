@@ -72,11 +72,11 @@ struct MeView: View {
                     NavigationLink { WarehouseView() } label: {
                         Label("书仓", systemImage: "books.vertical")
                     }
-                    NavigationLink { BackupView() } label: {
-                        Label("WebDAV 备份与恢复", systemImage: "externaldrive")
-                    }
                     NavigationLink { CacheView() } label: {
                         Label("缓存管理", systemImage: "internaldrive")
+                    }
+                    NavigationLink { BackupView() } label: {
+                        Label("WebDAV 备份与恢复", systemImage: "externaldrive")
                     }
                 }
 

@@ -91,19 +91,10 @@ struct DpPanelView: View {
     private var nativePanel: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                header
                 if !quote.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("引用原文").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                        Text(quote)
-                            .font(.footnote)
-                            .foregroundStyle(theme.text.opacity(0.8))
-                            .lineLimit(4)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(theme.text.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                    QuoteOriginalCard(text: quote, theme: theme)
                 }
+                header
                 Text("共 \(total) 条 · 已显示 \(comments.count) 条")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -383,6 +374,19 @@ private struct DpCommentCard: View {
                     .foregroundStyle(.secondary)
                 }
                 Spacer()
+            }
+
+            if !comment.quote.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Rectangle()
+                        .fill(theme.text.opacity(0.16))
+                        .frame(width: 2)
+                    Text(comment.quote)
+                        .font(.caption2)
+                        .foregroundStyle(theme.text.opacity(0.6))
+                        .lineLimit(3)
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if !comment.content.isEmpty {

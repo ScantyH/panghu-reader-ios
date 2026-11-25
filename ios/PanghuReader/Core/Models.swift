@@ -570,6 +570,11 @@ struct DpMarker: Identifiable, Decodable, Hashable {
 
     enum CodingKeys: String, CodingKey { case paragraph, count }
 
+    init(paragraph: Int, count: Int) {
+        self.paragraph = paragraph
+        self.count = count
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         paragraph = container.flexInt(.paragraph) ?? 0
