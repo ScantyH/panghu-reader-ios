@@ -6,17 +6,52 @@ enum CurlPageKind: Equatable {
     case comments
 }
 
+/// 一页正文。页码、字符偏移都来自整章唯一的 NSLayoutManager，
+/// 每页只记录自己要绘制的字形范围和顶部位置，不再二次排版。
 struct CurlPage {
     let kind: CurlPageKind
-    /// 已经是排好版的富文本（段评气泡 / 神评论卡片是附件），控制器直接显示。
-    let attributed: NSAttributedString
-    /// 本页在纯文本里的起始偏移，用于进度上报。
+    let glyphRange: NSRange
+    let pageTop: CGFloat
     let start: Int
-    /// 本页对应的正文段落序号。
     let paragraph: Int
 
     static func comments(start: Int, paragraph: Int) -> CurlPage {
-        CurlPage(kind: .comments, attributed: NSAttributedString(string: ""), start: start, paragraph: paragraph)
+        CurlPage(
+            kind: .comments,
+            glyphRange: NSRange(location: 0, length: 0),
+            pageTop: 0,
+            start: start,
+            paragraph: paragraph
+        )
+    }
+}
+
+/// 整章排版结果：文字、附件、分页都共用这一份 layout manager。
+/// 翻页时只是换一个字形范围绘制，布局本身不重算，所以页与页之间不可能跳字。
+final class CurlChapterLayout {
+    let storage: NSTextStorage
+    let layoutManager: NSLayoutManager
+    let textContainer: NSTextContainer
+    let textInsets: UIEdgeInsets
+    let theme: ReaderTheme
+    let pages: [CurlPage]
+    let textLength: Int
+
+    init(
+        storage: NSTextStorage,
+        layoutManager: NSLayoutManager,
+        textContainer: NSTextContainer,
+        textInsets: UIEdgeInsets,
+        theme: ReaderTheme,
+        pages: [CurlPage]
+    ) {
+        self.storage = storage
+        self.layoutManager = layoutManager
+        self.textContainer = textContainer
+        self.textInsets = textInsets
+        self.theme = theme
+        self.pages = pages
+        self.textLength = storage.length
     }
 }
 
@@ -90,8 +125,7 @@ struct CurlPageConfig {
     }
 
     /// 生成排版用的富文本，同时记录「富文本下标 → 纯文本下标」的映射。
-    /// 段评气泡会被替换成附件，两者长度不同；分页和渲染必须共用这一份富文本，
-    /// 否则用富文本下标去切纯文本会错位，每页底部会少一截字。
+    /// 段评气泡/神评论卡片会被替换成附件，长度和纯文本不同，进度映射靠这张表。
     func makeAttributed(_ text: String) -> (attributed: NSMutableAttributedString, plainMap: [Int]) {
         let nsText = text as NSString
 
@@ -138,7 +172,7 @@ struct CurlPageConfig {
                         output.append(attachment)
                         plainMap.append(matchRange.location)
                     }
-                    // 没有卡片图就整段丢掉标记，不把控制字符显示出来
+                    // 没有卡片图就丢掉标记，不把控制字符显示出来
                 } else {
                     appendPlain(matchRange)
                 }
@@ -165,133 +199,102 @@ struct CurlPageConfig {
     }
 }
 
-/// TextKit 分页：按行高把整章切成页，供 UIPageViewController 做真实卷页。
-/// 分页和渲染共用同一份富文本；续页首行会去掉首行缩进，避免多折一行把末行挤出屏幕。
+/// 整章只排版一次：分页只记录每页要绘制的字形范围和顶部 y。
 enum CurlPaginator {
-    static func paginate(
+    static func layout(
         text: String,
         size: CGSize,
         config: CurlPageConfig,
         paragraphMap: [Int] = []
-    ) -> [CurlPage] {
-        guard size.width > 40, size.height > 80, !text.isEmpty else { return [] }
+    ) -> CurlChapterLayout {
         let (attributed, plainMap) = config.makeAttributed(text)
         let storage = NSTextStorage(attributedString: attributed)
-        let layout = NSLayoutManager()
+        let layoutManager = NSLayoutManager()
         let container = NSTextContainer(size: CGSize(width: size.width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         container.widthTracksTextView = false
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        layout.ensureLayout(for: container)
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
 
-        let nsAttributed = attributed.string as NSString
-        let isParagraphStart: (Int) -> Bool = { index in
-            guard index > 0, index <= nsAttributed.length else { return true }
-            return nsAttributed.substring(with: NSRange(location: index - 1, length: 1)) == "\n"
-        }
-
-        let totalLength = attributed.length
-        let fallback = {
-            makePage(
-                attributed: attributed,
-                plainMap: plainMap,
-                paragraphMap: paragraphMap,
-                from: 0,
-                to: totalLength
-            )
-        }
-
-        let glyphCount = layout.numberOfGlyphs
-        guard glyphCount > 0 else { return [fallback()] }
-
-        var pages: [CurlPage] = []
-        var pageStart = 0
-        var pageTop: CGFloat = 0
-        var started = false
+        let glyphCount = layoutManager.numberOfGlyphs
         let limit = size.height - 0.5
+        var pages: [CurlPage] = []
 
-        layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: glyphCount)) { rect, _, _, glyphRange, _ in
-            if !started {
-                started = true
-                pageTop = rect.minY
-            }
-            let bottom = rect.maxY - pageTop
-            if bottom > limit {
-                let charRange = layout.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-                if charRange.location > pageStart {
+        if glyphCount > 0 {
+            var pageGlyphStart = 0
+            var pageCharStart = 0
+            var pageTop: CGFloat = 0
+            var started = false
+
+            layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: glyphCount)) { rect, _, _, glyphRange, _ in
+                if !started {
+                    started = true
+                    pageTop = rect.minY
+                }
+                let bottom = rect.maxY - pageTop
+                if bottom > limit, glyphRange.location > pageGlyphStart {
+                    let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
                     pages.append(makePage(
-                        attributed: attributed,
+                        glyphStart: pageGlyphStart,
+                        glyphEnd: glyphRange.location,
+                        pageTop: pageTop,
+                        charStart: pageCharStart,
                         plainMap: plainMap,
-                        paragraphMap: paragraphMap,
-                        from: pageStart,
-                        to: charRange.location,
-                        startsParagraph: isParagraphStart(pageStart)
+                        paragraphMap: paragraphMap
                     ))
-                    pageStart = charRange.location
+                    pageGlyphStart = glyphRange.location
+                    pageCharStart = charRange.location
                     pageTop = rect.minY
                 }
             }
+            if pageGlyphStart < glyphCount {
+                pages.append(makePage(
+                    glyphStart: pageGlyphStart,
+                    glyphEnd: glyphCount,
+                    pageTop: pageTop,
+                    charStart: pageCharStart,
+                    plainMap: plainMap,
+                    paragraphMap: paragraphMap
+                ))
+            }
         }
-        if pageStart < totalLength {
-            pages.append(makePage(
-                attributed: attributed,
-                plainMap: plainMap,
-                paragraphMap: paragraphMap,
-                from: pageStart,
-                to: totalLength,
-                startsParagraph: isParagraphStart(pageStart)
-            ))
-        }
-        return pages.isEmpty ? [fallback()] : pages
+
+        return CurlChapterLayout(
+            storage: storage,
+            layoutManager: layoutManager,
+            textContainer: container,
+            textInsets: config.textInsets,
+            theme: config.theme,
+            pages: pages
+        )
     }
 
     private static func makePage(
-        attributed: NSAttributedString,
+        glyphStart: Int,
+        glyphEnd: Int,
+        pageTop: CGFloat,
+        charStart: Int,
         plainMap: [Int],
-        paragraphMap: [Int],
-        from start: Int,
-        to end: Int,
-        startsParagraph: Bool = true
+        paragraphMap: [Int]
     ) -> CurlPage {
-        let safeStart = max(0, min(start, attributed.length))
-        let safeEnd = max(safeStart, min(end, attributed.length))
-        let slice = NSMutableAttributedString(attributedString: attributed.attributedSubstring(
-            from: NSRange(location: safeStart, length: safeEnd - safeStart)
-        ))
-        if !startsParagraph, slice.length > 0 {
-            clearFirstLineIndent(slice)
-        }
-        let plainStart = plainMap.indices.contains(safeStart) ? plainMap[safeStart] : 0
+        let plainStart = plainMap.indices.contains(charStart) ? plainMap[charStart] : 0
         let paragraph = paragraphMap.indices.contains(plainStart) ? paragraphMap[plainStart] : 0
-        return CurlPage(kind: .text, attributed: slice, start: plainStart, paragraph: paragraph)
-    }
-
-    /// 续页第一行不是段落开头：把首行缩进清零，让它的换行和整章排版时完全一致。
-    private static func clearFirstLineIndent(_ string: NSMutableAttributedString) {
-        let ns = string.string as NSString
-        let newline = ns.range(of: "\n")
-        let length = newline.location == NSNotFound ? string.length : newline.location
-        guard length > 0 else { return }
-        let range = NSRange(location: 0, length: length)
-        var updates: [(NSRange, NSMutableParagraphStyle)] = []
-        string.enumerateAttribute(.paragraphStyle, in: range, options: []) { value, attrRange, _ in
-            guard let style = value as? NSParagraphStyle,
-                  let copy = style.mutableCopy() as? NSMutableParagraphStyle else { return }
-            copy.firstLineHeadIndent = 0
-            updates.append((attrRange, copy))
-        }
-        for (attrRange, style) in updates {
-            string.addAttribute(.paragraphStyle, value: style, range: attrRange)
-        }
+        return CurlPage(
+            kind: .text,
+            glyphRange: NSRange(location: glyphStart, length: max(0, glyphEnd - glyphStart)),
+            pageTop: pageTop,
+            start: plainStart,
+            paragraph: paragraph
+        )
     }
 }
 
 /// 仿真翻页：系统 UIPageViewController 的 pageCurl，手指拖动时纸张跟手卷起。
 struct CurlPagerView: UIViewControllerRepresentable {
+    let layout: CurlChapterLayout
     let pages: [CurlPage]
     @Binding var currentIndex: Int
-    let config: CurlPageConfig
     let onPageChanged: (Int, Int) -> Void
     let onBoundary: (Bool) -> Void
     let onCenterTap: () -> Void
@@ -313,11 +316,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
         controller.isDoubleSided = false
         controller.dataSource = context.coordinator
         controller.delegate = context.coordinator
-        controller.view.backgroundColor = UIColor(config.theme.background)
+        controller.view.backgroundColor = UIColor(layout.theme.background)
         context.coordinator.controller = controller
         context.coordinator.rebuild(pages: pages, current: currentIndex)
         let coordinator = context.coordinator
-        let callback = self.onSizeChange
+        let callback = onSizeChange
         DispatchQueue.main.async {
             let size = controller.view.bounds.size
             if size.width > 1, size.height > 1 {
@@ -333,7 +336,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         let size = controller.view.bounds.size
         if size.width > 1, size.height > 1, size != context.coordinator.lastSize {
             context.coordinator.lastSize = size
-            let callback = self.onSizeChange
+            let callback = onSizeChange
             DispatchQueue.main.async {
                 callback(size)
             }
@@ -389,12 +392,12 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 let vc = CurlCommentsController(
                     page: page,
                     content: parent.commentsContent ?? AnyView(EmptyView()),
-                    background: parent.config.theme.background
+                    background: parent.layout.theme.background
                 )
                 pageControllers[index] = vc
                 return vc
             }
-            let vc = CurlPageController(page: page, config: parent.config)
+            let vc = CurlTextPageController(layout: parent.layout, page: page)
             vc.onDpTap = parent.onDpTap
             vc.onCardTap = parent.onCardTap
             vc.onTap = { [weak self] x in
@@ -472,98 +475,96 @@ struct CurlPagerView: UIViewControllerRepresentable {
     }
 }
 
-private final class CurlPageController: UIViewController {
+/// 正文页：直接绘制整章 layout 里本页的字形范围，不重新排版。
+private final class CurlTextPageView: UIView {
+    private let layout: CurlChapterLayout
+    private let page: CurlPage
+
+    init(layout: CurlChapterLayout, page: CurlPage) {
+        self.layout = layout
+        self.page = page
+        super.init(frame: .zero)
+        isOpaque = true
+        backgroundColor = UIColor(layout.theme.background)
+        contentMode = .redraw
+        isMultipleTouchEnabled = false
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        context.saveGState()
+        context.translateBy(
+            x: layout.textInsets.left,
+            y: layout.textInsets.top - page.pageTop
+        )
+        layout.layoutManager.drawGlyphs(forGlyphRange: page.glyphRange, at: .zero)
+        context.restoreGState()
+    }
+}
+
+private final class CurlTextPageController: UIViewController {
     let page: CurlPage
-    private let config: CurlPageConfig
-    private let textView = UITextView()
+    private let layout: CurlChapterLayout
+    private let pageView: CurlTextPageView
     var onTap: ((CGFloat) -> Void)?
     var onDpTap: ((Int) -> Void)?
     var onCardTap: ((Int) -> Void)?
 
-    init(page: CurlPage, config: CurlPageConfig) {
+    init(layout: CurlChapterLayout, page: CurlPage) {
+        self.layout = layout
         self.page = page
-        self.config = config
+        self.pageView = CurlTextPageView(layout: layout, page: page)
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func loadView() {
+        view = pageView
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(config.theme.background)
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.delegate = self
-        textView.isScrollEnabled = false
-        textView.contentInsetAdjustmentBehavior = .never
-        textView.adjustsFontForContentSizeCategory = false
-        textView.insetsLayoutMarginsFromSafeArea = false
-        additionalSafeAreaInsets = .zero
-        edgesForExtendedLayout = .all
-        view.insetsLayoutMarginsFromSafeArea = false
-        textView.backgroundColor = .clear
-        textView.textContainerInset = config.textInsets
-        textView.textContainer.lineFragmentPadding = 0
-        textView.attributedText = page.attributed
-        textView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(textView)
-        NSLayoutConstraint.activate([
-            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            textView.topAnchor.constraint(equalTo: view.topAnchor),
-            textView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-        tap.delegate = self
         tap.cancelsTouchesInView = false
         view.addGestureRecognizer(tap)
     }
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
-        // 点在段评链接上时交给 UITextViewDelegate，不再触发中间的显隐菜单。
-        let point = recognizer.location(in: textView)
-        if let position = textView.closestPosition(to: point) {
-            let index = textView.offset(from: textView.beginningOfDocument, to: position)
-            if index < textView.attributedText.length,
-               textView.attributedText.attribute(.link, at: index, effectiveRange: nil) != nil {
-                return
+        let point = recognizer.location(in: pageView)
+        let containerPoint = CGPoint(
+            x: point.x - layout.textInsets.left,
+            y: point.y - layout.textInsets.top + page.pageTop
+        )
+
+        let glyphIndex = layout.layoutManager.glyphIndex(for: containerPoint, in: layout.textContainer)
+        if glyphIndex < layout.layoutManager.numberOfGlyphs {
+            let lineRect = layout.layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            if lineRect.contains(containerPoint) {
+                let charIndex = layout.layoutManager.characterIndexForGlyph(at: glyphIndex)
+                if charIndex < layout.storage.length,
+                   let link = layout.storage.attribute(.link, at: charIndex, effectiveRange: nil) as? String {
+                    if link.hasPrefix("panghu-dp://"),
+                       let count = Int(link.replacingOccurrences(of: "panghu-dp://", with: "")) {
+                        onDpTap?(count)
+                        return
+                    }
+                    if link.hasPrefix("panghu-card://"),
+                       let paragraph = Int(link.replacingOccurrences(of: "panghu-card://", with: "")) {
+                        onCardTap?(paragraph)
+                        return
+                    }
+                }
             }
         }
-        let x = recognizer.location(in: view).x
-        onTap?(x)
+
+        onTap?(point.x)
     }
 }
 
-extension CurlPageController: UITextViewDelegate {
-    func textView(
-        _ textView: UITextView,
-        shouldInteractWith URL: URL,
-        in characterRange: NSRange,
-        interaction: UITextItemInteraction
-    ) -> Bool {
-        if URL.scheme == "panghu-dp", let count = Int(URL.host ?? "") {
-            onDpTap?(count)
-            return false
-        }
-        if URL.scheme == "panghu-card", let paragraph = Int(URL.host ?? "") {
-            onCardTap?(paragraph)
-            return false
-        }
-        return true
-    }
-}
-
-extension CurlPageController: UIGestureRecognizerDelegate {
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        true
-    }
-}
-
-/// 卷页模式最后一页：章末「本章说」直接铺卡片，而不是弹窗。
+/// 卷页模式最后一页：章末本章说，直接铺卡片。
 private final class CurlCommentsController: UIViewController {
     let page: CurlPage
     private let content: AnyView

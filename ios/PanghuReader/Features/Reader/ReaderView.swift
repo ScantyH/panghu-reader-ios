@@ -621,7 +621,8 @@ struct ReaderView: View {
         config.inlineCardWidth = cardWidth
         let text = bodyText
         let textLength = (text as NSString).length
-        var pages = CurlPaginator.paginate(text: text, size: size, config: config, paragraphMap: paragraphMap)
+        let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: paragraphMap)
+        var pages = layout.pages
         if !sortedMarkers.isEmpty, !pages.isEmpty {
             pages.append(.comments(start: textLength, paragraph: max(0, paragraphs.count - 1)))
         }
@@ -632,9 +633,9 @@ struct ReaderView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 CurlPagerView(
+                    layout: layout,
                     pages: displayPages,
                     currentIndex: $curlPageIndex,
-                    config: config,
                     onPageChanged: { page, _ in
                         chapterPage = page + 1
                         chapterPageCount = displayPages.count
@@ -1028,13 +1029,13 @@ struct ReaderView: View {
         )
         let width = max(160, UIScreen.main.bounds.width - leftPadding - rightPadding - 8)
         let height = max(200, UIScreen.main.bounds.height - 250)
-        let pages = CurlPaginator.paginate(
+        let layout = CurlPaginator.layout(
             text: paragraphs.joined(separator: "\n"),
             size: CGSize(width: width, height: height),
             config: config
         )
-        pageStarts = pages.map(\.start)
-        chapterPageCount = max(1, pages.count)
+        pageStarts = layout.pages.map(\.start)
+        chapterPageCount = max(1, layout.pages.count)
         chapterPage = min(chapterPage, chapterPageCount)
     }
 
