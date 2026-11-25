@@ -862,6 +862,7 @@ struct ReaderView: View {
                         .padding(.top, 10)
                     }
                     Button {
+                        lastDPTap = Date()
                         Task { await loadChapter(index + 1) }
                     } label: {
                         Text(index + 1 < chapters.count ? "下一章 →" : "已是最后一章")
@@ -1243,28 +1244,32 @@ struct ReaderView: View {
     // MARK: - 行为
 
     private func handleTap(at point: CGPoint) {
-        if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
-        // 段评气泡自己有按钮，但翻页手势是 simultaneous 的：先按气泡的实际
-        // 坐标做一次命中测试，命中就只开段评，不算左/右半区翻页。
-        for rect in dpBubbleFrames.values where rect.insetBy(dx: -8, dy: -8).contains(point) {
-            return
-        }
-        let x = point.x
-        let width = UIScreen.main.bounds.width
-        if x < width * 0.3 {
-            if pageMode {
-                pageBackward()
-            } else if index > 0 {
-                Task { await loadChapter(index - 1) }
+        // 气泡、神评论卡片、「下一章」都是正文里的按钮，和 ScrollView 的同步手势
+        // 谁先响应并不确定。延后一小会儿再判断：按钮动作会先设置 lastDPTap，
+        // 命中就直接放弃翻页/呼出菜单。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            guard Date().timeIntervalSince(lastDPTap) >= 0.6 else { return }
+            // 坐标兜底：气泡可能出现在任何位置，命中气泡只开段评。
+            for rect in dpBubbleFrames.values where rect.insetBy(dx: -10, dy: -10).contains(point) {
+                return
             }
-        } else if x > width * 0.7 {
-            if pageMode {
-                pageForward()
-            } else if index + 1 < chapters.count {
-                Task { await loadChapter(index + 1) }
+            let x = point.x
+            let width = UIScreen.main.bounds.width
+            if x < width * 0.3 {
+                if pageMode {
+                    pageBackward()
+                } else if index > 0 {
+                    Task { await loadChapter(index - 1) }
+                }
+            } else if x > width * 0.7 {
+                if pageMode {
+                    pageForward()
+                } else if index + 1 < chapters.count {
+                    Task { await loadChapter(index + 1) }
+                }
+            } else {
+                showChrome.toggle()
             }
-        } else {
-            showChrome.toggle()
         }
     }
 
