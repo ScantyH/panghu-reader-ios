@@ -75,6 +75,9 @@ struct MeView: View {
                     NavigationLink { CacheView() } label: {
                         Label("缓存管理", systemImage: "internaldrive")
                     }
+                    NavigationLink { StorageUsageView() } label: {
+                        Label("存储用量", systemImage: "chart.pie")
+                    }
                     NavigationLink { BackupView() } label: {
                         Label("WebDAV 备份与恢复", systemImage: "externaldrive")
                     }

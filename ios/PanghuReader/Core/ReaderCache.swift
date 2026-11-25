@@ -31,7 +31,7 @@ enum ReaderCache {
         let payload: [String: String] = ["bookUrl": bookUrl, "title": title, "text": text]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
         try? data.write(to: file([bookUrl, "chapter", String(index)]), options: .atomic)
-        pruneIfNeeded()
+        AppCache.enforceLimitIfNeeded()
     }
 
     static func loadChapter(bookUrl: String, index: Int) -> (title: String, text: String)? {
@@ -51,7 +51,7 @@ enum ReaderCache {
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
         try? data.write(to: file([bookUrl, "dp", String(index)]), options: .atomic)
-        pruneIfNeeded()
+        AppCache.enforceLimitIfNeeded()
     }
 
     static func loadDP(bookUrl: String, index: Int) -> (markers: [DpMarker], cards: [DpCard])? {
@@ -76,7 +76,7 @@ enum ReaderCache {
         let payload = DiscussionsPayload(bookUrl: bookUrl, discussions: discussions)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? data.write(to: file([bookUrl, "comments", String(index)]), options: .atomic)
-        pruneIfNeeded()
+        AppCache.enforceLimitIfNeeded()
     }
 
     static func loadDiscussions(bookUrl: String, index: Int) -> [ParagraphDiscussion]? {
@@ -154,21 +154,84 @@ enum ReaderCache {
         return counts
     }
 
-    /// 缓存目录最多保留 400 个文件，超出按修改时间删最旧的。
-    private static func pruneIfNeeded() {
-        guard let names = try? FileManager.default.contentsOfDirectory(
-            at: root,
-            includingPropertiesForKeys: [.contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ), names.count > 400 else { return }
+    struct FileInfo {
+        let url: URL
+        let size: Int64
+        let modified: Date
+    }
 
-        let sorted = names.sorted { left, right in
-            let leftDate = (try? left.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            let rightDate = (try? right.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return leftDate < rightDate
+    static func files() -> [FileInfo] {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        return urls.compactMap { url in
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+                  let size = values.fileSize else { return nil }
+            return FileInfo(
+                url: url,
+                size: Int64(size),
+                modified: values.contentModificationDate ?? .distantPast
+            )
         }
-        for url in sorted.prefix(names.count - 400) {
-            try? FileManager.default.removeItem(at: url)
+    }
+
+    static func readerBytes() -> Int64 {
+        files().reduce(0) { $0 + $1.size }
+    }
+
+    struct ClassifiedBytes {
+        var chapter: Int64 = 0
+        var dp: Int64 = 0
+        var comments: Int64 = 0
+        var toc: Int64 = 0
+        var other: Int64 = 0
+    }
+
+    /// 按文件内容给缓存分类，存储用量页用来展示明细。
+    static func classifiedBytes() -> ClassifiedBytes {
+        var result = ClassifiedBytes()
+        for info in files() {
+            guard let data = try? Data(contentsOf: info.url),
+                  let object = try? JSONSerialization.jsonObject(with: data) else {
+                result.other += info.size
+                continue
+            }
+            if let dict = object as? [String: Any] {
+                if dict["text"] is String {
+                    result.chapter += info.size
+                } else if dict["markers"] != nil {
+                    result.dp += info.size
+                } else if dict["discussions"] != nil {
+                    result.comments += info.size
+                } else {
+                    result.other += info.size
+                }
+            } else if object is [Any] {
+                result.toc += info.size
+            } else {
+                result.other += info.size
+            }
         }
+        return result
+    }
+
+    /// 按修改时间从旧到新删除，直到释放够指定字节数；返回实际释放的字节。
+    @discardableResult
+    static func evictOldest(bytes target: Int64) -> Int64 {
+        guard target > 0 else { return 0 }
+        let sorted = files().sorted { $0.modified < $1.modified }
+        var freed: Int64 = 0
+        for info in sorted {
+            guard freed < target else { break }
+            do {
+                try FileManager.default.removeItem(at: info.url)
+                freed += info.size
+            } catch {
+                /* 单个文件失败不影响后续 */
+            }
+        }
+        return freed
     }
 }

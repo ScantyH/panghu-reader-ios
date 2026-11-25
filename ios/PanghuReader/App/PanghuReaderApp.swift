@@ -28,11 +28,15 @@ struct PanghuReaderApp: App {
             }
             .environmentObject(session)
             .preferredColorScheme(colorScheme)
-            .task { await session.refreshUserInfo() }
+            .task {
+                await session.refreshUserInfo()
+                Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
+            }
             .onChange(of: scenePhase) { phase in
                 // 回到前台时确认会话还在；后端重启后旧 token 会返回 NEED_LOGIN，自动回登录页
                 if phase == .active {
                     Task { await session.refreshUserInfo() }
+                    Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .panghuNeedsLogin)) { _ in
