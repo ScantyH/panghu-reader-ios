@@ -9,6 +9,11 @@ struct LocalSourceFile: Codable, Identifiable, Hashable {
     var importedAt: Double
 }
 
+struct LocalSourceBackup: Codable {
+    var file: LocalSourceFile
+    var data: Data
+}
+
 /// 无后端模式下导入的书源 / 订阅文件：原样保存，连接服务器后可再导入。
 @MainActor
 final class LocalSourcesStore: ObservableObject {
@@ -100,6 +105,37 @@ final class LocalSourcesStore: ObservableObject {
     func delete(_ item: LocalSourceFile) {
         try? FileManager.default.removeItem(at: fileURL(for: item))
         files.removeAll { $0.id == item.id }
+        saveIndex()
+    }
+
+    func backup() -> [LocalSourceBackup] {
+        files.compactMap { item in
+            guard let data = try? Data(contentsOf: fileURL(for: item)) else { return nil }
+            return LocalSourceBackup(file: item, data: data)
+        }
+    }
+
+    func restore(_ backups: [LocalSourceBackup]) {
+        if let urls = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            for url in urls where url.lastPathComponent != "index.json" {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        var restored: [LocalSourceFile] = []
+        for backup in backups {
+            let target = root.appendingPathComponent(backup.file.file)
+            do {
+                try backup.data.write(to: target, options: .atomic)
+                restored.append(backup.file)
+            } catch {
+                continue
+            }
+        }
+        files = restored
         saveIndex()
     }
 }

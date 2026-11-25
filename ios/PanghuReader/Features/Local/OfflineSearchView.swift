@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import UIKit
 
 // MARK: - 离线书源搜索
 
@@ -51,15 +52,11 @@ struct OfflineSearchView: View {
                                 opening = book
                             } label: {
                                 HStack(spacing: 12) {
-                                    AsyncImage(url: URL(string: book.coverUrl)) { phase in
-                                        if let image = phase.image {
-                                            image.resizable().scaledToFill()
-                                        } else {
-                                            RoundedRectangle(cornerRadius: 6)
-                                                .fill(Color(uiColor: .tertiarySystemFill))
-                                                .overlay(Image(systemName: "book.closed").foregroundStyle(.secondary))
-                                        }
-                                    }
+                                    OfflineCoverImage(
+                                        urlString: book.coverUrl,
+                                        referer: book.referer,
+                                        name: book.name
+                                    )
                                     .frame(width: 46, height: 64)
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
 
@@ -177,6 +174,7 @@ struct WebBookReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var store = OfflineSourceStore.shared
+    @ObservedObject private var replaceStore = LocalReplaceRulesStore.shared
 
     let book: OfflineSearchBook
 
@@ -219,6 +217,7 @@ struct WebBookReaderView: View {
         text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+            .map { replaceStore.apply($0) }
     }
 
     private var progressKey: String { "offline.progress.\(book.bookUrl)" }
@@ -582,5 +581,63 @@ private struct LocalDpWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onFinish(nil) }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { onFinish(error.localizedDescription) }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { onFinish(error.localizedDescription) }
+    }
+}
+
+private final class OfflineCoverCache {
+    static let shared = NSCache<NSString, UIImage>()
+}
+
+/// 离线书源封面：补 Referer 后再下载，避免部分源图床 403。
+private struct OfflineCoverImage: View {
+    let urlString: String
+    let referer: String
+    let name: String
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(uiColor: .tertiarySystemFill))
+                    .overlay(
+                        Text(String(name.prefix(2)))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    )
+            }
+        }
+        .task(id: "\(urlString)|\(referer)") {
+            await load()
+        }
+    }
+
+    private func load() async {
+        guard let url = URL(string: urlString), !urlString.isEmpty else { return }
+        let key = "\(urlString)|\(referer)" as NSString
+        if let cached = OfflineCoverCache.shared.object(forKey: key) {
+            image = cached
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+            forHTTPHeaderField: "User-Agent"
+        )
+        if !referer.isEmpty {
+            request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let decoded = UIImage(data: data) else { return }
+        OfflineCoverCache.shared.setObject(decoded, forKey: key)
+        image = decoded
     }
 }

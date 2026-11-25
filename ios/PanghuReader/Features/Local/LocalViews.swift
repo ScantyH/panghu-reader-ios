@@ -255,6 +255,7 @@ struct LocalReaderView: View {
     @State private var showBookmarks = false
     @State private var pendingParagraph: Int?
     @ObservedObject private var bookmarkStore = LocalBookmarksStore.shared
+    @ObservedObject private var replaceStore = LocalReplaceRulesStore.shared
     @State private var curlPageIndex = 0
     @State private var curlBoundary = 0
     @State private var curlViewSize: CGSize = .zero
@@ -292,6 +293,7 @@ struct LocalReaderView: View {
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+            .map { replaceStore.apply($0) }
     }
 
     private var pageMode: Bool { turnMode != "scroll" }
@@ -845,6 +847,18 @@ struct LocalSettingsView: View {
                         LocalStorageUsageView()
                     } label: {
                         Label("存储用量", systemImage: "internaldrive")
+                    }
+                    NavigationLink {
+                        LocalReplaceRulesView()
+                    } label: {
+                        Label("替换规则", systemImage: "wand.and.stars")
+                    }
+                }
+                Section("数据") {
+                    NavigationLink {
+                        LocalBackupView()
+                    } label: {
+                        Label("WebDAV 备份与恢复", systemImage: "externaldrive")
                     }
                 }
                 Section("服务器") {

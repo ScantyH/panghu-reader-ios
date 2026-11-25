@@ -307,6 +307,46 @@ final class LocalLibrary: ObservableObject {
         save()
     }
 
+    func backupCovers() -> [String: Data] {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: coversFolder,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return [:] }
+        var result: [String: Data] = [:]
+        for url in urls {
+            if let data = try? Data(contentsOf: url) {
+                result[url.lastPathComponent] = data
+            }
+        }
+        return result
+    }
+
+    func restore(books newBooks: [LocalBook], groups newGroups: [String], covers: [String: Data]) {
+        if let urls = try? FileManager.default.contentsOfDirectory(
+            at: coversFolder,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            for url in urls {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        for (name, data) in covers {
+            try? data.write(to: coversFolder.appendingPathComponent(name), options: .atomic)
+        }
+        books = newBooks.map { book in
+            var copy = book
+            if let cover = copy.coverFile, covers[cover] == nil {
+                copy.coverFile = nil
+            }
+            return copy
+        }
+        groups = newGroups
+        UserDefaults.standard.set(groups, forKey: groupsKey)
+        save()
+    }
+
     /// 本地书库占用的磁盘空间（书库 JSON + 章节 + 封面）。
     func storageBytes() -> Int64 {
         guard let enumerator = FileManager.default.enumerator(

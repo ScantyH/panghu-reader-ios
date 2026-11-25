@@ -45,6 +45,7 @@ struct OfflineSearchBook: Identifiable, Hashable {
     let lastChapter: String
     let sourceID: String
     let sourceName: String
+    let referer: String
 
     var id: String { sourceID + "|" + bookUrl }
 }
@@ -330,8 +331,16 @@ final class OfflineSourceStore: ObservableObject {
             kind: firstString(dict, ["kind", "category", "class"]),
             lastChapter: firstString(dict, ["lastChapter", "latestChapter", "latestChapterTitle", "lastChapterName"]),
             sourceID: source.id,
-            sourceName: source.name
+            sourceName: source.name,
+            referer: Self.referer(for: source)
         )
+    }
+
+    private static func referer(for source: OfflineSource) -> String {
+        guard let url = URL(string: source.bookSourceUrl),
+              let scheme = url.scheme,
+              let host = url.host else { return "" }
+        return "\(scheme)://\(host)/"
     }
 
     private func firstString(_ dict: [String: Any], _ keys: [String]) -> String {

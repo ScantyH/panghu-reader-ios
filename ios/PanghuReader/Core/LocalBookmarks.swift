@@ -50,6 +50,11 @@ final class LocalBookmarksStore: ObservableObject {
         save()
     }
 
+    func replaceAll(_ list: [LocalBookmark]) {
+        bookmarks = list
+        save()
+    }
+
     private func save() {
         guard let data = try? JSONEncoder().encode(bookmarks) else { return }
         UserDefaults.standard.set(data, forKey: key)
