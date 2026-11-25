@@ -252,6 +252,12 @@ struct LocalReaderView: View {
     @State private var showTOC = false
     @State private var showSettings = false
     @State private var showChrome = true
+    @State private var showBookmarks = false
+    @State private var pendingParagraph: Int?
+    @ObservedObject private var bookmarkStore = LocalBookmarksStore.shared
+    @State private var curlPageIndex = 0
+    @State private var curlBoundary = 0
+    @State private var curlViewSize: CGSize = .zero
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -259,6 +265,10 @@ struct LocalReaderView: View {
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
     @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
     @AppStorage("reader.horizontalPadding") private var horizontalPadding = 24.0
+    @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
+    @AppStorage("reader.textAlignment") private var textAlignment = "leading"
+    @AppStorage("reader.fontName") private var fontName = ""
+    @AppStorage("reader.turnMode") private var turnMode = "curl"
 
     init(book: LocalBook) {
         _book = State(initialValue: book)
@@ -284,10 +294,18 @@ struct LocalReaderView: View {
             .filter { !$0.isEmpty }
     }
 
+    private var pageMode: Bool { turnMode != "scroll" }
+
     var body: some View {
         ZStack(alignment: .top) {
             localThemeBackground
-            content
+            Group {
+                if pageMode {
+                    pagedContent
+                } else {
+                    scrollContent
+                }
+            }
             if showChrome {
                 topBar
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -336,10 +354,22 @@ struct LocalReaderView: View {
                 themeRaw: $themeRaw,
                 paragraphSpacing: $paragraphSpacing,
                 letterSpacing: $letterSpacing,
-                horizontalPadding: $horizontalPadding
+                horizontalPadding: $horizontalPadding,
+                firstLineIndent: $firstLineIndent,
+                textAlignment: $textAlignment,
+                turnMode: $turnMode
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showBookmarks) {
+            NavigationStack {
+                LocalBookmarksView(book: book) { bookmark in
+                    pendingParagraph = bookmark.paragraph
+                    jump(to: bookmark.chapterIndex)
+                    showBookmarks = false
+                }
+            }
         }
         .onChange(of: index) { newValue in
             library.saveProgress(book.id, index: newValue, chars: 0, paragraph: topParagraph)
@@ -365,7 +395,7 @@ struct LocalReaderView: View {
         }
     }
 
-    private var content: some View {
+    private var scrollContent: some View {
         ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: max(0, fontSize * paragraphSpacing)) {
@@ -378,12 +408,13 @@ struct LocalReaderView: View {
                         .id("title")
                 }
                 ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
-                    Text(paragraph)
+                    Text(displayParagraph(paragraph))
                         .font(.system(size: fontSize))
                         .lineSpacing(max(0, fontSize * (lineHeight - 1)))
                         .tracking(letterSpacing)
                         .foregroundStyle(theme.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .multilineTextAlignment(textAlignment == "center" ? .center : .leading)
+                        .frame(maxWidth: .infinity, alignment: textAlignment == "center" ? .center : .leading)
                         .id("p\(offset)")
                         .background(
                             GeometryReader { proxy in
@@ -430,8 +461,98 @@ struct LocalReaderView: View {
             withAnimation(.easeInOut(duration: 0.15)) {
                 proxy.scrollTo("title", anchor: .top)
             }
+            if let paragraph = pendingParagraph {
+                pendingParagraph = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo("p\(paragraph)", anchor: .top)
+                    }
+                }
+            }
         }
         }
+    }
+
+    private func displayParagraph(_ text: String) -> String {
+        guard firstLineIndent > 0, textAlignment != "center" else { return text }
+        let spaces = String(repeating: "　", count: max(1, Int(firstLineIndent.rounded())))
+        return spaces + text
+    }
+
+    private var pagedContent: some View {
+        GeometryReader { geo in
+            let insets = UIEdgeInsets(top: 64, left: horizontalPadding, bottom: 42, right: horizontalPadding)
+            let textSize = CGSize(
+                width: max(160, geo.size.width - insets.left - insets.right),
+                height: max(200, geo.size.height - insets.top - insets.bottom)
+            )
+            let config = CurlPageConfig(
+                fontSize: fontSize,
+                lineHeight: lineHeight,
+                paragraphSpacing: paragraphSpacing,
+                firstLineIndent: firstLineIndent,
+                alignment: textAlignment,
+                fontName: fontName,
+                theme: theme,
+                textInsets: insets,
+                title: chapter?.title ?? "",
+                titleFontSize: fontSize * 1.3
+            )
+            let pageText = buildPageText()
+            let layout = CurlPaginator.layout(
+                text: pageText,
+                size: textSize,
+                config: config,
+                paragraphMap: buildParagraphMap()
+            )
+            CurlPagerView(
+                layout: layout,
+                pages: layout.pages,
+                currentIndex: $curlPageIndex,
+                boundaryRequest: $curlBoundary,
+                onPageChanged: { page, _ in
+                    guard layout.pages.indices.contains(page) else { return }
+                    topParagraph = max(0, min(paragraphs.count - 1, layout.pages[page].paragraph))
+                },
+                onBoundary: { forward in
+                    let target = index + (forward ? 1 : -1)
+                    guard book.chapters.indices.contains(target) else { return }
+                    curlPageIndex = 0
+                    jump(to: target)
+                },
+                onCenterTap: {
+                    withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
+                },
+                onDpTap: { _ in },
+                onCardTap: { _ in },
+                commentsContent: nil,
+                onSizeChange: { size in curlViewSize = size }
+            )
+            .id("local-curl-\(index)-\(Int(geo.size.width))x\(Int(geo.size.height))-\(fontSize)-\(lineHeight)-\(firstLineIndent)-\(textAlignment)-\(horizontalPadding)")
+        }
+    }
+
+    private func buildPageText() -> String {
+        var parts: [String] = []
+        if let title = chapter?.title, !title.isEmpty {
+            parts.append(title)
+        }
+        parts.append(contentsOf: paragraphs)
+        return parts.joined(separator: "\n")
+    }
+
+    private func buildParagraphMap() -> [Int] {
+        var map: [Int] = []
+        if let title = chapter?.title, !title.isEmpty {
+            map.append(contentsOf: Array(repeating: 0, count: (title as NSString).length + 1))
+        }
+        for (offset, paragraph) in paragraphs.enumerated() {
+            map.append(contentsOf: Array(repeating: offset, count: (paragraph as NSString).length))
+            if offset < paragraphs.count - 1 {
+                map.append(offset)
+            }
+        }
+        return map
     }
 
     private var topBar: some View {
@@ -474,6 +595,19 @@ struct LocalReaderView: View {
                 Label("目录", systemImage: "list.bullet")
             }
             Spacer()
+            Menu {
+                Button(bookmarkStore.isBookmarked(
+                    bookID: book.id,
+                    chapterIndex: index,
+                    paragraph: topParagraph
+                ) ? "取消当前位置书签" : "添加当前位置书签") {
+                    toggleBookmark()
+                }
+                Button("查看书签") { showBookmarks = true }
+            } label: {
+                Label("书签", systemImage: "bookmark")
+            }
+            Spacer()
             Button {
                 showSettings = true
             } label: {
@@ -494,9 +628,82 @@ struct LocalReaderView: View {
 
     private func jump(to newIndex: Int) {
         guard book.chapters.indices.contains(newIndex) else { return }
+        curlPageIndex = 0
         topParagraph = 0
         withAnimation(.easeInOut(duration: 0.2)) {
             index = newIndex
+        }
+    }
+
+    private func toggleBookmark() {
+        if bookmarkStore.isBookmarked(bookID: book.id, chapterIndex: index, paragraph: topParagraph) {
+            if let existing = bookmarkStore.bookmarks.first(where: {
+                $0.bookID == book.id && $0.chapterIndex == index && $0.paragraph == topParagraph
+            }) {
+                bookmarkStore.remove(existing)
+            }
+            return
+        }
+        let excerpt = paragraphs.indices.contains(topParagraph)
+            ? String(paragraphs[topParagraph].prefix(50))
+            : ""
+        bookmarkStore.add(LocalBookmark(
+            id: UUID().uuidString,
+            bookID: book.id,
+            chapterIndex: index,
+            chapterTitle: chapter?.title ?? "",
+            paragraph: topParagraph,
+            excerpt: excerpt,
+            createdAt: Date().timeIntervalSince1970
+        ))
+    }
+}
+
+struct LocalBookmarksView: View {
+    @Environment(\.dismiss) private var dismiss
+    let book: LocalBook
+    let onOpen: (LocalBookmark) -> Void
+    @ObservedObject private var store = LocalBookmarksStore.shared
+
+    var body: some View {
+        List {
+            let items = store.forBook(book.id)
+            if items.isEmpty {
+                Text("这本书还没有书签").foregroundStyle(.secondary)
+            }
+            ForEach(items) { bookmark in
+                Button {
+                    onOpen(bookmark)
+                    dismiss()
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("第 \(bookmark.chapterIndex + 1) 章 · \(bookmark.chapterTitle)")
+                            .font(.subheadline)
+                            .lineLimit(1)
+                        if !bookmark.excerpt.isEmpty {
+                            Text(bookmark.excerpt)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .swipeActions {
+                    Button(role: .destructive) {
+                        store.remove(bookmark)
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                }
+            }
+        }
+        .navigationTitle("书签")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("完成") { dismiss() }
+            }
         }
     }
 }
@@ -515,12 +722,22 @@ struct LocalReadingSettings: View {
     @Binding var paragraphSpacing: Double
     @Binding var letterSpacing: Double
     @Binding var horizontalPadding: Double
+    @Binding var firstLineIndent: Double
+    @Binding var textAlignment: String
+    @Binding var turnMode: String
 
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("翻页") {
+                    Picker("翻页方式", selection: $turnMode) {
+                        Text("上下滚动").tag("scroll")
+                        Text("仿真卷页").tag("curl")
+                    }
+                    .pickerStyle(.segmented)
+                }
                 Section("主题") {
                     Picker("主题", selection: $themeRaw) {
                         Text("跟随外观").tag("auto")
@@ -550,6 +767,15 @@ struct LocalReadingSettings: View {
                         Text("字距")
                         Slider(value: $letterSpacing, in: 0...3)
                         Text(String(format: "%.1f", letterSpacing)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("首行缩进")
+                        Slider(value: $firstLineIndent, in: 0...4)
+                        Text(String(format: "%.1f", firstLineIndent)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Picker("对齐", selection: $textAlignment) {
+                        Text("左对齐").tag("leading")
+                        Text("居中").tag("center")
                     }
                     HStack {
                         Text("页边距")
