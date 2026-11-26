@@ -978,6 +978,9 @@ struct LocalSourcesView: View {
     @State private var pendingImport: LocalSourceImportPayload?
     @State private var query = ""
     @State private var loginSource: OfflineSource?
+    @State private var movingSource: OfflineSource?
+    @State private var moveGroup = ""
+    @State private var deletingSource: OfflineSource?
 
     var body: some View {
         List {
@@ -1134,6 +1137,59 @@ struct LocalSourcesView: View {
         }
         .sheet(item: $loginSource) { source in
             LocalSourceLoginView(source: source)
+        }
+        .sheet(item: $movingSource) { source in
+            NavigationStack {
+                Form {
+                    Section("目标分组") {
+                        TextField("分组名称（留空为未分组）", text: $moveGroup)
+                    }
+                    Section {
+                        Text("会直接改写本地书源 JSON 的 bookSourceGroup，并刷新本地书源。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .navigationTitle("移动书源")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { movingSource = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            do {
+                                try store.moveSource(url: source.bookSourceUrl, to: moveGroup.trimmingCharacters(in: .whitespacesAndNewlines))
+                                sourceStore.reload()
+                                message = "已移动到「\(moveGroup.isEmpty ? "未分组" : moveGroup)」"
+                                movingSource = nil
+                            } catch {
+                                message = error.localizedDescription
+                            }
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+        .confirmationDialog("删除书源「\(deletingSource?.name ?? "")」？", isPresented: Binding(
+            get: { deletingSource != nil },
+            set: { if !$0 { deletingSource = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除书源", role: .destructive) {
+                guard let source = deletingSource else { return }
+                do {
+                    try store.deleteSource(url: source.bookSourceUrl)
+                    sourceStore.reload()
+                    message = "已删除书源「\(source.name)」"
+                } catch {
+                    message = error.localizedDescription
+                }
+                deletingSource = nil
+            }
+            Button("取消", role: .cancel) { deletingSource = nil }
+        } message: {
+            Text("会从本地书源 JSON 文件中移除这一条，其他书源不受影响。")
         }
         .sheet(isPresented: $showRemote) {
             NavigationStack {
@@ -1369,6 +1425,19 @@ struct LocalSourcesView: View {
             ))
             .labelsHidden()
             .disabled(!source.isExecutable)
+        }
+        .contextMenu {
+            Button {
+                moveGroup = source.group
+                movingSource = source
+            } label: {
+                Label("移动到分组", systemImage: "folder")
+            }
+            Button(role: .destructive) {
+                deletingSource = source
+            } label: {
+                Label("删除书源", systemImage: "trash")
+            }
         }
     }
 

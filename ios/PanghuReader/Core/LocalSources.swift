@@ -135,6 +135,68 @@ final class LocalSourcesStore: ObservableObject {
         saveIndex()
     }
 
+    /// 修改单本书源所在 JSON 文件；group 为 nil 时只删除。
+    private func mutateSource(url: String, group: String?) throws -> Bool {
+        for index in files.indices {
+            let target = fileURL(for: files[index])
+            guard let data = try? Data(contentsOf: target),
+                  let object = try? JSONSerialization.jsonObject(with: data) else { continue }
+            var list: [Any]
+            if let array = object as? [Any] {
+                list = array
+            } else if let dict = object as? [String: Any],
+                      let array = (dict["sources"] ?? dict["subscriptions"]) as? [Any] {
+                list = array
+            } else if object is [String: Any] {
+                list = [object]
+            } else {
+                continue
+            }
+            guard let position = list.firstIndex(where: {
+                guard let dict = $0 as? [String: Any] else { return false }
+                return Self.string(dict["bookSourceUrl"]) == url
+            }) else { continue }
+
+            if let group {
+                guard var dict = list[position] as? [String: Any] else { continue }
+                dict["bookSourceGroup"] = group
+                list[position] = dict
+            } else {
+                list.remove(at: position)
+            }
+
+            if list.isEmpty {
+                try? FileManager.default.removeItem(at: target)
+                files.remove(at: index)
+            } else {
+                let newData = try JSONSerialization.data(withJSONObject: list, options: [.prettyPrinted, .sortedKeys])
+                try newData.write(to: target, options: .atomic)
+                files[index].count = list.count
+            }
+            saveIndex()
+            return true
+        }
+        return false
+    }
+
+    func deleteSource(url: String) throws {
+        guard try mutateSource(url: url, group: nil) else {
+            throw LocalLibraryError.message("没有找到这个书源")
+        }
+    }
+
+    func moveSource(url: String, to group: String) throws {
+        guard try mutateSource(url: url, group: group) else {
+            throw LocalLibraryError.message("没有找到这个书源")
+        }
+    }
+
+    private static func string(_ value: Any?) -> String {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber { return number.stringValue }
+        return ""
+    }
+
     func backup() -> [LocalSourceBackup] {
         files.compactMap { item in
             guard let data = try? Data(contentsOf: fileURL(for: item)) else { return nil }
