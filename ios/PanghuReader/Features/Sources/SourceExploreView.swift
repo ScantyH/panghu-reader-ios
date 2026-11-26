@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 
 struct SourceExploreView: View {
     @EnvironmentObject private var session: Session
@@ -10,6 +10,7 @@ struct SourceExploreView: View {
     @State private var loadingKinds = true
     @State private var loadingBooks = false
     @State private var error: String?
+    @State private var loadTask: Task<Void, Never>?
 
     private let columns = [
         GridItem(.flexible(), spacing: 14, alignment: .top),
@@ -52,7 +53,15 @@ struct SourceExploreView: View {
         .navigationTitle("探索 · \(source.bookSourceName)")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
-        .task { await loadKinds() }
+        .toolbar {
+            if loadingKinds || loadingBooks {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("停止") { stopLoading() }
+                }
+            }
+        }
+        .task { await startLoading() }
+        .onDisappear { loadTask?.cancel() }
     }
 
     private var kindChips: some View {
@@ -95,17 +104,36 @@ struct SourceExploreView: View {
         }
     }
 
+    private func startLoading() async {
+        loadTask?.cancel()
+        let task = Task { await loadKinds() }
+        loadTask = task
+        await task.value
+    }
+
+    private func stopLoading() {
+        loadTask?.cancel()
+        loadTask = nil
+        loadingKinds = false
+        loadingBooks = false
+        error = "已停止加载"
+    }
+
     private func loadKinds() async {
         guard let client = session.client else { return }
         loadingKinds = true
         error = nil
         do {
-            kinds = try await client.exploreKinds(bookSourceUrl: source.bookSourceUrl)
+            let loaded = try await client.exploreKinds(bookSourceUrl: source.bookSourceUrl)
+            try Task.checkCancellation()
+            kinds = loaded
             if let first = kinds.first {
                 await open(first)
             }
         } catch {
-            self.error = error.localizedDescription
+            if !Task.isCancelled, !(error is CancellationError) {
+                self.error = error.localizedDescription
+            }
         }
         loadingKinds = false
     }
@@ -116,10 +144,14 @@ struct SourceExploreView: View {
         loadingBooks = true
         error = nil
         do {
-            books = try await client.exploreBooks(bookSourceUrl: source.bookSourceUrl, categoryUrl: kind.url)
+            let loaded = try await client.exploreBooks(bookSourceUrl: source.bookSourceUrl, categoryUrl: kind.url)
+            try Task.checkCancellation()
+            books = loaded
         } catch {
-            books = []
-            self.error = error.localizedDescription
+            if !Task.isCancelled, !(error is CancellationError) {
+                books = []
+                self.error = error.localizedDescription
+            }
         }
         loadingBooks = false
     }

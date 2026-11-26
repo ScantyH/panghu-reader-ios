@@ -9,6 +9,8 @@ struct LocalBookDetailView: View {
     @State private var book: LocalBook
     @State private var showEdit = false
     @State private var showReader = false
+    @State private var showReparseConfirm = false
+    @State private var reparseMessage: String?
 
     init(book: LocalBook) {
         _book = State(initialValue: book)
@@ -31,8 +33,27 @@ struct LocalBookDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button("编辑") { showEdit = true }
+                Menu {
+                    Button("编辑信息") { showEdit = true }
+                    Button("重新识别目录") { showReparseConfirm = true }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
             }
+        }
+        .confirmationDialog("重新识别目录？", isPresented: $showReparseConfirm, titleVisibility: .visible) {
+            Button("重新识别", role: .destructive) { reparse() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会按新规则重新分章，并尽量按原章节标题恢复阅读进度。")
+        }
+        .alert("目录识别", isPresented: Binding(
+            get: { reparseMessage != nil },
+            set: { if !$0 { reparseMessage = nil } }
+        )) {
+            Button("好") { reparseMessage = nil }
+        } message: {
+            Text(reparseMessage ?? "")
         }
         .sheet(isPresented: $showEdit) {
             LocalBookEditView(book: book) { updated in
@@ -43,6 +64,16 @@ struct LocalBookDetailView: View {
             BookOpeningView(coverURL: coverURL, title: book.title) {
                 LocalReaderView(book: book)
             }
+        }
+    }
+
+    private func reparse() {
+        let result = library.reparseChapters(book)
+        book = result.book
+        if result.newCount == result.oldCount {
+            reparseMessage = "识别完成：仍是 \(result.newCount) 章"
+        } else {
+            reparseMessage = "识别完成：\(result.oldCount) 章 → \(result.newCount) 章"
         }
     }
 

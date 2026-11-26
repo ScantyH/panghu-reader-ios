@@ -10,6 +10,7 @@ struct BookDetailView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var showEdit = false
+    @State private var reparseMessage: String?
     @State private var showReader = false
 
     init(book: Book) {
@@ -41,6 +42,13 @@ struct BookDetailView: View {
                     } label: {
                         Label("编辑信息与封面", systemImage: "square.and.pencil")
                     }
+                    if inShelf, detail.origin.hasPrefix("local://") {
+                        Button {
+                            Task { await reparseTOC() }
+                        } label: {
+                            Label("重新识别目录", systemImage: "list.bullet.rectangle")
+                        }
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -53,7 +61,27 @@ struct BookDetailView: View {
                 inShelf = true
             }
         }
+        .alert("目录识别", isPresented: Binding(
+            get: { reparseMessage != nil },
+            set: { if !$0 { reparseMessage = nil } }
+        )) {
+            Button("好") { reparseMessage = nil }
+        } message: {
+            Text(reparseMessage ?? "")
+        }
         .task { await load() }
+    }
+
+    private func reparseTOC() async {
+        guard let client = session.client else { return }
+        do {
+            let result = try await client.reparseBookToc(bookUrl: detail.bookUrl)
+            ReaderCache.clearTOC(bookUrl: detail.bookUrl)
+            reparseMessage = "识别完成：\(result.oldCount) 章 → \(result.newCount) 章；下次打开会从后端重新拉取目录。"
+            await load()
+        } catch {
+            reparseMessage = error.localizedDescription
+        }
     }
 
     private var header: some View {

@@ -177,6 +177,18 @@ struct APIClient {
         return try await post("reader3/getChapterList", body: body)
     }
 
+    /// 让后端重新识别一本本地上传书的目录，返回新旧章节数。
+    func reparseBookToc(bookUrl: String) async throws -> (oldCount: Int, newCount: Int) {
+        let raw = try await rawPost("reader3/reparseBookToc", json: ["bookUrl": bookUrl])
+        guard let dict = raw as? [String: Any] else {
+            throw LocalLibraryError.message("后端没有返回目录识别结果")
+        }
+        let old = (dict["oldCount"] as? NSNumber)?.intValue ?? 0
+        let new = (dict["newCount"] as? NSNumber)?.intValue ?? 0
+        guard new > 0 else { throw LocalLibraryError.message("没有识别到章节") }
+        return (old, new)
+    }
+
     func content(book: Book, index: Int, convert: String? = nil) async throws -> String {
         var body: [String: Any] = ["bookUrl": book.bookUrl, "index": index]
         if let convert, !convert.isEmpty { body["convert"] = convert }

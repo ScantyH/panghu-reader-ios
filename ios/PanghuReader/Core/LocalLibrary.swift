@@ -267,6 +267,40 @@ final class LocalLibrary: ObservableObject {
         }
     }
 
+    /// 用新的章节识别规则重新分章；优先按原章节标题恢复进度，找不到再按比例。
+    @discardableResult
+    func reparseChapters(_ book: LocalBook) -> (book: LocalBook, oldCount: Int, newCount: Int) {
+        let oldCount = book.chapters.count
+        let text = book.chapters
+            .map { "\($0.title)\n\($0.content)" }
+            .joined(separator: "\n\n")
+        let chapters = ChapterRecognizer.split(text)
+        guard !chapters.isEmpty else { return (book, oldCount, oldCount) }
+
+        let oldIndex = min(max(0, book.progressIndex), max(0, oldCount - 1))
+        let oldTitle = oldCount > 0 ? ChapterRecognizer.normalize(book.chapters[oldIndex].title) : ""
+        var index = min(oldIndex, chapters.count - 1)
+        if !oldTitle.isEmpty,
+           let found = chapters.firstIndex(where: {
+               ChapterRecognizer.normalize($0.title) == oldTitle
+           }) {
+            index = found
+        } else if oldCount > 1 {
+            index = min(chapters.count - 1, Int(Double(oldIndex) / Double(oldCount) * Double(chapters.count)))
+        }
+
+        var updated = book
+        updated.chapters = chapters
+        updated.progressIndex = index
+        updated.progressChars = 0
+        updated.progressParagraph = nil
+        if let position = books.firstIndex(where: { $0.id == book.id }) {
+            books[position] = updated
+            save()
+        }
+        return (updated, oldCount, chapters.count)
+    }
+
     func delete(_ book: LocalBook) {
         books.removeAll { $0.id == book.id }
         if let cover = book.coverFile {
@@ -410,39 +444,7 @@ final class LocalLibrary: ObservableObject {
     }
 
     static func splitChapters(_ text: String) -> [LocalChapter] {
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-        let pattern = "(?m)^[ \\t]*(?:第[0-9零一二三四五六七八九十百千万两]{1,8}[章节回卷集部篇][^\\n]{0,40}|序章[^\\n]{0,30}|序言[^\\n]{0,30}|楔子[^\\n]{0,30}|引子[^\\n]{0,30}|前言[^\\n]{0,30}|后记[^\\n]{0,30}|尾声[^\\n]{0,30})[ \\t]*$"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return fallbackChapters(normalized)
-        }
-        let ns = normalized as NSString
-        let matches = regex.matches(in: normalized, range: NSRange(location: 0, length: ns.length))
-        guard matches.count >= 2 else {
-            return fallbackChapters(normalized)
-        }
-
-        var chapters: [LocalChapter] = []
-        // 第一个标题之前的内容作为「前言」
-        if let first = matches.first {
-            let head = ns.substring(to: first.range.location).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !head.isEmpty {
-                chapters.append(LocalChapter(index: 0, title: "前言", content: head))
-            }
-        }
-        for (offset, match) in matches.enumerated() {
-            let titleRange = match.range
-            let title = ns.substring(with: titleRange).trimmingCharacters(in: .whitespacesAndNewlines)
-            let start = titleRange.location + titleRange.length
-            let end = offset + 1 < matches.count ? matches[offset + 1].range.location : ns.length
-            guard end > start else { continue }
-            let body = ns.substring(with: NSRange(location: start, length: end - start))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            chapters.append(LocalChapter(index: chapters.count, title: title, content: body))
-        }
-        if chapters.isEmpty {
-            return fallbackChapters(normalized)
-        }
-        return chapters
+        ChapterRecognizer.split(text)
     }
 
     private static func fallbackChapters(_ text: String) -> [LocalChapter] {

@@ -13,6 +13,7 @@ struct OfflineSearchView: View {
     @State private var message: String?
     @State private var opening: OfflineSearchBook?
     @AppStorage("local.search.group") private var sourceScope = ""
+    @AppStorage("local.search.source") private var sourceID = ""
 
     var body: some View {
         NavigationStack {
@@ -94,6 +95,12 @@ struct OfflineSearchView: View {
                                     Text("正在并行搜索其他书源…")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("停止") {
+                                        store.cancelSearch()
+                                        searching = false
+                                    }
+                                    .font(.caption)
                                 }
                             }
                         }
@@ -111,17 +118,28 @@ struct OfflineSearchView: View {
                     Menu {
                         Button {
                             sourceScope = ""
+                            sourceID = ""
                         } label: {
-                            if sourceScope.isEmpty { Label("全部书源", systemImage: "checkmark") } else { Text("全部书源") }
+                            if sourceScope.isEmpty && sourceID.isEmpty { Label("全部书源", systemImage: "checkmark") } else { Text("全部书源") }
                         }
                         ForEach(scopeGroups, id: \.self) { group in
                             Button {
                                 sourceScope = group
+                                sourceID = ""
                             } label: {
-                                if sourceScope == group {
+                                if sourceScope == group && sourceID.isEmpty {
                                     Label(scopeLabel(group), systemImage: "checkmark")
                                 } else {
                                     Text(scopeLabel(group))
+                                }
+                            }
+                        }
+                        Divider()
+                        Menu("单个书源") {
+                            ForEach(store.executableSources) { item in
+                                Button(item.name) {
+                                    sourceID = item.bookSourceUrl
+                                    sourceScope = ""
                                 }
                             }
                         }
@@ -130,22 +148,28 @@ struct OfflineSearchView: View {
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        runSearch()
-                    } label: {
-                        if searching {
-                            ProgressView()
-                        } else {
+                    if searching {
+                        Button("停止") {
+                            store.cancelSearch()
+                            searching = false
+                        }
+                    } else {
+                        Button {
+                            runSearch()
+                        } label: {
                             Image(systemName: "magnifyingglass")
                         }
+                        .disabled(keyword.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                    .disabled(searching || keyword.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
             .task {
-                // 记住的书源分组如果已被删除/改名，回到全部书源。
+                // 记住的书源分组/单书源如果已被删除/改名，回到全部书源。
                 if !sourceScope.isEmpty, !scopeGroups.contains(sourceScope) {
                     sourceScope = ""
+                }
+                if !sourceID.isEmpty, !store.executableSources.contains(where: { $0.bookSourceUrl == sourceID }) {
+                    sourceID = ""
                 }
             }
             .fullScreenCover(item: $opening) { book in
@@ -182,14 +206,18 @@ struct OfflineSearchView: View {
         store.searchStreaming(
             word,
             group: sourceScope,
+            sourceID: sourceID,
             concurrency: 4,
             onBooks: { books in
+                guard searching else { return }
                 append(books)
             },
             onError: { message in
+                guard searching else { return }
                 errors.append(message)
             },
             onEnd: {
+                guard searching else { return }
                 searching = false
                 if results.isEmpty, let first = errors.first {
                     message = first

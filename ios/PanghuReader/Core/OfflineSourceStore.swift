@@ -77,6 +77,7 @@ final class OfflineSourceStore: ObservableObject {
     @Published private(set) var enabledIDs: Set<String> = []
 
     private var runtimes: [String: any OfflineBookRuntime] = [:]
+    private var searchTask: Task<Void, Never>?
     private let enabledKey = "offline.enabledSources"
 
     private init() {
@@ -192,6 +193,7 @@ final class OfflineSourceStore: ObservableObject {
     func searchStreaming(
         _ keyword: String,
         group: String? = nil,
+        sourceID: String? = nil,
         concurrency: Int = 4,
         onBooks: @escaping ([OfflineSearchBook]) -> Void,
         onError: @escaping (String) -> Void,
@@ -199,6 +201,9 @@ final class OfflineSourceStore: ObservableObject {
     ) {
         let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         let sources = executableSources.filter { source in
+            if let sourceID, !sourceID.isEmpty {
+                return source.bookSourceUrl == sourceID
+            }
             guard let group, !group.isEmpty else { return true }
             if group == "__none__" { return source.group.isEmpty }
             return source.group == group
@@ -207,7 +212,8 @@ final class OfflineSourceStore: ObservableObject {
             onEnd()
             return
         }
-        Task { @MainActor in
+        searchTask?.cancel()
+        searchTask = Task { @MainActor in
             await withTaskGroup(of: SearchOutcome.self) { group in
                 var next = 0
                 let workers = max(1, min(concurrency, sources.count))
@@ -219,6 +225,10 @@ final class OfflineSourceStore: ObservableObject {
                     }
                 }
                 while let outcome = await group.next() {
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        break
+                    }
                     if !outcome.books.isEmpty { onBooks(outcome.books) }
                     if let error = outcome.error { onError(error) }
                     if next < sources.count {
@@ -230,8 +240,15 @@ final class OfflineSourceStore: ObservableObject {
                     }
                 }
             }
+            guard !Task.isCancelled else { return }
             onEnd()
         }
+    }
+
+    /// 手动停止本地多源搜索；已出的结果由界面保留。
+    func cancelSearch() {
+        searchTask?.cancel()
+        searchTask = nil
     }
 
     private func searchOne(_ source: OfflineSource, word: String) async -> SearchOutcome {

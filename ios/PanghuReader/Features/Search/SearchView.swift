@@ -204,9 +204,16 @@ struct SearchView: View {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("正在搜索其他书源…")
+                Spacer()
+                Button("停止") {
+                    stream.stop()
+                    searching = false
+                }
+                .font(.caption.weight(.medium))
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            .padding(.horizontal, 20)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 18)
             .padding(.bottom, 20)

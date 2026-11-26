@@ -1443,16 +1443,18 @@ struct ReaderView: View {
         loading = true
         error = nil
         do {
-            chapters = try await client.chapters(book: book)
-            if chapters.isEmpty, let cached = ReaderCache.loadTOC(bookUrl: book.bookUrl) {
+            // 目录缓存优先：只要本机有 TOC，就不再请求后端；清缓存后才会重新拉取。
+            if let cached = ReaderCache.loadTOC(bookUrl: book.bookUrl), !cached.isEmpty {
                 chapters = cached
+            } else {
+                chapters = try await client.chapters(book: book)
+                guard !chapters.isEmpty else {
+                    self.error = "这本书的目录是空的，书源可能暂时不可用"
+                    loading = false
+                    return
+                }
+                ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: chapters)
             }
-            guard !chapters.isEmpty else {
-                self.error = "这本书的目录是空的，书源可能暂时不可用"
-                loading = false
-                return
-            }
-            ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: chapters)
             var target = min(max(0, startChapter ?? book.durChapterIndex), max(0, chapters.count - 1))
             if startChapter != nil {
                 await loadChapter(target, restorePosition: 0, restoring: false)

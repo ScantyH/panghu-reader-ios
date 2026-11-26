@@ -88,6 +88,7 @@ enum ReaderCache {
 
     /// 只清除这本书的本机缓存；没有 bookUrl 的旧缓存无法归属，会保留。
     static func clear(bookUrl: String) {
+        clearTOC(bookUrl: bookUrl)
         guard let names = try? FileManager.default.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: nil,
@@ -110,8 +111,11 @@ enum ReaderCache {
         }
     }
 
-    static func saveTOC(bookUrl: String, chapters: [Chapter]) {
-        ensureFolder()
+    static func clearTOC(bookUrl: String) {
+        try? FileManager.default.removeItem(at: file([bookUrl, "toc"]))
+    }
+
+    static func saveTOC(bookUrl: String, chapters: [Chapter]) {        ensureFolder()
         let list = chapters.map { chapter -> [String: Any] in
             [
                 "index": chapter.index,
