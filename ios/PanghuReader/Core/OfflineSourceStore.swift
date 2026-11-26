@@ -191,13 +191,18 @@ final class OfflineSourceStore: ObservableObject {
     /// 并行搜索：最多 concurrency 个书源同时跑，谁先出结果谁先回调。
     func searchStreaming(
         _ keyword: String,
+        group: String? = nil,
         concurrency: Int = 4,
         onBooks: @escaping ([OfflineSearchBook]) -> Void,
         onError: @escaping (String) -> Void,
         onEnd: @escaping () -> Void
     ) {
         let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sources = executableSources
+        let sources = executableSources.filter { source in
+            guard let group, !group.isEmpty else { return true }
+            if group == "__none__" { return source.group.isEmpty }
+            return source.group == group
+        }
         guard !word.isEmpty, !sources.isEmpty else {
             onEnd()
             return

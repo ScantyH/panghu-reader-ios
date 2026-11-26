@@ -563,6 +563,12 @@ struct ReaderView: View {
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
             .first(where: { $0.isKeyWindow })?.safeAreaInsets ?? UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        // 顶部/底部用同一个垂直边距：既避开顶栏和页脚 HUD，也保证上下留白一致。
+        let verticalInset = max(
+            safe.top + 6 + topPadding,
+            safe.bottom + 26 + bottomPadding,
+            56
+        )
         var config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
@@ -571,7 +577,7 @@ struct ReaderView: View {
             alignment: textAlignment,
             fontName: fontName,
             theme: theme,
-            textInsets: UIEdgeInsets(top: safe.top + 2 + topPadding, left: leftPadding, bottom: safe.bottom + 8 + bottomPadding, right: rightPadding),
+            textInsets: UIEdgeInsets(top: verticalInset, left: leftPadding, bottom: verticalInset, right: rightPadding),
             title: chapterTitle.isEmpty ? "" : "　" + chapterTitle,
             titleFontSize: fontSize * titleScale
         )

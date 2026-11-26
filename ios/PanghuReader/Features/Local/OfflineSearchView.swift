@@ -12,6 +12,7 @@ struct OfflineSearchView: View {
     @State private var errors: [String] = []
     @State private var message: String?
     @State private var opening: OfflineSearchBook?
+    @AppStorage("local.search.group") private var sourceScope = ""
 
     var body: some View {
         NavigationStack {
@@ -107,6 +108,28 @@ struct OfflineSearchView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        Button {
+                            sourceScope = ""
+                        } label: {
+                            if sourceScope.isEmpty { Label("全部书源", systemImage: "checkmark") } else { Text("全部书源") }
+                        }
+                        ForEach(scopeGroups, id: \.self) { group in
+                            Button {
+                                sourceScope = group
+                            } label: {
+                                if sourceScope == group {
+                                    Label(scopeLabel(group), systemImage: "checkmark")
+                                } else {
+                                    Text(scopeLabel(group))
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         runSearch()
                     } label: {
@@ -117,6 +140,12 @@ struct OfflineSearchView: View {
                         }
                     }
                     .disabled(searching || keyword.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .task {
+                // 记住的书源分组如果已被删除/改名，回到全部书源。
+                if !sourceScope.isEmpty, !scopeGroups.contains(sourceScope) {
+                    sourceScope = ""
                 }
             }
             .fullScreenCover(item: $opening) { book in
@@ -135,6 +164,15 @@ struct OfflineSearchView: View {
         }
     }
 
+    private var scopeGroups: [String] {
+        Array(Set(store.executableSources.map { $0.group.isEmpty ? "__none__" : $0.group }))
+            .sorted { scopeLabel($0).localizedStandardCompare(scopeLabel($1)) == .orderedAscending }
+    }
+
+    private func scopeLabel(_ value: String) -> String {
+        value == "__none__" ? "未分组" : value
+    }
+
     private func runSearch() {
         let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !word.isEmpty, !searching else { return }
@@ -143,6 +181,7 @@ struct OfflineSearchView: View {
         results = []
         store.searchStreaming(
             word,
+            group: sourceScope,
             concurrency: 4,
             onBooks: { books in
                 append(books)

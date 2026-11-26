@@ -5,7 +5,7 @@ struct SearchView: View {
     @State private var query = ""
     @State private var hits: [SearchHit] = []
     @State private var bundles: [SourceBundle] = []
-    @State private var scope = ""
+    @AppStorage("search.scope") private var scope = ""
     @State private var searching = false
     @State private var error: String?
     @State private var sourceError: String?
@@ -96,6 +96,10 @@ struct SearchView: View {
     private func loadBundles() async {
         guard let client = session.client else { return }
         bundles = (try? await client.sourceBundles()) ?? []
+        // 记住的书源批次如果已经被删除/改名，回到“全部书源”。
+        if !scope.isEmpty, !bundles.contains(where: { $0.name == scope }) {
+            scope = ""
+        }
     }
 
     private func runSearch() {

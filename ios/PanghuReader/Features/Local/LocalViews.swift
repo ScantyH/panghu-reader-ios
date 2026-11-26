@@ -483,7 +483,7 @@ struct LocalReaderView: View {
 
     private var pagedContent: some View {
         GeometryReader { geo in
-            let insets = UIEdgeInsets(top: 64, left: horizontalPadding, bottom: 42, right: horizontalPadding)
+            let insets = UIEdgeInsets(top: 64, left: horizontalPadding, bottom: 64, right: horizontalPadding)
             let textSize = CGSize(
                 width: max(160, geo.size.width - insets.left - insets.right),
                 height: max(200, geo.size.height - insets.top - insets.bottom)
