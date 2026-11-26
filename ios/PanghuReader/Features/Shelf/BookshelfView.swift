@@ -11,6 +11,7 @@ struct BookshelfView: View {
     @State private var selected = Set<String>()
     @State private var updateChecking = false
     @State private var updateMessage: String?
+    @State private var showGroupManager = false
     @AppStorage("shelf.viewMode") private var viewMode = 0
     private var isList: Bool { viewMode == 1 }
 
@@ -60,6 +61,13 @@ struct BookshelfView: View {
                 }
             }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+            .sheet(isPresented: $showGroupManager) {
+                ShelfGroupManagerView(
+                    groups: groups,
+                    count: { group in books.filter { $0.group == group.groupId }.count },
+                    onChanged: { await load() }
+                )
+            }
             .alert("提示", isPresented: Binding(
                 get: { updateMessage != nil },
                 set: { if !$0 { updateMessage = nil } }
@@ -193,6 +201,11 @@ struct BookshelfView: View {
                     Label(updateChecking ? "检查更新中…" : "检查连载更新", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(updateChecking)
+                Button {
+                    showGroupManager = true
+                } label: {
+                    Label("分组管理", systemImage: "folder")
+                }
                 if let url = session.client?.webURL(path: "bookshelf") {
                     Link(destination: url) {
                         Label("在浏览器打开网页版", systemImage: "safari")
