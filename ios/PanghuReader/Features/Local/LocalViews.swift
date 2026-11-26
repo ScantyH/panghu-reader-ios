@@ -960,6 +960,12 @@ enum LocalBookTypes {
 
 // MARK: - 本地书源 / 订阅
 
+private struct LocalSourceImportPayload: Identifiable {
+    let id = UUID()
+    let items: [Any]
+    let name: String
+}
+
 struct LocalSourcesView: View {
     @ObservedObject private var store = LocalSourcesStore.shared
     @ObservedObject private var sourceStore = OfflineSourceStore.shared
@@ -973,6 +979,8 @@ struct LocalSourcesView: View {
     @State private var showPasteJSON = false
     @State private var pastedJSON = ""
     @State private var showQRImport = false
+    @State private var pendingImport: LocalSourceImportPayload?
+    @State private var query = ""
 
     var body: some View {
         List {
@@ -1072,13 +1080,48 @@ struct LocalSourcesView: View {
             }
         }
         .navigationTitle("本地书源")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索书源")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button {
+                        setAllEnabled(true)
+                    } label: {
+                        Label("全部启用", systemImage: "play.circle")
+                    }
+                    Button {
+                        setAllEnabled(false)
+                    } label: {
+                        Label("全部停用", systemImage: "pause.circle")
+                    }
+                    Button {
+                        if expandedSourceGroups.count == sourceGroups.count {
+                            expandedSourceGroups.removeAll()
+                        } else {
+                            expandedSourceGroups = Set(sourceGroups.map(\.0))
+                        }
+                    } label: {
+                        Label(expandedSourceGroups.count == sourceGroups.count ? "收起全部" : "展开全部", systemImage: "chevron.up.chevron.down")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+        }
         .sheet(isPresented: $importing) {
             SourceDocumentPicker(
                 onPick: { url in
                     importing = false
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     do {
-                        let item = try store.importFile(url: url)
-                        finishImport(item)
+                        let data = try Data(contentsOf: url)
+                        let json = try JSONSerialization.jsonObject(with: data)
+                        let items = Self.normalizeSourceObjects(json)
+                        guard !items.isEmpty else {
+                            throw LocalLibraryError.message("文件里没有可导入的书源")
+                        }
+                        pendingImport = LocalSourceImportPayload(items: items, name: url.lastPathComponent)
                     } catch {
                         message = error.localizedDescription
                     }
@@ -1142,8 +1185,15 @@ struct LocalSourcesView: View {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("导入") {
                             do {
-                                let item = try store.importText(pastedJSON)
-                                finishImport(item)
+                                guard let data = pastedJSON.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
+                                      let json = try? JSONSerialization.jsonObject(with: data) else {
+                                    throw LocalLibraryError.message("粘贴内容不是有效 JSON")
+                                }
+                                let items = Self.normalizeSourceObjects(json)
+                                guard !items.isEmpty else {
+                                    throw LocalLibraryError.message("没有可导入的书源")
+                                }
+                                pendingImport = LocalSourceImportPayload(items: items, name: "粘贴的书源.json")
                                 showPasteJSON = false
                                 pastedJSON = ""
                             } catch {
@@ -1160,6 +1210,20 @@ struct LocalSourcesView: View {
                 Task { await importFromQR(code) }
             }
         }
+        .sheet(item: $pendingImport) { payload in
+            SourceImportPreview(
+                items: payload.items,
+                existingURLs: Set(sourceStore.sources.map(\.bookSourceUrl)),
+                sourceLabel: payload.name
+            ) { chosen in
+                do {
+                    let item = try store.importObjects(chosen, name: payload.name)
+                    finishImport(item)
+                } catch {
+                    message = error.localizedDescription
+                }
+            }
+        }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -1174,9 +1238,9 @@ struct LocalSourcesView: View {
         let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         do {
-            let item: LocalSourceFile
             if text.hasPrefix("http://") || text.hasPrefix("https://") {
-                item = try await store.importRemote(urlString: text)
+                let item = try await store.importRemote(urlString: text)
+                finishImport(item)
             } else {
                 var jsonText = text
                 if text.hasPrefix("legado://"),
@@ -1190,13 +1254,35 @@ struct LocalSourcesView: View {
                         jsonText = decoded
                     }
                 }
-                item = try store.importText(jsonText)
+                guard let data = jsonText.data(using: .utf8),
+                      let json = try? JSONSerialization.jsonObject(with: data) else {
+                    throw LocalLibraryError.message("二维码内容不是有效 JSON")
+                }
+                let items = Self.normalizeSourceObjects(json)
+                guard !items.isEmpty else {
+                    throw LocalLibraryError.message("二维码里没有可导入的书源")
+                }
+                showQRImport = false
+                pendingImport = LocalSourceImportPayload(items: items, name: "扫码导入的书源.json")
             }
-            finishImport(item)
-            showQRImport = false
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private static func normalizeSourceObjects(_ json: Any) -> [Any] {
+        if let array = json as? [Any] {
+            return array.filter { $0 is [String: Any] }
+        }
+        if let dict = json as? [String: Any] {
+            if let sources = dict["sources"] as? [Any] {
+                return sources.filter { $0 is [String: Any] }
+            }
+            if dict["bookSourceUrl"] != nil {
+                return [dict]
+            }
+        }
+        return []
     }
 
     private func finishImport(_ item: LocalSourceFile) {
@@ -1212,9 +1298,22 @@ struct LocalSourcesView: View {
     }
 
     private var sourceGroups: [(String, [OfflineSource])] {
-        Dictionary(grouping: sourceStore.sources, by: { $0.group.isEmpty ? "未分组" : $0.group })
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = key.isEmpty ? sourceStore.sources : sourceStore.sources.filter {
+            $0.name.localizedCaseInsensitiveContains(key)
+                || $0.bookSourceUrl.localizedCaseInsensitiveContains(key)
+                || $0.group.localizedCaseInsensitiveContains(key)
+        }
+        return Dictionary(grouping: filtered, by: { $0.group.isEmpty ? "未分组" : $0.group })
             .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
             .map { ($0.key, $0.value.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) }
+    }
+
+    private func setAllEnabled(_ enabled: Bool) {
+        for source in sourceStore.sources {
+            sourceStore.setEnabled(source, enabled: enabled)
+        }
+        message = enabled ? "已启用全部书源" : "已停用全部书源"
     }
 
     private func sourceRow(_ source: OfflineSource) -> some View {

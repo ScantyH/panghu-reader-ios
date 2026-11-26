@@ -79,6 +79,15 @@ final class LocalSourcesStore: ObservableObject {
         return try store(data: data, name: name)
     }
 
+    /// 导入预检后，只保存用户勾选的书源对象。
+    func importObjects(_ items: [Any], name: String = "导入的书源.json") throws -> LocalSourceFile {
+        guard !items.isEmpty else {
+            throw LocalLibraryError.message("没有选择书源")
+        }
+        let data = try JSONSerialization.data(withJSONObject: items, options: [.prettyPrinted, .sortedKeys])
+        return try store(data: data, name: name)
+    }
+
     private func store(data: Data, name: String) throws -> LocalSourceFile {
         let count: Int
         let kind: String
