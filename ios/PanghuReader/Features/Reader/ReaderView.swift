@@ -717,9 +717,26 @@ struct ReaderView: View {
 
     private func godCommentImage(_ comment: DpComment, width: CGFloat) -> UIImage? {
         guard width > 0 else { return nil }
-        let renderer = ImageRenderer(content: GodCommentArtCard(comment: comment, theme: theme, width: width))
+        let base = ImageRenderer(content: GodCommentArtCard(comment: comment, theme: theme, width: width))
+        base.scale = UIScreen.main.scale
+        guard let natural = base.uiImage else { return nil }
+
+        // 固定行数分页：把卡片高度向上取整到行高整数倍，卡片后面的文字才能回到同一基线。
+        let font = fontName.isEmpty
+            ? UIFont.systemFont(ofSize: fontSize)
+            : (UIFont(name: fontName, size: fontSize) ?? UIFont.systemFont(ofSize: fontSize))
+        let lineUnit = max(1, font.lineHeight + max(0, fontSize * (lineHeight - 1)))
+        let rows = max(1, Int(ceil(natural.size.height / lineUnit)))
+        let targetHeight = CGFloat(rows) * lineUnit
+
+        let renderer = ImageRenderer(content: GodCommentArtCard(
+            comment: comment,
+            theme: theme,
+            width: width,
+            targetHeight: targetHeight
+        ))
         renderer.scale = UIScreen.main.scale
-        return renderer.uiImage
+        return renderer.uiImage ?? natural
     }
 
     private func syncCurlPage(_ pages: [CurlPage]) {

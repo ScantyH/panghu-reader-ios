@@ -171,9 +171,9 @@ struct CurlPageConfig {
                 } else if match.range(at: 2).location != NSNotFound {
                     let paragraph = Int(nsText.substring(with: match.range(at: 2))) ?? 0
                     let cardParagraph = NSMutableParagraphStyle()
-                    cardParagraph.lineSpacing = max(0, fontSize * (lineHeight - 1))
-                    cardParagraph.paragraphSpacing = max(0, fontSize * paragraphSpacing)
-                    cardParagraph.alignment = .left
+                    // 固定行数分页时卡片行不能再加行距，否则卡片高度无法和行高整数倍对齐。
+                    cardParagraph.lineSpacing = fixedLineCount ? 0 : max(0, fontSize * (lineHeight - 1))
+                    cardParagraph.paragraphSpacing = 0
                     // 神评论卡片单独占满一行，不跟正文首行缩进
                     cardParagraph.firstLineHeadIndent = 0
                     let cardAttributes: [NSAttributedString.Key: Any] = [

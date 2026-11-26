@@ -580,6 +580,7 @@ struct GodCommentArtCard: View {
     let comment: DpComment
     let theme: ReaderTheme
     let width: CGFloat
+    var targetHeight: CGFloat? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -618,6 +619,7 @@ struct GodCommentArtCard: View {
         }
         .padding(14)
         .frame(width: width, alignment: .leading)
+        .frame(width: width, height: targetHeight, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(theme.text.opacity(0.06))
