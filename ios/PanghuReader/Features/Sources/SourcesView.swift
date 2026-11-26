@@ -11,6 +11,7 @@ struct SourcesView: View {
     @State private var showURLImport = false
     @State private var showFileImport = false
     @State private var showQRImport = false
+    @State private var pendingImport: SourceImportPayload?
     @State private var expandedGroups: Set<String> = []
     @State private var showBatchTest = false
     @State private var exportURL: URL?
@@ -20,6 +21,16 @@ struct SourcesView: View {
     @State private var editMode: EditMode = .inactive
     @State private var selection = Set<String>()
     @State private var showBatchDelete = false
+    @State private var editingSource: BookSourceRow?
+    @State private var debuggingSource: BookSourceRow?
+    @State private var showNewGroup = false
+    @State private var newGroupName = ""
+    @State private var showGroupManager = false
+
+    private var groups: [String] {
+        Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
 
     private var filtered: [BookSourceRow] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -60,6 +71,33 @@ struct SourcesView: View {
             QRCodeImportView { code in
                 Task { await importFromQR(code) }
             }
+        }
+        .sheet(item: $pendingImport) { payload in
+            SourceImportPreview(
+                items: payload.items,
+                existingURLs: Set(sources.map(\.bookSourceUrl)),
+                sourceLabel: payload.label
+            ) { chosen in
+                Task { await performImport(chosen) }
+            }
+        }
+        .sheet(item: $editingSource) { source in
+            NavigationStack {
+                SourceEditorView(source: source)
+            }
+        }
+        .sheet(item: $debuggingSource) { source in
+            NavigationStack {
+                SourceDebugView(source: source)
+            }
+        }
+        .sheet(isPresented: $showGroupManager) {
+            SourceGroupManagerView(
+                groups: groups,
+                count: { group in sources.filter { $0.bookSourceGroup == group }.count },
+                onRename: { old, new in await renameGroup(old, to: new) },
+                onDelete: { group in await deleteGroup(group) }
+            )
         }
         .fileImporter(isPresented: $showFileImport, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
             switch result {
@@ -244,6 +282,16 @@ struct SourcesView: View {
                 Label(source.enabled ? "停用" : "启用", systemImage: source.enabled ? "pause.circle" : "play.circle")
             }
             Button {
+                editingSource = source
+            } label: {
+                Label("编辑 JSON", systemImage: "curlybraces")
+            }
+            Button {
+                debuggingSource = source
+            } label: {
+                Label("分阶段调试", systemImage: "ladybug")
+            }
+            Button {
                 UIPasteboard.general.string = source.bookSourceUrl
                 message = "书源地址已复制"
             } label: {
@@ -291,6 +339,11 @@ struct SourcesView: View {
                     Label("扫码 / 相册导入", systemImage: "qrcode.viewfinder")
                 }
                 Button {
+                    showGroupManager = true
+                } label: {
+                    Label("分组管理", systemImage: "folder")
+                }
+                Button {
                     UIPasteboard.general.string = session.client?.subscribeURL ?? ""
                     message = "订阅地址已复制，可粘贴到「阅读 3」客户端。"
                 } label: {
@@ -328,9 +381,22 @@ struct SourcesView: View {
     }
 
     private var batchBar: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 16) {
             Text("已选 \(selection.count)").font(.caption).foregroundStyle(.secondary)
             Spacer()
+            Menu {
+                Button("未分组") { Task { await batchMove(to: "") } }
+                ForEach(groups, id: \.self) { group in
+                    Button(group) { Task { await batchMove(to: group) } }
+                }
+                Button("新建分组…") {
+                    newGroupName = ""
+                    showNewGroup = true
+                }
+            } label: {
+                Text("分组")
+            }
+            .disabled(selection.isEmpty)
             Button("启用") { Task { await batchSetEnabled(true) } }
                 .disabled(selection.isEmpty)
             Button("停用") { Task { await batchSetEnabled(false) } }
@@ -342,6 +408,17 @@ struct SourcesView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .background(.bar)
+        .alert("新建分组", isPresented: $showNewGroup) {
+            TextField("分组名称", text: $newGroupName)
+            Button("移动") {
+                let name = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { return }
+                Task { await batchMove(to: name) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("把已选的 \(selection.count) 个书源移动到新分组。")
+        }
     }
 
     private var urlImportSheet: some View {
@@ -424,10 +501,8 @@ struct SourcesView: View {
     }
 
     private func importFromFile(_ url: URL) async {
-        guard let client = session.client else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        busy = true
         do {
             let data = try Data(contentsOf: url)
             let json = try JSONSerialization.jsonObject(with: data)
@@ -435,23 +510,18 @@ struct SourcesView: View {
             guard !normalized.isEmpty else {
                 throw LocalLibraryError.message("文件里没有可导入的书源")
             }
-            try await client.importSources(json: normalized)
-            await load()
-            message = "已导入 \(normalized.count) 个书源"
+            pendingImport = SourceImportPayload(items: normalized, label: url.lastPathComponent)
         } catch {
             message = error.localizedDescription
         }
-        busy = false
     }
 
     private func importFromClipboard() async {
-        guard let client = session.client else { return }
         guard let text = UIPasteboard.general.string,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             message = "剪贴板里没有 JSON 文本"
             return
         }
-        busy = true
         do {
             guard let data = text.data(using: .utf8),
                   let json = try? JSONSerialization.jsonObject(with: data) else {
@@ -461,27 +531,35 @@ struct SourcesView: View {
             guard !normalized.isEmpty else {
                 throw LocalLibraryError.message("剪贴板里没有可导入的书源")
             }
-            try await client.importSources(json: normalized)
-            await load()
-            message = "已从剪贴板导入 \(normalized.count) 个书源"
+            pendingImport = SourceImportPayload(items: normalized, label: "剪贴板")
         } catch {
             message = error.localizedDescription
         }
-        busy = false
     }
 
     private func importFromQR(_ code: String) async {
         guard let client = session.client else { return }
-        busy = true
         do {
             let normalized = try await resolveSourceCode(code, client: client)
             guard !normalized.isEmpty else {
                 throw LocalLibraryError.message("二维码里没有可导入的书源")
             }
-            try await client.importSources(json: normalized)
-            await load()
             showQRImport = false
-            message = "已导入 \(normalized.count) 个书源"
+            pendingImport = SourceImportPayload(items: normalized, label: "扫码 / 相册")
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func performImport(_ items: [Any]) async {
+        guard let client = session.client else { return }
+        guard !items.isEmpty else { return }
+        busy = true
+        do {
+            try await client.importSources(json: items)
+            await load()
+            showURLImport = false
+            message = "已导入 \(items.count) 个书源"
         } catch {
             message = error.localizedDescription
         }
@@ -516,7 +594,8 @@ struct SourcesView: View {
         return Self.normalizeSources(json)
     }
 
-    private func batchSetEnabled(_ enabled: Bool) async {        guard let client = session.client else { return }
+    private func batchSetEnabled(_ enabled: Bool) async {
+        guard let client = session.client else { return }
         let targets = sources.filter { selection.contains($0.bookSourceUrl) }
         guard !targets.isEmpty else { return }
         busy = true
@@ -528,6 +607,42 @@ struct SourcesView: View {
         editMode = .inactive
         busy = false
         message = enabled ? "已启用 \(targets.count) 个书源" : "已停用 \(targets.count) 个书源"
+    }
+
+    private func batchMove(to group: String) async {
+        guard let client = session.client else { return }
+        let targets = sources.filter { selection.contains($0.bookSourceUrl) }
+        guard !targets.isEmpty else { return }
+        busy = true
+        for source in targets {
+            guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl),
+                  var dict = raw as? [String: Any] else { continue }
+            dict["bookSourceGroup"] = group
+            try? await client.saveBookSourceRaw(json: dict)
+        }
+        await load()
+        selection.removeAll()
+        editMode = .inactive
+        busy = false
+        message = group.isEmpty ? "已移出分组" : "已移动到「\(group)」"
+    }
+
+    private func renameGroup(_ old: String, to new: String) async {
+        guard let client = session.client else { return }
+        busy = true
+        for source in sources where source.bookSourceGroup == old {
+            guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl),
+                  var dict = raw as? [String: Any] else { continue }
+            dict["bookSourceGroup"] = new
+            try? await client.saveBookSourceRaw(json: dict)
+        }
+        await load()
+        busy = false
+        message = new.isEmpty ? "已删除分组「\(old)」" : "已重命名为「\(new)」"
+    }
+
+    private func deleteGroup(_ group: String) async {
+        await renameGroup(group, to: "")
     }
 
     private func batchDelete() async {
@@ -614,10 +729,8 @@ struct SourcesView: View {
                 message = "链接里没有解析到书源"
                 return
             }
-            try await client.importSources(json: items)
             showURLImport = false
-            await load()
-            message = "已导入 \(items.count) 个书源"
+            pendingImport = SourceImportPayload(items: items, label: text)
         } catch {
             message = error.localizedDescription
         }
@@ -626,3 +739,10 @@ struct SourcesView: View {
 
 
 }
+
+private struct SourceImportPayload: Identifiable {
+    let id = UUID()
+    let items: [Any]
+    let label: String
+}
+
