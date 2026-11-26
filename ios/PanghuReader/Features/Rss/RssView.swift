@@ -154,6 +154,7 @@ struct RssView: View {
 struct RssArticlesView: View {
     @EnvironmentObject private var session: Session
     let source: RssSource
+    @ObservedObject private var readStore = RssReadStore.shared
 
     @State private var articles: [RssArticle] = []
     @State private var loading = true
@@ -171,27 +172,42 @@ struct RssArticlesView: View {
                 List(articles) { article in
                     NavigationLink {
                         RssArticleView(article: article)
+                            .onAppear { readStore.markRead(article.link) }
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(article.title)
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(2)
-                            if !article.pubDate.isEmpty {
-                                Text(article.pubDate)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if !article.description.isEmpty {
-                                Text(article.description)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        HStack(alignment: .top, spacing: 8) {
+                            Circle()
+                                .fill(readStore.isRead(article.link) ? Color.clear : Color.accentColor)
+                                .frame(width: 6, height: 6)
+                                .padding(.top, 7)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(article.title)
+                                    .font(.subheadline.weight(readStore.isRead(article.link) ? .regular : .semibold))
                                     .lineLimit(2)
+                                if !article.pubDate.isEmpty {
+                                    Text(article.pubDate)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !article.description.isEmpty {
+                                    Text(article.description)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
                             }
                         }
                         .padding(.vertical, 2)
                     }
                 }
                 .listStyle(.plain)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("全部已读") {
+                            readStore.markAll(articles.map(\.link))
+                        }
+                        .font(.caption)
+                    }
+                }
             }
         }
         .navigationTitle(source.sourceName)

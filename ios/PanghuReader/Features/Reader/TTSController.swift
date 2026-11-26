@@ -10,6 +10,15 @@ final class TTSController: NSObject, ObservableObject {
     @Published var rate: Double = 0.5 {
         didSet { UserDefaults.standard.set(rate, forKey: "tts.rate") }
     }
+    @Published var voiceIdentifier: String? = nil {
+        didSet { UserDefaults.standard.set(voiceIdentifier ?? "", forKey: "tts.voice") }
+    }
+
+    var voices: [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("zh") }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
 
     private let synthesizer = AVSpeechSynthesizer()
     private var queue: [String] = []
@@ -18,6 +27,8 @@ final class TTSController: NSObject, ObservableObject {
     override init() {
         super.init()
         rate = UserDefaults.standard.object(forKey: "tts.rate") as? Double ?? 0.5
+        let storedVoice = UserDefaults.standard.string(forKey: "tts.voice") ?? ""
+        voiceIdentifier = storedVoice.isEmpty ? nil : storedVoice
         synthesizer.delegate = self
     }
 
@@ -67,7 +78,12 @@ final class TTSController: NSObject, ObservableObject {
         let text = queue[index]
         currentText = text
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        if let voiceIdentifier,
+           let voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier) {
+            utterance.voice = voice
+        } else {
+            utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        }
         utterance.rate = Float(min(0.8, max(0.3, rate)))
         utterance.pitchMultiplier = 1.0
         synthesizer.speak(utterance)

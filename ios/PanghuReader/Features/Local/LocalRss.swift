@@ -204,6 +204,7 @@ private final class RSSParser: NSObject, XMLParserDelegate {
 
 struct LocalRssView: View {
     @ObservedObject private var store = LocalRssStore.shared
+    @ObservedObject private var readStore = RssReadStore.shared
     @State private var showAdd = false
     @State private var newURL = ""
     @State private var articleURL: URL?
@@ -221,22 +222,31 @@ struct LocalRssView: View {
                     }
                     ForEach(feed.articles) { article in
                         Button {
+                            readStore.markRead(article.link)
                             if let url = URL(string: article.link) {
                                 articleURL = url
                             }
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(article.title).font(.subheadline.weight(.medium)).lineLimit(2)
-                                if !article.summary.isEmpty {
-                                    Text(article.summary)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                            HStack(alignment: .top, spacing: 8) {
+                                Circle()
+                                    .fill(readStore.isRead(article.link) ? Color.clear : Color.accentColor)
+                                    .frame(width: 6, height: 6)
+                                    .padding(.top, 7)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(article.title)
+                                        .font(.subheadline.weight(readStore.isRead(article.link) ? .regular : .semibold))
                                         .lineLimit(2)
-                                }
-                                if !article.pubDate.isEmpty {
-                                    Text(article.pubDate)
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
+                                    if !article.summary.isEmpty {
+                                        Text(article.summary)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                    if !article.pubDate.isEmpty {
+                                        Text(article.pubDate)
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
                                 }
                             }
                         }
@@ -264,6 +274,12 @@ struct LocalRssView: View {
             if store.feeds.isEmpty { await store.refresh() }
         }
         .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("全部已读") {
+                    readStore.markAll(store.feeds.flatMap { $0.articles.map(\.link) })
+                }
+                .font(.caption)
+            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
                     newURL = ""

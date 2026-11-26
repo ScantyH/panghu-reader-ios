@@ -40,6 +40,24 @@ struct TTSControlView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
+                        Text("音色")
+                        Spacer()
+                    }
+                    .font(.caption)
+                    Picker("音色", selection: Binding(
+                        get: { tts.voiceIdentifier ?? "" },
+                        set: { tts.voiceIdentifier = $0.isEmpty ? nil : $0 }
+                    )) {
+                        Text("系统默认").tag("")
+                        ForEach(tts.voices, id: \.identifier) { voice in
+                            Text("\(voice.name) · \(voice.language)").tag(voice.identifier)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
                         Text("语速")
                         Spacer()
                         Text(String(format: "%.2f", tts.rate)).foregroundStyle(.secondary)

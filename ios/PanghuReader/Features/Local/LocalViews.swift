@@ -990,6 +990,7 @@ struct LocalSourcesView: View {
     @State private var showQRImport = false
     @State private var pendingImport: LocalSourceImportPayload?
     @State private var query = ""
+    @State private var loginSource: OfflineSource?
 
     var body: some View {
         List {
@@ -1143,6 +1144,9 @@ struct LocalSourcesView: View {
         }
         .sheet(item: $editingSource) { source in
             OfflineSourceVarsView(source: source)
+        }
+        .sheet(item: $loginSource) { source in
+            LocalSourceLoginView(source: source)
         }
         .sheet(isPresented: $showRemote) {
             NavigationStack {
@@ -1349,6 +1353,15 @@ struct LocalSourcesView: View {
                     .foregroundStyle(.red)
             }
             Spacer()
+            if !source.loginUrl.isEmpty {
+                Button {
+                    loginSource = source
+                } label: {
+                    Image(systemName: "person.crop.circle").font(.footnote)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("登录书源")
+            }
             Button {
                 editingSource = source
             } label: {
