@@ -78,7 +78,7 @@ struct ReaderDisplayPanel: View {
 
     private var header: some View {
         ZStack {
-            Text("阅读样式")
+            Text("外观")
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(.primary)
             HStack {
@@ -479,6 +479,7 @@ struct ReaderScreenPanel: View {
     let onApply: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("reader.preloadCount") private var preloadCount = 5
 
     var body: some View {
         NavigationStack {
@@ -513,7 +514,7 @@ struct ReaderScreenPanel: View {
                 }
 
                 Section {
-                    LabeledContent("网络小说", value: "自动预加载后 5 章")
+                    LabeledContent("网络小说", value: preloadCount == 0 ? "已关闭预加载" : "自动预加载后 \(preloadCount) 章")
                     LabeledContent("本地小说", value: "自动预加载后 20 章")
                     LabeledContent("段评", value: "预加载标记与本章说")
                 } header: {
