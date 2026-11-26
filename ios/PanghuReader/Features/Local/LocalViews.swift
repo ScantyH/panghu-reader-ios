@@ -981,6 +981,7 @@ struct LocalSourcesView: View {
     @State private var movingSource: OfflineSource?
     @State private var moveGroup = ""
     @State private var deletingSource: OfflineSource?
+    @State private var showBatch = false
 
     var body: some View {
         List {
@@ -1103,6 +1104,11 @@ struct LocalSourcesView: View {
                     } label: {
                         Label(expandedSourceGroups.count == sourceGroups.count ? "收起全部" : "展开全部", systemImage: "chevron.up.chevron.down")
                     }
+                    Button {
+                        showBatch = true
+                    } label: {
+                        Label("批量管理书源", systemImage: "checklist")
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -1137,6 +1143,9 @@ struct LocalSourcesView: View {
         }
         .sheet(item: $loginSource) { source in
             LocalSourceLoginView(source: source)
+        }
+        .sheet(isPresented: $showBatch) {
+            LocalSourceBatchView()
         }
         .sheet(item: $movingSource) { source in
             NavigationStack {
