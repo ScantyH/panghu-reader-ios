@@ -526,12 +526,16 @@ struct WebBookReaderView: View {
 
     private func loadContent(_ target: Int, force: Bool = false) async {
         guard chapters.indices.contains(target) else { return }
-        if !force, let cached = cache[target] {
-            let parsed = LocalDpParser.parse(cached)
-            text = parsed.text
-            dpMarkers = parsed.markers
-            UserDefaults.standard.set(target, forKey: progressKey)
-            return
+        if !force {
+            let cached = cache[target] ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: target)?.text
+            if let cached {
+                cache[target] = cached
+                let parsed = LocalDpParser.parse(cached)
+                text = parsed.text
+                dpMarkers = parsed.markers
+                UserDefaults.standard.set(target, forKey: progressKey)
+                return
+            }
         }
         loadingContent = true
         error = nil
@@ -539,6 +543,12 @@ struct WebBookReaderView: View {
             let runtime = try await store.runtime(forBook: book)
             let content = try await runtime.content(chapterUrl: chapters[target].url)
             cache[target] = content
+            ReaderCache.saveChapter(
+                bookUrl: book.bookUrl,
+                index: target,
+                title: chapters[target].title,
+                text: content
+            )
             let parsed = LocalDpParser.parse(content)
             text = parsed.text
             dpMarkers = parsed.markers

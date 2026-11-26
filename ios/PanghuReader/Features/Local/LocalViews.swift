@@ -272,10 +272,11 @@ struct LocalReaderView: View {
     @AppStorage("reader.fontName") private var fontName = ""
     @AppStorage("reader.turnMode") private var turnMode = "curl"
 
-    init(book: LocalBook) {
+    init(book: LocalBook, startIndex: Int? = nil, startParagraph: Int? = nil) {
         _book = State(initialValue: book)
-        _index = State(initialValue: min(max(0, book.progressIndex), max(0, book.chapters.count - 1)))
-        _topParagraph = State(initialValue: max(0, book.progressParagraph ?? 0))
+        let index = startIndex ?? book.progressIndex
+        _index = State(initialValue: min(max(0, index), max(0, book.chapters.count - 1)))
+        _topParagraph = State(initialValue: max(0, startParagraph ?? book.progressParagraph ?? 0))
     }
 
     private var theme: ReaderTheme {
@@ -834,6 +835,11 @@ struct LocalSettingsView: View {
                 }
                 Section("阅读资源") {
                     NavigationLink {
+                        LocalAllBookmarksView()
+                    } label: {
+                        Label("书签", systemImage: "bookmark")
+                    }
+                    NavigationLink {
                         LocalSourcesView()
                     } label: {
                         Label("本地书源与订阅", systemImage: "link")
@@ -855,6 +861,11 @@ struct LocalSettingsView: View {
                     }
                 }
                 Section("数据") {
+                    NavigationLink {
+                        LocalCacheView()
+                    } label: {
+                        Label("缓存管理", systemImage: "internaldrive")
+                    }
                     NavigationLink {
                         LocalBackupView()
                     } label: {
@@ -1036,6 +1047,8 @@ struct LocalSourcesView: View {
                 } label: {
                     Label("粘贴 JSON 文本", systemImage: "doc.on.clipboard")
                 }
+            } footer: {
+                Text("如果 iCloud 里的 JSON 是灰色不可选，先在「文件」App 中打开/下载它，或复制 JSON 文本后用「粘贴 JSON 文本」导入。")
             }
         }
         .navigationTitle("本地书源")
