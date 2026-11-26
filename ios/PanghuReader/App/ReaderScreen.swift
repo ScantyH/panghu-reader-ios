@@ -81,6 +81,18 @@ final class PanghuAppDelegate: NSObject, UIApplicationDelegate {
         UIViewController.panghuInstallHomeIndicatorSwizzle()
         return true
     }
+
+    func application(
+        _ app: UIApplication,
+        open url: URL,
+        options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+    ) -> Bool {
+        guard url.isFileURL else { return false }
+        Task { @MainActor in
+            DocumentImportCenter.shared.handle(url)
+        }
+        return true
+    }
 }
 
 extension UIViewController {

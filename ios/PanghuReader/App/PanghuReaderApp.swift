@@ -4,6 +4,7 @@ import SwiftUI
 struct PanghuReaderApp: App {
     @UIApplicationDelegateAdaptor(PanghuAppDelegate.self) private var appDelegate
     @StateObject private var session = Session()
+    @StateObject private var documentImport = DocumentImportCenter.shared
     @AppStorage("app.appearance") private var appearance = "system"
     @Environment(\.scenePhase) private var scenePhase
 
@@ -49,6 +50,17 @@ struct PanghuReaderApp: App {
             }
             .onReceive(NotificationCenter.default.publisher(for: .panghuNeedsLogin)) { _ in
                 session.signOut()
+            }
+            .onOpenURL { url in
+                documentImport.handle(url)
+            }
+            .alert("书源导入", isPresented: Binding(
+                get: { documentImport.message != nil },
+                set: { if !$0 { documentImport.message = nil } }
+            )) {
+                Button("好") { documentImport.message = nil }
+            } message: {
+                Text(documentImport.message ?? "")
             }
         }
     }

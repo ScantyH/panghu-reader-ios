@@ -961,12 +961,6 @@ struct LocalSourcesView: View {
     @State private var showPasteJSON = false
     @State private var pastedJSON = ""
 
-    /// 不用只限 public.json：不少来源保存下来的 .json 被系统标成 public.data，
-    /// 只给 .json 时文件选择器会把它置灰。这里允许所有文件，导入后再校验内容。
-    private var importSourceTypes: [UTType] {
-        [.json, .text, .data, .item]
-    }
-
     var body: some View {
         List {
             Section {
@@ -1056,23 +1050,23 @@ struct LocalSourcesView: View {
             } header: {
                 Text("导入")
             } footer: {
-                Text("如果 iCloud 里的 JSON 是灰色不可选，先在「文件」App 中打开/下载它，或复制 JSON 文本后用「粘贴 JSON 文本」导入。")
+                Text("如果 iCloud 里的 JSON 是灰色不可选，先在「文件」App 中打开/下载它；也可以长按/分享 JSON → 胖虎阅读，App 会自动导入；还可以复制 JSON 文本后用「粘贴 JSON 文本」。")
             }
         }
         .navigationTitle("本地书源")
-        .fileImporter(isPresented: $importing, allowedContentTypes: importSourceTypes, allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                do {
-                    let item = try store.importFile(url: url)
-                    finishImport(item)
-                } catch {
-                    message = error.localizedDescription
-                }
-            case .failure(let error):
-                message = error.localizedDescription
-            }
+        .sheet(isPresented: $importing) {
+            SourceDocumentPicker(
+                onPick: { url in
+                    importing = false
+                    do {
+                        let item = try store.importFile(url: url)
+                        finishImport(item)
+                    } catch {
+                        message = error.localizedDescription
+                    }
+                },
+                onCancel: { importing = false }
+            )
         }
         .sheet(item: $editingSource) { source in
             OfflineSourceVarsView(source: source)
