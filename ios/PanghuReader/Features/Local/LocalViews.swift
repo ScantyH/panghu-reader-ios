@@ -1121,7 +1121,10 @@ struct LocalSourcesView: View {
                         guard !items.isEmpty else {
                             throw LocalLibraryError.message("文件里没有可导入的书源")
                         }
-                        pendingImport = LocalSourceImportPayload(items: items, name: url.lastPathComponent)
+                        let payload = LocalSourceImportPayload(items: items, name: url.lastPathComponent)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            pendingImport = payload
+                        }
                     } catch {
                         message = error.localizedDescription
                     }
@@ -1193,9 +1196,12 @@ struct LocalSourcesView: View {
                                 guard !items.isEmpty else {
                                     throw LocalLibraryError.message("没有可导入的书源")
                                 }
-                                pendingImport = LocalSourceImportPayload(items: items, name: "粘贴的书源.json")
+                                let payload = LocalSourceImportPayload(items: items, name: "粘贴的书源.json")
                                 showPasteJSON = false
                                 pastedJSON = ""
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                    pendingImport = payload
+                                }
                             } catch {
                                 message = error.localizedDescription
                             }
@@ -1263,7 +1269,10 @@ struct LocalSourcesView: View {
                     throw LocalLibraryError.message("二维码里没有可导入的书源")
                 }
                 showQRImport = false
-                pendingImport = LocalSourceImportPayload(items: items, name: "扫码导入的书源.json")
+                let payload = LocalSourceImportPayload(items: items, name: "扫码导入的书源.json")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    pendingImport = payload
+                }
             }
         } catch {
             message = error.localizedDescription

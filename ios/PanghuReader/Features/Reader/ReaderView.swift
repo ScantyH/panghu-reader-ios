@@ -57,8 +57,8 @@ struct ReaderView: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var preloadTask: Task<Void, Never>?
     @State private var pollTask: Task<Void, Never>?
-    @State private var speaking = false
-    @State private var synthesizer = AVSpeechSynthesizer()
+    @StateObject private var tts = TTSController()
+    @State private var showTTS = false
     @State private var stream = ProgressStream()
     @State private var readSeconds = 0
     @State private var pendingChapters = 0
@@ -318,7 +318,7 @@ struct ReaderView: View {
             stream.stop()
             pollTask?.cancel()
             preloadTask?.cancel()
-            synthesizer.stopSpeaking(at: .immediate)
+            tts.stop()
             restoreScreenSettings()
         }
         .sheet(isPresented: $showTOC) {
@@ -329,6 +329,9 @@ struct ReaderView: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .presentationBackground(.clear)
+        }
+        .sheet(isPresented: $showTTS) {
+            TTSControlView(tts: tts)
         }
         .sheet(isPresented: $showSettings, onDismiss: { applyScreenSettings() }) {
             ReaderSettingsView(
@@ -1124,6 +1127,18 @@ struct ReaderView: View {
                     Label("笔记", systemImage: "note.text")
                 }
                 Button {
+                    startTTS()
+                } label: {
+                    Label(tts.speaking ? "重新朗读本章" : "朗读本章", systemImage: "speaker.wave.2")
+                }
+                if tts.speaking {
+                    Button {
+                        showTTS = true
+                    } label: {
+                        Label("朗读控制", systemImage: "slider.horizontal.3")
+                    }
+                }
+                Button {
                     Task { await cacheNextChapters(count: 20) }
                 } label: {
                     Label("缓存后 20 章", systemImage: "arrow.down.circle")
@@ -1770,19 +1785,11 @@ struct ReaderView: View {
         }
     }
 
-    private func toggleSpeech() {
-        if speaking {
-            synthesizer.stopSpeaking(at: .immediate)
-            speaking = false
-            return
-        }
-        let text = paragraphs.dropFirst(topParagraph).joined(separator: "\n")
-        guard !text.isEmpty else { return }
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-        utterance.rate = 0.48
-        synthesizer.speak(utterance)
-        speaking = true
+    private func startTTS() {
+        let remaining = Array(paragraphs.dropFirst(max(0, topParagraph)))
+        guard !remaining.isEmpty else { return }
+        tts.start(texts: remaining)
+        showTTS = true
     }
 
     private func addBookmark() async {

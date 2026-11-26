@@ -510,12 +510,14 @@ struct SourcesView: View {
             guard !normalized.isEmpty else {
                 throw LocalLibraryError.message("文件里没有可导入的书源")
             }
-            pendingImport = SourceImportPayload(items: normalized, label: url.lastPathComponent)
+            let payload = SourceImportPayload(items: normalized, label: url.lastPathComponent)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                pendingImport = payload
+            }
         } catch {
             message = error.localizedDescription
         }
     }
-
     private func importFromClipboard() async {
         guard let text = UIPasteboard.general.string,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -545,7 +547,10 @@ struct SourcesView: View {
                 throw LocalLibraryError.message("二维码里没有可导入的书源")
             }
             showQRImport = false
-            pendingImport = SourceImportPayload(items: normalized, label: "扫码 / 相册")
+            let payload = SourceImportPayload(items: normalized, label: "扫码 / 相册")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                pendingImport = payload
+            }
         } catch {
             message = error.localizedDescription
         }
@@ -730,7 +735,10 @@ struct SourcesView: View {
                 return
             }
             showURLImport = false
-            pendingImport = SourceImportPayload(items: items, label: text)
+            let payload = SourceImportPayload(items: items, label: text)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                pendingImport = payload
+            }
         } catch {
             message = error.localizedDescription
         }
