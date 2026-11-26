@@ -8,7 +8,20 @@ struct RssView: View {
     @State private var showAdd = false
     @State private var newURL = ""
     @State private var newName = ""
+    @State private var newGroup = ""
+    @AppStorage("rss.activeGroup") private var activeGroup = ""
     @State private var message: String?
+
+    private var groups: [String] {
+        Array(Set(sources.map(\.sourceGroup).filter { !$0.isEmpty }))
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var visibleSources: [RssSource] {
+        guard !activeGroup.isEmpty else { return sources }
+        if activeGroup == "__none__" { return sources.filter { $0.sourceGroup.isEmpty } }
+        return sources.filter { $0.sourceGroup == activeGroup }
+    }
 
     var body: some View {
         Group {
@@ -18,29 +31,43 @@ struct RssView: View {
                 EmptyStateView(icon: "dot.radiowaves.left.and.right", title: "还没有订阅源",
                                message: "右上角添加 RSS / Atom 订阅地址。")
             } else {
-                List {
-                    ForEach(sources) { source in
-                        NavigationLink {
-                            RssArticlesView(source: source)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(source.sourceName).font(.subheadline.weight(.medium))
-                                Text(source.sourceUrl)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                VStack(spacing: 0) {
+                    if !groups.isEmpty || sources.contains(where: { $0.sourceGroup.isEmpty }) {
+                        groupChips
+                    }
+                    if visibleSources.isEmpty {
+                        EmptyStateView(icon: "folder", title: "该分组暂无订阅", message: "切换到其他分组或全部。")
+                    } else {
+                        List {
+                            ForEach(visibleSources) { source in
+                                NavigationLink {
+                                    RssArticlesView(source: source)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(source.sourceName).font(.subheadline.weight(.medium))
+                                        Text(source.sourceUrl)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        if !source.sourceGroup.isEmpty {
+                                            Text(source.sourceGroup)
+                                                .font(.caption2)
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                }
+                                .swipeActions {
+                                    Button(role: .destructive) {
+                                        Task { await remove(source) }
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
+                                }
                             }
                         }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                Task { await remove(source) }
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
+                        .listStyle(.insetGrouped)
                     }
                 }
-                .listStyle(.insetGrouped)
             }
         }
         .navigationTitle("RSS 订阅")
@@ -51,6 +78,7 @@ struct RssView: View {
                     Button {
                         newURL = ""
                         newName = ""
+                        newGroup = ""
                         showAdd = true
                     } label: {
                         Label("添加订阅源", systemImage: "plus")
@@ -79,6 +107,36 @@ struct RssView: View {
         }
     }
 
+    private var groupChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                groupChip("全部", value: "")
+                if sources.contains(where: { $0.sourceGroup.isEmpty }) {
+                    groupChip("未分组", value: "__none__")
+                }
+                ForEach(groups, id: \.self) { group in
+                    groupChip(group, value: group)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func groupChip(_ title: String, value: String) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.15)) { activeGroup = value }
+        } label: {
+            Text(title)
+                .font(.caption)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(activeGroup == value ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                .foregroundStyle(activeGroup == value ? Color.white : Color.secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
     private var addSheet: some View {
         NavigationStack {
             Form {
@@ -88,6 +146,7 @@ struct RssView: View {
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                     TextField("名称（可空）", text: $newName)
+                    TextField("分组（可空）", text: $newGroup)
                 }
                 Section {
                     Text("支持 RSS 2.0 与 Atom。添加后可以在列表里下拉刷新文章。")
@@ -113,6 +172,11 @@ struct RssView: View {
         guard let client = session.client else { return }
         loading = true
         sources = (try? await client.rssSources()) ?? []
+        if !activeGroup.isEmpty,
+           activeGroup != "__none__",
+           !sources.contains(where: { $0.sourceGroup == activeGroup }) {
+            activeGroup = ""
+        }
         loading = false
     }
 
@@ -120,7 +184,11 @@ struct RssView: View {
         guard let client = session.client else { return }
         let url = newURL.trimmingCharacters(in: .whitespaces)
         do {
-            try await client.saveRssSource(sourceUrl: url, name: newName.trimmingCharacters(in: .whitespaces), group: "")
+            try await client.saveRssSource(
+                sourceUrl: url,
+                name: newName.trimmingCharacters(in: .whitespaces),
+                group: newGroup.trimmingCharacters(in: .whitespaces)
+            )
             showAdd = false
             await load()
         } catch {

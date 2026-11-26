@@ -64,7 +64,7 @@ struct BookshelfView: View {
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
             .sheet(isPresented: $showGroupManager) {
                 ShelfGroupManagerView(
-                    groups: groups,
+                    groups: $groups,
                     count: { group in books.filter { $0.group == group.groupId }.count },
                     onChanged: { await load() }
                 )

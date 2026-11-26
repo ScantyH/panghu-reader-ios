@@ -4,7 +4,7 @@ struct ShelfGroupManagerView: View {
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
 
-    let groups: [BookGroup]
+    @Binding var groups: [BookGroup]
     let count: (BookGroup) -> Int
     let onChanged: () async -> Void
 

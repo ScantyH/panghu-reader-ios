@@ -1312,7 +1312,9 @@ struct LocalSourcesView: View {
         if let keySource = sourceStore.sources.first(where: {
             $0.requiresKey && OfflineSourceVars.key(for: $0.bookSourceUrl).isEmpty
         }) {
-            editingSource = keySource
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                editingSource = keySource
+            }
             message = "已保存《\(item.name)》，\(item.count) 条；该源需要密钥，请填写后使用"
         } else {
             message = "已保存《\(item.name)》，\(item.count) 条"

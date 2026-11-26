@@ -1503,6 +1503,9 @@ struct ReaderView: View {
         loadingChapter = true
         defer { loadingChapter = false }
         let next = lowestPaced(target, chapters.count)
+        if next != index {
+            tts.stop()
+        }
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
         if let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
