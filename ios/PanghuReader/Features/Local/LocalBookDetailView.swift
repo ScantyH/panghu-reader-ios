@@ -10,7 +10,8 @@ struct LocalBookDetailView: View {
     @State private var showEdit = false
     @State private var showReader = false
     @State private var showReparseConfirm = false
-    @State private var reparseMessage: String?
+    @State private var infoMessage: String?
+    @State private var exportFile: LocalExportFile?
 
     init(book: LocalBook) {
         _book = State(initialValue: book)
@@ -36,6 +37,7 @@ struct LocalBookDetailView: View {
                 Menu {
                     Button("编辑信息") { showEdit = true }
                     Button("重新识别目录") { showReparseConfirm = true }
+                    Button("导出 TXT") { exportTXT() }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -47,13 +49,28 @@ struct LocalBookDetailView: View {
         } message: {
             Text("会按新规则重新分章，并尽量按原章节标题恢复阅读进度。")
         }
-        .alert("目录识别", isPresented: Binding(
-            get: { reparseMessage != nil },
-            set: { if !$0 { reparseMessage = nil } }
+        .sheet(item: $exportFile) { file in
+            VStack(spacing: 16) {
+                Image(systemName: "doc.badge.arrow.up").font(.system(size: 40)).foregroundStyle(.secondary)
+                Text("导出文件已生成").font(.headline)
+                Text(file.url.lastPathComponent).font(.caption).foregroundStyle(.secondary)
+                ShareLink(item: file.url) {
+                    Label("分享 / 保存到文件", systemImage: "square.and.arrow.up")
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(28)
+            .presentationDetents([.medium])
+        }
+        .alert("提示", isPresented: Binding(
+            get: { infoMessage != nil },
+            set: { if !$0 { infoMessage = nil } }
         )) {
-            Button("好") { reparseMessage = nil }
+            Button("好") { infoMessage = nil }
         } message: {
-            Text(reparseMessage ?? "")
+            Text(infoMessage ?? "")
         }
         .sheet(isPresented: $showEdit) {
             LocalBookEditView(book: book) { updated in
@@ -67,13 +84,31 @@ struct LocalBookDetailView: View {
         }
     }
 
+    private func exportTXT() {
+        let text = book.chapters
+            .map { "\($0.title)\n\n\($0.content)" }
+            .joined(separator: "\n\n")
+        guard !text.isEmpty else {
+            infoMessage = "这本书没有可导出的正文"
+            return
+        }
+        let safe = book.title.replacingOccurrences(of: "/", with: "_")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(safe).txt")
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            exportFile = LocalExportFile(url: url)
+        } catch {
+            infoMessage = error.localizedDescription
+        }
+    }
+
     private func reparse() {
         let result = library.reparseChapters(book)
         book = result.book
         if result.newCount == result.oldCount {
-            reparseMessage = "识别完成：仍是 \(result.newCount) 章"
+            infoMessage = "识别完成：仍是 \(result.newCount) 章"
         } else {
-            reparseMessage = "识别完成：\(result.oldCount) 章 → \(result.newCount) 章"
+            infoMessage = "识别完成：\(result.oldCount) 章 → \(result.newCount) 章"
         }
     }
 
@@ -284,4 +319,10 @@ struct LocalBookEditView: View {
         current.coverFile = nil
         onSaved(current)
     }
+}
+
+
+private struct LocalExportFile: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
 }

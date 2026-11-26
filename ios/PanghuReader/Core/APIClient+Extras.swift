@@ -1,0 +1,122 @@
+import Foundation
+
+struct ServerCacheBook: Identifiable, Decodable, Hashable {
+    let bookUrl: String
+    let name: String
+    let author: String
+    let totalChapterNum: Int
+    let cachedChapterCount: Int
+    let origin: String
+
+    var id: String { bookUrl }
+
+    enum CodingKeys: String, CodingKey {
+        case bookUrl, name, author, totalChapterNum, cachedChapterCount, origin
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bookUrl = (try? c.decode(String.self, forKey: .bookUrl)) ?? ""
+        name = (try? c.decode(String.self, forKey: .name)) ?? "未命名"
+        author = (try? c.decode(String.self, forKey: .author)) ?? ""
+        totalChapterNum = (try? c.decode(Int.self, forKey: .totalChapterNum)) ?? 0
+        cachedChapterCount = (try? c.decode(Int.self, forKey: .cachedChapterCount)) ?? 0
+        origin = (try? c.decode(String.self, forKey: .origin)) ?? ""
+    }
+}
+
+extension APIClient {
+    func recentBooks(limit: Int = 6) async throws -> [Book] {
+        try await get("reader3/getRecentBooks", query: ["limit": String(limit)])
+    }
+
+    func exportBookData(bookUrl: String, format: String = "txt") async throws -> Data {
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent("reader3/exportBook"),
+            resolvingAgainstBaseURL: false
+        ) else { throw LocalLibraryError.message("导出地址不合法") }
+        var items = [
+            URLQueryItem(name: "bookUrl", value: bookUrl),
+            URLQueryItem(name: "format", value: format),
+        ]
+        if !token.isEmpty { items.append(URLQueryItem(name: "token", value: token)) }
+        components.queryItems = items
+        guard let url = components.url else { throw LocalLibraryError.message("导出地址不合法") }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 120
+        if !token.isEmpty { request.setValue(token, forHTTPHeaderField: "x-auth-token") }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw LocalLibraryError.message("导出失败（HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)）")
+        }
+        return data
+    }
+
+    func shelfCacheInfo() async throws -> [ServerCacheBook] {
+        try await get("reader3/getShelfBookWithCacheInfo")
+    }
+
+    func deleteBookCache(bookUrl: String) async throws {
+        try await postIgnoringResult("reader3/deleteBookCache", body: ["bookUrl": bookUrl])
+    }
+
+    func deleteBooksBatch(_ urls: [String]) async throws {
+        _ = try await rawPost("reader3/deleteBooks", json: urls.map { ["bookUrl": $0] })
+    }
+
+    func deleteBookSources(_ urls: [String]) async throws {
+        _ = try await rawPost("reader3/deleteBookSources", json: urls.map { ["bookSourceUrl": $0] })
+    }
+
+    func renameBundle(from: String, to: String) async throws {
+        try await postIgnoringResult("reader3/renameBundle", body: ["from": from, "to": to])
+    }
+
+    func mergeBundles(names: [String], into: String) async throws {
+        try await postIgnoringResult("reader3/mergeBundles", body: ["names": names, "into": into])
+    }
+
+    func reorderBookSources(urls: [String]) async throws {
+        try await postIgnoringResult("reader3/reorderBookSources", body: ["urls": urls])
+    }
+
+    func checkSourceKeys() async throws {
+        try await postIgnoringResult("reader3/checkSourceKeys")
+    }
+
+    func readRemoteRssSources(url: String) async throws -> [RssSource] {
+        let list: [String] = try await post("reader3/readRemoteRssSourceFile", body: ["url": url])
+        let decoder = JSONDecoder()
+        return list.compactMap { text in
+            guard let data = text.data(using: .utf8) else { return nil }
+            return try? decoder.decode(RssSource.self, from: data)
+        }
+    }
+
+    func saveRssSources(_ sources: [RssSource]) async throws {
+        let body: [[String: Any]] = sources.map { [
+            "sourceUrl": $0.sourceUrl,
+            "sourceName": $0.sourceName,
+            "sourceGroup": $0.sourceGroup,
+        ] }
+        _ = try await rawPost("reader3/saveRssSources", json: body)
+    }
+
+    func deleteRssSources(_ urls: [String]) async throws {
+        _ = try await rawPost("reader3/deleteRssSources", json: urls.map { ["sourceUrl": $0] })
+    }
+
+    func saveReplaceRules(_ rules: [ReplaceRule]) async throws {
+        let body: [[String: Any]] = rules.map { [
+            "name": $0.name,
+            "pattern": $0.pattern,
+            "replacement": $0.replacement,
+            "isRegex": $0.isRegex,
+        ] }
+        _ = try await rawPost("reader3/saveReplaceRules", json: body)
+    }
+
+    func deleteReplaceRules(names: [String]) async throws {
+        _ = try await rawPost("reader3/deleteReplaceRules", json: names.map { ["name": $0] })
+    }
+}

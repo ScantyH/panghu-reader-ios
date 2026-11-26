@@ -10,8 +10,9 @@ struct BookDetailView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var showEdit = false
-    @State private var reparseMessage: String?
+    @State private var infoMessage: String?
     @State private var showReader = false
+    @State private var exportFile: ExportFile?
 
     init(book: Book) {
         self.book = book
@@ -49,6 +50,12 @@ struct BookDetailView: View {
                             Label("重新识别目录", systemImage: "list.bullet.rectangle")
                         }
                     }
+                    if inShelf {
+                        Menu("导出已缓存内容") {
+                            Button("导出 TXT") { Task { await exportBook("txt") } }
+                            Button("导出 EPUB") { Task { await exportBook("epub") } }
+                        }
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -61,15 +68,46 @@ struct BookDetailView: View {
                 inShelf = true
             }
         }
-        .alert("目录识别", isPresented: Binding(
-            get: { reparseMessage != nil },
-            set: { if !$0 { reparseMessage = nil } }
+        .sheet(item: $exportFile) { file in
+            VStack(spacing: 16) {
+                Image(systemName: "doc.badge.arrow.up").font(.system(size: 40)).foregroundStyle(.secondary)
+                Text("导出文件已生成").font(.headline)
+                Text(file.url.lastPathComponent).font(.caption).foregroundStyle(.secondary)
+                ShareLink(item: file.url) {
+                    Label("分享 / 保存到文件", systemImage: "square.and.arrow.up")
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(28)
+            .presentationDetents([.medium])
+        }
+        .alert("提示", isPresented: Binding(
+            get: { infoMessage != nil },
+            set: { if !$0 { infoMessage = nil } }
         )) {
-            Button("好") { reparseMessage = nil }
+            Button("好") { infoMessage = nil }
         } message: {
-            Text(reparseMessage ?? "")
+            Text(infoMessage ?? "")
         }
         .task { await load() }
+    }
+
+    private func exportBook(_ format: String) async {
+        guard let client = session.client else { return }
+        busy = true
+        do {
+            let data = try await client.exportBookData(bookUrl: detail.bookUrl, format: format)
+            let safe = detail.name.replacingOccurrences(of: "/", with: "_")
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(safe).\(format)")
+            try data.write(to: url, options: .atomic)
+            exportFile = ExportFile(url: url)
+        } catch {
+            infoMessage = error.localizedDescription
+        }
+        busy = false
     }
 
     private func reparseTOC() async {
@@ -77,10 +115,10 @@ struct BookDetailView: View {
         do {
             let result = try await client.reparseBookToc(bookUrl: detail.bookUrl)
             ReaderCache.clearTOC(bookUrl: detail.bookUrl)
-            reparseMessage = "识别完成：\(result.oldCount) 章 → \(result.newCount) 章；下次打开会从后端重新拉取目录。"
+            infoMessage = "识别完成：\(result.oldCount) 章 → \(result.newCount) 章；下次打开会从后端重新拉取目录。"
             await load()
         } catch {
-            reparseMessage = error.localizedDescription
+            infoMessage = error.localizedDescription
         }
     }
 
@@ -252,4 +290,10 @@ struct BookDetailView: View {
             self.error = error.localizedDescription
         }
     }
+}
+
+
+private struct ExportFile: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
 }

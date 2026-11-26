@@ -69,6 +69,9 @@ struct MeView: View {
                     NavigationLink { CacheView() } label: {
                         Label("章节缓存", systemImage: "internaldrive")
                     }
+                    NavigationLink { ServerCacheView() } label: {
+                        Label("服务端缓存", systemImage: "externaldrive")
+                    }
                     NavigationLink { StorageUsageView() } label: {
                         Label("存储用量", systemImage: "chart.pie")
                     }

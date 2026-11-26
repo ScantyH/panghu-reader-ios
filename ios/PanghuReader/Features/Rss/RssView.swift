@@ -11,6 +11,9 @@ struct RssView: View {
     @State private var newGroup = ""
     @AppStorage("rss.activeGroup") private var activeGroup = ""
     @State private var message: String?
+    @State private var showImportList = false
+    @State private var importListURL = ""
+    @State private var showDeleteAll = false
 
     private var groups: [String] {
         Array(Set(sources.map(\.sourceGroup).filter { !$0.isEmpty }))
@@ -84,17 +87,65 @@ struct RssView: View {
                         Label("添加订阅源", systemImage: "plus")
                     }
                     Button {
+                        importListURL = ""
+                        showImportList = true
+                    } label: {
+                        Label("从链接导入订阅清单", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
                         Task { await refreshAll() }
                     } label: {
                         Label(refreshing ? "刷新中…" : "刷新全部", systemImage: "arrow.clockwise")
                     }
                     .disabled(refreshing)
+                    Button(role: .destructive) {
+                        showDeleteAll = true
+                    } label: {
+                        Label("删除全部订阅", systemImage: "trash")
+                    }
+                    .disabled(sources.isEmpty)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
             }
         }
         .sheet(isPresented: $showAdd) { addSheet }
+        .sheet(isPresented: $showImportList) {
+            NavigationStack {
+                Form {
+                    Section("清单地址") {
+                        TextField("JSON 清单地址", text: $importListURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                    }
+                    Section {
+                        Text("支持包含多个 sourceUrl 的 JSON 数组。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .navigationTitle("导入订阅清单")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showImportList = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("导入") {
+                            Task { await importList() }
+                        }
+                        .disabled(importListURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+        }
+        .confirmationDialog("删除全部订阅？", isPresented: $showDeleteAll, titleVisibility: .visible) {
+            Button("删除全部", role: .destructive) { Task { await deleteAll() } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只删除订阅源，不会删除已缓存的文章。")
+        }
         .task { await load() }
         .refreshable { await load() }
         .alert("提示", isPresented: Binding(
@@ -204,6 +255,36 @@ struct RssView: View {
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func importList() async {
+        guard let client = session.client else { return }
+        let url = importListURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { return }
+        refreshing = true
+        do {
+            let list = try await client.readRemoteRssSources(url: url)
+            guard !list.isEmpty else { throw LocalLibraryError.message("清单里没有订阅源") }
+            try await client.saveRssSources(list)
+            message = "已导入 \(list.count) 个订阅源"
+            await load()
+        } catch {
+            message = error.localizedDescription
+        }
+        refreshing = false
+    }
+
+    private func deleteAll() async {
+        guard let client = session.client else { return }
+        refreshing = true
+        do {
+            try await client.deleteRssSources(sources.map(\.sourceUrl))
+            await load()
+            message = "已删除全部订阅源"
+        } catch {
+            message = error.localizedDescription
+        }
+        refreshing = false
     }
 
     private func refreshAll() async {
