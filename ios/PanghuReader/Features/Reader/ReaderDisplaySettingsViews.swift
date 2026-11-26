@@ -25,6 +25,7 @@ struct ReaderDisplayPanel: View {
     @Binding var showPercentHUD: Bool
     @Binding var percentHUDAlign: String
     let onApply: () -> Void
+    var showsTypographyExtras = true
 
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
@@ -60,9 +61,11 @@ struct ReaderDisplayPanel: View {
                     section("快速排版") { quickLayout }
                     section("阅读背景") { backgroundPicker }
                     section("字体与文字") { textControls }
-                    section("标题") { titleControls }
-                    section("简繁") { convertPicker }
-                    section("阅读状态显示") { hudControls }
+                    if showsTypographyExtras {
+                        section("标题") { titleControls }
+                        section("简繁") { convertPicker }
+                        section("阅读状态显示") { hudControls }
+                    }
                     section("翻页动画") { turnPicker }
                     section("正文边距") { marginControls }
                     section("一键预设") { presets }
@@ -256,20 +259,22 @@ struct ReaderDisplayPanel: View {
 
     private var textControls: some View {
         VStack(spacing: 18) {
-            HStack {
-                Text("字体")
-                Spacer()
-                Picker("字体", selection: $fontName) {
-                    Text("系统默认").tag("")
-                    Text("宋体").tag("Songti SC")
-                    Text("楷体").tag("Kaiti SC")
-                    Text("苹方").tag("PingFang SC")
+            if showsTypographyExtras {
+                HStack {
+                    Text("字体")
+                    Spacer()
+                    Picker("字体", selection: $fontName) {
+                        Text("系统默认").tag("")
+                        Text("宋体").tag("Songti SC")
+                        Text("楷体").tag("Kaiti SC")
+                        Text("苹方").tag("PingFang SC")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
 
             sliderRow("字号", value: $fontSize, range: 10...40, display: "\(Int(fontSize))")
             sliderRow("字间距", value: $letterSpacing, range: 0...2, display: String(format: "%.2f", letterSpacing))
@@ -442,6 +447,8 @@ struct ReaderDisplayPanel: View {
             }
             .font(.subheadline)
             .padding(.top, 4)
+            .opacity(showsTypographyExtras ? 1 : 0)
+            .disabled(!showsTypographyExtras)
         }
     }
 

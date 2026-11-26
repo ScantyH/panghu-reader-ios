@@ -615,7 +615,7 @@ struct LocalReaderView: View {
             Button {
                 showSettings = true
             } label: {
-                Label("设置", systemImage: "textformat.size")
+                Label("外观", systemImage: "circle.lefthalf.filled")
             }
             Spacer()
             Button("下一章") { jump(to: index + 1) }
@@ -788,7 +788,7 @@ struct LocalReadingSettings: View {
                     }
                 }
             }
-            .navigationTitle("阅读设置")
+            .navigationTitle("阅读样式")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

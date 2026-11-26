@@ -224,7 +224,6 @@ struct WebBookReaderView: View {
     @State private var loadingContent = false
     @State private var error: String?
     @State private var showTOC = false
-    @State private var showSettings = false
     @State private var showAppearance = false
     @State private var cache: [Int: String] = [:]
     @State private var notice: String?
@@ -370,7 +369,7 @@ struct WebBookReaderView: View {
                 .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showAppearance) {
-            ReaderAppearanceView(
+            ReaderDisplayPanel(
                 fontSize: $fontSize,
                 lineHeight: $lineHeight,
                 paragraphSpacing: $paragraphSpacing,
@@ -383,27 +382,22 @@ struct WebBookReaderView: View {
                 rightPadding: $rightPadding,
                 topPadding: $topPadding,
                 bottomPadding: $bottomPadding,
-                onApply: {}
+                titleScale: .constant(1.3),
+                fontName: .constant(""),
+                convertMode: .constant(""),
+                showChapterHUD: .constant(true),
+                chapterHUDAlign: .constant("leading"),
+                showPageHUD: .constant(true),
+                pageHUDAlign: .constant("leading"),
+                showPercentHUD: .constant(true),
+                percentHUDAlign: .constant("trailing"),
+                onApply: {},
+                showsTypographyExtras: false
             )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.clear)
                 .preferredColorScheme(.dark)
-        }
-        .sheet(isPresented: $showSettings) {
-            LocalReadingSettings(
-                fontSize: $fontSize,
-                lineHeight: $lineHeight,
-                themeRaw: $themeRaw,
-                paragraphSpacing: $paragraphSpacing,
-                letterSpacing: $letterSpacing,
-                horizontalPadding: $horizontalPadding,
-                firstLineIndent: $firstLineIndent,
-                textAlignment: $textAlignment,
-                turnMode: $turnMode
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
         }
         .alert("提示", isPresented: Binding(
             get: { notice != nil },
@@ -465,8 +459,6 @@ struct WebBookReaderView: View {
             Button { showTOC = true } label: { Label("目录", systemImage: "list.bullet") }
             Spacer()
             Button { showAppearance = true } label: { Label("外观", systemImage: "circle.lefthalf.filled") }
-            Spacer()
-            Button { showSettings = true } label: { Label("设置", systemImage: "textformat.size") }
             Spacer()
             Button("下一章") { Task { await jump(index + 1) } }
                 .disabled(chapters.isEmpty || index + 1 >= chapters.count)
