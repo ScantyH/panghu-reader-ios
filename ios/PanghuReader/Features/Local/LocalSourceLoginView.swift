@@ -20,7 +20,7 @@ struct LocalSourceLoginView: View {
         NavigationStack {
             Group {
                 if let url {
-                    WebView(url: url, reloadToken: reloadToken)
+                    SourceLoginWebView(url: url, reloadToken: reloadToken)
                 } else {
                     ContentUnavailableView(
                         "没有登录地址",
@@ -47,7 +47,7 @@ struct LocalSourceLoginView: View {
     }
 }
 
-private struct WebView: UIViewRepresentable {
+private struct SourceLoginWebView: UIViewRepresentable {
     let url: URL
     let reloadToken: Int
 
