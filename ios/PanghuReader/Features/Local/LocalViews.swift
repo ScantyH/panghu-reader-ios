@@ -498,15 +498,14 @@ struct LocalReaderView: View {
                 theme: theme,
                 textInsets: insets,
                 title: "",
-                titleFontSize: fontSize * 1.3
+                titleFontSize: fontSize * 1.3,
+                fixedLineCount: true
             )
-            var fixedConfig = config
-            fixedConfig.fixedLineCount = true
             let pageText = buildPageText()
             let layout = CurlPaginator.layout(
                 text: pageText,
                 size: textSize,
-                config: fixedConfig,
+                config: config,
                 paragraphMap: buildParagraphMap()
             )
             CurlPagerView(
