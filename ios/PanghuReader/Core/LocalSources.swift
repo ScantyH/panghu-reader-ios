@@ -67,6 +67,18 @@ final class LocalSourcesStore: ObservableObject {
         return try store(data: data, name: url.lastPathComponent.isEmpty ? "订阅.json" : url.lastPathComponent)
     }
 
+    /// 从粘贴的 JSON 文本导入，绕过 iCloud 文件选择器置灰的问题。
+    func importText(_ text: String, name: String = "粘贴的书源.json") throws -> LocalSourceFile {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw LocalLibraryError.message("粘贴内容为空")
+        }
+        guard let data = trimmed.data(using: .utf8) else {
+            throw LocalLibraryError.message("文本编码不支持")
+        }
+        return try store(data: data, name: name)
+    }
+
     private func store(data: Data, name: String) throws -> LocalSourceFile {
         let count: Int
         let kind: String

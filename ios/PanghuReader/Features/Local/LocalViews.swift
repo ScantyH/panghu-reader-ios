@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 // MARK: - 无后端主界面
 
@@ -940,6 +941,8 @@ struct LocalSourcesView: View {
     @State private var editingSource: OfflineSource?
     @State private var expandedSourceGroups: Set<String> = []
     @State private var message: String?
+    @State private var showPasteJSON = false
+    @State private var pastedJSON = ""
 
     /// 不用只限 public.json：不少来源保存下来的 .json 被系统标成 public.data，
     /// 只给 .json 时文件选择器会把它置灰。这里允许所有文件，导入后再校验内容。
@@ -1027,6 +1030,12 @@ struct LocalSourcesView: View {
                     Label("从订阅地址导入", systemImage: "link")
                 }
                 .disabled(busy)
+                Button {
+                    pastedJSON = ""
+                    showPasteJSON = true
+                } label: {
+                    Label("粘贴 JSON 文本", systemImage: "doc.on.clipboard")
+                }
             }
         }
         .navigationTitle("本地书源")
@@ -1036,15 +1045,7 @@ struct LocalSourcesView: View {
                 guard let url = urls.first else { return }
                 do {
                     let item = try store.importFile(url: url)
-                    OfflineSourceStore.shared.reload()
-                    if let keySource = sourceStore.sources.first(where: {
-                        $0.requiresKey && OfflineSourceVars.key(for: $0.bookSourceUrl).isEmpty
-                    }) {
-                        editingSource = keySource
-                        message = "已保存《\(item.name)》，\(item.count) 条；该源需要密钥，请填写后使用"
-                    } else {
-                        message = "已保存《\(item.name)》，\(item.count) 条"
-                    }
+                    finishImport(item)
                 } catch {
                     message = error.localizedDescription
                 }
@@ -1081,6 +1082,46 @@ struct LocalSourcesView: View {
             }
             .presentationDetents([.medium])
         }
+        .sheet(isPresented: $showPasteJSON) {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    TextEditor(text: $pastedJSON)
+                        .font(.system(.footnote, design: .monospaced))
+                        .padding(12)
+                    HStack {
+                        Button("从剪贴板粘贴") {
+                            pastedJSON = UIPasteboard.general.string ?? ""
+                        }
+                        Spacer()
+                        Text("\(pastedJSON.count) 字符")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
+                .navigationTitle("粘贴书源 JSON")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showPasteJSON = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("导入") {
+                            do {
+                                let item = try store.importText(pastedJSON)
+                                finishImport(item)
+                                showPasteJSON = false
+                                pastedJSON = ""
+                            } catch {
+                                message = error.localizedDescription
+                            }
+                        }
+                        .disabled(pastedJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+        }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -1088,6 +1129,18 @@ struct LocalSourcesView: View {
             Button("好") { message = nil }
         } message: {
             Text(message ?? "")
+        }
+    }
+
+    private func finishImport(_ item: LocalSourceFile) {
+        OfflineSourceStore.shared.reload()
+        if let keySource = sourceStore.sources.first(where: {
+            $0.requiresKey && OfflineSourceVars.key(for: $0.bookSourceUrl).isEmpty
+        }) {
+            editingSource = keySource
+            message = "已保存《\(item.name)》，\(item.count) 条；该源需要密钥，请填写后使用"
+        } else {
+            message = "已保存《\(item.name)》，\(item.count) 条"
         }
     }
 
