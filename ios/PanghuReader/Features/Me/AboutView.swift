@@ -38,6 +38,11 @@ struct AboutView: View {
                 ShareLink(item: "胖虎阅读 iOS \(version)，兼容阅读书源的多源阅读器。") {
                     Label("分享应用信息", systemImage: "square.and.arrow.up")
                 }
+                if let url = session.client?.webURL(path: "bookshelf") {
+                    Link(destination: url) {
+                        Label("在浏览器打开网页版", systemImage: "safari")
+                    }
+                }
             }
 
             Section("使用声明") {

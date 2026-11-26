@@ -4,15 +4,8 @@ struct MeView: View {
     @EnvironmentObject private var session: Session
     @State private var info: UserInfo?
     @State private var showSwitchServer = false
-    @State private var showStats = false
     @ObservedObject private var avatars = UserAvatarStore.shared
     @AppStorage("app.appearance") private var appearance = "system"
-
-    private var version: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-        return "\(short) (\(build))"
-    }
 
     var body: some View {
         NavigationStack {
@@ -55,11 +48,6 @@ struct MeView: View {
                     NavigationLink { SourcesView() } label: {
                         Label("书源管理", systemImage: "link")
                     }
-                    Button {
-                        showStats = true
-                    } label: {
-                        Label("阅读记录", systemImage: "chart.bar")
-                    }
                     NavigationLink { BookmarksView() } label: {
                         Label("书签", systemImage: "bookmark")
                     }
@@ -79,7 +67,7 @@ struct MeView: View {
                         Label("书仓", systemImage: "books.vertical")
                     }
                     NavigationLink { CacheView() } label: {
-                        Label("缓存管理", systemImage: "internaldrive")
+                        Label("章节缓存", systemImage: "internaldrive")
                     }
                     NavigationLink { StorageUsageView() } label: {
                         Label("存储用量", systemImage: "chart.pie")
@@ -109,25 +97,11 @@ struct MeView: View {
                         Label("诊断日志", systemImage: "list.bullet.rectangle")
                     }
                 }
-
-                Section("关于") {
-                    LabeledContent("应用", value: "胖虎阅读")
-                    LabeledContent("版本", value: version)
-                    LabeledContent("最低系统", value: "iOS 26.0")
-                    if let url = session.client?.webURL(path: "bookshelf") {
-                        Link(destination: url) {
-                            Label("在浏览器打开网页版", systemImage: "safari")
-                        }
-                    }
-                }
             }
             .navigationTitle("我的")
             .task { await load() }
             .sheet(isPresented: $showSwitchServer) {
                 ServerSwitchView()
-            }
-            .sheet(isPresented: $showStats) {
-                StatsView()
             }
         }
     }

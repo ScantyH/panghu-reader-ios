@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 本机阅读缓存管理。
+/// 本机章节缓存管理。
 /// 只管理这台设备上的离线正文，和服务器缓存、阅读进度完全独立：
 /// 这里不读取、不清除任何后端缓存。
 struct CacheView: View {
@@ -56,7 +56,7 @@ struct CacheView: View {
                 }
             }
         }
-        .navigationTitle("缓存管理")
+        .navigationTitle("章节缓存")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }

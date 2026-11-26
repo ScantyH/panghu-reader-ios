@@ -1,0 +1,544 @@
+import SwiftUI
+import PhotosUI
+
+/// 阅读页「外观」：所有会改变阅读界面显示的内容都集中在这里。
+struct ReaderDisplayPanel: View {
+    @Binding var fontSize: Double
+    @Binding var lineHeight: Double
+    @Binding var paragraphSpacing: Double
+    @Binding var letterSpacing: Double
+    @Binding var firstLineIndent: Double
+    @Binding var textAlignment: String
+    @Binding var themeRaw: String
+    @Binding var turnMode: String
+    @Binding var leftPadding: Double
+    @Binding var rightPadding: Double
+    @Binding var topPadding: Double
+    @Binding var bottomPadding: Double
+    @Binding var titleScale: Double
+    @Binding var fontName: String
+    @Binding var convertMode: String
+    @Binding var showChapterHUD: Bool
+    @Binding var chapterHUDAlign: String
+    @Binding var showPageHUD: Bool
+    @Binding var pageHUDAlign: String
+    @Binding var showPercentHUD: Bool
+    @Binding var percentHUDAlign: String
+    let onApply: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
+    @AppStorage("reader.customBackground") private var customBackground = false
+    @State private var photoItem: PhotosPickerItem?
+
+    private let backgrounds: [ReaderTheme] = [.paper1, .paper2, .mist, .leaf, .preset1, .preset2, .preset3, .preset4, .lilac, .dark]
+    private let turnModes: [(id: String, title: String, icon: String)] = [
+        ("cover", "覆盖", "rectangle.on.rectangle"),
+        ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),
+        ("curl", "仿真", "book.pages"),
+        ("scroll", "滚动", "arrow.up.and.down"),
+        ("none", "无动", "rectangle"),
+    ]
+
+    private var justified: Binding<Bool> {
+        Binding(
+            get: { textAlignment == "justify" },
+            set: { textAlignment = $0 ? "justify" : "leading" }
+        )
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Rectangle()
+                .fill(.clear)
+                .glassEffect(.regular, in: .rect(cornerRadius: 0))
+                .ignoresSafeArea()
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    section("快速排版") { quickLayout }
+                    section("阅读背景") { backgroundPicker }
+                    section("字体与文字") { textControls }
+                    section("标题") { titleControls }
+                    section("简繁") { convertPicker }
+                    section("阅读状态显示") { hudControls }
+                    section("翻页动画") { turnPicker }
+                    section("正文边距") { marginControls }
+                    section("一键预设") { presets }
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 34)
+            }
+        }
+    }
+
+    private var header: some View {
+        ZStack {
+            Text("阅读样式")
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(.primary)
+            HStack {
+                Spacer()
+                Button("完成") { onApply(); dismiss() }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 9)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+            }
+        }
+        .padding(.top, 18)
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+            content()
+                .padding(16)
+                .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        }
+    }
+
+    private var quickLayout: some View {
+        VStack(spacing: 14) {
+            HStack {
+                Button { fontSize = max(10, fontSize - 1) } label: {
+                    Image(systemName: "textformat.size.smaller")
+                        .font(.system(size: 19, weight: .medium))
+                        .frame(width: 54, height: 54)
+                        .background(Color.primary.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                VStack(spacing: 2) {
+                    Text("字号").font(.caption2).foregroundStyle(.secondary)
+                    Text("\(Int(fontSize))").font(.system(size: 23, weight: .semibold)).monospacedDigit()
+                }
+                .foregroundStyle(.primary)
+                Spacer()
+                Button { fontSize = min(40, fontSize + 1) } label: {
+                    Image(systemName: "textformat.size.larger")
+                        .font(.system(size: 19, weight: .medium))
+                        .frame(width: 54, height: 54)
+                        .background(Color.primary.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .foregroundStyle(.primary)
+
+            Divider().overlay(Color.primary.opacity(0.08))
+
+            HStack {
+                Text("行距").font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 6) {
+                    quickPreset("紧凑", value: 1.5)
+                    quickPreset("标准", value: 1.9)
+                    quickPreset("宽松", value: 2.2)
+                }
+            }
+
+            Divider().overlay(Color.primary.opacity(0.08))
+
+            Toggle(isOn: justified) {
+                Text("两端对齐").font(.subheadline).foregroundStyle(.secondary)
+            }
+            .tint(Color(red: 0.32, green: 0.78, blue: 0.38))
+        }
+    }
+
+    private func quickPreset(_ title: String, value: Double) -> some View {
+        let active = abs(lineHeight - value) < 0.12
+        return Button {
+            withAnimation(.easeInOut(duration: 0.15)) { lineHeight = value }
+        } label: {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var backgroundPicker: some View {
+        VStack(spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(backgrounds) { theme in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                themeRaw = theme.rawValue
+                                customBackground = false
+                            }
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(theme.background)
+                                    .frame(height: 68)
+                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.10)))
+                                if themeRaw == theme.rawValue {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(theme.text)
+                                        .padding(6)
+                                }
+                                Text("文字")
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.text)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                                    .padding(8)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    customBackground = true
+                } label: {
+                    ZStack(alignment: .bottomLeading) {
+                        if let image = customBackgrounds.image {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 62, height: 46)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        } else {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(Color.primary.opacity(0.06))
+                                .frame(width: 62, height: 46)
+                                .overlay(Image(systemName: "photo").foregroundStyle(.secondary))
+                        }
+                        Text("自定义")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.primary)
+                            .padding(4)
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(customBackground ? Color.accentColor : Color.clear, lineWidth: 2))
+                }
+                .buttonStyle(.plain)
+
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    Label("从相册上传", systemImage: "photo.badge.plus")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                if customBackgrounds.image != nil {
+                    Button("移除", role: .destructive) {
+                        customBackgrounds.remove()
+                        customBackground = false
+                    }
+                    .font(.caption)
+                }
+                Spacer()
+            }
+        }
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    customBackgrounds.save(data)
+                    customBackground = true
+                    themeRaw = "paper"
+                }
+                photoItem = nil
+            }
+        }
+    }
+
+    private var textControls: some View {
+        VStack(spacing: 18) {
+            HStack {
+                Text("字体")
+                Spacer()
+                Picker("字体", selection: $fontName) {
+                    Text("系统默认").tag("")
+                    Text("宋体").tag("Songti SC")
+                    Text("楷体").tag("Kaiti SC")
+                    Text("苹方").tag("PingFang SC")
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+
+            sliderRow("字号", value: $fontSize, range: 10...40, display: "\(Int(fontSize))")
+            sliderRow("字间距", value: $letterSpacing, range: 0...2, display: String(format: "%.2f", letterSpacing))
+            sliderRow("行间距", value: Binding(
+                get: { max(0, fontSize * (lineHeight - 1)) },
+                set: { lineHeight = 1 + $0 / max(1, fontSize) }
+            ), range: 0...30, display: "\(Int(fontSize * max(0, lineHeight - 1)))")
+            sliderRow("段距", value: Binding(
+                get: { paragraphSpacing * 2 },
+                set: { paragraphSpacing = $0 / 2 }
+            ), range: 0...4, display: String(format: "%.1f", paragraphSpacing * 2))
+            HStack {
+                Text("首行缩进").font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Text("\(Int(firstLineIndent)) 字").font(.caption).foregroundStyle(.secondary)
+            }
+            Slider(value: $firstLineIndent, in: 0...2, step: 1)
+                .tint(.accentColor)
+        }
+    }
+
+    private var titleControls: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("标题字号倍数")
+                Spacer()
+                Text(String(format: "%.2f×", titleScale)).foregroundStyle(.secondary)
+            }
+            .font(.subheadline)
+            Slider(value: $titleScale, in: 1.0...1.8, step: 0.05)
+                .tint(.accentColor)
+        }
+    }
+
+    private var convertPicker: some View {
+        Picker("简繁", selection: $convertMode) {
+            Text("不转换").tag("")
+            Text("繁體").tag("tw")
+            Text("简体").tag("cn")
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private var hudControls: some View {
+        VStack(spacing: 12) {
+            Toggle("显示章节名", isOn: $showChapterHUD)
+            Picker("章节名位置", selection: $chapterHUDAlign) {
+                Text("左").tag("leading")
+                Text("中").tag("center")
+                Text("右").tag("trailing")
+            }
+            .pickerStyle(.segmented)
+            .disabled(!showChapterHUD)
+
+            Toggle("显示本章页码", isOn: $showPageHUD)
+            Picker("页码位置", selection: $pageHUDAlign) {
+                Text("左").tag("leading")
+                Text("中").tag("center")
+                Text("右").tag("trailing")
+            }
+            .pickerStyle(.segmented)
+            .disabled(!showPageHUD)
+
+            Toggle("显示全书百分比", isOn: $showPercentHUD)
+            Picker("百分比位置", selection: $percentHUDAlign) {
+                Text("左").tag("leading")
+                Text("中").tag("center")
+                Text("右").tag("trailing")
+            }
+            .pickerStyle(.segmented)
+            .disabled(!showPercentHUD)
+        }
+        .font(.subheadline)
+    }
+
+    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, display: String) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title).font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Text(display).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Slider(value: value, in: range)
+                .tint(.accentColor)
+        }
+    }
+
+    private var turnPicker: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                ForEach(turnModes, id: \.id) { mode in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) { turnMode = mode.id }
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: mode.icon).font(.system(size: 19, weight: .medium))
+                            Text(mode.title).font(.system(size: 10))
+                        }
+                        .foregroundStyle(turnMode == mode.id ? Color.accentColor : Color.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 58)
+                        .background(turnMode == mode.id ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text("当前模式按整屏翻页；左右滑动或点击左右三分之一区域翻页，点击中间区域打开菜单。")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var marginControls: some View {
+        VStack(spacing: 18) {
+            sliderRow("左边距", value: $leftPadding, range: 0...100, display: "\(Int(leftPadding))")
+            sliderRow("右边距", value: $rightPadding, range: 0...100, display: "\(Int(rightPadding))")
+            sliderRow("上边距", value: $topPadding, range: 0...100, display: "\(Int(topPadding))")
+            sliderRow("下边距", value: $bottomPadding, range: 0...100, display: "\(Int(bottomPadding))")
+        }
+    }
+
+    private var presets: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            presetButton("紧凑排版") {
+                fontSize = 17
+                lineHeight = 1.6
+                paragraphSpacing = 0.55
+                firstLineIndent = 2
+                letterSpacing = 0
+            }
+            presetButton("标准排版") {
+                fontSize = 19
+                lineHeight = 1.9
+                paragraphSpacing = 0.85
+                firstLineIndent = 2
+                letterSpacing = 0
+            }
+            presetButton("大字排版") {
+                fontSize = 23
+                lineHeight = 2.1
+                paragraphSpacing = 1.0
+                firstLineIndent = 2
+                letterSpacing = 0.2
+            }
+            Button("恢复默认阅读样式", role: .destructive) {
+                fontSize = 19
+                lineHeight = 1.9
+                paragraphSpacing = 0.85
+                firstLineIndent = 2
+                letterSpacing = 0
+                leftPadding = 8
+                rightPadding = 8
+                topPadding = 0
+                bottomPadding = 0
+                titleScale = 1.3
+                fontName = ""
+                textAlignment = "leading"
+                themeRaw = "paper"
+                turnMode = "curl"
+                convertMode = ""
+                showChapterHUD = true
+                chapterHUDAlign = "leading"
+                showPageHUD = true
+                pageHUDAlign = "leading"
+                showPercentHUD = true
+                percentHUDAlign = "trailing"
+                customBackground = false
+                onApply()
+            }
+            .font(.subheadline)
+            .padding(.top, 4)
+        }
+    }
+
+    private func presetButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption2)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.primary)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 阅读页「设置」：屏幕行为等非阅读界面样式的内容。
+struct ReaderScreenPanel: View {
+    @Binding var screenOrientation: String
+    @Binding var keepScreenAwake: Bool
+    @Binding var hideHomeIndicator: Bool
+    @Binding var hideStatusBar: Bool
+    @Binding var showBrightnessControl: Bool
+    @Binding var followSystemBrightness: Bool
+    @Binding var brightness: Double
+    let onApply: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("屏幕方向", selection: $screenOrientation) {
+                        ForEach(ReaderOrientation.allCases) { option in
+                            Text(option.title).tag(option.rawValue)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    Toggle("阅读时不自动锁屏", isOn: $keepScreenAwake)
+                    Toggle("阅读时隐藏小横条", isOn: $hideHomeIndicator)
+                    Toggle("隐藏状态栏", isOn: $hideStatusBar)
+                    Toggle("显示亮度调节", isOn: $showBrightnessControl)
+                    Toggle("跟随系统亮度", isOn: $followSystemBrightness)
+                        .disabled(!showBrightnessControl)
+
+                    if showBrightnessControl, !followSystemBrightness {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sun.min")
+                            Slider(value: $brightness, in: 0.05...1)
+                            Image(systemName: "sun.max.fill")
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("屏幕")
+                } footer: {
+                    Text("屏幕方向、小横条与状态栏只在本阅读界面生效；打开「显示亮度调节」后可在阅读时拖左侧亮度条。")
+                }
+
+                Section {
+                    LabeledContent("网络小说", value: "自动预加载后 5 章")
+                    LabeledContent("本地小说", value: "自动预加载后 20 章")
+                    LabeledContent("段评", value: "预加载标记与本章说")
+                } header: {
+                    Text("预加载")
+                }
+
+                Section {
+                    Text("字号、行距、段距、字体、标题、背景、翻页动画、正文边距、简繁和 HUD 都在「外观」中调整。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") {
+                        onApply()
+                        dismiss()
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .listRowBackground(Color.clear)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .background(Color.clear)
+            .background {
+                Rectangle()
+                    .fill(.clear)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 0))
+                    .ignoresSafeArea()
+            }
+        }
+    }
+}

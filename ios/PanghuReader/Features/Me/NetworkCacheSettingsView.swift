@@ -1,14 +1,11 @@
 import SwiftUI
 
 struct NetworkCacheSettingsView: View {
-    var localMode: Bool = false
     @AppStorage("reader.preloadCount") private var preloadCount = 5
     @AppStorage("search.concurrency") private var searchConcurrency = 6
 
     @State private var limitMB = AppCache.limitMB
     @State private var lastScan = AppCache.lastScanAt
-    @State private var confirmingClear = false
-    @State private var message: String?
 
     var body: some View {
         Form {
@@ -34,7 +31,7 @@ struct NetworkCacheSettingsView: View {
             } header: {
                 Text("章节缓存")
             } footer: {
-                Text("超过上限会优先清理最久未读取的章节缓存；每 24 小时自动扫描一次。")
+                Text("超过上限会优先清理最久未读取的章节缓存；每 24 小时自动扫描一次。清理缓存请到「存储用量」。")
             }
 
             Section {
@@ -45,48 +42,12 @@ struct NetworkCacheSettingsView: View {
             } header: {
                 Text("搜索")
             }
-
-            Section {
-                Button(role: .destructive) {
-                    confirmingClear = true
-                } label: {
-                    Label("清除阅读与图片缓存", systemImage: "trash")
-                }
-                NavigationLink {
-                    if localMode {
-                        LocalStorageUsageView()
-                    } else {
-                        StorageUsageView()
-                    }
-                } label: {
-                    Label("查看存储用量", systemImage: "chart.pie")
-                }
-            } footer: {
-                Text("清理缓存不会删除书架、本地书、书签或阅读进度。")
-            }
         }
         .navigationTitle("网络与缓存")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: limitMB) { newValue in
             AppCache.limitMB = newValue
             lastScan = AppCache.lastScanAt
-        }
-        .confirmationDialog("清除阅读与图片缓存？", isPresented: $confirmingClear, titleVisibility: .visible) {
-            Button("清除", role: .destructive) {
-                let freed = AppCache.clearAll()
-                message = "已清除 \(ByteCountFormatter.string(fromByteCount: freed, countStyle: .file))"
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("不会删除书架、本地书、书签或阅读进度。")
-        }
-        .alert("提示", isPresented: Binding(
-            get: { message != nil },
-            set: { if !$0 { message = nil } }
-        )) {
-            Button("好") { message = nil }
-        } message: {
-            Text(message ?? "")
         }
     }
 }

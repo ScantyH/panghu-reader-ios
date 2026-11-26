@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 本地模式缓存管理：离线书源抓过的章节会落 ReaderCache，可在这里查看和清理。
+/// 本地模式章节缓存：离线书源抓过的章节会落 ReaderCache，可在这里查看和清理。
 struct LocalCacheView: View {
     @State private var counts: [String: Int] = [:]
     @State private var totalBytes: Int64 = 0
@@ -50,7 +50,7 @@ struct LocalCacheView: View {
                 .disabled(counts.isEmpty)
             }
         }
-        .navigationTitle("缓存管理")
+        .navigationTitle("章节缓存")
         .navigationBarTitleDisplayMode(.inline)
         .task { reload() }
         .refreshable { reload() }
