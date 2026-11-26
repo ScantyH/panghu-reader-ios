@@ -38,6 +38,11 @@ final class LocalReplaceRulesStore: ObservableObject {
         save()
     }
 
+    func replaceAll(_ list: [LocalReplaceRule]) {
+        rules = list
+        save()
+    }
+
     func apply(_ text: String) -> String {
         guard !rules.isEmpty else { return text }
         var result = text

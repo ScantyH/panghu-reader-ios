@@ -491,20 +491,22 @@ struct LocalReaderView: View {
             let config = CurlPageConfig(
                 fontSize: fontSize,
                 lineHeight: lineHeight,
-                paragraphSpacing: paragraphSpacing,
+                paragraphSpacing: 0,
                 firstLineIndent: firstLineIndent,
                 alignment: textAlignment,
                 fontName: fontName,
                 theme: theme,
                 textInsets: insets,
-                title: chapter?.title ?? "",
+                title: "",
                 titleFontSize: fontSize * 1.3
             )
+            var fixedConfig = config
+            fixedConfig.fixedLineCount = true
             let pageText = buildPageText()
             let layout = CurlPaginator.layout(
                 text: pageText,
                 size: textSize,
-                config: config,
+                config: fixedConfig,
                 paragraphMap: buildParagraphMap()
             )
             CurlPagerView(
@@ -535,19 +537,12 @@ struct LocalReaderView: View {
     }
 
     private func buildPageText() -> String {
-        var parts: [String] = []
-        if let title = chapter?.title, !title.isEmpty {
-            parts.append(title)
-        }
-        parts.append(contentsOf: paragraphs)
-        return parts.joined(separator: "\n")
+        // 固定行数分页：章节标题走顶栏，不再排进正文，保证每页首行同一基线。
+        paragraphs.joined(separator: "\n")
     }
 
     private func buildParagraphMap() -> [Int] {
         var map: [Int] = []
-        if let title = chapter?.title, !title.isEmpty {
-            map.append(contentsOf: Array(repeating: 0, count: (title as NSString).length + 1))
-        }
         for (offset, paragraph) in paragraphs.enumerated() {
             map.append(contentsOf: Array(repeating: offset, count: (paragraph as NSString).length))
             if offset < paragraphs.count - 1 {
@@ -924,7 +919,7 @@ private struct LocalBookCell: View {
 
 enum LocalBookTypes {
     static var allowed: [UTType] {
-        var types: [UTType] = [.plainText, .text, .pdf]
+        var types: [UTType] = [.plainText, .text, .pdf, .data, .item]
         for ext in ["epub", "docx", "mobi", "azw3", "azw"] {
             if let type = UTType(filenameExtension: ext) {
                 types.append(type)

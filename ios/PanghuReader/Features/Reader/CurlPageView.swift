@@ -69,6 +69,8 @@ struct CurlPageConfig {
     /// 段落序号 → 神评论卡片图（卷页模式把卡片渲染成附件插在正文里）
     var inlineCardImages: [Int: UIImage] = [:]
     var inlineCardWidth: CGFloat = 0
+    /// 固定行数分页：按行高把每页切成相同行数，保证每页首/末行在同一基线。
+    var fixedLineCount: Bool = false
 
     var font: UIFont {
         if !fontName.isEmpty, let custom = UIFont(name: fontName, size: fontSize) {
@@ -227,6 +229,9 @@ enum CurlPaginator {
         config: CurlPageConfig,
         paragraphMap: [Int] = []
     ) -> CurlChapterLayout {
+        if config.fixedLineCount {
+            return fixedLineLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
+        }
         let (attributed, plainMap) = config.makeAttributed(text)
         let storage = NSTextStorage(attributedString: attributed)
         let layoutManager = NSLayoutManager()
@@ -278,6 +283,96 @@ enum CurlPaginator {
                     paragraphMap: paragraphMap
                 ))
             }
+        }
+
+        return CurlChapterLayout(
+            storage: storage,
+            layoutManager: layoutManager,
+            textContainer: container,
+            textInsets: config.textInsets,
+            theme: config.theme,
+            pages: pages
+        )
+    }
+
+    /// 固定行数分页：每页固定 N 行，首行永远落在同一顶部基线，末行也落在同一底部基线。
+    /// 段落间距在固定行数模式下不参与（否则行高不恒定）；神评论卡片按行高折算成多行。
+    private static func fixedLineLayout(
+        text: String,
+        size: CGSize,
+        config: CurlPageConfig,
+        paragraphMap: [Int]
+    ) -> CurlChapterLayout {
+        let (attributed, plainMap) = config.makeAttributed(text)
+        let storage = NSTextStorage(attributedString: attributed)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: size.width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+
+        let glyphCount = layoutManager.numberOfGlyphs
+        let lineHeight = max(1, config.font.lineHeight + max(0, config.fontSize * (config.lineHeight - 1)))
+        let maxRows = max(1, Int(floor((size.height + 0.5) / lineHeight)))
+        var pages: [CurlPage] = []
+
+        var pageOpen = false
+        var pageGlyphStart = 0
+        var pageCharStart = 0
+        var pageTop: CGFloat = 0
+        var rows = 0
+        var lastEndGlyph = 0
+
+        layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: glyphCount)) { rect, _, _, glyphRange, _ in
+            let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            // 卡片附件可能占多行，按行高折算行数；普通文本行恒为 1 行。
+            let lineRows = max(1, Int(ceil(rect.height / lineHeight)))
+            if !pageOpen {
+                pageOpen = true
+                pageTop = rect.minY
+                pageGlyphStart = glyphRange.location
+                pageCharStart = charRange.location
+                rows = 0
+            }
+            if rows + lineRows > maxRows, rows > 0 {
+                pages.append(makePage(
+                    glyphStart: pageGlyphStart,
+                    glyphEnd: lastEndGlyph,
+                    pageTop: pageTop,
+                    charStart: pageCharStart,
+                    plainMap: plainMap,
+                    paragraphMap: paragraphMap
+                ))
+                pageTop = rect.minY
+                pageGlyphStart = glyphRange.location
+                pageCharStart = charRange.location
+                rows = 0
+            }
+            rows += lineRows
+            lastEndGlyph = NSMaxRange(glyphRange)
+            if rows >= maxRows {
+                pages.append(makePage(
+                    glyphStart: pageGlyphStart,
+                    glyphEnd: lastEndGlyph,
+                    pageTop: pageTop,
+                    charStart: pageCharStart,
+                    plainMap: plainMap,
+                    paragraphMap: paragraphMap
+                ))
+                pageOpen = false
+            }
+        }
+        if pageOpen, pageGlyphStart < glyphCount {
+            pages.append(makePage(
+                glyphStart: pageGlyphStart,
+                glyphEnd: glyphCount,
+                pageTop: pageTop,
+                charStart: pageCharStart,
+                plainMap: plainMap,
+                paragraphMap: paragraphMap
+            ))
         }
 
         return CurlChapterLayout(

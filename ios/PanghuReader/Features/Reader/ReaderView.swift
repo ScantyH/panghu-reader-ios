@@ -572,15 +572,16 @@ struct ReaderView: View {
         var config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
-            paragraphSpacing: paragraphSpacing,
+            paragraphSpacing: 0,
             firstLineIndent: firstLineIndent,
             alignment: textAlignment,
             fontName: fontName,
             theme: theme,
             textInsets: UIEdgeInsets(top: verticalInset, left: leftPadding, bottom: verticalInset, right: rightPadding),
-            title: chapterTitle.isEmpty ? "" : "　" + chapterTitle,
+            title: "",
             titleFontSize: fontSize * titleScale
         )
+        config.fixedLineCount = true
         let size = CGSize(
             width: max(120, (curlViewSize.width > 1 ? curlViewSize.width : screen.width) - config.textInsets.left - config.textInsets.right),
             // 用分页控制器实际量到的页高来分页，和 UITextView 的可见高度保持一致。
@@ -602,15 +603,8 @@ struct ReaderView: View {
             }
         }
 
-        var titlePrefix = ""
-        if !chapterTitle.isEmpty {
-            titlePrefix = "　" + chapterTitle
-            if let marker = sortedMarkers.first(where: { $0.paragraph == -1 }) {
-                titlePrefix += " 💬\(marker.count)"
-            }
-            titlePrefix += "\n\n"
-        }
-        appendText(titlePrefix, paragraph: 0)
+        // 固定行数分页不再把章节标题排进正文：标题已经在顶栏，正文页首行才能保持同一基线。
+        appendText("", paragraph: 0)
 
         for (offset, paragraph) in paragraphs.enumerated() {
             appendText(paragraph, paragraph: offset)

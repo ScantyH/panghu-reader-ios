@@ -8,6 +8,8 @@ struct LocalBackupPayload: Codable {
     var covers: [String: Data]
     var sources: [LocalSourceBackup]
     var bookmarks: [LocalBookmark]
+    var replaceRules: [LocalReplaceRule]? = nil
+    var rssFeeds: [String]? = nil
 }
 
 enum LocalWebDAVClient {
@@ -58,6 +60,8 @@ struct LocalBackupView: View {
     @ObservedObject private var library = LocalLibrary.shared
     @ObservedObject private var sources = LocalSourcesStore.shared
     @ObservedObject private var bookmarks = LocalBookmarksStore.shared
+    @ObservedObject private var replaceRules = LocalReplaceRulesStore.shared
+    @ObservedObject private var rss = LocalRssStore.shared
 
     @AppStorage("webdav.url") private var url = ""
     @AppStorage("webdav.username") private var username = ""
@@ -132,7 +136,9 @@ struct LocalBackupView: View {
                 groups: library.groups,
                 covers: library.backupCovers(),
                 sources: sources.backup(),
-                bookmarks: bookmarks.bookmarks
+                bookmarks: bookmarks.bookmarks,
+                replaceRules: replaceRules.rules,
+                rssFeeds: rss.feedURLs
             )
             let data = try JSONEncoder().encode(payload)
             try await LocalWebDAVClient.upload(
@@ -160,6 +166,8 @@ struct LocalBackupView: View {
             library.restore(books: payload.books, groups: payload.groups, covers: payload.covers)
             sources.restore(payload.sources)
             bookmarks.replaceAll(payload.bookmarks)
+            replaceRules.replaceAll(payload.replaceRules ?? [])
+            rss.replaceFeedURLs(payload.rssFeeds ?? [])
             OfflineSourceStore.shared.reload()
             message = "已恢复 \(payload.books.count) 本书、\(payload.sources.count) 个书源文件"
         } catch {

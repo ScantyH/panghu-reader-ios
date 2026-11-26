@@ -49,6 +49,11 @@ final class LocalRssStore: ObservableObject {
         feeds.removeAll { $0.url == url }
     }
 
+    func replaceFeedURLs(_ urls: [String]) {
+        UserDefaults.standard.set(urls, forKey: key)
+        Task { await refresh() }
+    }
+
     func refresh() async {
         let urls = feedURLs
         guard !urls.isEmpty else {
@@ -87,7 +92,7 @@ final class LocalRssStore: ObservableObject {
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 return LocalRssFeed(url: urlString, title: url.host ?? urlString, articles: [], error: "HTTP \(http.statusCode)")
             }
-            let parser = RSSParser()
+            let parser = RSSParser(baseURL: url)
             let xml = XMLParser(data: data)
             xml.delegate = parser
             guard xml.parse() else {
@@ -105,6 +110,7 @@ private final class RSSParser: NSObject, XMLParserDelegate {
     var feedTitle = ""
     var articles: [LocalRssArticle] = []
 
+    private let baseURL: URL
     private var inItem = false
     private var currentElement = ""
     private var buffer = ""
@@ -112,6 +118,11 @@ private final class RSSParser: NSObject, XMLParserDelegate {
     private var itemLink = ""
     private var itemSummary = ""
     private var itemDate = ""
+
+    init(baseURL: URL) {
+        self.baseURL = baseURL
+        super.init()
+    }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
@@ -126,7 +137,7 @@ private final class RSSParser: NSObject, XMLParserDelegate {
             itemDate = ""
         }
         if name == "link", inItem, let href = attributeDict["href"], !href.isEmpty {
-            itemLink = href
+            itemLink = resolve(href)
         }
     }
 
@@ -142,7 +153,7 @@ private final class RSSParser: NSObject, XMLParserDelegate {
             switch name {
             case "title": itemTitle = value
             case "link":
-                if itemLink.isEmpty { itemLink = value }
+                if itemLink.isEmpty { itemLink = resolve(value) }
             case "description", "summary", "content":
                 if itemSummary.isEmpty { itemSummary = clean(value) }
             case "pubdate", "published", "updated":
@@ -165,6 +176,12 @@ private final class RSSParser: NSObject, XMLParserDelegate {
         }
         currentElement = ""
         buffer = ""
+    }
+
+    private func resolve(_ value: String) -> String {
+        guard !value.isEmpty,
+              let url = URL(string: value, relativeTo: baseURL) else { return value }
+        return url.absoluteURL.absoluteString
     }
 
     private func clean(_ html: String) -> String {
