@@ -485,7 +485,7 @@ struct LocalReaderView: View {
 
     private var pagedContent: some View {
         GeometryReader { geo in
-            let insets = UIEdgeInsets(top: 64, left: horizontalPadding, bottom: 64, right: horizontalPadding)
+            let insets = UIEdgeInsets(top: 64, left: horizontalPadding, bottom: 42, right: horizontalPadding)
             let textSize = CGSize(
                 width: max(160, geo.size.width - insets.left - insets.right),
                 height: max(200, geo.size.height - insets.top - insets.bottom)
@@ -493,15 +493,14 @@ struct LocalReaderView: View {
             let config = CurlPageConfig(
                 fontSize: fontSize,
                 lineHeight: lineHeight,
-                paragraphSpacing: 0,
+                paragraphSpacing: paragraphSpacing,
                 firstLineIndent: firstLineIndent,
                 alignment: textAlignment,
                 fontName: fontName,
                 theme: theme,
                 textInsets: insets,
-                title: "",
-                titleFontSize: fontSize * 1.3,
-                fixedLineCount: true
+                title: chapter?.title ?? "",
+                titleFontSize: fontSize * 1.3
             )
             let pageText = buildPageText()
             let layout = CurlPaginator.layout(
@@ -538,12 +537,19 @@ struct LocalReaderView: View {
     }
 
     private func buildPageText() -> String {
-        // 固定行数分页：章节标题走顶栏，不再排进正文，保证每页首行同一基线。
-        paragraphs.joined(separator: "\n")
+        var parts: [String] = []
+        if let title = chapter?.title, !title.isEmpty {
+            parts.append(title)
+        }
+        parts.append(contentsOf: paragraphs)
+        return parts.joined(separator: "\n")
     }
 
     private func buildParagraphMap() -> [Int] {
         var map: [Int] = []
+        if let title = chapter?.title, !title.isEmpty {
+            map.append(contentsOf: Array(repeating: 0, count: (title as NSString).length + 1))
+        }
         for (offset, paragraph) in paragraphs.enumerated() {
             map.append(contentsOf: Array(repeating: offset, count: (paragraph as NSString).length))
             if offset < paragraphs.count - 1 {
