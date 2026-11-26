@@ -1029,7 +1029,7 @@ struct LocalSourcesView: View {
                 Text("批次默认收起，点开才显示具体书源；WebView 源执行书源 JS，规则源由内置规则引擎执行。")
             }
 
-            Section("导入") {
+            Section {
                 Button {
                     importing = true
                 } label: {
@@ -1047,6 +1047,8 @@ struct LocalSourcesView: View {
                 } label: {
                     Label("粘贴 JSON 文本", systemImage: "doc.on.clipboard")
                 }
+            } header: {
+                Text("导入")
             } footer: {
                 Text("如果 iCloud 里的 JSON 是灰色不可选，先在「文件」App 中打开/下载它，或复制 JSON 文本后用「粘贴 JSON 文本」导入。")
             }
