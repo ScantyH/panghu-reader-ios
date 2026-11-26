@@ -56,6 +56,12 @@ final class LocalSourcesStore: ObservableObject {
     }
 
     func importRemote(urlString: String) async throws -> LocalSourceFile {
+        let (data, name) = try await fetchRemoteData(urlString: urlString)
+        return try store(data: data, name: name)
+    }
+
+    /// 下载订阅文件但不落盘，供导入预检使用。
+    func fetchRemoteData(urlString: String) async throws -> (Data, String) {
         var text = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.contains("://") { text = "https://" + text }
         guard let url = URL(string: text) else {
@@ -64,7 +70,7 @@ final class LocalSourcesStore: ObservableObject {
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
         let (data, _) = try await URLSession.shared.data(for: request)
-        return try store(data: data, name: url.lastPathComponent.isEmpty ? "订阅.json" : url.lastPathComponent)
+        return (data, url.lastPathComponent.isEmpty ? "订阅.json" : url.lastPathComponent)
     }
 
     /// 从粘贴的 JSON 文本导入，绕过 iCloud 文件选择器置灰的问题。

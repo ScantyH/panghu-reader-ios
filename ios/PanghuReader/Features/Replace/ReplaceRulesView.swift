@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ReplaceRulesView: View {
     @EnvironmentObject private var session: Session
@@ -11,6 +12,8 @@ struct ReplaceRulesView: View {
     @State private var pattern = ""
     @State private var replacement = ""
     @State private var isRegex = true
+    @State private var showImport = false
+    @State private var exportFile: ReplaceExportFile?
 
     var body: some View {
         Group {
@@ -43,12 +46,46 @@ struct ReplaceRulesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    showAdd = true
+                Menu {
+                    Button {
+                        showAdd = true
+                    } label: {
+                        Label("新增规则", systemImage: "plus")
+                    }
+                    Button {
+                        showImport = true
+                    } label: {
+                        Label("导入 JSON", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        exportRules()
+                    } label: {
+                        Label("导出 JSON", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(rules.isEmpty)
                 } label: {
-                    Image(systemName: "plus")
+                    Image(systemName: "ellipsis.circle")
                 }
             }
+        }
+        .fileImporter(isPresented: $showImport, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                Task { await importRules(url) }
+            }
+        }
+        .sheet(item: $exportFile) { file in
+            VStack(spacing: 16) {
+                Image(systemName: "doc.badge.arrow.up").font(.system(size: 40)).foregroundStyle(.secondary)
+                Text("规则文件已生成").font(.headline)
+                ShareLink(item: file.url) {
+                    Label("分享 / 保存到文件", systemImage: "square.and.arrow.up")
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(28)
+            .presentationDetents([.medium])
         }
         .task { await load() }
         .refreshable { await load() }
@@ -131,6 +168,45 @@ struct ReplaceRulesView: View {
         }
     }
 
+    private func importRules(_ url: URL) async {
+        guard let client = session.client else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let object = try JSONSerialization.jsonObject(with: data)
+            let list: [Any]
+            if let array = object as? [Any] { list = array }
+            else if let dict = object as? [String: Any], let array = dict["rules"] as? [Any] { list = array }
+            else { throw LocalLibraryError.message("JSON 里没有规则数组") }
+            let normalized = try JSONSerialization.data(withJSONObject: list)
+            let imported = try JSONDecoder().decode([ReplaceRule].self, from: normalized)
+            guard !imported.isEmpty else { throw LocalLibraryError.message("没有可导入的规则") }
+            try await client.saveReplaceRules(imported)
+            await load()
+            message = "已导入 \(imported.count) 条替换规则"
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func exportRules() {
+        let list: [[String: Any]] = rules.map { [
+            "name": $0.name,
+            "pattern": $0.pattern,
+            "replacement": $0.replacement,
+            "isRegex": $0.isRegex,
+        ] }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: list, options: [.prettyPrinted, .sortedKeys])
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("replace-rules.json")
+            try data.write(to: url, options: .atomic)
+            exportFile = ReplaceExportFile(url: url)
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
     private func remove(_ rule: ReplaceRule) async {
         guard let client = session.client else { return }
         do {
@@ -140,4 +216,10 @@ struct ReplaceRulesView: View {
             message = error.localizedDescription
         }
     }
+}
+
+
+private struct ReplaceExportFile: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
 }

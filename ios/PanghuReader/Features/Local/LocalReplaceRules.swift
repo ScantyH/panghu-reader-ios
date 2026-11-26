@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LocalReplaceRule: Codable, Identifiable, Hashable {
     var id: String
@@ -71,6 +72,8 @@ struct LocalReplaceRulesView: View {
     @ObservedObject private var store = LocalReplaceRulesStore.shared
     @State private var editing: LocalReplaceRule?
     @State private var showEditor = false
+    @State private var showImport = false
+    @State private var exportFile: LocalRuleExportFile?
 
     var body: some View {
         List {
@@ -107,13 +110,60 @@ struct LocalReplaceRulesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    editing = nil
-                    showEditor = true
+                Menu {
+                    Button {
+                        editing = nil
+                        showEditor = true
+                    } label: {
+                        Label("新增规则", systemImage: "plus")
+                    }
+                    Button {
+                        showImport = true
+                    } label: {
+                        Label("导入 JSON", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        exportRules()
+                    } label: {
+                        Label("导出 JSON", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(store.rules.isEmpty)
                 } label: {
-                    Image(systemName: "plus")
+                    Image(systemName: "ellipsis.circle")
                 }
             }
+        }
+        .fileImporter(isPresented: $showImport, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let object = try JSONSerialization.jsonObject(with: data)
+                let list: Any
+                if object is [Any] { list = object }
+                else if let dict = object as? [String: Any], let array = dict["rules"] as? [Any] { list = array }
+                else { throw LocalLibraryError.message("JSON 里没有规则数组") }
+                let normalized = try JSONSerialization.data(withJSONObject: list)
+                let imported = try JSONDecoder().decode([LocalReplaceRule].self, from: normalized)
+                store.replaceAll(imported)
+            } catch {
+                // 失败时保留现有规则，不做破坏性替换
+            }
+        }
+        .sheet(item: $exportFile) { file in
+            VStack(spacing: 16) {
+                Image(systemName: "doc.badge.arrow.up").font(.system(size: 40)).foregroundStyle(.secondary)
+                Text("规则文件已生成").font(.headline)
+                ShareLink(item: file.url) {
+                    Label("分享 / 保存到文件", systemImage: "square.and.arrow.up")
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(28)
+            .presentationDetents([.medium])
         }
         .sheet(isPresented: $showEditor) {
             NavigationStack {
@@ -127,6 +177,13 @@ struct LocalReplaceRulesView: View {
                 }
             }
         }
+    }
+
+    private func exportRules() {
+        guard let data = try? JSONEncoder().encode(store.rules) else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("local-replace-rules.json")
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+        exportFile = LocalRuleExportFile(url: url)
     }
 }
 
@@ -184,4 +241,10 @@ private struct LocalReplaceRuleEditor: View {
             }
         }
     }
+}
+
+
+private struct LocalRuleExportFile: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
 }

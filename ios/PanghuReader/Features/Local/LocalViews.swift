@@ -1375,10 +1375,17 @@ struct LocalSourcesView: View {
     private func importRemote() async {
         busy = true
         do {
-            let item = try await store.importRemote(urlString: remoteURL)
-            OfflineSourceStore.shared.reload()
-            message = "已保存《\(item.name)》，\(item.count) 条"
+            let (data, name) = try await store.fetchRemoteData(urlString: remoteURL)
+            let json = try JSONSerialization.jsonObject(with: data)
+            let items = Self.normalizeSourceObjects(json)
+            guard !items.isEmpty else {
+                throw LocalLibraryError.message("订阅里没有可导入的书源")
+            }
             showRemote = false
+            let payload = LocalSourceImportPayload(items: items, name: name)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                pendingImport = payload
+            }
         } catch {
             message = error.localizedDescription
         }
