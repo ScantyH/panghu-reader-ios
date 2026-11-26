@@ -4,6 +4,7 @@ struct MeView: View {
     @EnvironmentObject private var session: Session
     @State private var info: UserInfo?
     @State private var showSwitchServer = false
+    @State private var showStats = false
     @ObservedObject private var avatars = UserAvatarStore.shared
     @AppStorage("app.appearance") private var appearance = "system"
 
@@ -53,6 +54,11 @@ struct MeView: View {
                 Section("阅读") {
                     NavigationLink { SourcesView() } label: {
                         Label("书源管理", systemImage: "link")
+                    }
+                    Button {
+                        showStats = true
+                    } label: {
+                        Label("阅读记录", systemImage: "chart.bar")
                     }
                     NavigationLink { BookmarksView() } label: {
                         Label("书签", systemImage: "bookmark")
@@ -119,6 +125,9 @@ struct MeView: View {
             .task { await load() }
             .sheet(isPresented: $showSwitchServer) {
                 ServerSwitchView()
+            }
+            .sheet(isPresented: $showStats) {
+                StatsView()
             }
         }
     }

@@ -8,16 +8,38 @@ struct ShelfGroupManagerView: View {
     let count: (BookGroup) -> Int
     let onChanged: () async -> Void
 
-    @State private var showAdd = false
-    @State private var addName = ""
-    @State private var renameTarget: BookGroup?
-    @State private var renameText = ""
+    private enum EditorMode: Identifiable {
+        case add
+        case rename(BookGroup)
+
+        var id: String {
+            switch self {
+            case .add: return "add"
+            case .rename(let group): return "rename-\(group.groupId)"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .add: return "新建分组"
+            case .rename: return "重命名分组"
+            }
+        }
+    }
+
+    @State private var editorMode: EditorMode?
+    @State private var editorName = ""
     @State private var deleteTarget: BookGroup?
     @State private var message: String?
 
     var body: some View {
         NavigationStack {
             List {
+                if let message {
+                    Section {
+                        Text(message).font(.footnote).foregroundStyle(.red)
+                    }
+                }
                 Section {
                     ForEach(groups.filter { $0.groupId != 0 }) { group in
                         HStack {
@@ -29,8 +51,8 @@ struct ShelfGroupManagerView: View {
                             }
                             Spacer()
                             Button("重命名") {
-                                renameTarget = group
-                                renameText = group.groupName
+                                editorName = group.groupName
+                                editorMode = .rename(group)
                             }
                             .font(.caption)
                             Button("删除", role: .destructive) {
@@ -56,34 +78,20 @@ struct ShelfGroupManagerView: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        addName = ""
-                        showAdd = true
+                        editorName = ""
+                        editorMode = .add
                     } label: {
                         Image(systemName: "plus")
                     }
                 }
             }
-            .alert("新建分组", isPresented: $showAdd) {
-                TextField("分组名称", text: $addName)
-                Button("创建") {
-                    let name = addName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !name.isEmpty else { return }
-                    Task { await save(nil, name) }
-                }
-                Button("取消", role: .cancel) {}
-            }
-            .alert("重命名分组", isPresented: Binding(
-                get: { renameTarget != nil },
-                set: { if !$0 { renameTarget = nil } }
+            .alert(editorMode?.title ?? "分组", isPresented: Binding(
+                get: { editorMode != nil },
+                set: { if !$0 { editorMode = nil } }
             )) {
-                TextField("分组名称", text: $renameText)
-                Button("保存") {
-                    guard let group = renameTarget else { return }
-                    let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !name.isEmpty else { return }
-                    Task { await save(group.groupId, name) }
-                }
-                Button("取消", role: .cancel) { renameTarget = nil }
+                TextField("分组名称", text: $editorName)
+                Button("保存") { saveEditor() }
+                Button("取消", role: .cancel) { editorMode = nil }
             }
             .confirmationDialog("删除分组「\(deleteTarget?.groupName ?? "")」？", isPresented: Binding(
                 get: { deleteTarget != nil },
@@ -95,13 +103,20 @@ struct ShelfGroupManagerView: View {
                 }
                 Button("取消", role: .cancel) { deleteTarget = nil }
             }
-            .alert("提示", isPresented: Binding(
-                get: { message != nil },
-                set: { if !$0 { message = nil } }
-            )) {
-                Button("好") { message = nil }
-            } message: {
-                Text(message ?? "")
+        }
+    }
+
+    private func saveEditor() {
+        guard let mode = editorMode else { return }
+        let name = editorName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        editorMode = nil
+        Task {
+            switch mode {
+            case .add:
+                await save(nil, name)
+            case .rename(let group):
+                await save(group.groupId, name)
             }
         }
     }
@@ -111,9 +126,7 @@ struct ShelfGroupManagerView: View {
         do {
             try await client.saveBookGroup(groupId: groupId, name: name)
             await onChanged()
-            renameTarget = nil
-            addName = ""
-            showAdd = false
+            message = nil
         } catch {
             message = error.localizedDescription
         }
@@ -124,7 +137,7 @@ struct ShelfGroupManagerView: View {
         do {
             try await client.deleteBookGroup(groupId: group.groupId)
             await onChanged()
-            deleteTarget = nil
+            message = nil
         } catch {
             message = error.localizedDescription
         }

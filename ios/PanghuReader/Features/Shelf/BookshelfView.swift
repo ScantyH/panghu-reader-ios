@@ -13,6 +13,7 @@ struct BookshelfView: View {
     @State private var updateMessage: String?
     @State private var showGroupManager = false
     @AppStorage("shelf.viewMode") private var viewMode = 0
+    @AppStorage("shelf.sortMode") private var sortMode = 0
     private var isList: Bool { viewMode == 1 }
 
     private let columns = [
@@ -206,6 +207,12 @@ struct BookshelfView: View {
                 } label: {
                     Label("分组管理", systemImage: "folder")
                 }
+                Menu("排序方式") {
+                    sortButton("最近阅读", mode: 0)
+                    sortButton("书名", mode: 1)
+                    sortButton("作者", mode: 2)
+                    sortButton("更新优先", mode: 3)
+                }
                 if let url = session.client?.webURL(path: "bookshelf") {
                     Link(destination: url) {
                         Label("在浏览器打开网页版", systemImage: "safari")
@@ -213,6 +220,19 @@ struct BookshelfView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sortButton(_ title: String, mode: Int) -> some View {
+        Button {
+            sortMode = mode
+        } label: {
+            if sortMode == mode {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
             }
         }
     }
@@ -392,8 +412,19 @@ struct BookshelfView: View {
     private var visibleBooks: [Book] {
         let filtered = activeGroup == 0 ? books : books.filter { $0.group == activeGroup }
         return filtered.sorted {
-            if $0.durChapterTime != $1.durChapterTime { return $0.durChapterTime > $1.durChapterTime }
-            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            switch sortMode {
+            case 1:
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            case 2:
+                return $0.author.localizedStandardCompare($1.author) == .orderedAscending
+            case 3:
+                if $0.hasUpdate != $1.hasUpdate { return $0.hasUpdate }
+                if $0.newChapterCount != $1.newChapterCount { return $0.newChapterCount > $1.newChapterCount }
+                return $0.durChapterTime > $1.durChapterTime
+            default:
+                if $0.durChapterTime != $1.durChapterTime { return $0.durChapterTime > $1.durChapterTime }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
         }
     }
 

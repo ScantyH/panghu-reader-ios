@@ -806,6 +806,7 @@ struct LocalSettingsView: View {
     @ObservedObject private var library = LocalLibrary.shared
     @ObservedObject private var avatars = UserAvatarStore.shared
     @State private var showSwitchServer = false
+    @State private var showStats = false
     @AppStorage("app.appearance") private var appearance = "system"
 
     var body: some View {
@@ -840,6 +841,11 @@ struct LocalSettingsView: View {
                     LabeledContent("本地书", value: "\(library.books.count) 本")
                 }
                 Section("阅读资源") {
+                    Button {
+                        showStats = true
+                    } label: {
+                        Label("阅读记录", systemImage: "chart.bar")
+                    }
                     NavigationLink {
                         LocalAllBookmarksView()
                     } label: {
@@ -913,6 +919,9 @@ struct LocalSettingsView: View {
             .navigationTitle("我的")
             .sheet(isPresented: $showSwitchServer) {
                 ServerSwitchView()
+            }
+            .sheet(isPresented: $showStats) {
+                LocalStatsView()
             }
         }
     }
