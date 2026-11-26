@@ -10,6 +10,7 @@ struct SourcesView: View {
     @State private var message: String?
     @State private var showURLImport = false
     @State private var showFileImport = false
+    @State private var showQRImport = false
     @State private var expandedGroups: Set<String> = []
     @State private var showBatchTest = false
     @State private var exportURL: URL?
@@ -55,6 +56,11 @@ struct SourcesView: View {
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $showURLImport) { urlImportSheet }
+        .sheet(isPresented: $showQRImport) {
+            QRCodeImportView { code in
+                Task { await importFromQR(code) }
+            }
+        }
         .fileImporter(isPresented: $showFileImport, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
@@ -231,6 +237,24 @@ struct SourcesView: View {
             .disabled(editMode.isEditing)
         }
         .padding(.vertical, 2)
+        .contextMenu {
+            Button {
+                Task { await toggle(source, !source.enabled) }
+            } label: {
+                Label(source.enabled ? "停用" : "启用", systemImage: source.enabled ? "pause.circle" : "play.circle")
+            }
+            Button {
+                UIPasteboard.general.string = source.bookSourceUrl
+                message = "书源地址已复制"
+            } label: {
+                Label("复制书源地址", systemImage: "doc.on.doc")
+            }
+            Button(role: .destructive) {
+                Task { await delete(source) }
+            } label: {
+                Label("删除书源", systemImage: "trash")
+            }
+        }
     }
 
     @ToolbarContentBuilder
@@ -260,6 +284,11 @@ struct SourcesView: View {
                     Task { await importFromClipboard() }
                 } label: {
                     Label("从剪贴板导入", systemImage: "doc.on.clipboard")
+                }
+                Button {
+                    showQRImport = true
+                } label: {
+                    Label("扫码 / 相册导入", systemImage: "qrcode.viewfinder")
                 }
                 Button {
                     UIPasteboard.general.string = session.client?.subscribeURL ?? ""
@@ -441,8 +470,53 @@ struct SourcesView: View {
         busy = false
     }
 
-    private func batchSetEnabled(_ enabled: Bool) async {
+    private func importFromQR(_ code: String) async {
         guard let client = session.client else { return }
+        busy = true
+        do {
+            let normalized = try await resolveSourceCode(code, client: client)
+            guard !normalized.isEmpty else {
+                throw LocalLibraryError.message("二维码里没有可导入的书源")
+            }
+            try await client.importSources(json: normalized)
+            await load()
+            showQRImport = false
+            message = "已导入 \(normalized.count) 个书源"
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func resolveSourceCode(_ code: String, client: APIClient) async throws -> [Any] {
+        let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("http://") || text.hasPrefix("https://") {
+            return try await client.readRemoteSources(url: text)
+        }
+        if text.hasPrefix("legado://") {
+            guard let components = URLComponents(string: text),
+                  let raw = components.queryItems?.first(where: { $0.name == "src" })?.value else {
+                throw LocalLibraryError.message("无法解析 legado 导入链接")
+            }
+            let decoded = raw.removingPercentEncoding ?? raw
+            if let data = Data(base64Encoded: decoded),
+               let json = try? JSONSerialization.jsonObject(with: data) {
+                return Self.normalizeSources(json)
+            }
+            if let data = decoded.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data) {
+                return Self.normalizeSources(json)
+            }
+            throw LocalLibraryError.message("legado 导入链接内容不是有效 JSON")
+        }
+        guard let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) else {
+            throw LocalLibraryError.message("二维码/文本不是有效 JSON")
+        }
+        return Self.normalizeSources(json)
+    }
+
+    private func batchSetEnabled(_ enabled: Bool) async {        guard let client = session.client else { return }
         let targets = sources.filter { selection.contains($0.bookSourceUrl) }
         guard !targets.isEmpty else { return }
         busy = true

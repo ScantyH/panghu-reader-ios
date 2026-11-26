@@ -972,6 +972,7 @@ struct LocalSourcesView: View {
     @State private var message: String?
     @State private var showPasteJSON = false
     @State private var pastedJSON = ""
+    @State private var showQRImport = false
 
     var body: some View {
         List {
@@ -1058,6 +1059,11 @@ struct LocalSourcesView: View {
                     showPasteJSON = true
                 } label: {
                     Label("粘贴 JSON 文本", systemImage: "doc.on.clipboard")
+                }
+                Button {
+                    showQRImport = true
+                } label: {
+                    Label("扫码 / 相册导入", systemImage: "qrcode.viewfinder")
                 }
             } header: {
                 Text("导入")
@@ -1149,6 +1155,11 @@ struct LocalSourcesView: View {
                 }
             }
         }
+        .sheet(isPresented: $showQRImport) {
+            QRCodeImportView { code in
+                Task { await importFromQR(code) }
+            }
+        }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -1156,6 +1167,35 @@ struct LocalSourcesView: View {
             Button("好") { message = nil }
         } message: {
             Text(message ?? "")
+        }
+    }
+
+    private func importFromQR(_ code: String) async {
+        let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        do {
+            let item: LocalSourceFile
+            if text.hasPrefix("http://") || text.hasPrefix("https://") {
+                item = try await store.importRemote(urlString: text)
+            } else {
+                var jsonText = text
+                if text.hasPrefix("legado://"),
+                   let components = URLComponents(string: text),
+                   let raw = components.queryItems?.first(where: { $0.name == "src" })?.value {
+                    let decoded = raw.removingPercentEncoding ?? raw
+                    if let data = Data(base64Encoded: decoded),
+                       let string = String(data: data, encoding: .utf8) {
+                        jsonText = string
+                    } else {
+                        jsonText = decoded
+                    }
+                }
+                item = try store.importText(jsonText)
+            }
+            finishImport(item)
+            showQRImport = false
+        } catch {
+            message = error.localizedDescription
         }
     }
 

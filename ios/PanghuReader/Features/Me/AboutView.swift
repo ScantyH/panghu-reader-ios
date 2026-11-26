@@ -38,11 +38,14 @@ struct AboutView: View {
                 ShareLink(item: "胖虎阅读 iOS \(version)，兼容阅读书源的多源阅读器。") {
                     Label("分享应用信息", systemImage: "square.and.arrow.up")
                 }
-                if let url = URL(string: "https://github.com/Aminark/legado-ios") {
-                    Link(destination: url) {
-                        Label("Legado iOS（交互参考）", systemImage: "link")
-                    }
-                }
+            }
+
+            Section("使用声明") {
+                Text("本项目仅限本人使用。其他人使用、分发、修改或据此产生的任何后果，本人不承担任何责任。")
+                    .font(.footnote)
+                Text("请勿将本项目用于商业用途、传播违法内容或侵犯他人权益；书源及正文内容的版权归原作者或合法权利人所有。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
 
             Section("隐私") {
