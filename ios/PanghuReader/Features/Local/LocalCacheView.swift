@@ -4,8 +4,6 @@ import SwiftUI
 struct LocalCacheView: View {
     @State private var counts: [String: Int] = [:]
     @State private var totalBytes: Int64 = 0
-    @State private var confirmingClearAll = false
-    @State private var message: String?
 
     var body: some View {
         List {
@@ -40,38 +38,11 @@ struct LocalCacheView: View {
                     }
                 }
             }
-
-            Section {
-                Button(role: .destructive) {
-                    confirmingClearAll = true
-                } label: {
-                    Label("清除所有阅读缓存", systemImage: "trash")
-                }
-                .disabled(counts.isEmpty)
-            }
         }
         .navigationTitle("章节缓存")
         .navigationBarTitleDisplayMode(.inline)
         .task { reload() }
         .refreshable { reload() }
-        .confirmationDialog("清除所有阅读缓存？", isPresented: $confirmingClearAll, titleVisibility: .visible) {
-            Button("清除", role: .destructive) {
-                ReaderCache.clear()
-                reload()
-                message = "已清除阅读缓存"
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("只清除离线书源正文缓存，本地导入的书不会删除。")
-        }
-        .alert("提示", isPresented: Binding(
-            get: { message != nil },
-            set: { if !$0 { message = nil } }
-        )) {
-            Button("好") { message = nil }
-        } message: {
-            Text(message ?? "")
-        }
     }
 
     private func reload() {

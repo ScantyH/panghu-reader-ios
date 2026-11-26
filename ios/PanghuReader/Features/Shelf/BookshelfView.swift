@@ -288,11 +288,6 @@ struct BookshelfView: View {
                         Button("移出分组") { Task { await move(book, to: 0) } }
                     }
                 }
-                Button {
-                    Task { await clearCache(book) }
-                } label: {
-                    Label("清除本书缓存", systemImage: "trash.slash")
-                }
                 Button(role: .destructive) {
                     Task { await remove(book) }
                 } label: {
@@ -458,13 +453,6 @@ struct BookshelfView: View {
         } catch {
             self.error = error.localizedDescription
         }
-    }
-
-    /// 长按封面「清除本书缓存」：只清这台设备上的离线正文。
-    /// 服务器缓存与阅读进度保持不动，两端缓存互不打通。
-    private func clearCache(_ book: Book) async {
-        ReaderCache.clear(bookUrl: book.bookUrl)
-        updateMessage = "已清除《\(book.name)》的本机缓存（服务器缓存和阅读进度不受影响）"
     }
 }
 

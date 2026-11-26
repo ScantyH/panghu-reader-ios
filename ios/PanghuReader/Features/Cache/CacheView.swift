@@ -10,7 +10,6 @@ struct CacheView: View {
     @State private var loading = true
     @State private var busy: String?
     @State private var message: String?
-    @State private var confirmingClearAll = false
 
     private var totalCached: Int { counts.values.reduce(0, +) }
 
@@ -29,18 +28,7 @@ struct CacheView: View {
                     } header: {
                         Text("本机缓存 \(totalCached) 章")
                     } footer: {
-                        Text("这里只统计本机离线正文；服务器缓存和阅读进度不在此列，也不会被清除。")
-                    }
-
-                    Section {
-                        Button(role: .destructive) {
-                            confirmingClearAll = true
-                        } label: {
-                            Label("清除所有本机缓存", systemImage: "trash")
-                        }
-                        .disabled(busy != nil || totalCached == 0)
-                    } footer: {
-                        Text("删除本机全部离线正文，不影响服务器数据和阅读进度。")
+                        Text("这里只统计本机离线正文；服务器缓存和阅读进度不在此列，也不会被清除。按书清除请点右侧菜单。")
                     }
                 }
                 .listStyle(.insetGrouped)
@@ -60,14 +48,6 @@ struct CacheView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
-        .confirmationDialog("清除所有本机缓存？", isPresented: $confirmingClearAll, titleVisibility: .visible) {
-            Button("清除全部", role: .destructive) {
-                Task { await clearAll() }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("只删除本机离线正文，服务器缓存和阅读进度保持不变。")
-        }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -146,11 +126,5 @@ struct CacheView: View {
         ReaderCache.clear(bookUrl: book.bookUrl)
         counts = ReaderCache.chapterCounts()
         message = "已清除《\(book.name)》的本机缓存"
-    }
-
-    private func clearAll() async {
-        ReaderCache.clear()
-        counts = [:]
-        message = "已清除本机全部阅读缓存"
     }
 }
