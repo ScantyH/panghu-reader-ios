@@ -161,6 +161,7 @@ struct ReaderView: View {
                     content
                 }
             }
+                .ignoresSafeArea()
                 .opacity(loading ? 0.35 : 1)
                 .animation(.easeInOut(duration: 0.18), value: loading)
                 .overlay(alignment: .top) {
@@ -559,16 +560,10 @@ struct ReaderView: View {
     // MARK: - 仿真卷页
     private var curlPager: some View {
         let screen = UIScreen.main.bounds.size
-        let safe = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-            .first(where: { $0.isKeyWindow })?.safeAreaInsets ?? UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
-        // 顶部/底部用同一个垂直边距：既避开顶栏和页脚 HUD，也保证上下留白一致。
-        let verticalInset = max(
-            safe.top + 6 + topPadding,
-            safe.bottom + 26 + bottomPadding,
-            56
-        )
+        // 上下左右边距全部独立，并且都是相对屏幕物理边缘的绝对值：
+        // 0 = 贴边，100 = 离边 100pt。
+        let topInset = CGFloat(topPadding)
+        let bottomInset = CGFloat(bottomPadding)
         var config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
@@ -577,15 +572,14 @@ struct ReaderView: View {
             alignment: textAlignment,
             fontName: fontName,
             theme: theme,
-            textInsets: UIEdgeInsets(top: verticalInset, left: leftPadding, bottom: verticalInset, right: rightPadding),
+            textInsets: UIEdgeInsets(top: topInset, left: leftPadding, bottom: bottomInset, right: rightPadding),
             title: chapterTitle.isEmpty ? "" : "　" + chapterTitle,
             titleFontSize: fontSize * titleScale
         )
         let size = CGSize(
             width: max(120, (curlViewSize.width > 1 ? curlViewSize.width : screen.width) - config.textInsets.left - config.textInsets.right),
-            // 用分页控制器实际量到的页高来分页，和 UITextView 的可见高度保持一致。
-            // 之前用 UIScreen 高度，页面容器比屏幕矮一截时，底部会吞掉一行。
-            height: max(160, (curlViewSize.height > 1 ? curlViewSize.height : screen.height) - config.textInsets.top - config.textInsets.bottom - 8)
+            // 用分页控制器实际量到的页高来分页。
+            height: max(160, (curlViewSize.height > 1 ? curlViewSize.height : screen.height) - config.textInsets.top - config.textInsets.bottom)
         )
 
         var bodyText = ""
@@ -922,7 +916,7 @@ struct ReaderView: View {
                 .padding(.leading, leftPadding)
                 .padding(.trailing, rightPadding)
                 .padding(.top, topPadding)
-                .padding(.bottom, 8 + bottomPadding)
+                .padding(.bottom, bottomPadding)
             }
             .coordinateSpace(name: "reader")
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
@@ -2459,10 +2453,10 @@ struct ReaderAppearanceView: View {
 
     private var marginControls: some View {
         VStack(spacing: 18) {
-            sliderRow("左边距", value: $leftPadding, range: 0...40, display: "\(Int(leftPadding))")
-            sliderRow("右边距", value: $rightPadding, range: 0...40, display: "\(Int(rightPadding))")
-            sliderRow("上边距", value: $topPadding, range: 0...60, display: "\(Int(topPadding))")
-            sliderRow("下边距", value: $bottomPadding, range: 0...60, display: "\(Int(bottomPadding))")
+            sliderRow("左边距", value: $leftPadding, range: 0...100, display: "\(Int(leftPadding))")
+            sliderRow("右边距", value: $rightPadding, range: 0...100, display: "\(Int(rightPadding))")
+            sliderRow("上边距", value: $topPadding, range: 0...100, display: "\(Int(topPadding))")
+            sliderRow("下边距", value: $bottomPadding, range: 0...100, display: "\(Int(bottomPadding))")
         }
     }
 }
