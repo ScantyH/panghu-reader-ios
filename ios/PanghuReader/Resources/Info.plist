@@ -45,7 +45,7 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>胖虎阅读书源</string>
+			<string>胖虎阅读书源与书籍</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
@@ -55,6 +55,8 @@
 				<string>public.json</string>
 				<string>public.text</string>
 				<string>public.data</string>
+				<string>org.idpf.epub-container</string>
+				<string>com.adobe.pdf</string>
 			</array>
 			<key>CFBundleTypeExtensions</key>
 			<array>

@@ -1,7 +1,8 @@
 import Foundation
 import SwiftUI
 
-/// 处理“用其他应用打开 JSON → 胖虎阅读”的导入，并去重 AppDelegate/onOpenURL 的重复回调。
+/// 处理“用其他应用打开文件 → 胖虎阅读”：JSON 导入书源，TXT/EPUB/PDF 等导入本地书。
+/// 同时去重 AppDelegate/onOpenURL 的重复回调。
 @MainActor
 final class DocumentImportCenter: ObservableObject {
     static let shared = DocumentImportCenter()
@@ -10,6 +11,8 @@ final class DocumentImportCenter: ObservableObject {
 
     private var lastURL: URL?
     private var lastAt = Date.distantPast
+
+    private let bookExtensions: Set<String> = ["txt", "epub", "pdf", "docx", "mobi", "azw3", "azw"]
 
     private init() {}
 
@@ -21,6 +24,17 @@ final class DocumentImportCenter: ObservableObject {
         }
         lastURL = url
         lastAt = now
+
+        let ext = url.pathExtension.lowercased()
+        if bookExtensions.contains(ext), ext != "txt" {
+            importBook(url)
+            return
+        }
+        // .txt 既可能是书，也可能是保存成 txt 的书源 JSON；看内容再决定。
+        if ext == "txt", !looksLikeSourceJSON(url) {
+            importBook(url)
+            return
+        }
 
         Task {
             do {
@@ -34,8 +48,37 @@ final class DocumentImportCenter: ObservableObject {
                     message = "已导入《\(item.name)》，\(item.count) 条"
                 }
             } catch {
-                message = "导入失败：\(error.localizedDescription)"
+                if bookExtensions.contains(ext) {
+                    importBook(url)
+                } else {
+                    message = "导入失败：\(error.localizedDescription)"
+                }
             }
+        }
+    }
+
+    private func looksLikeSourceJSON(_ url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let data = (try? handle.read(upToCount: 4096)) ?? Data()
+        guard let text = String(data: data, encoding: .utf8) else { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("{") || trimmed.hasPrefix("[")
+            || text.contains("bookSourceUrl") || text.contains("\"sources\"")
+    }
+
+    private func importBook(_ url: URL) {
+        guard UserDefaults.standard.bool(forKey: "localMode") else {
+            message = "这是书籍文件。后端模式请到「书架 → 本地书」上传，或切换到本地模式后直接打开。"
+            return
+        }
+        do {
+            let book = try LocalLibrary.shared.importFile(url: url)
+            message = "已导入本地书《\(book.title)》，共 \(book.chapters.count) 章"
+        } catch {
+            message = "导入书籍失败：\(error.localizedDescription)"
         }
     }
 }
