@@ -18,6 +18,9 @@ final class SearchStream: NSObject {
         token: String,
         key: String,
         bundle: String?,
+        group: String? = nil,
+        sourceUrl: String? = nil,
+        concurrency: Int = 6,
         onBooks: @escaping ([SearchHit]) -> Void,
         onEnd: @escaping () -> Void,
         onSourceError: @escaping (String) -> Void,
@@ -35,10 +38,16 @@ final class SearchStream: NSObject {
             resolvingAgainstBaseURL: false
         ) else { return }
         var items = [URLQueryItem(name: "key", value: key)]
-        // 后端 SSE 支持并发搜索（默认 4，上限 30）；App 显式要 6 路，结果仍然是按源陆续推送。
-        items.append(URLQueryItem(name: "concurrency", value: "6"))
+        // 后端 SSE 支持并发搜索（默认 4，上限 30）；并发数由「网络与缓存设置」控制。
+        items.append(URLQueryItem(name: "concurrency", value: String(min(30, max(1, concurrency)))))
         if let bundle, !bundle.isEmpty {
             items.append(URLQueryItem(name: "bookSourceBundle", value: bundle))
+        }
+        if let group, !group.isEmpty {
+            items.append(URLQueryItem(name: "bookSourceGroup", value: group))
+        }
+        if let sourceUrl, !sourceUrl.isEmpty {
+            items.append(URLQueryItem(name: "bookSourceUrl", value: sourceUrl))
         }
         if !token.isEmpty {
             items.append(URLQueryItem(name: "token", value: token))

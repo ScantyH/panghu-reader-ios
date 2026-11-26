@@ -5,11 +5,18 @@ struct SearchView: View {
     @State private var query = ""
     @State private var hits: [SearchHit] = []
     @State private var bundles: [SourceBundle] = []
+    @State private var sources: [BookSourceRow] = []
     @AppStorage("search.scope") private var scope = ""
+    @AppStorage("search.group") private var groupScope = ""
+    @AppStorage("search.source") private var sourceScope = ""
+    @AppStorage("search.precise") private var preciseSearch = false
+    @AppStorage("search.concurrency") private var searchConcurrency = 6
+    @State private var showScope = false
     @State private var searching = false
     @State private var error: String?
     @State private var sourceError: String?
     @State private var searched = false
+    @State private var currentKey = ""
     @State private var stream = SearchStream()
     @State private var timeoutTask: Task<Void, Never>?
 
@@ -45,7 +52,7 @@ struct SearchView: View {
                 }
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("发现")
+            .navigationTitle("搜索")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名 / 作者")
             .onSubmit(of: .search) { runSearch() }
             .toolbar { toolbar }
@@ -57,36 +64,53 @@ struct SearchView: View {
             }
             .onDisappear { stream.stop() }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+            .sheet(isPresented: $showScope) {
+                SearchScopeSheet(
+                    bundles: bundles,
+                    sources: sources,
+                    scope: $scope,
+                    groupScope: $groupScope,
+                    sourceScope: $sourceScope
+                )
+            }
         }
     }
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigationBarTrailing) {
-            if searching {
-                Button("取消") {
-                    stream.stop()
-                    searching = false
-                }
-            } else {
-                Menu {
-                    Button {
-                        scope = ""
-                    } label: {
-                        if scope.isEmpty { Label("全部书源", systemImage: "checkmark") } else { Text("全部书源") }
-                    }
-                    ForEach(bundles) { bundle in
-                        Button {
-                            scope = bundle.name
-                        } label: {
-                            if scope == bundle.name { Label(bundle.name, systemImage: "checkmark") } else { Text(bundle.name) }
-                        }
-                    }
+            Menu {
+                Toggle("精准搜索", isOn: $preciseSearch)
+                Button {
+                    showScope = true
                 } label: {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
+                    Label("分组或书源 · \(scopeSummary)", systemImage: "scope")
                 }
+                NavigationLink {
+                    SourcesView()
+                } label: {
+                    Label("书源管理", systemImage: "network")
+                }
+                if searching {
+                    Button("停止搜索", systemImage: "stop.fill", role: .destructive) {
+                        stream.stop()
+                        searching = false
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
             }
+            .accessibilityLabel("搜索选项")
         }
+    }
+
+    private var scopeSummary: String {
+        if !scope.isEmpty { return scope }
+        if !groupScope.isEmpty { return groupScope }
+        if !sourceScope.isEmpty {
+            return sources.first(where: { $0.bookSourceUrl == sourceScope })?.bookSourceName ?? "单个书源"
+        }
+        return "全部书源"
     }
 
     private func coverURL(for hit: SearchHit) -> URL? {
@@ -95,10 +119,21 @@ struct SearchView: View {
 
     private func loadBundles() async {
         guard let client = session.client else { return }
-        bundles = (try? await client.sourceBundles()) ?? []
-        // 记住的书源批次如果已经被删除/改名，回到“全部书源”。
+        async let bundleList = client.sourceBundles()
+        async let sourceList = client.sourceList()
+        bundles = (try? await bundleList) ?? []
+        sources = (try? await sourceList) ?? []
+        // 记住的范围如果已经被删除/改名，回到“全部书源”。
         if !scope.isEmpty, !bundles.contains(where: { $0.name == scope }) {
             scope = ""
+        }
+        if !groupScope.isEmpty,
+           !sources.contains(where: { $0.bookSourceGroup == groupScope }) {
+            groupScope = ""
+        }
+        if !sourceScope.isEmpty,
+           !sources.contains(where: { $0.bookSourceUrl == sourceScope }) {
+            sourceScope = ""
         }
     }
 
@@ -110,11 +145,15 @@ struct SearchView: View {
         error = nil
         sourceError = nil
         hits = []
+        currentKey = key
         stream.start(
             baseURL: client.baseURL,
             token: client.token,
             key: key,
             bundle: scope.isEmpty ? nil : scope,
+            group: groupScope.isEmpty ? nil : groupScope,
+            sourceUrl: sourceScope.isEmpty ? nil : sourceScope,
+            concurrency: searchConcurrency,
             onBooks: { books in
                 append(books)
             },
@@ -144,6 +183,13 @@ struct SearchView: View {
         var seen = Set(hits.map { "\($0.origin)::\($0.bookUrl)" })
         var next = hits
         for book in books {
+            if preciseSearch {
+                let name = book.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let author = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = currentKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard name.caseInsensitiveCompare(key) == .orderedSame
+                        || author.caseInsensitiveCompare(key) == .orderedSame else { continue }
+            }
             let identity = "\(book.origin)::\(book.bookUrl)"
             if seen.contains(identity) { continue }
             seen.insert(identity)
@@ -176,6 +222,108 @@ struct SearchView: View {
         } else {
             Color.clear.frame(height: 24)
         }
+    }
+}
+
+private struct SearchScopeSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let bundles: [SourceBundle]
+    let sources: [BookSourceRow]
+    @Binding var scope: String
+    @Binding var groupScope: String
+    @Binding var sourceScope: String
+
+    @State private var query = ""
+
+    private var groups: [String] {
+        Array(Set(sources.filter(\.enabled).map(\.bookSourceGroup).filter { !$0.isEmpty }))
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var visibleSources: [BookSourceRow] {
+        let enabled = sources.filter(\.enabled)
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return enabled.sorted { $0.bookSourceName.localizedStandardCompare($1.bookSourceName) == .orderedAscending }
+        }
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return enabled
+            .filter {
+                $0.bookSourceName.localizedCaseInsensitiveContains(key)
+                    || $0.bookSourceGroup.localizedCaseInsensitiveContains(key)
+                    || $0.bookSourceUrl.localizedCaseInsensitiveContains(key)
+            }
+            .sorted { $0.bookSourceName.localizedStandardCompare($1.bookSourceName) == .orderedAscending }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    row("全部书源", selected: scope.isEmpty && groupScope.isEmpty && sourceScope.isEmpty) {
+                        select(bundle: "", group: "", source: "")
+                    }
+                }
+                if !bundles.isEmpty {
+                    Section("书源批次") {
+                        ForEach(bundles) { bundle in
+                            row(bundle.name, selected: scope == bundle.name) {
+                                select(bundle: bundle.name, group: "", source: "")
+                            }
+                        }
+                    }
+                }
+                if !groups.isEmpty {
+                    Section("分组") {
+                        ForEach(groups, id: \.self) { group in
+                            row(group, selected: groupScope == group) {
+                                select(bundle: "", group: group, source: "")
+                            }
+                        }
+                    }
+                }
+                Section("单个书源") {
+                    ForEach(visibleSources) { source in
+                        row(source.bookSourceName, subtitle: source.bookSourceGroup,
+                            selected: sourceScope == source.bookSourceUrl) {
+                            select(bundle: "", group: "", source: source.bookSourceUrl)
+                        }
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "搜索书源")
+            .navigationTitle("搜索范围")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func select(bundle: String, group: String, source: String) {
+        scope = bundle
+        groupScope = group
+        sourceScope = source
+        dismiss()
+    }
+
+    private func row(_ title: String, subtitle: String = "", selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline)
+                    if !subtitle.isEmpty {
+                        Text(subtitle).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 }
 

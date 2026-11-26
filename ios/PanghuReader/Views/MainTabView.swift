@@ -5,7 +5,7 @@ struct MainTabView: View {
         TabView {
             BookshelfView()
                 .tabItem { Label("书架", systemImage: "books.vertical.fill") }
-            SearchView()
+            ExploreHomeView()
                 .tabItem { Label("发现", systemImage: "safari.fill") }
             StatsView()
                 .tabItem { Label("统计", systemImage: "chart.bar.fill") }

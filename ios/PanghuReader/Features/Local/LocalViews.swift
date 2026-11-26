@@ -878,6 +878,18 @@ struct LocalSettingsView: View {
                         Label("WebDAV 备份与恢复", systemImage: "externaldrive")
                     }
                 }
+                Section("设置") {
+                    NavigationLink {
+                        NetworkCacheSettingsView(localMode: true)
+                    } label: {
+                        Label("网络与缓存", systemImage: "internaldrive")
+                    }
+                    NavigationLink {
+                        AboutView()
+                    } label: {
+                        Label("关于与版本信息", systemImage: "info.circle")
+                    }
+                }
                 Section("服务器") {
                     Button {
                         showSwitchServer = true

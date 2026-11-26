@@ -15,9 +15,24 @@ struct SourcesView: View {
     @State private var exportURL: URL?
     @State private var urlText = ""
     @State private var busy = false
+    @State private var query = ""
+    @State private var editMode: EditMode = .inactive
+    @State private var selection = Set<String>()
+    @State private var showBatchDelete = false
+
+    private var filtered: [BookSourceRow] {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return sources }
+        return sources.filter {
+            $0.bookSourceName.localizedCaseInsensitiveContains(key)
+                || $0.bookSourceUrl.localizedCaseInsensitiveContains(key)
+                || $0.bookSourceGroup.localizedCaseInsensitiveContains(key)
+                || $0.bundle.localizedCaseInsensitiveContains(key)
+        }
+    }
 
     private var grouped: [(String, [BookSourceRow])] {
-        Dictionary(grouping: sources, by: { $0.displayGroup })
+        Dictionary(grouping: filtered, by: { $0.displayGroup })
             .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
             .map { ($0.key, $0.value.sorted { $0.bookSourceName.localizedStandardCompare($1.bookSourceName) == .orderedAscending }) }
     }
@@ -88,12 +103,12 @@ struct SourcesView: View {
     }
 
     private var list: some View {
-        List {
+        List(selection: $selection) {
             Section {
                 HStack {
-                    Text("\(sources.count) 个书源")
+                    Text("\(filtered.count) 个书源")
                     Spacer()
-                    Text("已启用 \(enabledCount)")
+                    Text("已启用 \(filtered.filter(\.enabled).count)")
                         .foregroundStyle(.secondary)
                 }
                 .font(.footnote)
@@ -101,9 +116,10 @@ struct SourcesView: View {
 
             ForEach(grouped, id: \.0) { group, items in
                 Section {
-                    if expandedGroups.contains(group) {
+                    if !query.isEmpty || expandedGroups.contains(group) {
                         ForEach(items) { source in
                             row(source)
+                                .tag(source.bookSourceUrl)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(role: .destructive) {
                                         Task { await delete(source) }
@@ -157,6 +173,19 @@ struct SourcesView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "名称、地址或分组")
+        .environment(\.editMode, $editMode)
+        .safeAreaInset(edge: .bottom) {
+            if editMode.isEditing { batchBar }
+        }
+        .confirmationDialog("删除已选的 \(selection.count) 个书源？", isPresented: $showBatchDelete, titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                Task { await batchDelete() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除后需要重新导入才能恢复。")
+        }
         .navigationDestination(for: BookSourceRow.self) { source in
             SourceDetailView(source: source)
         }
@@ -192,18 +221,28 @@ struct SourcesView: View {
                 }
             }
             .buttonStyle(.plain)
+            .disabled(editMode.isEditing)
             Spacer(minLength: 8)
             Toggle("", isOn: Binding(
                 get: { source.enabled },
                 set: { value in toggle(source, value) }
             ))
             .labelsHidden()
+            .disabled(editMode.isEditing)
         }
         .padding(.vertical, 2)
     }
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Button(editMode.isEditing ? "完成" : "编辑") {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    editMode = editMode.isEditing ? .inactive : .active
+                    if !editMode.isEditing { selection.removeAll() }
+                }
+            }
+        }
         ToolbarItem(placement: .navigationBarTrailing) {
             Menu {
                 Button {
@@ -216,6 +255,11 @@ struct SourcesView: View {
                     showFileImport = true
                 } label: {
                     Label("从文件导入 JSON", systemImage: "doc.badge.plus")
+                }
+                Button {
+                    Task { await importFromClipboard() }
+                } label: {
+                    Label("从剪贴板导入", systemImage: "doc.on.clipboard")
                 }
                 Button {
                     UIPasteboard.general.string = session.client?.subscribeURL ?? ""
@@ -252,6 +296,23 @@ struct SourcesView: View {
                 Image(systemName: "ellipsis.circle")
             }
         }
+    }
+
+    private var batchBar: some View {
+        HStack(spacing: 18) {
+            Text("已选 \(selection.count)").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Button("启用") { Task { await batchSetEnabled(true) } }
+                .disabled(selection.isEmpty)
+            Button("停用") { Task { await batchSetEnabled(false) } }
+                .disabled(selection.isEmpty)
+            Button("删除", role: .destructive) { showBatchDelete = true }
+                .disabled(selection.isEmpty)
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(.bar)
     }
 
     private var urlImportSheet: some View {
@@ -352,6 +413,62 @@ struct SourcesView: View {
             message = error.localizedDescription
         }
         busy = false
+    }
+
+    private func importFromClipboard() async {
+        guard let client = session.client else { return }
+        guard let text = UIPasteboard.general.string,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            message = "剪贴板里没有 JSON 文本"
+            return
+        }
+        busy = true
+        do {
+            guard let data = text.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) else {
+                throw LocalLibraryError.message("剪贴板内容不是有效 JSON")
+            }
+            let normalized = Self.normalizeSources(json)
+            guard !normalized.isEmpty else {
+                throw LocalLibraryError.message("剪贴板里没有可导入的书源")
+            }
+            try await client.importSources(json: normalized)
+            await load()
+            message = "已从剪贴板导入 \(normalized.count) 个书源"
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func batchSetEnabled(_ enabled: Bool) async {
+        guard let client = session.client else { return }
+        let targets = sources.filter { selection.contains($0.bookSourceUrl) }
+        guard !targets.isEmpty else { return }
+        busy = true
+        for source in targets {
+            try? await client.setSourceEnabled(url: source.bookSourceUrl, enabled: enabled)
+        }
+        await load()
+        selection.removeAll()
+        editMode = .inactive
+        busy = false
+        message = enabled ? "已启用 \(targets.count) 个书源" : "已停用 \(targets.count) 个书源"
+    }
+
+    private func batchDelete() async {
+        guard let client = session.client else { return }
+        let targets = sources.filter { selection.contains($0.bookSourceUrl) }
+        guard !targets.isEmpty else { return }
+        busy = true
+        for source in targets {
+            try? await client.deleteSource(url: source.bookSourceUrl)
+        }
+        await load()
+        selection.removeAll()
+        editMode = .inactive
+        busy = false
+        message = "已删除 \(targets.count) 个书源"
     }
 
     /// 和后端一致：数组、{sources:[…]}、单个书源对象都接受。

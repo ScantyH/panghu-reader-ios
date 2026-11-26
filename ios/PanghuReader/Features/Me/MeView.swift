@@ -83,6 +83,15 @@ struct MeView: View {
                     }
                 }
 
+                Section("设置") {
+                    NavigationLink { NetworkCacheSettingsView() } label: {
+                        Label("网络与缓存", systemImage: "internaldrive")
+                    }
+                    NavigationLink { AboutView() } label: {
+                        Label("关于与版本信息", systemImage: "info.circle")
+                    }
+                }
+
                 Section("服务器") {
                     LabeledContent("实例", value: session.instance)
                     Button {

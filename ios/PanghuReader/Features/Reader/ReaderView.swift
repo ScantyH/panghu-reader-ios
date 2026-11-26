@@ -112,6 +112,7 @@ struct ReaderView: View {
     @AppStorage("reader.rightPadding") private var rightPadding = 8.0
     @AppStorage("reader.topPadding") private var topPadding = 0.0
     @AppStorage("reader.bottomPadding") private var bottomPadding = 0.0
+    @AppStorage("reader.preloadCount") private var preloadCount = 5
 
     // MARK: - 屏幕设置（对应设置 → 屏幕）
     @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderOrientation.system.rawValue
@@ -1819,7 +1820,9 @@ struct ReaderView: View {
         guard !chapters.isEmpty else { return }
         preloadTask?.cancel()
         let isLocal = book.origin.hasPrefix("local://") || book.bookUrl.hasPrefix("local://")
-        let count = isLocal ? 20 : 5
+        let planned = isLocal ? 20 : preloadCount
+        guard planned > 0 else { return }
+        let count = planned
         let start = chapter + 1
         let end = min(chapters.count, start + count)
         guard end > start, let client = session.client else { return }
