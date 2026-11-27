@@ -317,6 +317,10 @@ final class LocalLibrary: ObservableObject {
         save()
     }
 
+    func reload() {
+        load()
+    }
+
     func addGroup(_ name: String) {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !groups.contains(value) else { return }

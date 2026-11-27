@@ -33,6 +33,8 @@ struct LocalShelfView: View {
     @State private var selectedGroup: String? = nil
     @State private var showNewGroup = false
     @State private var newGroupName = ""
+    @State private var showGroupManager = false
+    @State private var layout = "grid"
 
     private var visibleBooks: [LocalBook] {
         guard let selectedGroup else { return library.books }
@@ -41,6 +43,7 @@ struct LocalShelfView: View {
     }
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 16)]
+    private let compactColumns = [GridItem(.adaptive(minimum: 78), spacing: 12)]
 
     var body: some View {
         NavigationStack {
@@ -77,30 +80,45 @@ struct LocalShelfView: View {
                         .padding(.horizontal, 20)
                         .padding(.top, 10)
                     }
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
-                        ForEach(visibleBooks) { book in
-                            Button {
-                                detailBook = book
-                            } label: {
-                                LocalBookCell(book: book, coverURL: library.coverURL(for: book))
-                            }
-                            .buttonStyle(PressableCardStyle())
-                            .contextMenu {
-                                Menu("移到分组") {
-                                    Button("未分组") { library.setGroup(nil, for: book) }
-                                    ForEach(library.groups, id: \.self) { group in
-                                        Button(group) { library.setGroup(group, for: book) }
-                                    }
-                                }
+                    if layout == "list" {
+                        LazyVStack(spacing: 0) {
+                            ForEach(visibleBooks) { book in
                                 Button {
-                                    pendingDelete = book
+                                    detailBook = book
                                 } label: {
-                                    Label("删除本地书", systemImage: "trash")
+                                    localBookRow(book)
+                                }
+                                .buttonStyle(.plain)
+                                Divider().padding(.leading, 70)
+                            }
+                        }
+                        .padding(20)
+                    } else {
+                        LazyVGrid(columns: layout == "compact" ? compactColumns : columns, alignment: .leading, spacing: layout == "compact" ? 14 : 22) {
+                            ForEach(visibleBooks) { book in
+                                Button {
+                                    detailBook = book
+                                } label: {
+                                    LocalBookCell(book: book, coverURL: library.coverURL(for: book))
+                                }
+                                .buttonStyle(PressableCardStyle())
+                                .contextMenu {
+                                    Menu("移到分组") {
+                                        Button("未分组") { library.setGroup(nil, for: book) }
+                                        ForEach(library.groups, id: \.self) { group in
+                                            Button(group) { library.setGroup(group, for: book) }
+                                        }
+                                    }
+                                    Button {
+                                        pendingDelete = book
+                                    } label: {
+                                        Label("删除本地书", systemImage: "trash")
+                                    }
                                 }
                             }
                         }
+                        .padding(20)
                     }
-                    .padding(20)
                 }
             }
             .navigationTitle("本地书架")
@@ -116,25 +134,40 @@ struct LocalShelfView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {
+                            library.reload()
+                            message = "已刷新本地书架"
+                        } label: {
+                            Label("更新目录", systemImage: "arrow.clockwise")
+                        }
+                        Button {
                             importing = true
                         } label: {
-                            Label("导入 TXT / EPUB / DOCX / PDF / MOBI", systemImage: "doc.badge.plus")
+                            Label("本地书", systemImage: "plus")
                         }
                         Button {
-                            showSources = true
+                            showGroupManager = true
                         } label: {
-                            Label("书源与订阅", systemImage: "link.badge.plus")
+                            Label("书架分组", systemImage: "square.grid.2x2")
                         }
-                        Button {
-                            newGroupName = ""
-                            showNewGroup = true
+                        Menu {
+                            Button { layout = "grid" } label: { Label("网格", systemImage: "square.grid.2x2") }
+                            Button { layout = "list" } label: { Label("列表", systemImage: "list.bullet") }
+                            Button { layout = "compact" } label: { Label("紧凑", systemImage: "rectangle.grid.1x2") }
                         } label: {
-                            Label("新建分组", systemImage: "folder.badge.plus")
+                            Label("书架布局", systemImage: "square.grid.3x3")
+                        }
+                        NavigationLink {
+                            LocalStorageUsageView()
+                        } label: {
+                            Label("文件管理", systemImage: "folder")
                         }
                     } label: {
-                        Image(systemName: "plus")
+                        Image(systemName: "ellipsis.circle")
                     }
                 }
+            }
+            .sheet(isPresented: $showGroupManager) {
+                LocalBookGroupManagerView()
             }
             .fileImporter(
                 isPresented: $importing,
@@ -184,6 +217,27 @@ struct LocalShelfView: View {
                 Text(message ?? "")
             }
         }
+    }
+
+    private func localBookRow(_ book: LocalBook) -> some View {
+        HStack(spacing: 12) {
+            LocalCoverView(book: book, coverURL: library.coverURL(for: book))
+                .frame(width: 46, height: 62)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(book.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                Text(book.author.isEmpty ? "本地书籍" : book.author)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text("\(book.chapters.count) 章 · \(book.groupName)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
     }
 
     private func groupChip(_ title: String, value: String?) -> some View {
