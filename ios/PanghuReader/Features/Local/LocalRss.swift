@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LocalRssArticle: Identifiable, Hashable {
     let title: String
@@ -26,19 +27,28 @@ final class LocalRssStore: ObservableObject {
     @Published private(set) var loading = false
 
     private let key = "local.rss.feeds"
+    private let groupsKey = "local.rss.groups"
 
     var feedURLs: [String] {
         UserDefaults.standard.stringArray(forKey: key) ?? []
     }
 
-    func add(_ urlString: String) async {
-        var value = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !value.contains("://") { value = "https://" + value }
-        guard let url = URL(string: value), url.scheme?.hasPrefix("http") == true else { return }
+    func add(_ urlString: String, group: String = "") async {
+        await addMany([urlString], group: group)
+    }
+
+    func addMany(_ list: [String], group: String = "") async {
         var urls = feedURLs
-        guard !urls.contains(value) else { return }
-        urls.append(value)
+        var groups = groupMap
+        for raw in list {
+            var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.contains("://") { value = "https://" + value }
+            guard let url = URL(string: value), url.scheme?.hasPrefix("http") == true else { continue }
+            if !urls.contains(value) { urls.append(value) }
+            if !group.isEmpty { groups[value] = group }
+        }
         UserDefaults.standard.set(urls, forKey: key)
+        UserDefaults.standard.set(groups, forKey: groupsKey)
         await refresh()
     }
 
@@ -46,7 +56,28 @@ final class LocalRssStore: ObservableObject {
         var urls = feedURLs
         urls.removeAll { $0 == url }
         UserDefaults.standard.set(urls, forKey: key)
+        var groups = groupMap
+        groups.removeValue(forKey: url)
+        UserDefaults.standard.set(groups, forKey: groupsKey)
         feeds.removeAll { $0.url == url }
+    }
+
+    private var groupMap: [String: String] {
+        UserDefaults.standard.dictionary(forKey: groupsKey) as? [String: String] ?? [:]
+    }
+
+    func group(for url: String) -> String {
+        groupMap[url] ?? ""
+    }
+
+    var groups: [String] {
+        Array(Set(groupMap.values.filter { !$0.isEmpty })).sorted()
+    }
+
+    func setGroup(_ group: String, for url: String) {
+        var map = groupMap
+        if group.isEmpty { map.removeValue(forKey: url) } else { map[url] = group }
+        UserDefaults.standard.set(map, forKey: groupsKey)
     }
 
     func replaceFeedURLs(_ urls: [String]) {
@@ -208,14 +239,74 @@ struct LocalRssView: View {
     @State private var showAdd = false
     @State private var newURL = ""
     @State private var articleURL: URL?
+    @State private var selectedGroup = ""
+    @State private var showFilePicker = false
+
+    private func groupChip(_ title: String, value: String) -> some View {
+        Button {
+            selectedGroup = value
+        } label: {
+            Text(title)
+                .font(.caption)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(selectedGroup == value ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                .foregroundStyle(selectedGroup == value ? Color.white : Color.secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private static func parseRssList(_ data: Data) -> [String] {
+        if let object = try? JSONSerialization.jsonObject(with: data) {
+            var result: [String] = []
+            func collect(_ value: Any) {
+                if let text = value as? String, text.contains("://") { result.append(text) }
+                else if let dict = value as? [String: Any] {
+                    for key in ["sourceUrl", "url", "xmlUrl"] {
+                        if let text = dict[key] as? String, text.contains("://") { result.append(text) }
+                    }
+                }
+            }
+            if let array = object as? [Any] { array.forEach(collect) }
+            else if let dict = object as? [String: Any] {
+                if let array = (dict["sources"] ?? dict["feeds"] ?? dict["subscriptions"]) as? [Any] {
+                    array.forEach(collect)
+                } else { collect(dict) }
+            }
+            if !result.isEmpty { return result }
+        }
+        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        let regex = try? NSRegularExpression(pattern: "xmlUrl=\"([^\"]+)\"", options: [.caseInsensitive])
+        let ns = text as NSString
+        return regex?.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap {
+            let range = $0.range(at: 1)
+            return range.location == NSNotFound ? nil : ns.substring(with: range)
+        } ?? []
+    }
+
+    private var visibleFeeds: [LocalRssFeed] {
+        selectedGroup.isEmpty ? store.feeds : store.feeds.filter { store.group(for: $0.url) == selectedGroup }
+    }
 
     var body: some View {
         List {
+            if !store.groups.isEmpty {
+                Section {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            groupChip("全部", value: "")
+                            ForEach(store.groups, id: \.self) { group in
+                                groupChip(group, value: group)
+                            }
+                        }
+                    }
+                }
+            }
             if store.feeds.isEmpty && !store.loading {
                 Text(store.feedURLs.isEmpty ? "还没有 RSS 订阅，点右上角添加。" : "还没有加载到文章，下拉刷新试试。")
                     .foregroundStyle(.secondary)
             }
-            ForEach(store.feeds) { feed in
+            ForEach(visibleFeeds) { feed in
                 Section {
                     if let error = feed.error {
                         Text(error).font(.caption2).foregroundStyle(.red)
@@ -273,7 +364,33 @@ struct LocalRssView: View {
         .task {
             if store.feeds.isEmpty { await store.refresh() }
         }
+        .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.json, .xml, .data, .item], allowsMultipleSelection: false) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url) {
+                let list = Self.parseRssList(data)
+                Task { await store.addMany(list, group: selectedGroup) }
+            }
+        }
         .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button {
+                        showFilePicker = true
+                    } label: {
+                        Label("从文件导入 OPML/JSON", systemImage: "square.and.arrow.down")
+                    }
+                    Button(role: .destructive) {
+                        store.replaceFeedURLs([])
+                        store.refresh()
+                    } label: {
+                        Label("删除全部订阅", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("全部已读") {
                     readStore.markAll(store.feeds.flatMap { $0.articles.map(\.link) })
@@ -294,7 +411,7 @@ struct LocalRssView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             Button("添加") {
-                Task { await store.add(newURL) }
+                Task { await store.add(newURL, group: selectedGroup) }
             }
             Button("取消", role: .cancel) {}
         } message: {
