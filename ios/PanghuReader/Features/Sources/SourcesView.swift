@@ -29,6 +29,7 @@ struct SourcesView: View {
     @State private var showBundleManager = false
     @State private var showDeleteAll = false
     @State private var showOrder = false
+    @State private var showNewSource = false
     @State private var keyPromptSource: BookSourceRow?
     @State private var keyQueue: [BookSourceRow] = []
 
@@ -119,6 +120,9 @@ struct SourcesView: View {
                     }
                 }
             )
+        }
+        .sheet(isPresented: $showNewSource) {
+            NewSourceView { await load() }
         }
         .sheet(isPresented: $showOrder) {
             SourceOrderView(sources: sources) { await load() }
@@ -363,81 +367,36 @@ struct SourcesView: View {
         ToolbarItem(placement: .navigationBarTrailing) {
             Menu {
                 Button {
-                    urlText = ""
-                    showURLImport = true
+                    showNewSource = true
                 } label: {
-                    Label("从订阅链接导入", systemImage: "link.badge.plus")
-                }
-                Button {
-                    showFileImport = true
-                } label: {
-                    Label("从文件导入 JSON", systemImage: "doc.badge.plus")
-                }
-                Button {
-                    Task { await importFromClipboard() }
-                } label: {
-                    Label("从剪贴板导入", systemImage: "doc.on.clipboard")
+                    Label("新建书源", systemImage: "plus")
                 }
                 Button {
                     showQRImport = true
                 } label: {
-                    Label("扫码 / 相册导入", systemImage: "qrcode.viewfinder")
+                    Label("二维码导入", systemImage: "qrcode.viewfinder")
+                }
+                Button {
+                    showFileImport = true
+                } label: {
+                    Label("从文件导入", systemImage: "doc.badge.plus")
+                }
+                Button {
+                    urlText = ""
+                    showURLImport = true
+                } label: {
+                    Label("URL 或粘贴 JSON", systemImage: "link.badge.plus")
+                }
+                Divider()
+                Button {
+                    showBatchTest = true
+                } label: {
+                    Label("测试书源", systemImage: "checkmark.seal")
                 }
                 Button {
                     showGroupManager = true
                 } label: {
-                    Label("分组管理", systemImage: "folder")
-                }
-                Button {
-                    showBundleManager = true
-                } label: {
-                    Label("批次管理", systemImage: "shippingbox")
-                }
-                Button {
-                    showOrder = true
-                } label: {
-                    Label("书源排序", systemImage: "arrow.up.arrow.down")
-                }
-                Button {
-                    Task { await checkKeys() }
-                } label: {
-                    Label("检测书源密钥", systemImage: "key.viewfinder")
-                }
-                Button(role: .destructive) {
-                    showDeleteAll = true
-                } label: {
-                    Label("删除全部书源", systemImage: "trash")
-                }
-                Button {
-                    UIPasteboard.general.string = session.client?.subscribeURL ?? ""
-                    message = "订阅地址已复制，可粘贴到「阅读 3」客户端。"
-                } label: {
-                    Label("复制订阅地址", systemImage: "doc.on.doc")
-                }
-                Button {
-                    Task { await exportSources() }
-                } label: {
-                    Label("导出书源文件", systemImage: "square.and.arrow.up")
-                }
-                Divider()
-                Button {
-                    if expandedGroups.count == grouped.count {
-                        expandedGroups.removeAll()
-                    } else {
-                        expandedGroups = Set(grouped.map(\.0))
-                    }
-                } label: {
-                    Label(expandedGroups.count == grouped.count ? "收起全部批次" : "展开全部批次", systemImage: "chevron.up.chevron.down")
-                }
-                Button {
-                    showBatchTest = true
-                } label: {
-                    Label("批量检测全部书源", systemImage: "checkmark.seal")
-                }
-                Button {
-                    Task { await load() }
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
+                    Label("管理分组", systemImage: "folder")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -499,6 +458,16 @@ struct SourcesView: View {
                     Text("支持阅读 3 的书源 JSON 地址；导入后会追加到现有书源。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+                Section {
+                    Button {
+                        Task {
+                            await importFromClipboard()
+                            showURLImport = false
+                        }
+                    } label: {
+                        Label("从剪贴板粘贴 JSON", systemImage: "doc.on.clipboard")
+                    }
                 }
             }
             .navigationTitle("导入书源")

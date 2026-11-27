@@ -192,31 +192,44 @@ struct BookshelfView: View {
         ToolbarItem(placement: .navigationBarTrailing) {
             Menu {
                 Button {
-                    Task { await load() }
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                Button {
                     Task { await checkUpdates() }
                 } label: {
-                    Label(updateChecking ? "检查更新中…" : "检查连载更新", systemImage: "arrow.triangle.2.circlepath")
+                    Label(updateChecking ? "更新中…" : "更新目录", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(updateChecking)
+                NavigationLink {
+                    LocalBooksView()
+                } label: {
+                    Label("本地书", systemImage: "plus")
+                }
                 Button {
                     showGroupManager = true
                 } label: {
-                    Label("分组管理", systemImage: "folder")
+                    Label("书架分组", systemImage: "square.grid.2x2")
                 }
-                Menu("排序方式") {
-                    sortButton("最近阅读", mode: 0)
-                    sortButton("书名", mode: 1)
-                    sortButton("作者", mode: 2)
-                    sortButton("更新优先", mode: 3)
-                }
-                if let url = session.client?.webURL(path: "bookshelf") {
-                    Link(destination: url) {
-                        Label("在浏览器打开网页版", systemImage: "safari")
+                Menu {
+                    Button {
+                        viewMode = 0
+                    } label: {
+                        Label("网格", systemImage: "square.grid.2x2")
                     }
+                    Button {
+                        viewMode = 1
+                    } label: {
+                        Label("列表", systemImage: "list.bullet")
+                    }
+                    Button {
+                        viewMode = 2
+                    } label: {
+                        Label("紧凑", systemImage: "rectangle.grid.1x2")
+                    }
+                } label: {
+                    Label("书架布局", systemImage: "square.grid.3x3")
+                }
+                NavigationLink {
+                    LocalBooksView()
+                } label: {
+                    Label("文件管理", systemImage: "folder")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
