@@ -1032,6 +1032,10 @@ struct LocalSourcesView: View {
     @State private var pendingImport: LocalSourceImportPayload?
     @State private var query = ""
     @State private var groupFilter = "全部"
+    @State private var renameFileID: String?
+    @State private var renameFileText = ""
+    @State private var renameSourceURL: String?
+    @State private var renameSourceText = ""
     @State private var loginSource: OfflineSource?
     @State private var movingSource: OfflineSource?
     @State private var moveGroup = ""
@@ -1049,74 +1053,79 @@ struct LocalSourcesView: View {
                 if store.files.isEmpty {
                     Text("还没有导入书源或订阅").foregroundStyle(.secondary)
                 } else {
-                    ForEach(store.files) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(item.name).font(.subheadline).lineLimit(1)
-                                Spacer()
-                                Text(item.kind)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                            }
-                            Text("\(item.count) 条 · \(dateText(item.importedAt))")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                store.delete(item)
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-            } header: {
-                Text("已保存")
-            } footer: {
-                Text("WebView 源和规则源都可以离线运行；胖虎这类 WebView 源导入后需要填写密钥。连接服务器后也可以一键导入。")
-            }
-
-            Section {
-                HStack {
-                    Text("分组").font(.subheadline)
-                    Spacer()
-                    Menu {
-                        Button("全部") { groupFilter = "全部" }
-                        ForEach(Array(Set(sourceStore.sources.map { $0.group.isEmpty ? "未分组" : $0.group })).sorted(), id: \.self) { group in
-                            Button(group) { groupFilter = group }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(groupFilter)
-                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
-                        }
-                        .foregroundStyle(.secondary)
-                    }
-                }
-                if sourceStore.sources.isEmpty {
-                    Text("导入 JSON 后会在这里列出书源").foregroundStyle(.secondary)
-                } else {
-                    ForEach(sourceGroups, id: \.0) { group, items in
-                        DisclosureGroup(isExpanded: Binding(
-                            get: { expandedSourceGroups.contains(group) },
-                            set: { expanded in
-                                if expanded { expandedSourceGroups.insert(group) } else { expandedSourceGroups.remove(group) }
-                            }
-                        )) {
-                            ForEach(items) { source in
-                                sourceRow(source)
+                    HStack {
+                        Text("分组").font(.subheadline)
+                        Spacer()
+                        Menu {
+                            Button("全部") { groupFilter = "全部" }
+                            ForEach(Array(Set(sourceStore.sources.map { $0.group.isEmpty ? "未分组" : $0.group })).sorted(), id: \.self) { group in
+                                Button(group) { groupFilter = group }
                             }
                         } label: {
-                            HStack {
-                                Text(group)
+                            HStack(spacing: 4) {
+                                Text(groupFilter)
+                                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(store.files) { item in
+                        let sources = fileSources(item)
+                        let visible = visibleSources(item)
+                        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !visible.isEmpty {
+                            HStack(spacing: 10) {
+                                Button {
+                                    if expandedSourceGroups.contains(item.id) {
+                                        expandedSourceGroups.remove(item.id)
+                                    } else {
+                                        expandedSourceGroups.insert(item.id)
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: expandedSourceGroups.contains(item.id) ? "chevron.down" : "chevron.right")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 12)
+                                        Image(systemName: "shippingbox")
+                                            .foregroundStyle(.secondary)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(item.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                                            Text("\(sources.count) 个书源 · \(sources.filter { sourceStore.isEnabled($0) }.count) 个已启用")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
                                 Spacer()
-                                Text("\(items.count)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                Toggle("", isOn: Binding(
+                                    get: { !sources.isEmpty && sources.allSatisfy { sourceStore.isEnabled($0) } },
+                                    set: { setFileEnabled(item, enabled: $0) }
+                                ))
+                                .labelsHidden()
+                                .disabled(sources.isEmpty)
+                                Menu {
+                                    Button {
+                                        renameFileID = item.id
+                                        renameFileText = item.name
+                                    } label: {
+                                        Label("重命名批次", systemImage: "pencil")
+                                    }
+                                    Button(role: .destructive) {
+                                        store.delete(item)
+                                        OfflineSourceStore.shared.reload()
+                                    } label: {
+                                        Label("删除批次", systemImage: "trash")
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if expandedSourceGroups.contains(item.id) || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                ForEach(visible) { source in
+                                    sourceRow(source)
+                                }
                             }
                         }
                     }
@@ -1124,7 +1133,7 @@ struct LocalSourcesView: View {
             } header: {
                 Text("书源")
             } footer: {
-                Text("共 \(sourceStore.sources.count) 个书源，\(sourceStore.enabledSources.count) 个已启用")
+                Text("共 \(store.files.count) 个批次、\(sourceStore.sources.count) 个书源，\(sourceStore.enabledSources.count) 个已启用。点批次展开。")
             }
 
             Section {
@@ -1236,8 +1245,63 @@ struct LocalSourcesView: View {
         .sheet(isPresented: $showBatch) {
             LocalSourceBatchView()
         }
+        .sheet(isPresented: Binding(
+            get: { renameSourceURL != nil },
+            set: { if !$0 { renameSourceURL = nil } }
+        )) {
+            NavigationStack {
+                Form {
+                    TextField("书源名称", text: $renameSourceText)
+                }
+                .navigationTitle("重命名书源")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { renameSourceURL = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            if let url = renameSourceURL {
+                                do {
+                                    try store.renameSource(url: url, to: renameSourceText)
+                                    OfflineSourceStore.shared.reload()
+                                } catch {
+                                    message = error.localizedDescription
+                                }
+                            }
+                            renameSourceURL = nil
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
         .sheet(isPresented: $showNewSource) {
             LocalNewSourceView()
+        }
+        .sheet(isPresented: Binding(
+            get: { renameFileID != nil },
+            set: { if !$0 { renameFileID = nil } }
+        )) {
+            NavigationStack {
+                Form {
+                    TextField("批次名称", text: $renameFileText)
+                }
+                .navigationTitle("重命名批次")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { renameFileID = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            if let id = renameFileID { store.renameFile(id: id, to: renameFileText) }
+                            renameFileID = nil
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
         }
         .sheet(isPresented: $showTestPicker) {
             LocalSourceTestPickerView()
@@ -1486,6 +1550,31 @@ struct LocalSourcesView: View {
         }
     }
 
+    private func fileSources(_ item: LocalSourceFile) -> [OfflineSource] {
+        sourceStore.sources.filter { $0.fileID == item.id }
+    }
+
+    private func visibleSources(_ item: LocalSourceFile) -> [OfflineSource] {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return fileSources(item).filter { source in
+            if groupFilter != "全部",
+               (source.group.isEmpty ? "未分组" : source.group) != groupFilter {
+                return false
+            }
+            guard !key.isEmpty else { return true }
+            return source.name.localizedCaseInsensitiveContains(key)
+                || source.bookSourceUrl.localizedCaseInsensitiveContains(key)
+                || source.group.localizedCaseInsensitiveContains(key)
+        }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private func setFileEnabled(_ item: LocalSourceFile, enabled: Bool) {
+        for source in sourceStore.sources where source.fileID == item.id {
+            sourceStore.setEnabled(source, enabled: enabled)
+        }
+    }
+
     private var sourceGroups: [(String, [OfflineSource])] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let group = groupFilter
@@ -1559,6 +1648,12 @@ struct LocalSourcesView: View {
                 .foregroundStyle(.tertiary)
         }
         .contextMenu {
+            Button {
+                renameSourceURL = source.bookSourceUrl
+                renameSourceText = source.name
+            } label: {
+                Label("重命名书源", systemImage: "pencil")
+            }
             Button {
                 editingJSONSource = source
             } label: {

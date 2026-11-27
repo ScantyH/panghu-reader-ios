@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 import UIKit
 
-// MARK: - 离线书源搜索
+// MARK: - 本地书源搜索
 
 struct OfflineSearchView: View {
     @ObservedObject private var store = OfflineSourceStore.shared
@@ -23,7 +23,7 @@ struct OfflineSearchView: View {
                 if searching && results.isEmpty {
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("正在通过离线书源搜索…").font(.footnote).foregroundStyle(.secondary)
+                        Text("正在通过本地书源搜索…").font(.footnote).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if results.isEmpty {

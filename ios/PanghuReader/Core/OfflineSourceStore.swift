@@ -12,6 +12,8 @@ struct OfflineSource: Identifiable, Hashable {
     let loginUrl: String
     let rawJSON: String
     let rewrites: [String]
+    let fileID: String
+    let fileName: String
 
     var id: String { bookSourceUrl }
     var isWebViewSource: Bool { !html.isEmpty }
@@ -164,7 +166,9 @@ final class OfflineSourceStore: ObservableObject {
                     searchUrl: Self.string(dict["searchUrl"]),
                     loginUrl: Self.string(dict["loginUrl"]),
                     rawJSON: raw,
-                    rewrites: rewriteList
+                    rewrites: rewriteList,
+                    fileID: file.id,
+                    fileName: file.name
                 )
                 found[source.bookSourceUrl] = source
             }

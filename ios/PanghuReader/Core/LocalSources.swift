@@ -217,6 +217,45 @@ final class LocalSourcesStore: ObservableObject {
         throw LocalLibraryError.message("没有找到这个书源")
     }
 
+    func renameFile(id: String, to newName: String) {
+        let value = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, let index = files.firstIndex(where: { $0.id == id }) else { return }
+        files[index].name = value
+        saveIndex()
+    }
+
+    func renameSource(url: String, to newName: String) throws {
+        let value = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        for index in files.indices {
+            let target = fileURL(for: files[index])
+            guard let data = try? Data(contentsOf: target),
+                  let root = try? JSONSerialization.jsonObject(with: data) else { continue }
+            var list: [Any]
+            if let array = root as? [Any] {
+                list = array
+            } else if let dict = root as? [String: Any],
+                      let array = (dict["sources"] ?? dict["subscriptions"]) as? [Any] {
+                list = array
+            } else if root is [String: Any] {
+                list = [root]
+            } else {
+                continue
+            }
+            guard let position = list.firstIndex(where: {
+                guard let dict = $0 as? [String: Any] else { return false }
+                return Self.string(dict["bookSourceUrl"]) == url
+            }) else { continue }
+            guard var dict = list[position] as? [String: Any] else { continue }
+            dict["bookSourceName"] = value
+            list[position] = dict
+            let newData = try JSONSerialization.data(withJSONObject: list, options: [.prettyPrinted, .sortedKeys])
+            try newData.write(to: target, options: .atomic)
+            return
+        }
+        throw LocalLibraryError.message("没有找到这个书源")
+    }
+
     func deleteSource(url: String) throws {
         guard try mutateSource(url: url, group: nil) else {
             throw LocalLibraryError.message("没有找到这个书源")
