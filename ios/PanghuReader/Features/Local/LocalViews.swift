@@ -982,6 +982,8 @@ struct LocalSourcesView: View {
     @State private var moveGroup = ""
     @State private var deletingSource: OfflineSource?
     @State private var showBatch = false
+    @State private var editingJSONSource: OfflineSource?
+    @State private var testingSource: OfflineSource?
 
     var body: some View {
         List {
@@ -1146,6 +1148,12 @@ struct LocalSourcesView: View {
         }
         .sheet(isPresented: $showBatch) {
             LocalSourceBatchView()
+        }
+        .sheet(item: $editingJSONSource) { source in
+            LocalSourceEditorView(source: source)
+        }
+        .sheet(item: $testingSource) { source in
+            LocalSourceTestView(source: source)
         }
         .sheet(item: $movingSource) { source in
             NavigationStack {
@@ -1436,6 +1444,16 @@ struct LocalSourcesView: View {
             .disabled(!source.isExecutable)
         }
         .contextMenu {
+            Button {
+                editingJSONSource = source
+            } label: {
+                Label("编辑 JSON", systemImage: "curlybraces")
+            }
+            Button {
+                testingSource = source
+            } label: {
+                Label("测试搜索", systemImage: "magnifyingglass")
+            }
             Button {
                 moveGroup = source.group
                 movingSource = source

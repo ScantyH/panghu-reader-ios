@@ -179,6 +179,44 @@ final class LocalSourcesStore: ObservableObject {
         return false
     }
 
+    /// 用编辑后的 JSON 覆盖单本书源；不允许改 bookSourceUrl。
+    func updateSourceJSON(url: String, json: String) throws {
+        guard let data = json.data(using: .utf8),
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw LocalLibraryError.message("不是有效的书源 JSON 对象")
+        }
+        guard Self.string(object["bookSourceUrl"]) == url else {
+            throw LocalLibraryError.message("bookSourceUrl 不能修改；如要换地址请删除后重新导入")
+        }
+        for index in files.indices {
+            let target = fileURL(for: files[index])
+            guard let fileData = try? Data(contentsOf: target),
+                  let root = try? JSONSerialization.jsonObject(with: fileData) else { continue }
+            var list: [Any]
+            if let array = root as? [Any] {
+                list = array
+            } else if let dict = root as? [String: Any],
+                      let array = (dict["sources"] ?? dict["subscriptions"]) as? [Any] {
+                list = array
+            } else if root is [String: Any] {
+                list = [root]
+            } else {
+                continue
+            }
+            guard let position = list.firstIndex(where: {
+                guard let dict = $0 as? [String: Any] else { return false }
+                return Self.string(dict["bookSourceUrl"]) == url
+            }) else { continue }
+            list[position] = object
+            let newData = try JSONSerialization.data(withJSONObject: list, options: [.prettyPrinted, .sortedKeys])
+            try newData.write(to: target, options: .atomic)
+            files[index].count = list.count
+            saveIndex()
+            return
+        }
+        throw LocalLibraryError.message("没有找到这个书源")
+    }
+
     func deleteSource(url: String) throws {
         guard try mutateSource(url: url, group: nil) else {
             throw LocalLibraryError.message("没有找到这个书源")
