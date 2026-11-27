@@ -982,6 +982,9 @@ struct LocalSourcesView: View {
     @State private var moveGroup = ""
     @State private var deletingSource: OfflineSource?
     @State private var showBatch = false
+    @State private var showNewSource = false
+    @State private var showTestPicker = false
+    @State private var showLocalGroupManager = false
     @State private var editingJSONSource: OfflineSource?
     @State private var testingSource: OfflineSource?
 
@@ -1088,31 +1091,46 @@ struct LocalSourcesView: View {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button {
-                        setAllEnabled(true)
+                        showNewSource = true
                     } label: {
-                        Label("全部启用", systemImage: "play.circle")
+                        Label("新建书源", systemImage: "plus")
                     }
                     Button {
-                        setAllEnabled(false)
+                        showQRImport = true
                     } label: {
-                        Label("全部停用", systemImage: "pause.circle")
+                        Label("二维码导入", systemImage: "qrcode.viewfinder")
                     }
                     Button {
-                        if expandedSourceGroups.count == sourceGroups.count {
-                            expandedSourceGroups.removeAll()
-                        } else {
-                            expandedSourceGroups = Set(sourceGroups.map(\.0))
-                        }
+                        importing = true
                     } label: {
-                        Label(expandedSourceGroups.count == sourceGroups.count ? "收起全部" : "展开全部", systemImage: "chevron.up.chevron.down")
+                        Label("从文件导入", systemImage: "doc.badge.plus")
                     }
                     Button {
-                        showBatch = true
+                        remoteURL = ""
+                        showRemote = true
                     } label: {
-                        Label("批量管理书源", systemImage: "checklist")
+                        Label("URL 或粘贴 JSON", systemImage: "link.badge.plus")
+                    }
+                    Divider()
+                    Button {
+                        showTestPicker = true
+                    } label: {
+                        Label("测试书源", systemImage: "checkmark.seal")
+                    }
+                    Button {
+                        showLocalGroupManager = true
+                    } label: {
+                        Label("管理分组", systemImage: "folder")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
+                }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    showBatch = true
+                } label: {
+                    Image(systemName: "checklist")
                 }
             }
         }
@@ -1148,6 +1166,15 @@ struct LocalSourcesView: View {
         }
         .sheet(isPresented: $showBatch) {
             LocalSourceBatchView()
+        }
+        .sheet(isPresented: $showNewSource) {
+            LocalNewSourceView()
+        }
+        .sheet(isPresented: $showTestPicker) {
+            LocalSourceTestPickerView()
+        }
+        .sheet(isPresented: $showLocalGroupManager) {
+            LocalSourceGroupManagerView()
         }
         .sheet(item: $editingJSONSource) { source in
             LocalSourceEditorView(source: source)
@@ -1216,6 +1243,13 @@ struct LocalSourcesView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
+                    }
+                    Section {
+                        Button("从剪贴板粘贴 JSON") {
+                            showRemote = false
+                            pastedJSON = UIPasteboard.general.string ?? ""
+                            showPasteJSON = true
+                        }
                     }
                 }
                 .navigationTitle("导入订阅")
