@@ -383,7 +383,6 @@ struct LocalRssView: View {
                     }
                     Button(role: .destructive) {
                         store.replaceFeedURLs([])
-                        store.refresh()
                     } label: {
                         Label("删除全部订阅", systemImage: "trash")
                     }
