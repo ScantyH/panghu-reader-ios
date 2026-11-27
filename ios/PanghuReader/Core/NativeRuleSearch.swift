@@ -2,6 +2,7 @@ import Foundation
 
 /// 本地规则源的快速通道：先支持 JSON API 类书源（JSONPath 子集）。
 /// HTML/CSS/@js 规则仍交给现有 WKWebView 规则引擎，避免不完整实现导致误判。
+@MainActor
 enum NativeRuleSearch {
     static func search(source: OfflineSource, keyword: String) async -> [OfflineSearchBook]? {
         guard source.isRuleSource,
