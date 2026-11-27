@@ -28,6 +28,7 @@ struct SourcesView: View {
     @State private var showGroupManager = false
     @State private var showBundleManager = false
     @State private var showDeleteAll = false
+    @State private var showOrder = false
 
     private var groups: [String] {
         Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
@@ -92,6 +93,9 @@ struct SourcesView: View {
             NavigationStack {
                 SourceDebugView(source: source)
             }
+        }
+        .sheet(isPresented: $showOrder) {
+            SourceOrderView(sources: sources) { await load() }
         }
         .sheet(isPresented: $showBundleManager) {
             SourceBundleManagerView(
@@ -362,6 +366,11 @@ struct SourcesView: View {
                     showBundleManager = true
                 } label: {
                     Label("批次管理", systemImage: "shippingbox")
+                }
+                Button {
+                    showOrder = true
+                } label: {
+                    Label("书源排序", systemImage: "arrow.up.arrow.down")
                 }
                 Button {
                     Task { await checkKeys() }

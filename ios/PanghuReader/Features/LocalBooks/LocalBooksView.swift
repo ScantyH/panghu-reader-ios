@@ -10,6 +10,7 @@ struct LocalBooksView: View {
     @State private var showFilePicker = false
     @State private var newGroupName = ""
     @State private var message: String?
+    @State private var showBatch = false
 
     private var localBooks: [Book] {
         books.filter { $0.origin.hasPrefix("local://") }
@@ -100,6 +101,18 @@ struct LocalBooksView: View {
         }
         .navigationTitle("本地书与分组")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    showBatch = true
+                } label: {
+                    Image(systemName: "checklist")
+                }
+            }
+        }
+        .sheet(isPresented: $showBatch) {
+            LocalBookBatchView()
+        }
         .task { await load() }
         .refreshable { await load() }
         .fileImporter(isPresented: $showFilePicker, allowedContentTypes: importTypes, allowsMultipleSelection: false) { result in
