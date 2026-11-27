@@ -300,8 +300,12 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     private func cacheValue(_ key: String) -> String {
-        if let value = cache[key], !value.isEmpty { return value }
         let keyValue = vars["key"] ?? ""
+        // 用户刚改过密钥时，旧 cache 里的 pyqdKey 可能还是失效值；变量优先。
+        if (key == "pyqdKey" || key == "qdAuthKey"), !keyValue.isEmpty {
+            return keyValue
+        }
+        if let value = cache[key], !value.isEmpty { return value }
         switch key {
         case "pyqdKey", "qdAuthKey":
             return keyValue
