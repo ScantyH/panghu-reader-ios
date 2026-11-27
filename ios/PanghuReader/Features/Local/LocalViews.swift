@@ -9,7 +9,7 @@ struct LocalMainView: View {
         TabView {
             LocalShelfView()
                 .tabItem { Label("书架", systemImage: "books.vertical") }
-            OfflineSearchView()
+            LocalExploreHomeView()
                 .tabItem { Label("发现", systemImage: "safari") }
             LocalStatsView()
                 .tabItem { Label("统计", systemImage: "chart.bar") }
@@ -904,30 +904,26 @@ struct LocalSettingsView: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Section {
-                    LabeledContent("模式", value: "本地模式（无后端）")
-                    LabeledContent("本地书", value: "\(library.books.count) 本")
-                }
-                Section("阅读资源") {
+                Section("阅读") {
+                    NavigationLink {
+                        LocalSourcesView()
+                    } label: {
+                        Label("书源管理", systemImage: "link")
+                    }
                     NavigationLink {
                         LocalAllBookmarksView()
                     } label: {
                         Label("书签", systemImage: "bookmark")
                     }
                     NavigationLink {
-                        LocalSourcesView()
+                        LocalRssView()
                     } label: {
-                        Label("本地书源与订阅", systemImage: "link")
+                        Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
                     }
                     NavigationLink {
                         LocalReplaceRulesView()
                     } label: {
                         Label("替换规则", systemImage: "wand.and.stars")
-                    }
-                    NavigationLink {
-                        LocalRssView()
-                    } label: {
-                        Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
                     }
                 }
                 Section("数据") {
@@ -963,7 +959,7 @@ struct LocalSettingsView: View {
                     Button {
                         showSwitchServer = true
                     } label: {
-                        Label("切换后端 / 连接服务器", systemImage: "arrow.triangle.2.circlepath")
+                        Label("切换后端 / 本地模式", systemImage: "arrow.triangle.2.circlepath")
                     }
                     NavigationLink {
                         DiagnosticsView()

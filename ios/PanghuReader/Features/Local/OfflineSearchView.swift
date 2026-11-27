@@ -17,6 +17,11 @@ struct OfflineSearchView: View {
     @State private var showSourcesSheet = false
     @State private var autoSearchTask: Task<Void, Never>?
     @State private var keySource: OfflineSource?
+    private let initialSourceID: String?
+
+    init(initialSourceID: String? = nil) {
+        self.initialSourceID = initialSourceID
+    }
 
     var body: some View {
         NavigationStack {
@@ -185,6 +190,9 @@ struct OfflineSearchView: View {
                 }
             }
             .task {
+                if let initialSourceID, !initialSourceID.isEmpty {
+                    selectedSourceRaw = initialSourceID
+                }
                 // 记住的书源如果被删除，自动从选择里移除。
                 let alive = Set(store.executableSources.map(\.bookSourceUrl))
                 let saved = selectedSourceRaw.split(separator: "\n").map(String.init)
