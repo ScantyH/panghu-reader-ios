@@ -14,6 +14,7 @@ struct OfflineSearchView: View {
     @State private var opening: OfflineSearchBook?
     @AppStorage("local.search.selectedSources") private var selectedSourceRaw = ""
     @State private var showSourcePicker = false
+    @State private var autoSearchTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -38,6 +39,19 @@ struct OfflineSearchView: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 36)
+                        Text("已启用 \(store.enabledSources.count) 个 · 可执行 \(store.executableSources.count) 个")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button {
+                                runSearch()
+                            } label: {
+                                Label("搜索", systemImage: "magnifyingglass")
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 9)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
                         if !errors.isEmpty {
                             Text(errors.prefix(3).joined(separator: "\n"))
                                 .font(.caption2)
@@ -112,6 +126,19 @@ struct OfflineSearchView: View {
             .searchable(text: $keyword, prompt: "搜索书名或作者")
             .onSubmit(of: .search) {
                 runSearch()
+            }
+            .onChange(of: keyword) { _, value in
+                autoSearchTask?.cancel()
+                let word = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !word.isEmpty, !searching else { return }
+                autoSearchTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    guard !Task.isCancelled else { return }
+                    runSearch()
+                }
+            }
+            .onDisappear {
+                autoSearchTask?.cancel()
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
