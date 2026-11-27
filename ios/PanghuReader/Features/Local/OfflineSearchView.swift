@@ -15,6 +15,7 @@ struct OfflineSearchView: View {
     @AppStorage("local.search.selectedSources") private var selectedSourceRaw = ""
     @State private var showSourcePicker = false
     @State private var autoSearchTask: Task<Void, Never>?
+    @State private var keySource: OfflineSource?
 
     var body: some View {
         NavigationStack {
@@ -42,6 +43,17 @@ struct OfflineSearchView: View {
                         Text("已启用 \(store.enabledSources.count) 个 · 可执行 \(store.executableSources.count) 个")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
+                        if let keyless = keylessSource {
+                            Button {
+                                keySource = keyless
+                            } label: {
+                                Label("\(keyless.name) 需要密钥，点此填写", systemImage: "key.fill")
+                                    .font(.caption)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
+                        }
                         if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Button {
                                 runSearch()
@@ -171,6 +183,9 @@ struct OfflineSearchView: View {
                 let filtered = saved.filter { alive.contains($0) }
                 if filtered != saved { selectedSourceRaw = filtered.joined(separator: "\n") }
             }
+            .sheet(item: $keySource, onDismiss: { runSearch() }) { source in
+                OfflineSourceVarsView(source: source)
+            }
             .sheet(isPresented: $showSourcePicker) {
                 LocalSearchSourcePicker(sources: store.executableSources, selectedRaw: $selectedSourceRaw)
             }
@@ -187,6 +202,12 @@ struct OfflineSearchView: View {
             } message: {
                 Text(message ?? "")
             }
+        }
+    }
+
+    private var keylessSource: OfflineSource? {
+        store.executableSources.first {
+            $0.requiresKey && OfflineSourceVars.key(for: $0.bookSourceUrl).isEmpty
         }
     }
 
@@ -207,6 +228,11 @@ struct OfflineSearchView: View {
         }
         guard !store.executableSources.isEmpty else {
             message = "没有可执行的本地书源，请先在「书源与订阅」导入并启用"
+            return
+        }
+        if let keyless = keylessSource {
+            keySource = keyless
+            message = "《\(keyless.name)》需要密钥，填写后会自动重新搜索"
             return
         }
         let alive = Set(store.executableSources.map(\.bookSourceUrl))
