@@ -28,7 +28,7 @@ struct OfflineSourceVarsView: View {
                 } header: {
                     Text("书源密钥")
                 } footer: {
-                    Text("胖虎这类 WebView 源需要密钥；保存后自动用于搜索和正文。")
+                    Text("输入即自动保存；点右上角「保存」立即生效并重置该书源运行时。胖虎这类 WebView 源必须填写有效密钥。")
                 }
 
                 Section {
@@ -69,6 +69,14 @@ struct OfflineSourceVarsView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("保存") {
+                        persist()
+                        OfflineSourceStore.shared.reload()
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
