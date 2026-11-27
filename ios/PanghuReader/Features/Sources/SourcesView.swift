@@ -151,13 +151,16 @@ struct SourcesView: View {
                 onDelete: { group in await deleteGroup(group) }
             )
         }
-        .fileImporter(isPresented: $showFileImport, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                Task { await importFromFile(url) }
-            case .failure(let error):
-                message = error.localizedDescription
+        .sheet(isPresented: $showFileImport) {
+            MultiDocumentPicker { urls in
+                showFileImport = false
+                Task {
+                    for url in urls {
+                        await importFromFile(url)
+                    }
+                }
+            } onCancel: {
+                showFileImport = false
             }
         }
         .sheet(isPresented: $showBatchTest) {

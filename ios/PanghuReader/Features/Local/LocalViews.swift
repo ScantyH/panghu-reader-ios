@@ -169,22 +169,26 @@ struct LocalShelfView: View {
             .sheet(isPresented: $showGroupManager) {
                 LocalBookGroupManagerView()
             }
-            .fileImporter(
-                isPresented: $importing,
-                allowedContentTypes: LocalBookTypes.allowed,
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    do {
-                        let book = try LocalLibrary.shared.importFile(url: url)
-                        message = "已导入《\(book.title)》，共 \(book.chapters.count) 章"
-                    } catch {
-                        message = error.localizedDescription
+            .sheet(isPresented: $importing) {
+                MultiDocumentPicker { urls in
+                    importing = false
+                    var imported = 0
+                    var failures: [String] = []
+                    for url in urls {
+                        do {
+                            _ = try LocalLibrary.shared.importFile(url: url)
+                            imported += 1
+                        } catch {
+                            failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                        }
                     }
-                case .failure(let error):
-                    message = error.localizedDescription
+                    if failures.isEmpty {
+                        message = "已导入 \(imported) 本本地书"
+                    } else {
+                        message = "已导入 \(imported) 本；失败 \(failures.count) 个：\(failures.prefix(3).joined(separator: "；"))"
+                    }
+                } onCancel: {
+                    importing = false
                 }
             }
             .confirmationDialog("删除后无法恢复，确定移除这本本地书？", isPresented: Binding(
@@ -1213,28 +1217,37 @@ struct LocalSourcesView: View {
             }
         }
         .sheet(isPresented: $importing) {
-            SourceDocumentPicker(
-                onPick: { url in
-                    importing = false
+            MultiDocumentPicker { urls in
+                importing = false
+                var items: [Any] = []
+                var failed: [String] = []
+                for url in urls {
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     do {
                         let data = try Data(contentsOf: url)
                         let json = try JSONSerialization.jsonObject(with: data)
-                        let items = Self.normalizeSourceObjects(json)
-                        guard !items.isEmpty else {
-                            throw LocalLibraryError.message("文件里没有可导入的书源")
-                        }
-                        let payload = LocalSourceImportPayload(items: items, name: url.lastPathComponent)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                            pendingImport = payload
-                        }
+                        let parsed = Self.normalizeSourceObjects(json)
+                        if parsed.isEmpty { failed.append(url.lastPathComponent) }
+                        items.append(contentsOf: parsed)
                     } catch {
-                        message = error.localizedDescription
+                        failed.append(url.lastPathComponent)
                     }
-                },
-                onCancel: { importing = false }
-            )
+                }
+                guard !items.isEmpty else {
+                    message = failed.isEmpty ? "文件里没有可导入的书源" : "读取失败：\(failed.joined(separator: "、"))"
+                    return
+                }
+                let payload = LocalSourceImportPayload(items: items, name: urls.count == 1 ? (urls.first?.lastPathComponent ?? "导入的书源.json") : "导入的书源（\(urls.count) 个文件）")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    pendingImport = payload
+                }
+                if !failed.isEmpty {
+                    message = "部分文件读取失败：\(failed.joined(separator: "、"))"
+                }
+            } onCancel: {
+                importing = false
+            }
         }
         .sheet(item: $editingSource) { source in
             OfflineSourceVarsView(source: source)

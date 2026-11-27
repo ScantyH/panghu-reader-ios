@@ -115,17 +115,17 @@ struct LocalBooksView: View {
         }
         .task { await load() }
         .refreshable { await load() }
-        .fileImporter(isPresented: $showFilePicker, allowedContentTypes: importTypes, allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
+        .sheet(isPresented: $showFilePicker) {
+            MultiDocumentPicker { urls in
+                showFilePicker = false
                 Task {
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    await importBook(url)
+                    for url in urls {
+                        await importBook(url)
+                    }
+                    await load()
                 }
-            case .failure(let error):
-                message = error.localizedDescription
+            } onCancel: {
+                showFilePicker = false
             }
         }
         .alert("提示", isPresented: Binding(
