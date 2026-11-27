@@ -28,7 +28,7 @@ extension KeyedDecodingContainer {
     }
 }
 
-struct Book: Identifiable, Hashable, Decodable {
+struct Book: Identifiable, Hashable, Codable {
     var bookUrl: String
     var name: String
     var author: String
@@ -103,6 +103,28 @@ struct Book: Identifiable, Hashable, Decodable {
         self.newChapterCount = newChapterCount
     }
 
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(bookUrl, forKey: .bookUrl)
+        try container.encode(name, forKey: .name)
+        try container.encode(author, forKey: .author)
+        try container.encode(intro, forKey: .intro)
+        try container.encode(coverUrl, forKey: .coverUrl)
+        try container.encode(customCoverUrl, forKey: .customCoverUrl)
+        try container.encode(origin, forKey: .origin)
+        try container.encode(originName, forKey: .originName)
+        try container.encode(tocUrl, forKey: .tocUrl)
+        try container.encode(group, forKey: .group)
+        try container.encode(totalChapterNum, forKey: .totalChapterNum)
+        try container.encode(durChapterIndex, forKey: .durChapterIndex)
+        try container.encode(durChapterPos, forKey: .durChapterPos)
+        try container.encode(durChapterTime, forKey: .durChapterTime)
+        try container.encode(durChapterTitle, forKey: .durChapterTitle)
+        try container.encode(latestChapterTitle, forKey: .latestChapterTitle)
+        try container.encode(hasUpdate, forKey: .hasUpdate)
+        try container.encode(newChapterCount, forKey: .newChapterCount)
+    }
+
     static let sample = Book(bookUrl: "sample", name: "长夜里的灯", author: "林舟", intro: "演示数据",
                              totalChapterNum: 42, durChapterIndex: 17, durChapterPos: 1200,
                              durChapterTime: Int(Date().timeIntervalSince1970 * 1000), durChapterTitle: "第18章")
@@ -153,7 +175,7 @@ struct Progress: Decodable {
     }
 }
 
-struct BookGroup: Identifiable, Decodable, Hashable {
+struct BookGroup: Identifiable, Codable, Hashable {
     let groupId: Int
     let groupName: String
     var id: Int { groupId }

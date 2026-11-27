@@ -231,6 +231,10 @@ final class OfflineSourceStore: ObservableObject {
     ) {
         let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         let sources = executableSources.filter { source in
+            // 需要密钥但没填的源直接跳过，不阻塞其它源。
+            if source.requiresKey, OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty {
+                return false
+            }
             if !sourceIDs.isEmpty {
                 return sourceIDs.contains(source.bookSourceUrl)
             }

@@ -7,6 +7,7 @@ struct ExploreHomeView: View {
     @State private var loading = true
     @State private var error: String?
     @State private var includeDisabled = false
+    @State private var expandedBundles: Set<String> = []
 
     private var visibleSources: [BookSourceRow] {
         sources
@@ -17,6 +18,12 @@ struct ExploreHomeView: View {
                 }
                 return $0.bookSourceName.localizedStandardCompare($1.bookSourceName) == .orderedAscending
             }
+    }
+
+    private var groupedSources: [(String, [BookSourceRow])] {
+        Dictionary(grouping: visibleSources, by: { $0.bundle.isEmpty ? "未归类" : $0.bundle })
+            .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            .map { ($0.key, $0.value) }
     }
 
     var body: some View {
@@ -35,13 +42,45 @@ struct ExploreHomeView: View {
                         emptyState
                     } else {
                         LazyVStack(spacing: 10) {
-                            ForEach(visibleSources) { source in
-                                NavigationLink {
-                                    SourceExploreView(source: source)
+                            ForEach(groupedSources, id: \.0) { bundle, items in
+                                Button {
+                                    if expandedBundles.contains(bundle) {
+                                        expandedBundles.remove(bundle)
+                                    } else {
+                                        expandedBundles.insert(bundle)
+                                    }
                                 } label: {
-                                    sourceRow(source)
+                                    HStack(spacing: 10) {
+                                        Image(systemName: expandedBundles.contains(bundle) ? "chevron.down" : "chevron.right")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 12)
+                                        Image(systemName: "shippingbox")
+                                            .foregroundStyle(.secondary)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(bundle).font(.subheadline.weight(.medium)).lineLimit(1)
+                                            Text("\(items.count) 个书源")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(14)
+                                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
+
+                                if expandedBundles.contains(bundle) {
+                                    ForEach(items) { source in
+                                        NavigationLink {
+                                            SourceExploreView(source: source)
+                                        } label: {
+                                            sourceRow(source)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .padding(.leading, 16)
+                                    }
+                                }
                             }
                         }
                         .padding(.horizontal, 20)

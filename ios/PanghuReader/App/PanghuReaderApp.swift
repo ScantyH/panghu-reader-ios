@@ -8,6 +8,14 @@ struct PanghuReaderApp: App {
     @AppStorage("app.appearance") private var appearance = "system"
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        URLCache.shared = URLCache(
+            memoryCapacity: 64 * 1024 * 1024,
+            diskCapacity: 512 * 1024 * 1024,
+            diskPath: "PanghuCoverCache"
+        )
+    }
+
     private var colorScheme: ColorScheme? {
         switch appearance {
         case "light": return .light

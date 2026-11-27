@@ -350,9 +350,6 @@ struct SourcesView: View {
             ))
             .labelsHidden()
             .disabled(editMode.isEditing)
-            Image(systemName: "chevron.right")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
         }
         .padding(.vertical, 6)
         .contextMenu {

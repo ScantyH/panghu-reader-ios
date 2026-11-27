@@ -35,11 +35,16 @@ struct LocalShelfView: View {
     @State private var newGroupName = ""
     @State private var showGroupManager = false
     @State private var layout = "grid"
+    @State private var displayLimit = 60
 
     private var visibleBooks: [LocalBook] {
         guard let selectedGroup else { return library.books }
         if selectedGroup == "__none__" { return library.books.filter { $0.group == nil || $0.group?.isEmpty == true } }
         return library.books.filter { $0.group == selectedGroup }
+    }
+
+    private var pagedBooks: [LocalBook] {
+        Array(visibleBooks.prefix(displayLimit))
     }
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 16)]
@@ -82,26 +87,32 @@ struct LocalShelfView: View {
                     }
                     if layout == "list" {
                         LazyVStack(spacing: 0) {
-                            ForEach(visibleBooks) { book in
+                            ForEach(pagedBooks) { book in
                                 Button {
                                     detailBook = book
                                 } label: {
                                     localBookRow(book)
                                 }
                                 .buttonStyle(.plain)
+                                .onAppear {
+                                    if book.id == pagedBooks.last?.id, pagedBooks.count < visibleBooks.count { displayLimit += 60 }
+                                }
                                 Divider().padding(.leading, 70)
                             }
                         }
                         .padding(20)
                     } else {
                         LazyVGrid(columns: layout == "compact" ? compactColumns : columns, alignment: .leading, spacing: layout == "compact" ? 14 : 22) {
-                            ForEach(visibleBooks) { book in
+                            ForEach(pagedBooks) { book in
                                 Button {
                                     detailBook = book
                                 } label: {
                                     LocalBookCell(book: book, coverURL: library.coverURL(for: book))
                                 }
                                 .buttonStyle(PressableCardStyle())
+                                .onAppear {
+                                    if book.id == pagedBooks.last?.id, pagedBooks.count < visibleBooks.count { displayLimit += 60 }
+                                }
                                 .contextMenu {
                                     Menu("移到分组") {
                                         Button("未分组") { library.setGroup(nil, for: book) }
@@ -1077,6 +1088,9 @@ struct LocalSourcesView: View {
                         let sources = fileSources(item)
                         let visible = visibleSources(item)
                         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !visible.isEmpty {
+                            if sources.count == 1, let only = sources.first {
+                                sourceRow(only)
+                            } else {
                             HStack(spacing: 10) {
                                 Button {
                                     if expandedSourceGroups.contains(item.id) {
@@ -1130,6 +1144,7 @@ struct LocalSourcesView: View {
                                 ForEach(visible) { source in
                                     sourceRow(source)
                                 }
+                            }
                             }
                         }
                     }
@@ -1656,9 +1671,14 @@ struct LocalSourcesView: View {
             ))
             .labelsHidden()
             .disabled(!source.isExecutable)
-            Image(systemName: "chevron.right")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+            NavigationLink {
+                LocalSourceDetailView(source: source)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.borderless)
         }
         .contextMenu {
             Button {

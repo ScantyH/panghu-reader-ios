@@ -6,6 +6,7 @@ struct BookshelfView: View {
     @State private var groups: [BookGroup] = []
     @State private var activeGroup = 0
     @State private var loading = false
+    @State private var displayLimit = 60
     @State private var error: String?
     @State private var selecting = false
     @State private var selected = Set<String>()
@@ -54,7 +55,15 @@ struct BookshelfView: View {
                 }
             }
             .refreshable { await load() }
-            .task { await load() }
+            .task {
+                if books.isEmpty, let cached = ShelfSnapshotCache.load(key: cacheKey) {
+                    books = cached.books
+                    groups = cached.groups
+                }
+                await load()
+            }
+            .onChange(of: activeGroup) { _, _ in displayLimit = 60 }
+            .onChange(of: sortMode) { _, _ in displayLimit = 60 }
             .onAppear {
                 // 从阅读器返回时刷新进度；首次出现交给 task
                 if !books.isEmpty {
@@ -100,8 +109,9 @@ struct BookshelfView: View {
                 }
                 if viewMode == 1 {
                     LazyVStack(spacing: 0) {
-                        ForEach(visibleBooks) { book in
+                        ForEach(pagedBooks) { book in
                             bookItem(book, asRow: true)
+                                .onAppear { loadMoreIfNeeded(book) }
                             Divider().padding(.leading, 86)
                         }
                     }
@@ -109,10 +119,21 @@ struct BookshelfView: View {
                                 in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 } else {
                     LazyVGrid(columns: viewMode == 2 ? compactColumns : columns, alignment: .leading, spacing: viewMode == 2 ? 14 : 22) {
-                        ForEach(visibleBooks) { book in
+                        ForEach(pagedBooks) { book in
                             bookItem(book, asRow: false)
+                                .onAppear { loadMoreIfNeeded(book) }
                         }
                     }
+                }
+                if pagedBooks.count < visibleBooks.count {
+                    Button {
+                        displayLimit += 60
+                    } label: {
+                        Label("加载更多（已显示 \(pagedBooks.count)/\(visibleBooks.count)）", systemImage: "arrow.down.circle")
+                            .font(.caption)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
                 }
             }
             .padding(.horizontal, 20)
@@ -437,6 +458,20 @@ struct BookshelfView: View {
         }
     }
 
+    private var pagedBooks: [Book] {
+        Array(visibleBooks.prefix(displayLimit))
+    }
+
+    private func loadMoreIfNeeded(_ book: Book) {
+        guard book.id == pagedBooks.last?.id, pagedBooks.count < visibleBooks.count else { return }
+        displayLimit += 60
+    }
+
+    private var cacheKey: String {
+        let base = session.client?.baseURL.absoluteString ?? "local"
+        return base + "|" + session.username
+    }
+
     private var continueBook: Book? {
         visibleBooks.first { $0.durChapterTime > 0 } ?? visibleBooks.first
     }
@@ -450,6 +485,7 @@ struct BookshelfView: View {
             async let groupList = client.groups()
             books = try await shelfBooks
             groups = try await groupList
+            ShelfSnapshotCache.save(books: books, groups: groups, key: cacheKey)
             if activeGroup != 0, !groups.contains(where: { $0.groupId == activeGroup }) {
                 activeGroup = 0
             }
