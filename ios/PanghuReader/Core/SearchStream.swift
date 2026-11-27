@@ -20,6 +20,7 @@ final class SearchStream: NSObject {
         bundle: String?,
         group: String? = nil,
         sourceUrl: String? = nil,
+        sourceUrls: [String] = [],
         concurrency: Int = 6,
         onBooks: @escaping ([SearchHit]) -> Void,
         onEnd: @escaping () -> Void,
@@ -48,6 +49,9 @@ final class SearchStream: NSObject {
         }
         if let sourceUrl, !sourceUrl.isEmpty {
             items.append(URLQueryItem(name: "bookSourceUrl", value: sourceUrl))
+        }
+        if !sourceUrls.isEmpty {
+            items.append(URLQueryItem(name: "bookSourceUrls", value: sourceUrls.joined(separator: ",")))
         }
         if !token.isEmpty {
             items.append(URLQueryItem(name: "token", value: token))

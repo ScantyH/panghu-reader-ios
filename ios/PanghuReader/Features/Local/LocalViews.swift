@@ -1031,6 +1031,7 @@ struct LocalSourcesView: View {
     @State private var showQRImport = false
     @State private var pendingImport: LocalSourceImportPayload?
     @State private var query = ""
+    @State private var groupFilter = "全部"
     @State private var loginSource: OfflineSource?
     @State private var movingSource: OfflineSource?
     @State private var moveGroup = ""
@@ -1080,6 +1081,22 @@ struct LocalSourcesView: View {
             }
 
             Section {
+                HStack {
+                    Text("分组").font(.subheadline)
+                    Spacer()
+                    Menu {
+                        Button("全部") { groupFilter = "全部" }
+                        ForEach(Array(Set(sourceStore.sources.map { $0.group.isEmpty ? "未分组" : $0.group })).sorted(), id: \.self) { group in
+                            Button(group) { groupFilter = group }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(groupFilter)
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                }
                 if sourceStore.sources.isEmpty {
                     Text("导入 JSON 后会在这里列出书源").foregroundStyle(.secondary)
                 } else {
@@ -1105,9 +1122,9 @@ struct LocalSourcesView: View {
                     }
                 }
             } header: {
-                Text("书源（\(sourceStore.executableSources.count) 个可离线）")
+                Text("书源")
             } footer: {
-                Text("批次默认收起，点开才显示具体书源；WebView 源执行书源 JS，规则源由内置规则引擎执行。")
+                Text("共 \(sourceStore.sources.count) 个书源，\(sourceStore.enabledSources.count) 个已启用")
             }
 
             Section {
@@ -1139,7 +1156,7 @@ struct LocalSourcesView: View {
                 Text("如果 iCloud 里的 JSON 是灰色不可选，先在「文件」App 中打开/下载它；也可以长按/分享 JSON → 胖虎阅读，App 会自动导入；还可以复制 JSON 文本后用「粘贴 JSON 文本」。")
             }
         }
-        .navigationTitle("本地书源")
+        .navigationTitle("书源")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索书源")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -1180,11 +1197,9 @@ struct LocalSourcesView: View {
                     Image(systemName: "ellipsis.circle")
                 }
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button("选择") {
                     showBatch = true
-                } label: {
-                    Image(systemName: "checklist")
                 }
             }
         }
@@ -1473,10 +1488,13 @@ struct LocalSourcesView: View {
 
     private var sourceGroups: [(String, [OfflineSource])] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = key.isEmpty ? sourceStore.sources : sourceStore.sources.filter {
-            $0.name.localizedCaseInsensitiveContains(key)
-                || $0.bookSourceUrl.localizedCaseInsensitiveContains(key)
-                || $0.group.localizedCaseInsensitiveContains(key)
+        let group = groupFilter
+        let filtered = sourceStore.sources.filter { source in
+            if group != "全部", (source.group.isEmpty ? "未分组" : source.group) != group { return false }
+            guard !key.isEmpty else { return true }
+            return source.name.localizedCaseInsensitiveContains(key)
+                || source.bookSourceUrl.localizedCaseInsensitiveContains(key)
+                || source.group.localizedCaseInsensitiveContains(key)
         }
         return Dictionary(grouping: filtered, by: { $0.group.isEmpty ? "未分组" : $0.group })
             .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
@@ -1492,9 +1510,13 @@ struct LocalSourcesView: View {
 
     private func sourceRow(_ source: OfflineSource) -> some View {
         HStack(spacing: 10) {
+            Image(systemName: "globe")
+                .font(.system(size: 17))
+                .foregroundStyle(.secondary)
+                .frame(width: 24)
             VStack(alignment: .leading, spacing: 3) {
                 Text(source.name).font(.subheadline).lineLimit(1)
-                Text(source.isWebViewSource ? "WebView 源 · 可离线运行" : (source.isRuleSource ? "规则源 · 可离线运行" : "不支持的源"))
+                Text(source.group.isEmpty ? "未分组" : source.group)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -1532,6 +1554,9 @@ struct LocalSourcesView: View {
             ))
             .labelsHidden()
             .disabled(!source.isExecutable)
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
         }
         .contextMenu {
             Button {

@@ -20,9 +20,15 @@ struct OfflineSource: Identifiable, Hashable {
 
     /// 胖虎这一类 WebView 源需要先填 key 才能搜索/读正文。
     var requiresKey: Bool {
-        guard isWebViewSource else { return false }
-        return html.contains("pyqdGetKey") || html.contains("qdEnsureKey")
-            || html.contains("source/check") || html.contains("source/hotfix")
+        if isWebViewSource {
+            return html.contains("pyqdGetKey") || html.contains("qdEnsureKey")
+                || html.contains("source/check") || html.contains("source/hotfix")
+        }
+        if isRuleSource {
+            return rawJSON.contains("{{key}}") || rawJSON.contains("{{密钥}}")
+                || rawJSON.contains("{{pyqdKey}}") || rawJSON.contains("source/key")
+        }
+        return false
     }
 
     static func == (lhs: OfflineSource, rhs: OfflineSource) -> Bool {
@@ -213,6 +219,7 @@ final class OfflineSourceStore: ObservableObject {
         _ keyword: String,
         group: String? = nil,
         sourceID: String? = nil,
+        sourceIDs: [String] = [],
         concurrency: Int = 4,
         onBooks: @escaping ([OfflineSearchBook]) -> Void,
         onError: @escaping (String) -> Void,
@@ -220,6 +227,9 @@ final class OfflineSourceStore: ObservableObject {
     ) {
         let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         let sources = executableSources.filter { source in
+            if !sourceIDs.isEmpty {
+                return sourceIDs.contains(source.bookSourceUrl)
+            }
             if let sourceID, !sourceID.isEmpty {
                 return source.bookSourceUrl == sourceID
             }

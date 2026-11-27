@@ -9,9 +9,11 @@ struct SearchView: View {
     @AppStorage("search.scope") private var scope = ""
     @AppStorage("search.group") private var groupScope = ""
     @AppStorage("search.source") private var sourceScope = ""
+    @AppStorage("search.selectedSources") private var selectedSourceRaw = ""
     @AppStorage("search.precise") private var preciseSearch = false
     @AppStorage("search.concurrency") private var searchConcurrency = 6
     @State private var showScope = false
+    @State private var showSourcePicker = false
     @State private var searching = false
     @State private var error: String?
     @State private var sourceError: String?
@@ -64,13 +66,20 @@ struct SearchView: View {
             }
             .onDisappear { stream.stop() }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+            .sheet(isPresented: $showSourcePicker) {
+                BackendSearchSourcePicker(
+                    sources: sources,
+                    selectedRaw: $selectedSourceRaw
+                )
+            }
             .sheet(isPresented: $showScope) {
                 SearchScopeSheet(
                     bundles: bundles,
                     sources: sources,
                     scope: $scope,
                     groupScope: $groupScope,
-                    sourceScope: $sourceScope
+                    sourceScope: $sourceScope,
+                    selectedRaw: $selectedSourceRaw
                 )
             }
         }
@@ -102,15 +111,29 @@ struct SearchView: View {
             }
             .accessibilityLabel("搜索选项")
         }
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Button {
+                showSourcePicker = true
+            } label: {
+                Image(systemName: "checklist")
+            }
+            .accessibilityLabel("选择搜索书源")
+        }
     }
 
     private var scopeSummary: String {
+        let selectedCount = selectedSourceRaw.split(separator: "\n").filter { !$0.isEmpty }.count
+        if selectedCount > 0 { return "已选 \(selectedCount) 个书源" }
         if !scope.isEmpty { return scope }
         if !groupScope.isEmpty { return groupScope }
         if !sourceScope.isEmpty {
             return sources.first(where: { $0.bookSourceUrl == sourceScope })?.bookSourceName ?? "单个书源"
         }
         return "全部书源"
+    }
+
+    private var selectedSourceUrls: [String] {
+        selectedSourceRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
     }
 
     private func coverURL(for hit: SearchHit) -> URL? {
@@ -135,6 +158,10 @@ struct SearchView: View {
            !sources.contains(where: { $0.bookSourceUrl == sourceScope }) {
             sourceScope = ""
         }
+        let alive = Set(sources.filter(\.enabled).map(\.bookSourceUrl))
+        let saved = selectedSourceRaw.split(separator: "\n").map(String.init)
+        let filtered = saved.filter { alive.contains($0) }
+        if filtered != saved { selectedSourceRaw = filtered.joined(separator: "\n") }
     }
 
     private func runSearch() {
@@ -153,6 +180,7 @@ struct SearchView: View {
             bundle: scope.isEmpty ? nil : scope,
             group: groupScope.isEmpty ? nil : groupScope,
             sourceUrl: sourceScope.isEmpty ? nil : sourceScope,
+            sourceUrls: selectedSourceUrls,
             concurrency: searchConcurrency,
             onBooks: { books in
                 append(books)
@@ -239,6 +267,7 @@ private struct SearchScopeSheet: View {
     @Binding var scope: String
     @Binding var groupScope: String
     @Binding var sourceScope: String
+    @Binding var selectedRaw: String
 
     @State private var query = ""
 
@@ -309,6 +338,7 @@ private struct SearchScopeSheet: View {
     }
 
     private func select(bundle: String, group: String, source: String) {
+        selectedRaw = ""
         scope = bundle
         groupScope = group
         sourceScope = source

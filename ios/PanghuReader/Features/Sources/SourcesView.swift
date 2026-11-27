@@ -18,6 +18,7 @@ struct SourcesView: View {
     @State private var urlText = ""
     @State private var busy = false
     @State private var query = ""
+    @State private var groupFilter = "全部"
     @State private var editMode: EditMode = .inactive
     @State private var selection = Set<String>()
     @State private var showBatchDelete = false
@@ -40,12 +41,14 @@ struct SourcesView: View {
 
     private var filtered: [BookSourceRow] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return sources }
-        return sources.filter {
-            $0.bookSourceName.localizedCaseInsensitiveContains(key)
-                || $0.bookSourceUrl.localizedCaseInsensitiveContains(key)
-                || $0.bookSourceGroup.localizedCaseInsensitiveContains(key)
-                || $0.bundle.localizedCaseInsensitiveContains(key)
+        let group = groupFilter
+        return sources.filter { source in
+            if group != "全部", source.displayGroup != group { return false }
+            guard !key.isEmpty else { return true }
+            return source.bookSourceName.localizedCaseInsensitiveContains(key)
+                || source.bookSourceUrl.localizedCaseInsensitiveContains(key)
+                || source.bookSourceGroup.localizedCaseInsensitiveContains(key)
+                || source.bundle.localizedCaseInsensitiveContains(key)
         }
     }
 
@@ -199,12 +202,30 @@ struct SourcesView: View {
         List(selection: $selection) {
             Section {
                 HStack {
+                    Text("分组").font(.subheadline)
+                    Spacer()
+                    Menu {
+                        Button("全部") { groupFilter = "全部" }
+                        ForEach(Array(Set(sources.map(\.displayGroup))).sorted(), id: \.self) { group in
+                            Button(group) { groupFilter = group }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(groupFilter)
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                HStack {
                     Text("\(filtered.count) 个书源")
                     Spacer()
                     Text("已启用 \(filtered.filter(\.enabled).count)")
                         .foregroundStyle(.secondary)
                 }
                 .font(.footnote)
+            } footer: {
+                Text("共 \(filtered.count) 个书源，\(filtered.filter(\.enabled).count) 个已启用")
             }
 
             ForEach(grouped, id: \.0) { group, items in
@@ -292,6 +313,10 @@ struct SourcesView: View {
 
     private func row(_ source: BookSourceRow) -> some View {
         HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "globe")
+                .font(.system(size: 17, weight: .regular))
+                .foregroundStyle(.secondary)
+                .frame(width: 24)
             NavigationLink(value: source) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -322,8 +347,11 @@ struct SourcesView: View {
             ))
             .labelsHidden()
             .disabled(editMode.isEditing)
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 6)
         .contextMenu {
             Button {
                 Task { await toggle(source, !source.enabled) }
@@ -357,12 +385,20 @@ struct SourcesView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigationBarTrailing) {
-            Button(editMode.isEditing ? "完成" : "编辑") {
+            Button(editMode.isEditing ? "完成" : "选择") {
                 withAnimation(.easeInOut(duration: 0.15)) {
                     editMode = editMode.isEditing ? .inactive : .active
                     if !editMode.isEditing { selection.removeAll() }
                 }
             }
+        }
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Button {
+                showOrder = true
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+            }
+            .accessibilityLabel("书源排序")
         }
         ToolbarItem(placement: .navigationBarTrailing) {
             Menu {

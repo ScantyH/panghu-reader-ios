@@ -12,8 +12,8 @@ struct OfflineSearchView: View {
     @State private var errors: [String] = []
     @State private var message: String?
     @State private var opening: OfflineSearchBook?
-    @AppStorage("local.search.group") private var sourceScope = ""
-    @AppStorage("local.search.source") private var sourceID = ""
+    @AppStorage("local.search.selectedSources") private var selectedSourceRaw = ""
+    @State private var showSourcePicker = false
 
     var body: some View {
         NavigationStack {
@@ -115,34 +115,8 @@ struct OfflineSearchView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button {
-                            sourceScope = ""
-                            sourceID = ""
-                        } label: {
-                            if sourceScope.isEmpty && sourceID.isEmpty { Label("全部书源", systemImage: "checkmark") } else { Text("全部书源") }
-                        }
-                        ForEach(scopeGroups, id: \.self) { group in
-                            Button {
-                                sourceScope = group
-                                sourceID = ""
-                            } label: {
-                                if sourceScope == group && sourceID.isEmpty {
-                                    Label(scopeLabel(group), systemImage: "checkmark")
-                                } else {
-                                    Text(scopeLabel(group))
-                                }
-                            }
-                        }
-                        Divider()
-                        Menu("单个书源") {
-                            ForEach(store.executableSources) { item in
-                                Button(item.name) {
-                                    sourceID = item.bookSourceUrl
-                                    sourceScope = ""
-                                }
-                            }
-                        }
+                    Button {
+                        showSourcePicker = true
                     } label: {
                         Image(systemName: "line.3.horizontal.decrease.circle")
                     }
@@ -164,13 +138,14 @@ struct OfflineSearchView: View {
                 }
             }
             .task {
-                // 记住的书源分组/单书源如果已被删除/改名，回到全部书源。
-                if !sourceScope.isEmpty, !scopeGroups.contains(sourceScope) {
-                    sourceScope = ""
-                }
-                if !sourceID.isEmpty, !store.executableSources.contains(where: { $0.bookSourceUrl == sourceID }) {
-                    sourceID = ""
-                }
+                // 记住的书源如果被删除，自动从选择里移除。
+                let alive = Set(store.executableSources.map(\.bookSourceUrl))
+                let saved = selectedSourceRaw.split(separator: "\n").map(String.init)
+                let filtered = saved.filter { alive.contains($0) }
+                if filtered != saved { selectedSourceRaw = filtered.joined(separator: "\n") }
+            }
+            .sheet(isPresented: $showSourcePicker) {
+                LocalSearchSourcePicker(sources: store.executableSources, selectedRaw: $selectedSourceRaw)
             }
             .fullScreenCover(item: $opening) { book in
                 BookOpeningView(coverURL: URL(string: book.coverUrl), title: book.name) {
@@ -200,13 +175,6 @@ struct OfflineSearchView: View {
     private func runSearch() {
         let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !word.isEmpty, !searching else { return }
-        // 清掉已删除/改名的筛选条件，避免记忆的单书源把搜索范围锁死。
-        if !sourceID.isEmpty, !store.executableSources.contains(where: { $0.bookSourceUrl == sourceID }) {
-            sourceID = ""
-        }
-        if !sourceScope.isEmpty, !scopeGroups.contains(sourceScope) {
-            sourceScope = ""
-        }
         if store.enabledSources.isEmpty, !store.executableSources.isEmpty {
             store.enableAllExecutable()
         }
@@ -214,13 +182,19 @@ struct OfflineSearchView: View {
             message = "没有可执行的本地书源，请先在「书源与订阅」导入并启用"
             return
         }
+        let alive = Set(store.executableSources.map(\.bookSourceUrl))
+        let chosen = selectedSourceRaw.split(separator: "\n").map(String.init).filter { alive.contains($0) }
+        if chosen.count != selectedSourceRaw.split(separator: "\n").count {
+            selectedSourceRaw = chosen.joined(separator: "\n")
+        }
         searching = true
         errors = []
         results = []
         store.searchStreaming(
             word,
-            group: sourceScope,
-            sourceID: sourceID,
+            group: nil,
+            sourceID: nil,
+            sourceIDs: chosen,
             concurrency: 4,
             onBooks: { books in
                 guard searching else { return }
