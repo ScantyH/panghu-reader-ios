@@ -303,6 +303,12 @@ final class OfflineSourceStore: ObservableObject {
             )
         }
         do {
+            // JSON API 规则源走原生 HTTP，比每次启动 WKWebView 快很多；HTML/@js 仍回落 WebView。
+            if source.isRuleSource,
+               let nativeBooks = await NativeRuleSearch.search(source: source, keyword: word),
+               !nativeBooks.isEmpty {
+                return SearchOutcome(source: source, books: nativeBooks, error: nil)
+            }
             let runtime = try await runtime(for: source)
             let value = try await runtime.search(word, page: 1)
             let books = value.compactMap { makeBook($0, source: source) }
