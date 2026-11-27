@@ -61,6 +61,7 @@ struct StorageUsageView: View {
                 categoryCard
                 clearButton
                 limitCard
+                NetworkCacheCard()
             }
             .padding(16)
         }

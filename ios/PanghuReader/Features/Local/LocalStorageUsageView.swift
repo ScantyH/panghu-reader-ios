@@ -18,6 +18,7 @@ struct LocalStorageUsageView: View {
                 summaryCard
                 categoryCard
                 limitCard
+                NetworkCacheCard()
                 Button {
                     confirmingClear = true
                 } label: {

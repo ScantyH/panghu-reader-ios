@@ -20,14 +20,9 @@ struct LocalBooksView: View {
         Dictionary(uniqueKeysWithValues: groups.map { ($0.groupId, $0.groupName) })
     }
 
-    private var importTypes: [UTType] {
-        var types: [UTType] = [.plainText, .pdf]
-        for ext in ["epub", "docx", "mobi", "azw3", "azw"] {
-            if let type = UTType(filenameExtension: ext) {
-                types.append(type)
-            }
-        }
-        return types
+    private var ungroupedBooks: [Book] {
+        let known = Set(groups.map(\.groupId))
+        return localBooks.filter { !known.contains($0.group) }
     }
 
     var body: some View {
@@ -43,44 +38,23 @@ struct LocalBooksView: View {
                 Text("支持 TXT / EPUB / DOCX / MOBI / AZW3 / PDF，导入后自动分章。")
             }
 
-            Section("本地书") {
-                if localBooks.isEmpty {
-                    Text("还没有导入本地书").foregroundStyle(.secondary)
-                }
-                ForEach(localBooks) { book in
-                    NavigationLink {
-                        BookDetailView(book: book)
-                    } label: {
-                        HStack(spacing: 12) {
-                            CoverImage(url: session.client?.coverURL(for: book), name: book.name)
-                                .frame(width: 38, height: 52)
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(book.name).font(.subheadline)
-                                Text("\(groupNames[book.group] ?? "未分组") · 共 \(book.totalChapterNum) 章")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            Task { await remove(book) }
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                    }
-                }
-            }
-
-            Section("分组") {
+            Section {
                 ForEach(groups) { group in
-                    HStack {
-                        Text(group.groupName)
-                        Spacer()
-                        Text("\(books.filter { $0.group == group.groupId }.count) 本")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                    NavigationLink {
+                        LocalBookGroupDetailView(
+                            title: group.groupName,
+                            books: localBooks.filter { $0.group == group.groupId }
+                        )
+                    } label: {
+                        HStack {
+                            Image(systemName: "folder")
+                                .foregroundStyle(.secondary)
+                            Text(group.groupName)
+                            Spacer()
+                            Text("\(localBooks.filter { $0.group == group.groupId }.count) 本")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .swipeActions {
                         Button(role: .destructive) {
@@ -90,8 +64,28 @@ struct LocalBooksView: View {
                         }
                     }
                 }
+                NavigationLink {
+                    LocalBookGroupDetailView(title: "未分组", books: ungroupedBooks)
+                } label: {
+                    HStack {
+                        Image(systemName: "tray")
+                            .foregroundStyle(.secondary)
+                        Text("未分组")
+                        Spacer()
+                        Text("\(ungroupedBooks.count) 本")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("分组（\(localBooks.count) 本）")
+            } footer: {
+                Text("点分组查看该组书籍；书籍多时不会再一次性显示全部。")
+            }
+
+            Section("新建分组") {
                 HStack {
-                    TextField("新分组名称", text: $newGroupName)
+                    TextField("分组名称", text: $newGroupName)
                     Button("新建") {
                         Task { await addGroup() }
                     }
@@ -166,16 +160,6 @@ struct LocalBooksView: View {
         importing = false
     }
 
-    private func remove(_ book: Book) async {
-        guard let client = session.client else { return }
-        do {
-            try await client.deleteBooks([book])
-            books.removeAll { $0.bookUrl == book.bookUrl }
-        } catch {
-            message = error.localizedDescription
-        }
-    }
-
     private func addGroup() async {
         guard let client = session.client else { return }
         let name = newGroupName.trimmingCharacters(in: .whitespaces)
@@ -194,8 +178,42 @@ struct LocalBooksView: View {
         do {
             try await client.deleteBookGroup(groupId: group.groupId)
             groups.removeAll { $0.groupId == group.groupId }
+            await load()
         } catch {
             message = error.localizedDescription
         }
+    }
+}
+
+private struct LocalBookGroupDetailView: View {
+    let title: String
+    let books: [Book]
+    @EnvironmentObject private var session: Session
+
+    var body: some View {
+        List {
+            if books.isEmpty {
+                Text("这个分组还没有本地书").foregroundStyle(.secondary)
+            }
+            ForEach(books) { book in
+                NavigationLink {
+                    BookDetailView(book: book)
+                } label: {
+                    HStack(spacing: 12) {
+                        CoverImage(url: session.client?.coverURL(for: book), name: book.name)
+                            .frame(width: 38, height: 52)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(book.name).font(.subheadline)
+                            Text("共 \(book.totalChapterNum) 章")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

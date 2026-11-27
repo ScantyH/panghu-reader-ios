@@ -921,6 +921,11 @@ struct LocalSettingsView: View {
                 }
                 Section("数据") {
                     NavigationLink {
+                        LocalBookGroupsView()
+                    } label: {
+                        Label("本地书与分组", systemImage: "folder.badge.plus")
+                    }
+                    NavigationLink {
                         LocalCacheView()
                     } label: {
                         Label("章节缓存", systemImage: "internaldrive")
@@ -937,11 +942,6 @@ struct LocalSettingsView: View {
                     }
                 }
                 Section("设置") {
-                    NavigationLink {
-                        NetworkCacheSettingsView()
-                    } label: {
-                        Label("网络与缓存", systemImage: "internaldrive")
-                    }
                     NavigationLink {
                         AboutView()
                     } label: {
