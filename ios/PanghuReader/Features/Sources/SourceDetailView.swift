@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SourceDetailView: View {
     @EnvironmentObject private var session: Session
+    @Environment(\.dismiss) private var dismiss
     let source: BookSourceRow
 
     @State private var enabled: Bool
@@ -11,16 +12,19 @@ struct SourceDetailView: View {
     @State private var showKeyEditor = false
     @State private var keyDraft = ""
     @State private var message: String?
+    @State private var name: String
+    @State private var comment = ""
 
     init(source: BookSourceRow) {
         self.source = source
         _enabled = State(initialValue: source.enabled)
+        _name = State(initialValue: source.bookSourceName)
     }
 
     var body: some View {
         List {
             Section("基本信息") {
-                LabeledContent("名称", value: source.bookSourceName)
+                TextField("书源名称", text: $name)
                 LabeledContent("分组", value: source.displayGroup)
                 LabeledContent("类型", value: source.type == "webview" ? "WebView" : "规则")
                 LabeledContent("状态", value: source.invalid ? "失效" : "正常")
@@ -28,6 +32,12 @@ struct SourceDetailView: View {
                     .onChange(of: enabled) { value in
                         Task { await toggle(value) }
                     }
+            }
+
+            Section("备注") {
+                TextEditor(text: $comment)
+                    .frame(minHeight: 70)
+                    .textInputAutocapitalization(.never)
             }
 
             Section("书源地址") {
@@ -90,8 +100,14 @@ struct SourceDetailView: View {
                 Button("删除书源", role: .destructive) { confirmingDelete = true }
             }
         }
-        .navigationTitle(source.bookSourceName)
+        .navigationTitle(name.isEmpty ? source.bookSourceName : name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") { Task { await saveInfo() } }
+            }
+        }
+        .task { await loadInfo() }
         .sheet(isPresented: $showKeyEditor) {
             NavigationStack {
                 Form {
@@ -130,6 +146,29 @@ struct SourceDetailView: View {
                 Task { await delete() }
             }
             Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func loadInfo() async {
+        guard let client = session.client else { return }
+        guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl) as? [String: Any] else { return }
+        if let n = raw["bookSourceName"] as? String, !n.isEmpty { name = n }
+        if let c = raw["bookSourceComment"] as? String { comment = c }
+    }
+
+    private func saveInfo() async {
+        guard let client = session.client else { return }
+        guard var raw = try? await client.bookSourceRaw(url: source.bookSourceUrl) as? [String: Any] else {
+            message = "读取书源失败"
+            return
+        }
+        raw["bookSourceName"] = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        raw["bookSourceComment"] = comment
+        do {
+            try await client.saveBookSourceRaw(json: raw)
+            message = "已保存"
+        } catch {
+            message = error.localizedDescription
         }
     }
 
@@ -179,6 +218,7 @@ struct SourceDetailView: View {
     private func delete() async {
         guard let client = session.client else { return }
         try? await client.deleteSource(url: source.bookSourceUrl)
+        dismiss()
     }
 }
 

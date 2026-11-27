@@ -19,6 +19,8 @@ struct SourcesView: View {
     @State private var busy = false
     @State private var query = ""
     @State private var groupFilter = "全部"
+    @State private var groupLimits: [String: Int] = [:]
+    @State private var detailSource: BookSourceRow?
     @State private var editMode: EditMode = .inactive
     @State private var selection = Set<String>()
     @State private var showBatchDelete = false
@@ -233,20 +235,6 @@ struct SourcesView: View {
 
             ForEach(grouped, id: \.0) { group, items in
                 Section {
-                    if !query.isEmpty || expandedGroups.contains(group) {
-                        ForEach(items) { source in
-                            row(source)
-                                .tag(source.bookSourceUrl)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button(role: .destructive) {
-                                        Task { await delete(source) }
-                                    } label: {
-                                        Label("删除", systemImage: "trash")
-                                    }
-                                }
-                        }
-                    }
-                } header: {
                     HStack(spacing: 8) {
                         Button {
                             if expandedGroups.contains(group) {
@@ -255,13 +243,14 @@ struct SourcesView: View {
                                 expandedGroups.insert(group)
                             }
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 8) {
                                 Image(systemName: expandedGroups.contains(group) ? "chevron.down" : "chevron.right")
                                     .font(.caption2.weight(.semibold))
-                                Text(group)
-                                Text("\(items.count)")
-                                    .font(.caption2)
                                     .foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(group).font(.subheadline.weight(.medium)).lineLimit(1)
+                                    Text("\(items.count) 个书源").font(.caption2).foregroundStyle(.secondary)
+                                }
                             }
                             .contentShape(Rectangle())
                         }
@@ -272,7 +261,39 @@ struct SourcesView: View {
                                 Task { await setBundle(group, enabled: !allEnabled(items)) }
                             }
                             .font(.caption)
-                            .textCase(nil)
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    if !query.isEmpty || expandedGroups.contains(group) {
+                        let limit = groupLimits[group] ?? 20
+                        let visible = Array(items.prefix(limit))
+                        ForEach(visible) { source in
+                            row(source)
+                                .tag(source.bookSourceUrl)
+                                .onAppear {
+                                    if source.bookSourceUrl == visible.last?.bookSourceUrl,
+                                       visible.count < items.count {
+                                        groupLimits[group] = limit + 20
+                                    }
+                                }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) {
+                                        Task { await delete(source) }
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
+                                }
+                        }
+                        if visible.count < items.count {
+                            Button("加载更多（\(visible.count)/\(items.count)）") {
+                                groupLimits[group] = limit + 20
+                            }
+                            .font(.caption)
+                            .frame(maxWidth: .infinity)
                         }
                     }
                 }
@@ -303,7 +324,7 @@ struct SourcesView: View {
         } message: {
             Text("删除后需要重新导入才能恢复。")
         }
-        .navigationDestination(for: BookSourceRow.self) { source in
+        .navigationDestination(item: $detailSource) { source in
             SourceDetailView(source: source)
         }
         .overlay {
@@ -315,12 +336,14 @@ struct SourcesView: View {
     }
 
     private func row(_ source: BookSourceRow) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 10) {
             Image(systemName: "globe")
                 .font(.system(size: 17, weight: .regular))
                 .foregroundStyle(.secondary)
                 .frame(width: 24)
-            NavigationLink(value: source) {
+            Button {
+                if !editMode.isEditing { detailSource = source }
+            } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(source.bookSourceName)
@@ -340,6 +363,7 @@ struct SourcesView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(editMode.isEditing)
@@ -349,6 +373,16 @@ struct SourcesView: View {
                 set: { value in toggle(source, value) }
             ))
             .labelsHidden()
+            .disabled(editMode.isEditing)
+            Button {
+                if !editMode.isEditing { detailSource = source }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 18, height: 44)
+            }
+            .buttonStyle(.plain)
             .disabled(editMode.isEditing)
         }
         .padding(.vertical, 6)
