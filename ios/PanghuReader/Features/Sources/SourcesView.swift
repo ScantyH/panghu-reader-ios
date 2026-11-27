@@ -26,6 +26,8 @@ struct SourcesView: View {
     @State private var showNewGroup = false
     @State private var newGroupName = ""
     @State private var showGroupManager = false
+    @State private var showBundleManager = false
+    @State private var showDeleteAll = false
 
     private var groups: [String] {
         Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
@@ -90,6 +92,19 @@ struct SourcesView: View {
             NavigationStack {
                 SourceDebugView(source: source)
             }
+        }
+        .sheet(isPresented: $showBundleManager) {
+            SourceBundleManagerView(
+                bundles: Array(Set(sources.map { $0.bundle.isEmpty ? "未归类" : $0.bundle })).sorted(),
+                count: { name in sources.filter { ($0.bundle.isEmpty ? "未归类" : $0.bundle) == name }.count },
+                onChanged: { await load() }
+            )
+        }
+        .confirmationDialog("删除全部书源？", isPresented: $showDeleteAll, titleVisibility: .visible) {
+            Button("删除全部", role: .destructive) { Task { await deleteAllSources() } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会删除服务端全部书源，操作不可恢复。")
         }
         .sheet(isPresented: $showGroupManager) {
             SourceGroupManagerView(
@@ -342,6 +357,21 @@ struct SourcesView: View {
                     showGroupManager = true
                 } label: {
                     Label("分组管理", systemImage: "folder")
+                }
+                Button {
+                    showBundleManager = true
+                } label: {
+                    Label("批次管理", systemImage: "shippingbox")
+                }
+                Button {
+                    Task { await checkKeys() }
+                } label: {
+                    Label("检测书源密钥", systemImage: "key.viewfinder")
+                }
+                Button(role: .destructive) {
+                    showDeleteAll = true
+                } label: {
+                    Label("删除全部书源", systemImage: "trash")
                 }
                 Button {
                     UIPasteboard.general.string = session.client?.subscribeURL ?? ""
@@ -630,6 +660,32 @@ struct SourcesView: View {
         editMode = .inactive
         busy = false
         message = group.isEmpty ? "已移出分组" : "已移动到「\(group)」"
+    }
+
+    private func checkKeys() async {
+        guard let client = session.client else { return }
+        busy = true
+        do {
+            try await client.checkSourceKeys()
+            await load()
+            message = "已提交密钥检测，稍后刷新查看结果"
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func deleteAllSources() async {
+        guard let client = session.client else { return }
+        busy = true
+        do {
+            try await client.deleteAllBookSources()
+            await load()
+            message = "已删除全部书源"
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
     }
 
     private func renameGroup(_ old: String, to new: String) async {

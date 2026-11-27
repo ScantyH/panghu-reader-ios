@@ -68,6 +68,10 @@ extension APIClient {
         _ = try await rawPost("reader3/deleteBookSources", json: urls.map { ["bookSourceUrl": $0] })
     }
 
+    func deleteAllBookSources() async throws {
+        try await postIgnoringResult("reader3/deleteAllBookSources")
+    }
+
     func renameBundle(from: String, to: String) async throws {
         try await postIgnoringResult("reader3/renameBundle", body: ["from": from, "to": to])
     }
