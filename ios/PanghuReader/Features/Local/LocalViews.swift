@@ -1051,6 +1051,7 @@ struct LocalSourcesView: View {
     @State private var renameFileText = ""
     @State private var renameSourceURL: String?
     @State private var renameSourceText = ""
+    @State private var sourceLimits: [String: Int] = [:]
     @State private var loginSource: OfflineSource?
     @State private var movingSource: OfflineSource?
     @State private var moveGroup = ""
@@ -1088,9 +1089,6 @@ struct LocalSourcesView: View {
                         let sources = fileSources(item)
                         let visible = visibleSources(item)
                         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !visible.isEmpty {
-                            if sources.count == 1, let only = sources.first {
-                                sourceRow(only)
-                            } else {
                             HStack(spacing: 10) {
                                 Button {
                                     if expandedSourceGroups.contains(item.id) {
@@ -1101,7 +1099,7 @@ struct LocalSourcesView: View {
                                 } label: {
                                     HStack(spacing: 8) {
                                         Image(systemName: expandedSourceGroups.contains(item.id) ? "chevron.down" : "chevron.right")
-                                            .font(.caption2)
+                                            .font(.caption2.weight(.semibold))
                                             .foregroundStyle(.secondary)
                                             .frame(width: 12)
                                         Image(systemName: "shippingbox")
@@ -1113,6 +1111,7 @@ struct LocalSourcesView: View {
                                                 .foregroundStyle(.secondary)
                                         }
                                     }
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 Spacer()
@@ -1140,11 +1139,29 @@ struct LocalSourcesView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
                             if expandedSourceGroups.contains(item.id) || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                ForEach(visible) { source in
+                                let limit = sourceLimits[item.id] ?? 20
+                                let shown = Array(visible.prefix(limit))
+                                ForEach(shown) { source in
                                     sourceRow(source)
+                                        .onAppear {
+                                            if source.bookSourceUrl == shown.last?.bookSourceUrl,
+                                               shown.count < visible.count {
+                                                sourceLimits[item.id] = limit + 20
+                                            }
+                                        }
                                 }
-                            }
+                                if shown.count < visible.count {
+                                    Button("加载更多（\(shown.count)/\(visible.count)）") {
+                                        sourceLimits[item.id] = limit + 20
+                                    }
+                                    .font(.caption)
+                                    .frame(maxWidth: .infinity)
+                                }
                             }
                         }
                     }

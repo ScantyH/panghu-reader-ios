@@ -14,6 +14,7 @@ struct OfflineSearchView: View {
     @State private var opening: OfflineSearchBook?
     @AppStorage("local.search.selectedSources") private var selectedSourceRaw = ""
     @State private var showSourcePicker = false
+    @State private var showSourcesSheet = false
     @State private var autoSearchTask: Task<Void, Never>?
     @State private var keySource: OfflineSource?
 
@@ -155,6 +156,13 @@ struct OfflineSearchView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
+                        showSourcesSheet = true
+                    } label: {
+                        Image(systemName: "shippingbox")
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
                         showSourcePicker = true
                     } label: {
                         Image(systemName: "line.3.horizontal.decrease.circle")
@@ -185,6 +193,9 @@ struct OfflineSearchView: View {
             }
             .sheet(item: $keySource, onDismiss: { runSearch() }) { source in
                 OfflineSourceVarsView(source: source)
+            }
+            .sheet(isPresented: $showSourcesSheet) {
+                LocalDiscoverSourcesView()
             }
             .sheet(isPresented: $showSourcePicker) {
                 LocalSearchSourcePicker(sources: store.executableSources, selectedRaw: $selectedSourceRaw)
