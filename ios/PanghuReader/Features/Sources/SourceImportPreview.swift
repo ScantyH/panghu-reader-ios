@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 书源导入预检：先列出 JSON 里的书源，已存在的标记出来，可选择要导入/覆盖的项。
+/// 书源导入预检：统计有效/失效、导入设置、逐条选择。
 struct SourceImportPreview: View {
     @Environment(\.dismiss) private var dismiss
     let items: [Any]
@@ -9,73 +9,104 @@ struct SourceImportPreview: View {
     let onImport: ([Any]) -> Void
 
     @State private var selected: Set<String> = []
+    @State private var customGroup = false
+    @State private var groupName = ""
+    @State private var preserveName = true
+    @State private var preserveGroup = true
+    @State private var preserveEnabled = true
+    @State private var showNotes = false
 
     private struct Row: Identifiable {
         let id: String
         let name: String
         let group: String
+        let url: String
+        let note: String
         let raw: [String: Any]
         let exists: Bool
+        let requiresKey: Bool
+        let valid: Bool
     }
 
     private var rows: [Row] {
-        items.compactMap { item in
+        items.enumerated().compactMap { index, item in
             guard let dict = item as? [String: Any] else { return nil }
             let url = string(dict["bookSourceUrl"])
             let name = string(dict["bookSourceName"])
-            guard !url.isEmpty else { return nil }
+            let html = string(dict["html"])
+            let requiresKey = bool(dict["_keyRequired"])
+                || html.contains("pyqdGetKey") || html.contains("qdEnsureKey")
+                || html.contains("source/check") || html.contains("source/hotfix")
+            let valid = !url.isEmpty && !name.isEmpty
             return Row(
-                id: url,
+                id: url.isEmpty ? "invalid-\(index)" : url,
                 name: name.isEmpty ? "未命名书源" : name,
                 group: string(dict["bookSourceGroup"]),
+                url: url,
+                note: string(dict["bookSourceComment"]),
                 raw: dict,
-                exists: existingURLs.contains(url)
+                exists: existingURLs.contains(url),
+                requiresKey: requiresKey,
+                valid: valid
             )
         }
     }
+
+    private var validRows: [Row] { rows.filter(\.valid) }
+    private var invalidRows: [Row] { rows.filter { !$0.valid } }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    HStack {
-                        Text(sourceLabel).font(.footnote).foregroundStyle(.secondary)
-                        Spacer()
-                        Button(selected.count == rows.count ? "取消全选" : "全选") {
-                            if selected.count == rows.count {
-                                selected.removeAll()
-                            } else {
-                                selected = Set(rows.map(\.id))
-                            }
-                        }
-                        .font(.footnote)
+                    HStack(spacing: 10) {
+                        statCard("有效", value: validRows.count, color: .green, icon: "checkmark.seal.fill")
+                        statCard("失效", value: invalidRows.count, color: .red, icon: "xmark.octagon.fill")
+                        statCard("总计", value: rows.count, color: .secondary, icon: "doc.text.fill")
                     }
-                    Text("共 \(rows.count) 个书源，已选 \(selected.count)，其中已存在 \(rows.filter(\.exists).count) 个。地址相同的书源会覆盖原书源。")
-                        .font(.caption2)
+                    Label("仅有效书源可被选择和导入", systemImage: "checkmark.shield.fill")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
-                Section("书源") {
-                    ForEach(rows) { row in
+                Section("导入设置") {
+                    Toggle("自定义分组", isOn: $customGroup)
+                    if customGroup {
+                        TextField("分组名称", text: $groupName)
+                    }
+                    Toggle("保留原名称", isOn: $preserveName)
+                    Toggle("保留原分组", isOn: $preserveGroup)
+                    Toggle("保留原启用状态", isOn: $preserveEnabled)
+                    Toggle("显示书源备注", isOn: $showNotes)
+                }
+
+                Section("有效书源（\(validRows.count)）") {
+                    ForEach(validRows) { row in
                         Button {
                             if selected.contains(row.id) { selected.remove(row.id) }
                             else { selected.insert(row.id) }
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: selected.contains(row.id) ? "checkmark.circle.fill" : "circle")
+                                Image(systemName: selected.contains(row.id) ? "checkmark.square.fill" : "square")
                                     .foregroundStyle(selected.contains(row.id) ? Color.accentColor : Color.secondary)
-                                VStack(alignment: .leading, spacing: 3) {
+                                VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
                                         Text(row.name).font(.subheadline).lineLimit(1)
-                                        if row.exists {
-                                            Text("已存在")
+                                        Text(row.exists ? "已存在" : "新增")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(row.exists ? Color.orange : Color.green)
+                                        if row.requiresKey {
+                                            Text("需密钥")
                                                 .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(.orange)
+                                                .foregroundStyle(.red)
                                         }
                                     }
-                                    Text(row.id).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                    if !row.group.isEmpty {
-                                        Text(row.group).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                                    Text(row.url).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                    if showNotes {
+                                        Text(row.note.isEmpty ? (row.group.isEmpty ? "无备注" : row.group) : row.note)
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(2)
                                     }
                                 }
                                 Spacer()
@@ -84,33 +115,90 @@ struct SourceImportPreview: View {
                         .buttonStyle(.plain)
                     }
                 }
+
+                if !invalidRows.isEmpty {
+                    Section("失效书源（\(invalidRows.count)）") {
+                        ForEach(invalidRows) { row in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(row.name).font(.subheadline).foregroundStyle(.secondary)
+                                Text(row.url.isEmpty ? "缺少 bookSourceUrl" : "缺少书源名称")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                    }
+                }
             }
-            .navigationTitle("导入预检")
+            .navigationTitle("书源导入预检")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("导入 \(selected.count)") {
-                        let chosen = rows.filter { selected.contains($0.id) }.map(\.raw)
-                        onImport(chosen)
-                        dismiss()
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(selected.count == validRows.count ? "取消全选" : "全选") {
+                        if selected.count == validRows.count {
+                            selected.removeAll()
+                        } else {
+                            selected = Set(validRows.map(\.id))
+                        }
                     }
-                    .disabled(selected.isEmpty)
+                    .font(.caption)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入 \(selected.count)") { importSelected() }
+                        .disabled(selected.isEmpty)
                 }
             }
             .onAppear {
                 if selected.isEmpty {
-                    selected = Set(rows.map(\.id))
+                    selected = Set(validRows.map(\.id))
                 }
             }
         }
+    }
+
+    private func statCard(_ title: String, value: Int, color: Color, icon: String) -> some View {
+        VStack(spacing: 6) {
+            Label(title, systemImage: icon)
+                .font(.caption2)
+                .foregroundStyle(color)
+            Text("\(value)").font(.title2.bold()).foregroundStyle(.primary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func importSelected() {
+        let chosen = validRows.filter { selected.contains($0.id) }.map { row -> [String: Any] in
+            var dict = row.raw
+            if customGroup, !groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                dict["bookSourceGroup"] = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if !preserveGroup {
+                dict["bookSourceGroup"] = ""
+            }
+            if !preserveName, let host = URL(string: row.url)?.host {
+                dict["bookSourceName"] = host
+            }
+            if !preserveEnabled {
+                dict["enabled"] = true
+            }
+            return dict
+        }
+        onImport(chosen)
+        dismiss()
     }
 
     private func string(_ value: Any?) -> String {
         if let text = value as? String { return text }
         if let number = value as? NSNumber { return number.stringValue }
         return ""
+    }
+
+    private func bool(_ value: Any?) -> Bool {
+        if let value = value as? Bool { return value }
+        if let number = value as? NSNumber { return number.boolValue }
+        return false
     }
 }

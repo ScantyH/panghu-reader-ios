@@ -296,10 +296,11 @@ struct BookSourceRow: Identifiable, Decodable, Hashable {
     let type: String
     let invalid: Bool
     let hasKey: Bool
+    let requiresKey: Bool
     var id: String { bookSourceUrl }
 
     enum CodingKeys: String, CodingKey {
-        case bookSourceUrl, bookSourceName, bookSourceGroup, bundle, enabled, type, invalid, hasKey
+        case bookSourceUrl, bookSourceName, bookSourceGroup, bundle, enabled, type, invalid, hasKey, requiresKey
     }
 
     init(from decoder: Decoder) throws {
@@ -312,6 +313,7 @@ struct BookSourceRow: Identifiable, Decodable, Hashable {
         type = container.flexString(.type) ?? "rule"
         invalid = (try? container.decodeIfPresent(Bool.self, forKey: .invalid)) ?? false
         hasKey = (try? container.decodeIfPresent(Bool.self, forKey: .hasKey)) ?? false
+        requiresKey = (try? container.decodeIfPresent(Bool.self, forKey: .requiresKey)) ?? false
     }
 
     var displayGroup: String {

@@ -29,6 +29,8 @@ struct SourcesView: View {
     @State private var showBundleManager = false
     @State private var showDeleteAll = false
     @State private var showOrder = false
+    @State private var keyPromptSource: BookSourceRow?
+    @State private var keyQueue: [BookSourceRow] = []
 
     private var groups: [String] {
         Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
@@ -93,6 +95,30 @@ struct SourcesView: View {
             NavigationStack {
                 SourceDebugView(source: source)
             }
+        }
+        .sheet(item: $keyPromptSource, onDismiss: { nextKeyPrompt() }) { source in
+            SourceKeyPromptView(
+                source: source,
+                onSave: { key in
+                    Task {
+                        if let client = session.client {
+                            try? await client.setSourceKey(url: source.bookSourceUrl, key: key)
+                            await load()
+                        }
+                        keyPromptSource = nil
+                    }
+                },
+                onCancel: {
+                    Task {
+                        if let client = session.client {
+                            try? await client.setSourceEnabled(url: source.bookSourceUrl, enabled: false)
+                            await load()
+                        }
+                        message = "《\(source.bookSourceName)》未填写密钥，已停用"
+                        keyPromptSource = nil
+                    }
+                }
+            )
         }
         .sheet(isPresented: $showOrder) {
             SourceOrderView(sources: sources) { await load() }
@@ -604,6 +630,7 @@ struct SourcesView: View {
             await load()
             showURLImport = false
             message = "已导入 \(items.count) 个书源"
+            promptForMissingKeys()
         } catch {
             message = error.localizedDescription
         }
@@ -682,6 +709,16 @@ struct SourcesView: View {
             message = error.localizedDescription
         }
         busy = false
+    }
+
+    private func promptForMissingKeys() {
+        keyQueue = sources.filter { $0.requiresKey && !$0.hasKey }
+        nextKeyPrompt()
+    }
+
+    private func nextKeyPrompt() {
+        guard keyPromptSource == nil, !keyQueue.isEmpty else { return }
+        keyPromptSource = keyQueue.removeFirst()
     }
 
     private func deleteAllSources() async {
