@@ -905,11 +905,6 @@ struct LocalSettingsView: View {
                         Label("本地书源与订阅", systemImage: "link")
                     }
                     NavigationLink {
-                        LocalStorageUsageView()
-                    } label: {
-                        Label("存储用量", systemImage: "internaldrive")
-                    }
-                    NavigationLink {
                         LocalReplaceRulesView()
                     } label: {
                         Label("替换规则", systemImage: "wand.and.stars")
@@ -927,9 +922,14 @@ struct LocalSettingsView: View {
                         Label("章节缓存", systemImage: "internaldrive")
                     }
                     NavigationLink {
+                        LocalStorageUsageView()
+                    } label: {
+                        Label("存储用量", systemImage: "chart.pie")
+                    }
+                    NavigationLink {
                         LocalBackupView()
                     } label: {
-                        Label("WebDAV 备份与恢复", systemImage: "externaldrive")
+                        Label("备份与恢复", systemImage: "externaldrive")
                     }
                 }
                 Section("设置") {

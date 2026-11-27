@@ -60,23 +60,23 @@ struct MeView: View {
                 }
 
                 Section("数据") {
-                    NavigationLink { LocalBooksView() } label: {
-                        Label("本地书与分组", systemImage: "folder.badge.plus")
-                    }
-                    NavigationLink { WarehouseView() } label: {
-                        Label("书仓", systemImage: "books.vertical")
-                    }
                     NavigationLink { CacheView() } label: {
                         Label("章节缓存", systemImage: "internaldrive")
-                    }
-                    NavigationLink { ServerCacheView() } label: {
-                        Label("服务端缓存", systemImage: "externaldrive")
                     }
                     NavigationLink { StorageUsageView() } label: {
                         Label("存储用量", systemImage: "chart.pie")
                     }
                     NavigationLink { BackupView() } label: {
-                        Label("WebDAV 备份与恢复", systemImage: "externaldrive")
+                        Label("备份与恢复", systemImage: "externaldrive")
+                    }
+                    NavigationLink { ServerCacheView() } label: {
+                        Label("服务端缓存", systemImage: "externaldrive.badge.icloud")
+                    }
+                    NavigationLink { LocalBooksView() } label: {
+                        Label("本地书与分组", systemImage: "folder.badge.plus")
+                    }
+                    NavigationLink { WarehouseView() } label: {
+                        Label("书仓", systemImage: "books.vertical")
                     }
                 }
 
