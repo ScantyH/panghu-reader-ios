@@ -1457,6 +1457,8 @@ struct LocalSourcesView: View {
 
     private func finishImport(_ item: LocalSourceFile) {
         OfflineSourceStore.shared.reload()
+        // 刚导入的书源直接启用，避免历史 enabledIDs 里没有它们导致搜索 0 结果。
+        OfflineSourceStore.shared.enableAllExecutable()
         if let keySource = sourceStore.sources.first(where: {
             $0.requiresKey && OfflineSourceVars.key(for: $0.bookSourceUrl).isEmpty
         }) {

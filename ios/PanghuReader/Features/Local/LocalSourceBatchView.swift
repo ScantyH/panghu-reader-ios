@@ -65,6 +65,10 @@ struct LocalSourceBatchView: View {
                     Menu {
                         Button("移动到分组") { showMove = true }
                             .disabled(selected.isEmpty)
+                        Button("启用所选") { setEnabled(true) }
+                            .disabled(selected.isEmpty)
+                        Button("停用所选") { setEnabled(false) }
+                            .disabled(selected.isEmpty)
                         Button("删除书源", role: .destructive) { showDelete = true }
                             .disabled(selected.isEmpty)
                     } label: {
@@ -107,6 +111,14 @@ struct LocalSourceBatchView: View {
                 Text(message ?? "")
             }
         }
+    }
+
+    private func setEnabled(_ enabled: Bool) {
+        for source in sources.sources where selected.contains(source.bookSourceUrl) {
+            sources.setEnabled(source, enabled: enabled)
+        }
+        message = enabled ? "已启用 \(selected.count) 个书源" : "已停用 \(selected.count) 个书源"
+        selected.removeAll()
     }
 
     private func moveSelected() {

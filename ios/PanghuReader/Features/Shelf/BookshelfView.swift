@@ -99,7 +99,7 @@ struct BookshelfView: View {
                     groupChips
                 }
                 if viewMode == 1 {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(visibleBooks) { book in
                             bookItem(book, asRow: true)
                             Divider().padding(.leading, 86)
@@ -132,7 +132,8 @@ struct BookshelfView: View {
 
     private func viewModeButton(_ mode: Int, icon: String, title: String) -> some View {
         Button {
-            withAnimation(.snappy(duration: 0.18)) { viewMode = mode }
+            // 大书架切换布局时不要给几百本书一起做动画，否则会卡死主线程。
+            viewMode = mode
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: icon).font(.system(size: 13, weight: .medium))

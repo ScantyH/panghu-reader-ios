@@ -200,6 +200,20 @@ struct OfflineSearchView: View {
     private func runSearch() {
         let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !word.isEmpty, !searching else { return }
+        // 清掉已删除/改名的筛选条件，避免记忆的单书源把搜索范围锁死。
+        if !sourceID.isEmpty, !store.executableSources.contains(where: { $0.bookSourceUrl == sourceID }) {
+            sourceID = ""
+        }
+        if !sourceScope.isEmpty, !scopeGroups.contains(sourceScope) {
+            sourceScope = ""
+        }
+        if store.enabledSources.isEmpty, !store.executableSources.isEmpty {
+            store.enableAllExecutable()
+        }
+        guard !store.executableSources.isEmpty else {
+            message = "没有可执行的本地书源，请先在「书源与订阅」导入并启用"
+            return
+        }
         searching = true
         errors = []
         results = []

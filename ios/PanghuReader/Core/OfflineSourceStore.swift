@@ -105,6 +105,21 @@ final class OfflineSourceStore: ObservableObject {
         UserDefaults.standard.set(Array(enabledIDs), forKey: enabledKey)
     }
 
+    func enableAllExecutable() {
+        for source in sources where source.isExecutable {
+            enabledIDs.insert(source.id)
+        }
+        UserDefaults.standard.set(Array(enabledIDs), forKey: enabledKey)
+    }
+
+    func enable(urls: [String]) {
+        let valid = Set(sources.map(\.id))
+        for url in urls where valid.contains(url) {
+            enabledIDs.insert(url)
+        }
+        UserDefaults.standard.set(Array(enabledIDs), forKey: enabledKey)
+    }
+
     func resetRuntime(_ sourceID: String) {
         if let runtime = runtimes.removeValue(forKey: sourceID) {
             runtime.dispose()
@@ -153,6 +168,10 @@ final class OfflineSourceStore: ObservableObject {
         if let stored = UserDefaults.standard.array(forKey: enabledKey) as? [String] {
             enabledIDs = Set(stored)
         } else {
+            enabledIDs = Set(sources.filter(\.isExecutable).map(\.id))
+        }
+        // 老版本可能留下空的 enabledIDs；有可执行书源时至少恢复全部，避免搜索永远 0 结果。
+        if enabledIDs.isEmpty {
             enabledIDs = Set(sources.filter(\.isExecutable).map(\.id))
         }
         // 新导入的书源自动启用；用户手动关掉的不会被重新打开
@@ -208,7 +227,12 @@ final class OfflineSourceStore: ObservableObject {
             if group == "__none__" { return source.group.isEmpty }
             return source.group == group
         }
-        guard !word.isEmpty, !sources.isEmpty else {
+        guard !word.isEmpty else {
+            onEnd()
+            return
+        }
+        guard !sources.isEmpty else {
+            onError("没有已启用的可执行书源，请到「书源与订阅」启用书源")
             onEnd()
             return
         }
