@@ -1056,6 +1056,7 @@ struct LocalSourcesView: View {
     @State private var showNewSource = false
     @State private var showTestPicker = false
     @State private var showBatchTest = false
+    @State private var exportURL: URL?
     @State private var showLocalGroupManager = false
     @State private var editingJSONSource: OfflineSource?
     @State private var testingSource: OfflineSource?
@@ -1240,6 +1241,11 @@ struct LocalSourcesView: View {
                     } label: {
                         Label("管理分组", systemImage: "folder")
                     }
+                    Button {
+                        exportSources()
+                    } label: {
+                        Label("导出书源文件", systemImage: "square.and.arrow.up")
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -1355,6 +1361,22 @@ struct LocalSourcesView: View {
         }
         .sheet(isPresented: $showBatchTest) {
             LocalBatchTestView()
+        }
+        .sheet(item: Binding(
+            get: { exportURL.map(ExportURL.init) },
+            set: { if $0 == nil { exportURL = nil } }
+        )) { item in
+            VStack(spacing: 16) {
+                Image(systemName: "doc.badge.arrow.up").font(.system(size: 38)).foregroundStyle(.secondary)
+                Text("书源文件已生成").font(.headline)
+                ShareLink(item: item.url) {
+                    Label("分享 / 保存到文件", systemImage: "square.and.arrow.up")
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(24)
+            .presentationDetents([.medium])
         }
         .sheet(isPresented: $showLocalGroupManager) {
             LocalSourceGroupManagerView()
@@ -1611,6 +1633,26 @@ struct LocalSourcesView: View {
     private func setFileEnabled(_ item: LocalSourceFile, enabled: Bool) {
         for source in sourceStore.sources where source.fileID == item.id {
             sourceStore.setEnabled(source, enabled: enabled)
+        }
+    }
+
+    private struct ExportURL: Identifiable {
+        let url: URL
+        var id: String { url.absoluteString }
+    }
+
+    private func exportSources() {
+        let objects = sourceStore.sources.compactMap { source -> [String: Any]? in
+            guard let data = source.rawJSON.data(using: .utf8) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: objects, options: [.prettyPrinted, .sortedKeys]) else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("panghu-sources.json")
+        do {
+            try data.write(to: url, options: .atomic)
+            exportURL = url
+        } catch {
+            message = error.localizedDescription
         }
     }
 

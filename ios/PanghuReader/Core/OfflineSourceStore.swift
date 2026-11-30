@@ -309,6 +309,11 @@ final class OfflineSourceStore: ObservableObject {
                !nativeBooks.isEmpty {
                 return SearchOutcome(source: source, books: nativeBooks, error: nil)
             }
+            if source.isRuleSource,
+               let htmlBooks = await NativeHTMLSearch.search(source: source, keyword: word),
+               !htmlBooks.isEmpty {
+                return SearchOutcome(source: source, books: htmlBooks, error: nil)
+            }
             let runtime = try await runtime(for: source)
             let value = try await runtime.search(word, page: 1)
             let books = value.compactMap { makeBook($0, source: source) }
