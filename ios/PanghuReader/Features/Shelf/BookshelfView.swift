@@ -74,6 +74,15 @@ struct BookshelfView: View {
                 // 在详情页改完书名/作者/分类/分组/封面后，返回书架前就把列表刷新好
                 Task { await load() }
             }
+            .task {
+                // 书架常驻前台时每 30 秒静默同步一次：在网页/另一台设备改完信息，
+                // 这里不用下拉也会自动出现（不显示加载态，不打断滚动）。
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                    if Task.isCancelled { break }
+                    if !books.isEmpty { await load() }
+                }
+            }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
             .sheet(isPresented: $showGroupManager) {
                 ShelfGroupManagerView(
