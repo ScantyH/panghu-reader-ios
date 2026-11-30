@@ -83,28 +83,29 @@ struct CurlPageConfig {
         UIColor(theme.text)
     }
 
-    static func dpAttachment(count: Int, color: UIColor) -> NSAttributedString? {
+    static func dpAttachment(count: Int, color: UIColor, maxHeight: CGFloat = 26) -> NSAttributedString? {
         let label = "\(count)"
-        let font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        let height = max(14, min(26, maxHeight))
+        let font = UIFont.systemFont(ofSize: min(12, height * 0.46), weight: .semibold)
         let textWidth = (label as NSString).size(withAttributes: [.font: font]).width
         let width = 38 + textWidth
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: 26))
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
         let image = renderer.image { _ in
-            let rect = CGRect(x: 0, y: 0, width: width, height: 26)
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: 13)
+            let rect = CGRect(x: 0, y: 0, width: width, height: height)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: height / 2)
             color.withAlphaComponent(0.10).setFill()
             path.fill()
             if let symbol = UIImage(systemName: "text.bubble")?.withTintColor(color.withAlphaComponent(0.65), renderingMode: .alwaysOriginal) {
-                symbol.draw(in: CGRect(x: 9, y: 7, width: 12, height: 12))
+                symbol.draw(in: CGRect(x: 9, y: (height - 12) / 2, width: 12, height: 12))
             }
             (label as NSString).draw(
-                at: CGPoint(x: 25, y: 6),
+                at: CGPoint(x: 25, y: (height - font.lineHeight) / 2),
                 withAttributes: [.font: font, .foregroundColor: color.withAlphaComponent(0.7)]
             )
         }
         let attachment = NSTextAttachment()
         attachment.image = image
-        attachment.bounds = CGRect(x: 0, y: -6, width: width, height: 26)
+        attachment.bounds = CGRect(x: 0, y: -(height - font.lineHeight) / 2, width: width, height: height)
         let attributed = NSMutableAttributedString(attachment: attachment)
         attributed.addAttribute(.link, value: "panghu-dp://\(count)", range: NSRange(location: 0, length: attributed.length))
         return attributed
@@ -162,7 +163,7 @@ struct CurlPageConfig {
                 appendPlain(NSRange(location: cursor, length: matchRange.location - cursor))
                 if match.range(at: 1).location != NSNotFound {
                     let count = Int(nsText.substring(with: match.range(at: 1))) ?? 0
-                    if let attachment = Self.dpAttachment(count: count, color: textColor) {
+                    if let attachment = Self.dpAttachment(count: count, color: textColor, maxHeight: font.lineHeight) {
                         output.append(attachment)
                         plainMap.append(matchRange.location)
                     } else {
@@ -245,11 +246,26 @@ final class CurlLayoutCache {
 
 /// 整章只排版一次：分页只记录每页要绘制的字形范围和顶部 y。
 enum CurlPaginator {
+    @MainActor
     static func layout(
         text: String,
         size: CGSize,
         config: CurlPageConfig,
         paragraphMap: [Int] = []
+    ) -> CurlChapterLayout {
+        let key = "\(text.hashValue)|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.title)|\(config.fontName)|\(config.alignment)|\(config.inlineCardImages.count)"
+        if let cached = CurlLayoutCache.shared.get(key) { return cached }
+        let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
+        CurlLayoutCache.shared.set(key, result)
+        return result
+    }
+
+    @MainActor
+    private static func buildLayout(
+        text: String,
+        size: CGSize,
+        config: CurlPageConfig,
+        paragraphMap: [Int]
     ) -> CurlChapterLayout {
         if config.fixedLineCount {
             return fixedLineLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)

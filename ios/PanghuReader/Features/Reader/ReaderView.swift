@@ -1821,6 +1821,49 @@ struct ReaderView: View {
     }
 
     /// 跨章节的翻页由分页器用系统 pageCurl 翻到一张当前页快照，再回调这里加载相邻章节。
+    /// 后台把下一章的纯文本排版先做好；切章时 layout 缓存可直接命中。
+    @MainActor
+    private func prewarmLayout(index target: Int, text: String, title: String) {
+        guard curlViewSize.width > 1, curlViewSize.height > 1 else { return }
+        let topInset = CGFloat(topPadding)
+        let bottomInset = CGFloat(bottomPadding)
+        let size = CGSize(
+            width: max(120, curlViewSize.width - leftPadding - rightPadding),
+            height: max(160, curlViewSize.height - topInset - bottomInset)
+        )
+        let config = CurlPageConfig(
+            fontSize: fontSize,
+            lineHeight: lineHeight,
+            paragraphSpacing: paragraphSpacing,
+            firstLineIndent: firstLineIndent,
+            alignment: textAlignment,
+            fontName: fontName,
+            theme: theme,
+            textInsets: UIEdgeInsets(top: topInset, left: leftPadding, bottom: bottomInset, right: rightPadding),
+            title: title,
+            titleFontSize: fontSize * titleScale
+        )
+        let paragraphs = text.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var body = ""
+        var map: [Int] = []
+        if !title.isEmpty {
+            let prefix = "　" + title + "\n\n"
+            body += prefix
+            map.append(contentsOf: Array(repeating: 0, count: (prefix as NSString).length))
+        }
+        for (offset, paragraph) in paragraphs.enumerated() {
+            body += paragraph
+            map.append(contentsOf: Array(repeating: offset, count: (paragraph as NSString).length))
+            if offset + 1 < paragraphs.count {
+                body += "\n"
+                map.append(offset)
+            }
+        }
+        _ = CurlPaginator.layout(text: body, size: size, config: config, paragraphMap: map)
+    }
+
     private func startPreload(after chapter: Int) {
         guard !chapters.isEmpty else { return }
         preloadTask?.cancel()
@@ -1840,6 +1883,7 @@ struct ReaderView: View {
                     if let text = try? await client.content(book: currentBook, index: target, convert: nil) {
                         let title = titles.indices.contains(target) ? titles[target].title : ""
                         ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text)
+                        prewarmLayout(index: target, text: text, title: title)
                     }
                 }
                 if Task.isCancelled { return }

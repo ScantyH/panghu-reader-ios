@@ -443,6 +443,9 @@ struct LocalReaderView: View {
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .animation(.easeInOut(duration: 0.2), value: showChrome)
+        .task(id: "\(book.id)-\(index)-\(fontSize)-\(lineHeight)-\(paragraphSpacing)") {
+            prewarmNextFive()
+        }
         .sheet(isPresented: $showTOC) {
             NavigationStack {
                 List(book.chapters) { item in
@@ -603,6 +606,46 @@ struct LocalReaderView: View {
         guard firstLineIndent > 0, textAlignment != "center" else { return text }
         let spaces = String(repeating: "　", count: max(1, Int(firstLineIndent.rounded())))
         return spaces + text
+    }
+
+    @MainActor
+    private func prewarmNextFive() {
+        guard curlViewSize.width > 1, curlViewSize.height > 1 else { return }
+        let insets = UIEdgeInsets(top: 64, left: horizontalPadding, bottom: 42, right: horizontalPadding)
+        let textSize = CGSize(
+            width: max(160, curlViewSize.width - insets.left - insets.right),
+            height: max(200, curlViewSize.height - insets.top - insets.bottom)
+        )
+        for target in (index + 1)..<min(index + 6, book.chapters.count) {
+            let chapter = book.chapters[target]
+            let parts = chapter.content.components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            var text = ""
+            if !chapter.title.isEmpty { text = chapter.title + "\n" }
+            text += parts.joined(separator: "\n")
+            var map: [Int] = []
+            if !chapter.title.isEmpty {
+                map.append(contentsOf: Array(repeating: 0, count: (chapter.title as NSString).length + 1))
+            }
+            for (offset, paragraph) in parts.enumerated() {
+                map.append(contentsOf: Array(repeating: offset, count: (paragraph as NSString).length))
+                if offset < parts.count - 1 { map.append(offset) }
+            }
+            let config = CurlPageConfig(
+                fontSize: fontSize,
+                lineHeight: lineHeight,
+                paragraphSpacing: paragraphSpacing,
+                firstLineIndent: firstLineIndent,
+                alignment: textAlignment,
+                fontName: fontName,
+                theme: theme,
+                textInsets: insets,
+                title: chapter.title,
+                titleFontSize: fontSize * 1.3
+            )
+            _ = CurlPaginator.layout(text: text, size: textSize, config: config, paragraphMap: map)
+        }
     }
 
     private var pagedContent: some View {
