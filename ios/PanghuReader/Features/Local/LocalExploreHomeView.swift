@@ -17,20 +17,6 @@ struct LocalExploreHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
-                    searchCard
-                    if !sourceStore.sources.isEmpty {
-                        Text("书源")
-                            .font(.headline)
-                            .padding(.horizontal, 20)
-                        ForEach(fileStore.files) { file in
-                            let sources = sourceStore.sources.filter { $0.fileID == file.id }
-                            if !sources.isEmpty {
-                                batch(file, sources: sources)
-                            }
-                        }
-                    } else {
-                        emptyState
-                    }
                 }
                 .padding(.bottom, 28)
             }

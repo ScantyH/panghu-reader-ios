@@ -35,61 +35,6 @@ struct ExploreHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
-                    introCard
-                    sectionHeading
-                    if loading && sources.isEmpty {
-                        ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
-                    } else if let error, sources.isEmpty {
-                        ErrorState(message: error) { Task { await load() } }
-                            .padding(.top, 30)
-                    } else if visibleSources.isEmpty {
-                        emptyState
-                    } else {
-                        LazyVStack(spacing: 10) {
-                            ForEach(groupedSources, id: \.0) { bundle, items in
-                                Button {
-                                    if expandedBundles.contains(bundle) {
-                                        expandedBundles.remove(bundle)
-                                    } else {
-                                        expandedBundles.insert(bundle)
-                                    }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: expandedBundles.contains(bundle) ? "chevron.down" : "chevron.right")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 12)
-                                        Image(systemName: "shippingbox")
-                                            .foregroundStyle(.secondary)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(bundle).font(.subheadline.weight(.medium)).lineLimit(1)
-                                            Text("\(items.count) 个书源")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                    }
-                                    .padding(14)
-                                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-
-                                if expandedBundles.contains(bundle) {
-                                    ForEach(items) { source in
-                                        NavigationLink {
-                                            SourceExploreView(source: source)
-                                        } label: {
-                                            sourceRow(source)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .padding(.leading, 16)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 6)
-                    }
                 }
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
@@ -158,33 +103,7 @@ struct ExploreHomeView: View {
                         .panghuGlass(cornerRadius: 15)
                 }
 
-                Menu {
-                    NavigationLink {
-                        SearchView()
-                    } label: {
-                        Label("搜索", systemImage: "magnifyingglass")
-                    }
-                    NavigationLink {
-                        SourcesView()
-                    } label: {
-                        Label("书源管理", systemImage: "network")
-                    }
-                    Button {
-                        Task { await load() }
-                    } label: {
-                        Label("刷新发现", systemImage: "arrow.clockwise")
-                    }
-                    Toggle("包含已停用书源", isOn: $includeDisabled)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 20, weight: .semibold))
-                        .frame(width: 44, height: 44)
-                        .background(
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                        )
-                }
-                .accessibilityLabel("发现选项")
+
             }
             Text("下一本好书，在这里遇见")
                 .font(.subheadline)
