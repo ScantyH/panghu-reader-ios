@@ -18,7 +18,6 @@ struct OfflineSearchView: View {
     @State private var showSourcesSheet = false
     @State private var autoSearchTask: Task<Void, Never>?
     @State private var keySource: OfflineSource?
-    @State private var localDetail: LocalBook?
     private let initialSourceID: String?
 
     init(initialSourceID: String? = nil) {
@@ -51,45 +50,6 @@ struct OfflineSearchView: View {
                         Text("已启用 \(store.enabledSources.count) 个 · 可执行 \(store.executableSources.count) 个")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
-                        if !localMatches.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("本地书架").font(.caption.weight(.semibold))
-                                ForEach(localMatches) { book in
-                                    Button {
-                                        localDetail = book
-                                    } label: {
-                                        HStack {
-                                            Text(book.title).font(.subheadline).lineLimit(1)
-                                            Spacer()
-                                            Text("\(book.chapters.count) 章").font(.caption2).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 24)
-                        }
-                        if let keyless = keylessSource {
-                            Button {
-                                keySource = keyless
-                            } label: {
-                                Label("\(keyless.name) 需要密钥，点此填写", systemImage: "key.fill")
-                                    .font(.caption)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                        if !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Button {
-                                runSearch()
-                            } label: {
-                                Label("搜索", systemImage: "magnifyingglass")
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 9)
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
                         if !errors.isEmpty {
                             Text(errors.prefix(3).joined(separator: "\n"))
                                 .font(.caption2)
@@ -226,9 +186,6 @@ struct OfflineSearchView: View {
                 let filtered = saved.filter { alive.contains($0) }
                 if filtered != saved { selectedSourceRaw = filtered.joined(separator: "\n") }
             }
-            .sheet(item: $localDetail) { book in
-                NavigationStack { LocalBookDetailView(book: book) }
-            }
             .sheet(item: $keySource, onDismiss: { runSearch() }) { source in
                 OfflineSourceVarsView(source: source)
             }
@@ -255,14 +212,6 @@ struct OfflineSearchView: View {
             } message: {
                 Text(message ?? "")
             }
-        }
-    }
-
-    private var localMatches: [LocalBook] {
-        let key = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return [] }
-        return library.books.filter {
-            $0.title.localizedCaseInsensitiveContains(key) || $0.author.localizedCaseInsensitiveContains(key)
         }
     }
 
@@ -331,6 +280,11 @@ struct OfflineSearchView: View {
     private func append(_ books: [OfflineSearchBook]) {
         var seen = Set(results.map(\.id))
         for book in books where !seen.contains(book.id) {
+            if library.books.contains(where: {
+                $0.id == book.bookUrl ||
+                ($0.title.caseInsensitiveCompare(book.name) == .orderedSame &&
+                 $0.author.caseInsensitiveCompare(book.author) == .orderedSame)
+            }) { continue }
             seen.insert(book.id)
             results.append(book)
         }

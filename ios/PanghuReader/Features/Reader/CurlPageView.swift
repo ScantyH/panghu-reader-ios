@@ -221,6 +221,28 @@ struct CurlPageConfig {
     }
 }
 
+/// 阅读器分页结果缓存：切章前预排后 5 章，切换时直接复用。
+@MainActor
+final class CurlLayoutCache {
+    static let shared = CurlLayoutCache()
+    private var storage: [String: CurlChapterLayout] = [:]
+    private var order: [String] = []
+
+    func get(_ key: String) -> CurlChapterLayout? {
+        storage[key]
+    }
+
+    func set(_ key: String, _ layout: CurlChapterLayout) {
+        storage[key] = layout
+        order.removeAll { $0 == key }
+        order.append(key)
+        while order.count > 8 {
+            let old = order.removeFirst()
+            storage.removeValue(forKey: old)
+        }
+    }
+}
+
 /// 整章只排版一次：分页只记录每页要绘制的字形范围和顶部 y。
 enum CurlPaginator {
     static func layout(
