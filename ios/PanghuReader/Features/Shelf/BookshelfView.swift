@@ -70,6 +70,10 @@ struct BookshelfView: View {
                     Task { await load() }
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .phShelfChanged)) { _ in
+                // 在详情页改完书名/作者/分类/分组/封面后，返回书架前就把列表刷新好
+                Task { await load() }
+            }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
             .sheet(isPresented: $showGroupManager) {
                 ShelfGroupManagerView(
@@ -520,7 +524,7 @@ private struct ContinueReadingCard: View {
                     Text(book.name)
                         .font(.title3.weight(.semibold))
                         .lineLimit(1)
-                    Text(book.author)
+                    Text(book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Text("第 \(book.durChapterIndex + 1) 章 · 共 \(book.totalChapterNum) 章")
@@ -565,9 +569,13 @@ private struct BookCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            CoverImage(url: coverURL, name: book.name)
-                .aspectRatio(3.0 / 4.0, contentMode: .fill)
-                .frame(maxWidth: .infinity)
+            // 固定 3:4 容器：不管封面原图是什么比例都只做等比裁切，绝不拉伸，
+            // 卡片高度也保持一致（1600×2678 这类长图不会把网格撑歪）。
+            Color.clear
+                .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                .overlay {
+                    CoverImage(url: coverURL, name: book.name)
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(alignment: .topTrailing) {
                     if book.unreadCount > 0 {
@@ -585,7 +593,7 @@ private struct BookCard: View {
                 .font(.footnote.weight(.semibold))
                 .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
-            Text(book.author)
+            Text(book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -608,7 +616,7 @@ private struct BookRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             VStack(alignment: .leading, spacing: 4) {
                 Text(book.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Text(book.durChapterTime > 0
                      ? "已读：\(book.durChapterTitle.isEmpty ? "第 \(book.durChapterIndex + 1) 章" : book.durChapterTitle)"
                      : "共 \(book.totalChapterNum) 章")

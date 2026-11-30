@@ -855,6 +855,7 @@ struct APIClient {
             "bookUrl": book.bookUrl,
             "name": book.name,
             "author": book.author,
+            "kind": book.kind,
             "intro": book.intro,
             "coverUrl": book.coverUrl,
             "customCoverUrl": book.customCoverUrl,

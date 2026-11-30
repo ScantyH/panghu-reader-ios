@@ -32,6 +32,7 @@ struct Book: Identifiable, Hashable, Codable {
     var bookUrl: String
     var name: String
     var author: String
+    var kind: String
     var intro: String
     var coverUrl: String
     var customCoverUrl: String
@@ -51,7 +52,7 @@ struct Book: Identifiable, Hashable, Codable {
     var id: String { bookUrl }
 
     enum CodingKeys: String, CodingKey {
-        case bookUrl, name, author, intro, coverUrl, customCoverUrl, origin, originName
+        case bookUrl, name, author, kind, intro, coverUrl, customCoverUrl, origin, originName
         case tocUrl, group, totalChapterNum, durChapterIndex, durChapterPos, durChapterTime
         case durChapterTitle, latestChapterTitle, hasUpdate, newChapterCount
     }
@@ -61,6 +62,7 @@ struct Book: Identifiable, Hashable, Codable {
         bookUrl = container.flexString(.bookUrl) ?? ""
         name = container.flexString(.name) ?? "未命名"
         author = container.flexString(.author) ?? "未知作者"
+        kind = container.flexString(.kind) ?? ""
         intro = container.flexString(.intro) ?? ""
         coverUrl = container.flexString(.coverUrl) ?? ""
         customCoverUrl = container.flexString(.customCoverUrl) ?? ""
@@ -78,7 +80,7 @@ struct Book: Identifiable, Hashable, Codable {
         newChapterCount = container.flexInt(.newChapterCount) ?? 0
     }
 
-    init(bookUrl: String, name: String, author: String = "", intro: String = "", coverUrl: String = "",
+    init(bookUrl: String, name: String, author: String = "", kind: String = "", intro: String = "", coverUrl: String = "",
          customCoverUrl: String = "", origin: String = "", originName: String = "", tocUrl: String = "",
          group: Int = 0, totalChapterNum: Int = 0, durChapterIndex: Int = 0, durChapterPos: Int = 0,
          durChapterTime: Int = 0, durChapterTitle: String = "", latestChapterTitle: String = "",
@@ -86,6 +88,7 @@ struct Book: Identifiable, Hashable, Codable {
         self.bookUrl = bookUrl
         self.name = name
         self.author = author
+        self.kind = kind
         self.intro = intro
         self.coverUrl = coverUrl
         self.customCoverUrl = customCoverUrl
@@ -108,6 +111,7 @@ struct Book: Identifiable, Hashable, Codable {
         try container.encode(bookUrl, forKey: .bookUrl)
         try container.encode(name, forKey: .name)
         try container.encode(author, forKey: .author)
+        try container.encode(kind, forKey: .kind)
         try container.encode(intro, forKey: .intro)
         try container.encode(coverUrl, forKey: .coverUrl)
         try container.encode(customCoverUrl, forKey: .customCoverUrl)

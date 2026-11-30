@@ -11,6 +11,7 @@ struct EditBookView: View {
 
     @State private var name = ""
     @State private var author = ""
+    @State private var kind = ""
     @State private var intro = ""
     @State private var group = 0
     @State private var customCoverUrl = ""
@@ -42,6 +43,7 @@ struct EditBookView: View {
                 Section("信息") {
                     TextField("书名", text: $name)
                     TextField("作者", text: $author)
+                    TextField("分类（如 玄幻 / 都市）", text: $kind)
                     Picker("分组", selection: $group) {
                         Text("未分组").tag(0)
                         ForEach(groups.filter { $0.groupId != 0 }) { item in
@@ -86,6 +88,7 @@ struct EditBookView: View {
             .onAppear {
                 name = book.name
                 author = book.author
+                kind = book.kind
                 intro = book.intro
                 group = book.group
                 customCoverUrl = book.customCoverUrl
@@ -107,6 +110,7 @@ struct EditBookView: View {
             let saved = try await client.uploadCover(bookUrl: book.bookUrl, fileURL: url)
             customCoverUrl = saved.customCoverUrl
             onSaved(saved)
+            NotificationCenter.default.post(name: .phShelfChanged, object: nil)
             message = "封面已更新"
         } catch {
             message = error.localizedDescription
@@ -120,6 +124,7 @@ struct EditBookView: View {
             let saved = try await client.resetCover(bookUrl: book.bookUrl)
             customCoverUrl = ""
             onSaved(saved)
+            NotificationCenter.default.post(name: .phShelfChanged, object: nil)
         } catch {
             message = error.localizedDescription
         }
@@ -131,15 +136,22 @@ struct EditBookView: View {
         var updated = book
         updated.name = name.trimmingCharacters(in: .whitespaces)
         updated.author = author.trimmingCharacters(in: .whitespaces)
+        updated.kind = kind.trimmingCharacters(in: .whitespaces)
         updated.intro = intro
         updated.group = group
         do {
             let saved = try await client.saveBook(updated)
             onSaved(saved)
+            NotificationCenter.default.post(name: .phShelfChanged, object: nil)
             dismiss()
         } catch {
             message = error.localizedDescription
         }
         busy = false
     }
+}
+
+extension Notification.Name {
+    /// 书架信息被修改（书名/作者/分类/分组/封面）后广播，书架页据此自动刷新，无需下拉。
+    static let phShelfChanged = Notification.Name("phShelfChanged")
 }

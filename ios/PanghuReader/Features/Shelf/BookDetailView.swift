@@ -140,6 +140,7 @@ struct BookDetailView: View {
                         Text("已读 \(Int(detail.progressFraction * 100))%").font(.caption2).foregroundStyle(.secondary)
                     }
                 }
+                Text("分类：\(detail.kind.isEmpty ? "未分类" : detail.kind)").font(.caption2).foregroundStyle(.secondary)
                 Text("分组：\(groupName)").font(.caption2).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
