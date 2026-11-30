@@ -70,7 +70,7 @@ struct CurlPageConfig {
     var inlineCardImages: [Int: UIImage] = [:]
     var inlineCardWidth: CGFloat = 0
     /// 固定行数分页：按行高把每页切成相同行数，保证每页首/末行在同一基线。
-    var fixedLineCount: Bool = false
+    var fixedLineCount: Bool = true
 
     var font: UIFont {
         if !fontName.isEmpty, let custom = UIFont(name: fontName, size: fontSize) {
@@ -305,7 +305,17 @@ enum CurlPaginator {
         config: CurlPageConfig,
         paragraphMap: [Int]
     ) -> CurlChapterLayout {
-        let (attributed, plainMap) = config.makeAttributed(text)
+        // 先按用户字体/行距算基准行数，再把剩余高度平均回填到每一行，
+        // 保证页面从顶边距到底边距正好被整数行占满。
+        let baseLineHeight = max(1, config.font.lineHeight + max(0, config.fontSize * (config.lineHeight - 1)))
+        let maxRows = max(1, Int(floor((size.height + 0.5) / baseLineHeight)))
+        let lineHeight = max(1, size.height / CGFloat(maxRows))
+        var adjusted = config
+        adjusted.lineHeight = 1 + max(0, lineHeight - config.font.lineHeight) / max(1, config.fontSize)
+        // 段距量化到整行，避免页面底部留下不足一行的空白。
+        let paragraphPoints = max(0, config.fontSize * config.paragraphSpacing)
+        adjusted.paragraphSpacing = (round(paragraphPoints / lineHeight) * lineHeight) / max(1, config.fontSize)
+        let (attributed, plainMap) = adjusted.makeAttributed(text)
         let storage = NSTextStorage(attributedString: attributed)
         let layoutManager = NSLayoutManager()
         let container = NSTextContainer(size: CGSize(width: size.width, height: .greatestFiniteMagnitude))
@@ -316,8 +326,6 @@ enum CurlPaginator {
         layoutManager.ensureLayout(for: container)
 
         let glyphCount = layoutManager.numberOfGlyphs
-        let lineHeight = max(1, config.font.lineHeight + max(0, config.fontSize * (config.lineHeight - 1)))
-        let maxRows = max(1, Int(floor((size.height + 0.5) / lineHeight)))
         var pages: [CurlPage] = []
 
         var pageOpen = false
