@@ -243,7 +243,9 @@ enum CurlPaginator {
         layoutManager.ensureLayout(for: container)
 
         let glyphCount = layoutManager.numberOfGlyphs
-        let limit = size.height - 0.5
+        // 统一给底部留一行行高：分页与绘制使用同一块正文矩形，
+        // 避免上一页刚好切在段尾、下一页却多塞一行贴到底部。
+        let limit = max(1, size.height - config.font.lineHeight - 0.5)
         var pages: [CurlPage] = []
 
         if glyphCount > 0 {
@@ -699,6 +701,13 @@ private final class CurlTextPageView: UIView {
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         context.saveGState()
+        let textRect = CGRect(
+            x: 0,
+            y: layout.textInsets.top,
+            width: bounds.width,
+            height: max(1, bounds.height - layout.textInsets.top - layout.textInsets.bottom)
+        )
+        context.clip(to: textRect)
         context.translateBy(
             x: layout.textInsets.left,
             y: layout.textInsets.top - page.pageTop
