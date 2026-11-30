@@ -55,7 +55,8 @@ enum NativeHTMLSearch {
                 lastChapter: field(rules["lastChapter"], node: node, base: source.bookSourceUrl),
                 sourceID: source.bookSourceUrl,
                 sourceName: source.name,
-                referer: referer(source.bookSourceUrl)
+                referer: referer(source.bookSourceUrl),
+                mediaType: source.mediaType
             )
         }
     }

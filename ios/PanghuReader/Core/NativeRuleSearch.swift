@@ -67,7 +67,8 @@ enum NativeRuleSearch {
                 lastChapter: field(ruleSearch["lastChapter"], in: item),
                 sourceID: source.bookSourceUrl,
                 sourceName: source.name,
-                referer: referer(source.bookSourceUrl)
+                referer: referer(source.bookSourceUrl),
+                mediaType: source.mediaType
             )
         }
     }

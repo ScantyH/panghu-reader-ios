@@ -60,6 +60,13 @@ struct LocalSourceDetailView: View {
             }
 
             Section("工具") {
+                if source.rawJSON.contains("exploreUrl") {
+                    NavigationLink {
+                        LocalSourceExploreView(source: source)
+                    } label: {
+                        Label("分类探索", systemImage: "square.grid.2x2")
+                    }
+                }
                 Button {
                     showJSON = true
                 } label: {

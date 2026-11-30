@@ -20,6 +20,12 @@ struct OfflineSource: Identifiable, Hashable {
     var isRuleSource: Bool { html.isEmpty && !searchUrl.isEmpty }
     var isExecutable: Bool { isWebViewSource || isRuleSource }
 
+    var mediaType: Int {
+        guard let data = rawJSON.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return 0 }
+        return Int(Self.string(dict["bookSourceType"])) ?? 0
+    }
+
     /// 胖虎这一类 WebView 源需要先填 key 才能搜索/读正文。
     var requiresKey: Bool {
         if isWebViewSource {
@@ -54,8 +60,26 @@ struct OfflineSearchBook: Identifiable, Hashable {
     let sourceID: String
     let sourceName: String
     let referer: String
+    let mediaType: Int
 
     var id: String { sourceID + "|" + bookUrl }
+
+    init(name: String, author: String, bookUrl: String, tocUrl: String, coverUrl: String,
+         intro: String, kind: String, lastChapter: String, sourceID: String,
+         sourceName: String, referer: String, mediaType: Int = 0) {
+        self.name = name
+        self.author = author
+        self.bookUrl = bookUrl
+        self.tocUrl = tocUrl
+        self.coverUrl = coverUrl
+        self.intro = intro
+        self.kind = kind
+        self.lastChapter = lastChapter
+        self.sourceID = sourceID
+        self.sourceName = sourceName
+        self.referer = referer
+        self.mediaType = mediaType
+    }
 }
 
 struct OfflineChapter: Identifiable, Hashable {
@@ -490,7 +514,8 @@ final class OfflineSourceStore: ObservableObject {
             lastChapter: firstString(dict, ["lastChapter", "latestChapter", "latestChapterTitle", "lastChapterName"]),
             sourceID: source.id,
             sourceName: source.name,
-            referer: Self.referer(for: source)
+            referer: Self.referer(for: source),
+            mediaType: source.mediaType
         )
     }
 

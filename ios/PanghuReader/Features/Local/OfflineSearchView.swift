@@ -95,7 +95,14 @@ struct OfflineSearchView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
 
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(book.name).font(.subheadline.weight(.medium)).lineLimit(2)
+                                        HStack(spacing: 5) {
+                                            Text(book.name).font(.subheadline.weight(.medium)).lineLimit(2)
+                                            if book.mediaType == 1 {
+                                                Text("音频").font(.system(size: 10)).foregroundStyle(.orange)
+                                            } else if book.mediaType == 2 {
+                                                Text("漫画").font(.system(size: 10)).foregroundStyle(.orange)
+                                            }
+                                        }
                                         Text(book.author.isEmpty ? book.sourceName : "\(book.author) · \(book.sourceName)")
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
@@ -210,7 +217,11 @@ struct OfflineSearchView: View {
             }
             .fullScreenCover(item: $opening) { book in
                 BookOpeningView(coverURL: URL(string: book.coverUrl), title: book.name) {
-                    WebBookReaderView(book: book)
+                    if book.mediaType != 0 {
+                        LocalMediaBrowserView(book: book)
+                    } else {
+                        WebBookReaderView(book: book)
+                    }
                 }
             }
             .alert("提示", isPresented: Binding(
