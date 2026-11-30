@@ -327,16 +327,22 @@ enum CurlPaginator {
         config: CurlPageConfig,
         paragraphMap: [Int]
     ) -> CurlChapterLayout {
-        // 先按用户字体/行距算基准行数，再把剩余高度平均回填到每一行，
-        // 保证页面从顶边距到底边距正好被整数行占满。
-        let baseLineHeight = max(1, config.font.lineHeight + max(0, config.fontSize * (config.lineHeight - 1)))
+        // 混合方案：字号吸附 0.5 磅，行距吸附 0.05，段距量化到整行；
+        // 再按吸附后的字体算全局行数，并回填剩余高度。
+        var adjusted = config
+        adjusted.fontSize = max(12, (config.fontSize * 2).rounded() / 2)
+        adjusted.lineHeight = max(1.0, (config.lineHeight * 20).rounded() / 20)
+        adjusted.titleFontSize = adjusted.fontSize * (config.titleFontSize / max(1, config.fontSize))
+        let baseLineHeight = max(
+            1,
+            adjusted.font.lineHeight + max(0, adjusted.fontSize * (adjusted.lineHeight - 1))
+        )
         let maxRows = max(1, Int(floor((size.height + 0.5) / baseLineHeight)))
         let lineHeight = max(1, size.height / CGFloat(maxRows))
-        var adjusted = config
-        adjusted.lineHeight = 1 + max(0, lineHeight - config.font.lineHeight) / max(1, config.fontSize)
+        adjusted.lineHeight = 1 + max(0, lineHeight - adjusted.font.lineHeight) / max(1, adjusted.fontSize)
         // 段距量化到整行，避免页面底部留下不足一行的空白。
-        let paragraphPoints = max(0, config.fontSize * config.paragraphSpacing)
-        adjusted.paragraphSpacing = (round(paragraphPoints / lineHeight) * lineHeight) / max(1, config.fontSize)
+        let paragraphPoints = max(0, adjusted.fontSize * config.paragraphSpacing)
+        adjusted.paragraphSpacing = (round(paragraphPoints / lineHeight) * lineHeight) / max(1, adjusted.fontSize)
         let (attributed, plainMap) = adjusted.makeAttributed(text)
         let storage = NSTextStorage(attributedString: attributed)
         let layoutManager = NSLayoutManager()
