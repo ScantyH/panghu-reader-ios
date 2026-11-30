@@ -133,13 +133,20 @@ struct BookshelfView: View {
                     .padding(10)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                if activeGroup == 0, let continueBook {
+                if activeGroup == 0, let continueBook, !showShelfSearch {
                     ContinueReadingCard(book: continueBook, coverURL: session.client?.coverURL(for: continueBook))
                 }
                 if groups.contains(where: { $0.groupId != 0 }) {
                     groupChips
                 }
-                if viewMode == 1 {
+                if showShelfSearch, shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.secondary)
+                        Text("输入书名或作者搜索书架").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 80)
+                } else if viewMode == 1 {
                     LazyVStack(spacing: 0) {
                         ForEach(pagedBooks) { book in
                             bookItem(book, asRow: true)
