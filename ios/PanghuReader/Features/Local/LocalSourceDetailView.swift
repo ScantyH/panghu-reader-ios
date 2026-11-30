@@ -70,6 +70,11 @@ struct LocalSourceDetailView: View {
                 } label: {
                     Label("测试搜索", systemImage: "magnifyingglass")
                 }
+                NavigationLink {
+                    LocalSourceDebugView(source: source)
+                } label: {
+                    Label("分阶段调试", systemImage: "ladybug")
+                }
             }
 
             Section {
