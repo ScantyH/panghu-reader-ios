@@ -95,27 +95,19 @@ final class LocalSourcesStore: ObservableObject {
     }
 
     private func store(data: Data, name: String) throws -> LocalSourceFile {
-        let count: Int
-        let kind: String
-        if let array = try? JSONSerialization.jsonObject(with: data) as? [Any] {
-            count = array.count
-            kind = "书源"
-        } else if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let sources = object["sources"] as? [Any] {
-                count = sources.count
-                kind = "订阅"
-            } else if let subs = object["subscriptions"] as? [Any] {
-                count = subs.count
-                kind = "订阅"
-            } else {
-                count = 0
-                kind = "数据"
-            }
-        } else {
+        guard let normalized = SourceImportSupport.normalized(data),
+              let json = try? JSONSerialization.jsonObject(with: normalized) else {
             throw LocalLibraryError.message("不是有效的 JSON 文件")
         }
+        let objects = SourceImportSupport.objects(json)
+        guard !objects.isEmpty else {
+            throw LocalLibraryError.message("文件里没有可导入的书源")
+        }
+        let count = objects.count
+        let kind = "书源"
         let fileName = UUID().uuidString + ".json"
-        try data.write(to: root.appendingPathComponent(fileName), options: .atomic)
+        let arrayData = try JSONSerialization.data(withJSONObject: objects, options: [.prettyPrinted, .sortedKeys])
+        try arrayData.write(to: root.appendingPathComponent(fileName), options: .atomic)
         let item = LocalSourceFile(
             id: UUID().uuidString,
             name: name,

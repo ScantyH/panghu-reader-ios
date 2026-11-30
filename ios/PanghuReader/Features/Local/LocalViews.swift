@@ -1055,6 +1055,7 @@ struct LocalSourcesView: View {
     @State private var showBatch = false
     @State private var showNewSource = false
     @State private var showTestPicker = false
+    @State private var showBatchTest = false
     @State private var showLocalGroupManager = false
     @State private var editingJSONSource: OfflineSource?
     @State private var testingSource: OfflineSource?
@@ -1230,6 +1231,11 @@ struct LocalSourcesView: View {
                         Label("测试书源", systemImage: "checkmark.seal")
                     }
                     Button {
+                        showBatchTest = true
+                    } label: {
+                        Label("批量检测", systemImage: "checkmark.seal.fill")
+                    }
+                    Button {
                         showLocalGroupManager = true
                     } label: {
                         Label("管理分组", systemImage: "folder")
@@ -1346,6 +1352,9 @@ struct LocalSourcesView: View {
         }
         .sheet(isPresented: $showTestPicker) {
             LocalSourceTestPickerView()
+        }
+        .sheet(isPresented: $showBatchTest) {
+            LocalBatchTestView()
         }
         .sheet(isPresented: $showLocalGroupManager) {
             LocalSourceGroupManagerView()
@@ -1561,18 +1570,7 @@ struct LocalSourcesView: View {
     }
 
     private static func normalizeSourceObjects(_ json: Any) -> [Any] {
-        if let array = json as? [Any] {
-            return array.filter { $0 is [String: Any] }
-        }
-        if let dict = json as? [String: Any] {
-            if let sources = dict["sources"] as? [Any] {
-                return sources.filter { $0 is [String: Any] }
-            }
-            if dict["bookSourceUrl"] != nil {
-                return [dict]
-            }
-        }
-        return []
+        SourceImportSupport.objects(json).filter { $0 is [String: Any] }
     }
 
     private func finishImport(_ item: LocalSourceFile) {

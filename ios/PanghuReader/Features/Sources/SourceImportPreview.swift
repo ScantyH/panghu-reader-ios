@@ -26,6 +26,7 @@ struct SourceImportPreview: View {
         let exists: Bool
         let requiresKey: Bool
         let valid: Bool
+        let warning: String?
     }
 
     private var rows: [Row] {
@@ -38,6 +39,18 @@ struct SourceImportPreview: View {
                 || html.contains("pyqdGetKey") || html.contains("qdEnsureKey")
                 || html.contains("source/check") || html.contains("source/hotfix")
             let valid = !url.isEmpty && !name.isEmpty
+            let searchUrl = string(dict["searchUrl"])
+            let exploreUrl = string(dict["exploreUrl"])
+            let warning: String?
+            if !searchUrl.isEmpty, dict["ruleSearch"] == nil {
+                warning = "有搜索地址但缺少搜索规则"
+            } else if !exploreUrl.isEmpty, dict["ruleExplore"] == nil {
+                warning = "有发现地址但缺少发现规则"
+            } else if !url.isEmpty, URL(string: url)?.scheme == nil {
+                warning = "地址缺少 http/https"
+            } else {
+                warning = nil
+            }
             return Row(
                 id: url.isEmpty ? "invalid-\(index)" : url,
                 name: name.isEmpty ? "未命名书源" : name,
@@ -47,7 +60,8 @@ struct SourceImportPreview: View {
                 raw: dict,
                 exists: existingURLs.contains(url),
                 requiresKey: requiresKey,
-                valid: valid
+                valid: valid,
+                warning: warning
             )
         }
     }
@@ -100,12 +114,23 @@ struct SourceImportPreview: View {
                                                 .font(.system(size: 10, weight: .semibold))
                                                 .foregroundStyle(.red)
                                         }
+                                        if row.warning != nil {
+                                            Text("规则警告")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(.orange)
+                                        }
                                     }
                                     Text(row.url).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                     if showNotes {
                                         Text(row.note.isEmpty ? (row.group.isEmpty ? "无备注" : row.group) : row.note)
                                             .font(.caption2)
                                             .foregroundStyle(.tertiary)
+                                            .lineLimit(2)
+                                    }
+                                    if let warning = row.warning {
+                                        Text(warning)
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
                                             .lineLimit(2)
                                     }
                                 }

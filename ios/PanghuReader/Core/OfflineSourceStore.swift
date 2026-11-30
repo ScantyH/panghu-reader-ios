@@ -322,6 +322,25 @@ final class OfflineSourceStore: ObservableObject {
         }
     }
 
+    /// 单源检测：返回结果数量或错误。
+    func testSource(_ source: OfflineSource, keyword: String) async -> (count: Int, error: String?) {
+        if source.requiresKey, OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty {
+            return (0, "需要先填写书源密钥")
+        }
+        do {
+            if source.isRuleSource,
+               let native = await NativeRuleSearch.search(source: source, keyword: keyword),
+               !native.isEmpty {
+                return (native.count, nil)
+            }
+            let runtime = try await runtime(for: source)
+            let value = try await runtime.search(keyword, page: 1)
+            return (value.count, nil)
+        } catch {
+            return (0, error.localizedDescription)
+        }
+    }
+
     func search(_ keyword: String) async -> (results: [OfflineSearchBook], errors: [String]) {
         var results: [OfflineSearchBook] = []
         var errors: [String] = []

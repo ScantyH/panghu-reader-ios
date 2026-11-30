@@ -609,7 +609,10 @@ struct SourcesView: View {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
-            let json = try JSONSerialization.jsonObject(with: data)
+            guard let normalizedData = SourceImportSupport.normalized(data),
+                  let json = try? JSONSerialization.jsonObject(with: normalizedData) else {
+                throw LocalLibraryError.message("不是有效的书源 JSON（gzip/zip 备份请先在文件 App 解压）")
+            }
             let normalized = Self.normalizeSources(json)
             guard !normalized.isEmpty else {
                 throw LocalLibraryError.message("文件里没有可导入的书源")
@@ -808,18 +811,7 @@ struct SourcesView: View {
 
     /// 和后端一致：数组、{sources:[…]}、单个书源对象都接受。
     private static func normalizeSources(_ json: Any) -> [Any] {
-        if let array = json as? [Any] {
-            return array.filter { $0 is [String: Any] }
-        }
-        if let dict = json as? [String: Any] {
-            if let sources = dict["sources"] as? [Any] {
-                return sources.filter { $0 is [String: Any] }
-            }
-            if dict["bookSourceUrl"] != nil {
-                return [dict]
-            }
-        }
-        return []
+        SourceImportSupport.objects(json).filter { $0 is [String: Any] }
     }
 
     private func delete(_ source: BookSourceRow) async {
