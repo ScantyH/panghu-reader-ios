@@ -4,9 +4,11 @@ struct BookshelfView: View {
     @EnvironmentObject private var session: Session
     @State private var books: [Book] = []
     @State private var groups: [BookGroup] = []
-    @State private var activeGroup = 0
+    @AppStorage("shelf.activeGroup") private var activeGroup = 0
     @State private var loading = false
     @State private var displayLimit = 60
+    @State private var shelfQuery = ""
+    @State private var showShelfSearch = false
     @State private var error: String?
     @State private var selecting = false
     @State private var selected = Set<String>()
@@ -64,6 +66,7 @@ struct BookshelfView: View {
             }
             .onChange(of: activeGroup) { _, _ in displayLimit = 60 }
             .onChange(of: sortMode) { _, _ in displayLimit = 60 }
+            .onChange(of: shelfQuery) { _, _ in displayLimit = 60 }
             .onAppear {
                 // 从阅读器返回时刷新进度；首次出现交给 task
                 if !books.isEmpty {
@@ -114,6 +117,22 @@ struct BookshelfView: View {
                     viewModeBar
                 }
                 .padding(.top, 2)
+                if showShelfSearch {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("搜索书架中的书名或作者", text: $shelfQuery)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !shelfQuery.isEmpty {
+                            Button { shelfQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(10)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
                 if activeGroup == 0, let continueBook {
                     ContinueReadingCard(book: continueBook, coverURL: session.client?.coverURL(for: continueBook))
                 }
@@ -182,12 +201,20 @@ struct BookshelfView: View {
     }
 
     private var groupChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                chip("全部", 0)
-                ForEach(groups.filter { $0.groupId != 0 }) { group in
-                    chip(group.groupName, group.groupId)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    chip("全部", 0).id(0)
+                    ForEach(groups.filter { $0.groupId != 0 }) { group in
+                        chip(group.groupName, group.groupId).id(group.groupId)
+                    }
                 }
+            }
+            .onAppear {
+                if activeGroup != 0 { proxy.scrollTo(activeGroup, anchor: .leading) }
+            }
+            .onChange(of: activeGroup) { _, value in
+                withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(value, anchor: .leading) }
             }
         }
     }
@@ -218,8 +245,9 @@ struct BookshelfView: View {
             }
         }
         ToolbarItem(placement: .navigationBarTrailing) {
-            NavigationLink {
-                SearchView()
+            Button {
+                showShelfSearch.toggle()
+                if !showShelfSearch { shelfQuery = "" }
             } label: {
                 Image(systemName: "magnifyingglass")
             }
@@ -453,7 +481,11 @@ struct BookshelfView: View {
     }
 
     private var visibleBooks: [Book] {
-        let filtered = activeGroup == 0 ? books : books.filter { $0.group == activeGroup }
+        let key = shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let grouped = activeGroup == 0 ? books : books.filter { $0.group == activeGroup }
+        let filtered = key.isEmpty ? grouped : grouped.filter {
+            $0.name.localizedCaseInsensitiveContains(key) || $0.author.localizedCaseInsensitiveContains(key)
+        }
         return filtered.sorted {
             switch sortMode {
             case 1:

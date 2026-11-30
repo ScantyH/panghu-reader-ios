@@ -30,17 +30,32 @@ struct LocalShelfView: View {
     @State private var pendingDelete: LocalBook?
     @State private var detailBook: LocalBook?
     @State private var showSources = false
-    @State private var selectedGroup: String? = nil
+    @AppStorage("local.shelf.group") private var selectedGroupRaw = ""
+
+    private var selectedGroup: String? {
+        selectedGroupRaw.isEmpty ? nil : selectedGroupRaw
+    }
     @State private var showNewGroup = false
     @State private var newGroupName = ""
     @State private var showGroupManager = false
     @State private var layout = "grid"
     @State private var displayLimit = 60
+    @State private var shelfQuery = ""
+    @State private var showShelfSearch = false
 
     private var visibleBooks: [LocalBook] {
-        guard let selectedGroup else { return library.books }
-        if selectedGroup == "__none__" { return library.books.filter { $0.group == nil || $0.group?.isEmpty == true } }
-        return library.books.filter { $0.group == selectedGroup }
+        let key = shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base: [LocalBook]
+        if let selectedGroup {
+            base = selectedGroup == "__none__"
+                ? library.books.filter { $0.group == nil || $0.group?.isEmpty == true }
+                : library.books.filter { $0.group == selectedGroup }
+        } else {
+            base = library.books
+        }
+        return key.isEmpty ? base : base.filter {
+            $0.title.localizedCaseInsensitiveContains(key) || $0.author.localizedCaseInsensitiveContains(key)
+        }
     }
 
     private var pagedBooks: [LocalBook] {
@@ -53,6 +68,24 @@ struct LocalShelfView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                if showShelfSearch {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("搜索书名或作者", text: $shelfQuery)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !shelfQuery.isEmpty {
+                            Button { shelfQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(10)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                }
                 if library.books.isEmpty {
                     VStack(spacing: 14) {
                         Image(systemName: "internaldrive")
@@ -68,22 +101,33 @@ struct LocalShelfView: View {
                     .padding(.horizontal, 40)
                     .padding(.top, 120)
                 } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            groupChip("全部", value: nil)
-                            ForEach(library.groups, id: \.self) { group in
-                                groupChip(group, value: group)
-                                    .contextMenu {
-                                        Button("删除分组", role: .destructive) {
-                                            library.deleteGroup(group)
-                                            if selectedGroup == group { selectedGroup = nil }
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                groupChip("全部", value: nil).id("all")
+                                ForEach(library.groups, id: \.self) { group in
+                                    groupChip(group, value: group)
+                                        .id(group)
+                                        .contextMenu {
+                                            Button("删除分组", role: .destructive) {
+                                                library.deleteGroup(group)
+                                                if selectedGroup == group { selectedGroupRaw = "" }
+                                            }
                                         }
-                                    }
+                                }
+                                groupChip("未分组", value: "__none__").id("none")
                             }
-                            groupChip("未分组", value: "__none__")
+                            .padding(.horizontal, 20)
+                            .padding(.top, 10)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 10)
+                        .onAppear {
+                            if let selectedGroup { proxy.scrollTo(selectedGroup == "__none__" ? "none" : selectedGroup, anchor: .leading) }
+                        }
+                        .onChange(of: selectedGroupRaw) { _, value in
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                proxy.scrollTo(value.isEmpty ? "all" : (value == "__none__" ? "none" : value), anchor: .leading)
+                            }
+                        }
                     }
                     if layout == "list" {
                         LazyVStack(spacing: 0) {
@@ -142,6 +186,14 @@ struct LocalShelfView: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showShelfSearch.toggle()
+                        if !showShelfSearch { shelfQuery = "" }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {
@@ -216,7 +268,7 @@ struct LocalShelfView: View {
                 TextField("分组名称", text: $newGroupName)
                 Button("创建") {
                     library.addGroup(newGroupName)
-                    selectedGroup = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    selectedGroupRaw = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
                     newGroupName = ""
                 }
                 Button("取消", role: .cancel) {}
@@ -257,7 +309,7 @@ struct LocalShelfView: View {
 
     private func groupChip(_ title: String, value: String?) -> some View {
         Button {
-            selectedGroup = value
+            selectedGroupRaw = value ?? ""
         } label: {
             Text(title)
                 .font(.caption.weight(selectedGroup == value ? .semibold : .regular))
@@ -276,13 +328,7 @@ struct LocalCoverView: View {
     var body: some View {
         Group {
             if let url = coverURL {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        generated
-                    }
-                }
+                CachedCoverImage(url: url, name: book.title)
             } else {
                 generated
             }

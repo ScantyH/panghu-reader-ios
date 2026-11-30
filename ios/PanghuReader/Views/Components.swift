@@ -6,43 +6,10 @@ struct CoverImage: View {
     var name: String = ""
 
     var body: some View {
-        AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.18))) { phase in
-            switch phase {
-            case .success(let image):
-                image.resizable().scaledToFill()
-            case .failure:
-                ZStack {
-                    placeholder
-                    // 后端本地书的默认封面是 SVG（/reader3/bookCover/...），
-                    // UIImage 解不了 SVG；这里用 WebView 兜底渲染，嵌入的 JPG/PNG 仍走 AsyncImage。
-                    if let url, url.path.contains("/reader3/bookCover/") {
-                        SvgCoverView(url: url)
-                    }
-                }
-            case .empty:
-                ZStack {
-                    Color(uiColor: .tertiarySystemFill)
-                    ProgressView().controlSize(.small)
-                }
-            @unknown default:
-                placeholder
-            }
-        }
-    }
-
-    private var placeholder: some View {
-        ZStack {
-            Color(uiColor: .secondarySystemFill)
-            Text(String(name.prefix(6)))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(6)
-        }
+        CachedCoverImage(url: url, name: name)
     }
 }
 
-/// 只用于后端 bookCover 的兜底：SVG 无法用 UIImage 解码，交给 WKWebView。
 private struct SvgCoverView: UIViewRepresentable {
     let url: URL
 
