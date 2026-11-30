@@ -23,6 +23,7 @@ struct ServerCacheBook: Identifiable, Decodable, Hashable {
         totalChapterNum = (try? c.decode(Int.self, forKey: .totalChapterNum)) ?? 0
         cachedChapterCount = (try? c.decode(Int.self, forKey: .cachedChapterCount)) ?? 0
         origin = (try? c.decode(String.self, forKey: .origin)) ?? ""
+        group = (try? c.decode(Int.self, forKey: .group)) ?? 0
     }
 }
 
