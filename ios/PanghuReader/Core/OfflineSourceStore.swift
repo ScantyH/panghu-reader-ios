@@ -88,6 +88,7 @@ final class OfflineSourceStore: ObservableObject {
     private var searchTask: Task<Void, Never>?
     private let enabledKey = "offline.enabledSources"
     private let healthKey = "offline.sourceHealth"
+    private let orderKey = "offline.sourceOrder"
 
     private struct Health: Codable {
         var ok = 0
@@ -301,6 +302,26 @@ final class OfflineSourceStore: ObservableObject {
     func cancelSearch() {
         searchTask?.cancel()
         searchTask = nil
+    }
+
+    func savedOrderIndex(_ id: String) -> Int {
+        let list = UserDefaults.standard.stringArray(forKey: orderKey) ?? []
+        return list.firstIndex(of: id) ?? Int.max
+    }
+
+    func saveOrder(_ urls: [String]) {
+        UserDefaults.standard.set(urls, forKey: orderKey)
+    }
+
+    func orderedSources(in list: [OfflineSource]) -> [OfflineSource] {
+        let order = UserDefaults.standard.stringArray(forKey: orderKey) ?? []
+        let index = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+        return list.sorted {
+            let lhs = index[$0.id] ?? Int.max
+            let rhs = index[$1.id] ?? Int.max
+            if lhs != rhs { return lhs < rhs }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
     }
 
     private func healthMap() -> [String: Health] {

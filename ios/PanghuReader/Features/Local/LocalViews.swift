@@ -1057,6 +1057,7 @@ struct LocalSourcesView: View {
     @State private var showTestPicker = false
     @State private var showBatchTest = false
     @State private var exportURL: URL?
+    @State private var showOrder = false
     @State private var showLocalGroupManager = false
     @State private var editingJSONSource: OfflineSource?
     @State private var testingSource: OfflineSource?
@@ -1242,6 +1243,11 @@ struct LocalSourcesView: View {
                         Label("管理分组", systemImage: "folder")
                     }
                     Button {
+                        showOrder = true
+                    } label: {
+                        Label("书源排序", systemImage: "arrow.up.arrow.down")
+                    }
+                    Button {
                         exportSources()
                     } label: {
                         Label("导出书源文件", systemImage: "square.and.arrow.up")
@@ -1361,6 +1367,9 @@ struct LocalSourcesView: View {
         }
         .sheet(isPresented: $showBatchTest) {
             LocalBatchTestView()
+        }
+        .sheet(isPresented: $showOrder) {
+            LocalSourceOrderView()
         }
         .sheet(item: Binding(
             get: { exportURL.map(ExportURL.init) },
@@ -1612,7 +1621,7 @@ struct LocalSourcesView: View {
     }
 
     private func fileSources(_ item: LocalSourceFile) -> [OfflineSource] {
-        sourceStore.sources.filter { $0.fileID == item.id }
+        sourceStore.orderedSources(in: sourceStore.sources.filter { $0.fileID == item.id })
     }
 
     private func visibleSources(_ item: LocalSourceFile) -> [OfflineSource] {
@@ -1627,7 +1636,6 @@ struct LocalSourcesView: View {
                 || source.bookSourceUrl.localizedCaseInsensitiveContains(key)
                 || source.group.localizedCaseInsensitiveContains(key)
         }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     private func setFileEnabled(_ item: LocalSourceFile, enabled: Bool) {
