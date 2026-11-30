@@ -6,29 +6,37 @@ import SwiftUI
 struct CacheView: View {
     @EnvironmentObject private var session: Session
     @State private var books: [Book] = []
+    @State private var groups: [BookGroup] = []
     @State private var counts: [String: Int] = [:]
     @State private var loading = true
     @State private var busy: String?
     @State private var message: String?
 
     private var totalCached: Int { counts.values.reduce(0, +) }
+    private var cachedBooks: [Book] { books.filter { (counts[$0.bookUrl] ?? 0) > 0 } }
+    private var groupNames: [Int: String] {
+        Dictionary(uniqueKeysWithValues: groups.map { ($0.groupId, $0.groupName) })
+    }
+    private var grouped: [(String, [Book])] {
+        Dictionary(grouping: cachedBooks) { groupNames[$0.group] ?? "未分组" }
+            .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            .map { ($0.key, $0.value.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) }
+    }
 
     var body: some View {
         Group {
             if loading && books.isEmpty {
                 ProgressView()
-            } else if books.isEmpty {
+            } else if cachedBooks.isEmpty {
                 EmptyStateView(icon: "internaldrive", title: "书架还是空的", message: "先加入书籍，再在阅读界面的三点菜单里缓存后 20 章。")
             } else {
                 List {
-                    Section {
-                        ForEach(books) { book in
-                            row(book)
+                    ForEach(grouped, id: \.0) { group, items in
+                        Section("\(group)（\(items.count) 本）") {
+                            ForEach(items) { book in
+                                row(book)
+                            }
                         }
-                    } header: {
-                        Text("本机缓存 \(totalCached) 章")
-                    } footer: {
-                        Text("这里只统计本机离线正文；服务器缓存和阅读进度不在此列，也不会被清除。按书清除请点右侧菜单。")
                     }
                 }
                 .listStyle(.insetGrouped)
@@ -88,6 +96,7 @@ struct CacheView: View {
         guard let client = session.client else { return }
         loading = true
         books = (try? await client.bookshelf()) ?? []
+        groups = (try? await client.groups()) ?? []
         counts = ReaderCache.chapterCounts()
         loading = false
     }

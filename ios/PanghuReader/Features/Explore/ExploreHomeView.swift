@@ -8,6 +8,10 @@ struct ExploreHomeView: View {
     @State private var error: String?
     @State private var includeDisabled = false
     @State private var expandedBundles: Set<String> = []
+    @State private var showSourcePicker = false
+    @State private var showSearchSheet = false
+    @State private var showDeleteAll = false
+    @AppStorage("search.selectedSources") private var selectedSources = ""
 
     private var visibleSources: [BookSourceRow] {
         sources
@@ -95,6 +99,28 @@ struct ExploreHomeView: View {
             .navigationBarHidden(true)
             .task { await load() }
             .refreshable { await load() }
+            .sheet(isPresented: $showSearchSheet) {
+                NavigationStack {
+                    SearchView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { showSearchSheet = false }
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showSourcePicker) {
+                BackendSearchSourcePicker(sources: sources, selectedRaw: $selectedSources)
+            }
+            .confirmationDialog("删除全部书源？", isPresented: $showDeleteAll, titleVisibility: .visible) {
+                Button("全部删除", role: .destructive) {
+                    Task {
+                        try? await session.client?.deleteAllBookSources()
+                        await load()
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            }
         }
     }
 
@@ -104,19 +130,33 @@ struct ExploreHomeView: View {
                 Text("发现")
                     .font(.largeTitle.bold())
                 Spacer()
-                NavigationLink {
-                    SearchView()
+                Button {
+                    showSearchSheet = true
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 21, weight: .regular))
                         .frame(width: 44, height: 44)
-                        .background(
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                        )
+                        .panghuGlass(cornerRadius: 15)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("搜索")
+                Menu {
+                    Button {
+                        showSourcePicker = true
+                    } label: {
+                        Label("选择搜索书源", systemImage: "checklist")
+                    }
+                    Button(role: .destructive) {
+                        showDeleteAll = true
+                    } label: {
+                        Label("全部删除书源", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 21))
+                        .frame(width: 44, height: 44)
+                        .panghuGlass(cornerRadius: 15)
+                }
 
                 Menu {
                     NavigationLink {

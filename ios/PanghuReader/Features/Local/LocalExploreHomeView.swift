@@ -7,6 +7,10 @@ struct LocalExploreHomeView: View {
 
     @State private var expanded: Set<String> = []
     @State private var limits: [String: Int] = [:]
+    @State private var showSearchSheet = false
+    @State private var showSourcePicker = false
+    @State private var showDeleteAll = false
+    @AppStorage("local.search.selectedSources") private var selectedSources = ""
 
     var body: some View {
         NavigationStack {
@@ -32,6 +36,26 @@ struct LocalExploreHomeView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationBarHidden(true)
+            .sheet(isPresented: $showSearchSheet) {
+                NavigationStack {
+                    OfflineSearchView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { showSearchSheet = false }
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showSourcePicker) {
+                LocalSearchSourcePicker(sources: sourceStore.executableSources, selectedRaw: $selectedSources)
+            }
+            .confirmationDialog("删除全部本地书源？", isPresented: $showDeleteAll, titleVisibility: .visible) {
+                Button("全部删除", role: .destructive) {
+                    for file in fileStore.files { fileStore.delete(file) }
+                    sourceStore.reload()
+                }
+                Button("取消", role: .cancel) {}
+            }
         }
     }
 
@@ -40,23 +64,40 @@ struct LocalExploreHomeView: View {
             Text("发现")
                 .font(.largeTitle.bold())
             Spacer()
-            NavigationLink {
-                OfflineSearchView()
+            Button {
+                showSearchSheet = true
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 21))
                     .frame(width: 44, height: 44)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .panghuGlass(cornerRadius: 15)
             }
             .buttonStyle(.plain)
+            Menu {
+                Button {
+                    showSourcePicker = true
+                } label: {
+                    Label("选择搜索书源", systemImage: "checklist")
+                }
+                Button(role: .destructive) {
+                    showDeleteAll = true
+                } label: {
+                    Label("全部删除书源", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 21))
+                    .frame(width: 44, height: 44)
+                    .panghuGlass(cornerRadius: 15)
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
     }
 
     private var searchCard: some View {
-        NavigationLink {
-            OfflineSearchView()
+        Button {
+            showSearchSheet = true
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)

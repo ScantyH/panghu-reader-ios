@@ -7,11 +7,12 @@ struct ServerCacheBook: Identifiable, Decodable, Hashable {
     let totalChapterNum: Int
     let cachedChapterCount: Int
     let origin: String
+    let group: Int
 
     var id: String { bookUrl }
 
     enum CodingKeys: String, CodingKey {
-        case bookUrl, name, author, totalChapterNum, cachedChapterCount, origin
+        case bookUrl, name, author, totalChapterNum, cachedChapterCount, origin, group
     }
 
     init(from decoder: Decoder) throws {
