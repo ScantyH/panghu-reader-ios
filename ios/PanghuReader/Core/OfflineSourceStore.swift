@@ -23,7 +23,9 @@ struct OfflineSource: Identifiable, Hashable {
     var mediaType: Int {
         guard let data = rawJSON.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return 0 }
-        return Int(Self.string(dict["bookSourceType"])) ?? 0
+        if let number = dict["bookSourceType"] as? NSNumber { return number.intValue }
+        if let text = dict["bookSourceType"] as? String { return Int(text) ?? 0 }
+        return 0
     }
 
     /// 胖虎这一类 WebView 源需要先填 key 才能搜索/读正文。
