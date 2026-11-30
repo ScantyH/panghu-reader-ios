@@ -334,17 +334,21 @@ enum CurlPaginator {
         var pageTop: CGFloat = 0
         var rows = 0
         var lastEndGlyph = 0
+        var lastLineBottom: CGFloat = 0
 
         layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: glyphCount)) { rect, _, _, glyphRange, _ in
             let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            let rawGap = lastLineBottom > 0 ? max(0, rect.minY - lastLineBottom) : 0
+            let gapRows = Int(round(rawGap / lineHeight))
             // 卡片附件可能占多行，按行高折算行数；普通文本行恒为 1 行。
             let lineRows = max(1, Int(ceil(rect.height / lineHeight)))
             if !pageOpen {
                 pageOpen = true
-                pageTop = rect.minY
+                // 页首如果承接段后间距，把这段空白也算进行格，避免下一页多出一行。
+                pageTop = rect.minY - CGFloat(gapRows) * lineHeight
                 pageGlyphStart = glyphRange.location
                 pageCharStart = charRange.location
-                rows = 0
+                rows = gapRows
             }
             if rows + lineRows > maxRows, rows > 0 {
                 pages.append(makePage(
@@ -355,13 +359,14 @@ enum CurlPaginator {
                     plainMap: plainMap,
                     paragraphMap: paragraphMap
                 ))
-                pageTop = rect.minY
+                pageTop = rect.minY - CGFloat(gapRows) * lineHeight
                 pageGlyphStart = glyphRange.location
                 pageCharStart = charRange.location
-                rows = 0
+                rows = gapRows
             }
             rows += lineRows
             lastEndGlyph = NSMaxRange(glyphRange)
+            lastLineBottom = rect.maxY
             if rows >= maxRows {
                 pages.append(makePage(
                     glyphStart: pageGlyphStart,
