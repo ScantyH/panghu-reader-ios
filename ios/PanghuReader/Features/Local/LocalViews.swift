@@ -636,8 +636,7 @@ struct LocalReaderView: View {
                 onBoundary: { forward in
                     let target = index + (forward ? 1 : -1)
                     guard book.chapters.indices.contains(target) else { return }
-                    curlPageIndex = 0
-                    jump(to: target)
+                    jump(to: target, atEnd: !forward)
                 },
                 onCenterTap: {
                     withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
@@ -705,7 +704,7 @@ struct LocalReaderView: View {
 
     private var bottomBar: some View {
         HStack {
-            Button("上一章") { jump(to: index - 1) }
+            Button("上一章") { jump(to: index - 1, atEnd: true) }
                 .disabled(index == 0)
             Spacer()
             Button {
@@ -745,9 +744,9 @@ struct LocalReaderView: View {
         .padding(.bottom, 6)
     }
 
-    private func jump(to newIndex: Int) {
+    private func jump(to newIndex: Int, atEnd: Bool = false) {
         guard book.chapters.indices.contains(newIndex) else { return }
-        curlPageIndex = 0
+        curlPageIndex = atEnd ? -1 : 0
         topParagraph = 0
         withAnimation(.easeInOut(duration: 0.2)) {
             index = newIndex

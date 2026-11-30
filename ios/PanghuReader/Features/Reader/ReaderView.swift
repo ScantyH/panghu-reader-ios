@@ -1489,7 +1489,7 @@ struct ReaderView: View {
         min(max(0, value), max(0, count - 1))
     }
 
-    private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false) async {
+    private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false) async {
         guard let client = session.client, !chapters.isEmpty else { return }
         // 连点目录/翻页时只认第一次，避免两个异步结果互相覆盖
         guard !loadingChapter else { return }
@@ -1508,13 +1508,13 @@ struct ReaderView: View {
             applyContent(cached.text)
             topParagraph = 0
             loading = false
-            let offset = restorePosition ?? (restoring ? book.durChapterPos : 0)
+            let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
             if turnMode == "curl" {
                 curlTargetOffset = offset
                 lastCurlChapter = -1
-                curlPageIndex = 0
+                curlPageIndex = startAtEnd ? -1 : 0
             }
-            restoreTarget = offset > 0 ? (paragraphIndex(for: offset) > 0 ? paragraphIndex(for: offset) : -1) : -1
+            restoreTarget = startAtEnd ? nil : (offset > 0 ? (paragraphIndex(for: offset) > 0 ? paragraphIndex(for: offset) : -1) : -1)
             if offset == 0 { saveProgress(force: true) }
             startPreload(after: next)
             return
@@ -1527,15 +1527,17 @@ struct ReaderView: View {
             showingCache = false
             titleScrolledOut = false
             applyContent(text)
-            let offset = restorePosition ?? (restoring ? book.durChapterPos : 0)
+            let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
             topParagraph = 0
             loading = false
             if turnMode == "curl" {
                 curlTargetOffset = offset
                 lastCurlChapter = -1
-                curlPageIndex = 0
+                curlPageIndex = startAtEnd ? -1 : 0
             }
-            if offset > 0 {
+            if startAtEnd {
+                restoreTarget = nil
+            } else if offset > 0 {
                 // 先还原到上次位置；如果还在第一段，就保留大章节标题，
                 // 否则开头只剩正文、章节名被滚出屏幕。
                 let paragraph = paragraphIndex(for: offset)
@@ -1804,7 +1806,7 @@ struct ReaderView: View {
     private func goToPreviousChapterComments() async {
         guard index > 0 else { return }
         let target = index - 1
-        await loadChapter(target)
+        await loadChapter(target, startAtEnd: true)
         guard index == target else { return }
         // 等本章段评/神评论加载完，避免先看到占位列表、再闪回正文、再闪出卡片
         for _ in 0..<40 {
