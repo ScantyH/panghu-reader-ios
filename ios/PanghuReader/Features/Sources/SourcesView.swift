@@ -257,11 +257,16 @@ struct SourcesView: View {
                         .buttonStyle(.plain)
                         Spacer()
                         if isBundle(group, items: items) {
-                            Button(allEnabled(items) ? "停用整批" : "启用整批") {
-                                Task { await setBundle(group, enabled: !allEnabled(items)) }
-                            }
-                            .font(.caption)
-                            .buttonStyle(.borderless)
+                            Toggle("", isOn: Binding(
+                                get: { allEnabled(items) },
+                                set: { enabled in
+                                    Task { await setBundle(group, enabled: enabled) }
+                                }
+                            ))
+                            .labelsHidden()
+                            .tint(.green)
+                            .controlSize(.small)
+                            .accessibilityLabel("整批启用")
                         }
                     }
                     .padding(.horizontal, 12)
