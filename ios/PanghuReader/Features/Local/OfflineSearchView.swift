@@ -6,6 +6,7 @@ import UIKit
 
 struct OfflineSearchView: View {
     @ObservedObject private var store = OfflineSourceStore.shared
+    @ObservedObject private var library = LocalLibrary.shared
     @State private var keyword = ""
     @State private var searching = false
     @State private var results: [OfflineSearchBook] = []
@@ -17,6 +18,7 @@ struct OfflineSearchView: View {
     @State private var showSourcesSheet = false
     @State private var autoSearchTask: Task<Void, Never>?
     @State private var keySource: OfflineSource?
+    @State private var localDetail: LocalBook?
     private let initialSourceID: String?
 
     init(initialSourceID: String? = nil) {
@@ -49,6 +51,24 @@ struct OfflineSearchView: View {
                         Text("已启用 \(store.enabledSources.count) 个 · 可执行 \(store.executableSources.count) 个")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
+                        if !localMatches.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("本地书架").font(.caption.weight(.semibold))
+                                ForEach(localMatches) { book in
+                                    Button {
+                                        localDetail = book
+                                    } label: {
+                                        HStack {
+                                            Text(book.title).font(.subheadline).lineLimit(1)
+                                            Spacer()
+                                            Text("\(book.chapters.count) 章").font(.caption2).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 24)
+                        }
                         if let keyless = keylessSource {
                             Button {
                                 keySource = keyless
@@ -206,6 +226,9 @@ struct OfflineSearchView: View {
                 let filtered = saved.filter { alive.contains($0) }
                 if filtered != saved { selectedSourceRaw = filtered.joined(separator: "\n") }
             }
+            .sheet(item: $localDetail) { book in
+                NavigationStack { LocalBookDetailView(book: book) }
+            }
             .sheet(item: $keySource, onDismiss: { runSearch() }) { source in
                 OfflineSourceVarsView(source: source)
             }
@@ -232,6 +255,14 @@ struct OfflineSearchView: View {
             } message: {
                 Text(message ?? "")
             }
+        }
+    }
+
+    private var localMatches: [LocalBook] {
+        let key = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return [] }
+        return library.books.filter {
+            $0.title.localizedCaseInsensitiveContains(key) || $0.author.localizedCaseInsensitiveContains(key)
         }
     }
 

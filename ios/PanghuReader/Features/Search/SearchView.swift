@@ -6,6 +6,7 @@ struct SearchView: View {
     @State private var hits: [SearchHit] = []
     @State private var bundles: [SourceBundle] = []
     @State private var sources: [BookSourceRow] = []
+    @State private var localBooks: [Book] = []
     @AppStorage("search.scope") private var scope = ""
     @AppStorage("search.group") private var groupScope = ""
     @AppStorage("search.source") private var sourceScope = ""
@@ -31,6 +32,29 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                if !localMatches.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("本地书架").font(.headline).padding(.horizontal, 20)
+                        ForEach(localMatches) { book in
+                            NavigationLink(value: book) {
+                                HStack(spacing: 12) {
+                                    CoverImage(url: session.client?.coverURL(for: book), name: book.name)
+                                        .frame(width: 40, height: 54)
+                                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(book.name).font(.subheadline)
+                                        Text(book.author).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, 8)
+                }
                 if let error, hits.isEmpty {
                     ErrorState(message: error) { runSearch() }
                 } else if hits.isEmpty {
@@ -58,7 +82,12 @@ struct SearchView: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名 / 作者")
             .onSubmit(of: .search) { runSearch() }
             .toolbar { toolbar }
-            .task { await loadBundles() }
+            .task {
+                await loadBundles()
+                if let client = session.client {
+                    localBooks = ((try? await client.bookshelf()) ?? []).filter { $0.origin.hasPrefix("local://") }
+                }
+            }
             .onAppear {
                 if !bundles.isEmpty {
                     Task { await loadBundles() }
@@ -130,6 +159,14 @@ struct SearchView: View {
             return sources.first(where: { $0.bookSourceUrl == sourceScope })?.bookSourceName ?? "单个书源"
         }
         return "全部书源"
+    }
+
+    private var localMatches: [Book] {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return [] }
+        return localBooks.filter {
+            $0.name.localizedCaseInsensitiveContains(key) || $0.author.localizedCaseInsensitiveContains(key)
+        }
     }
 
     private var selectedSourceUrls: [String] {

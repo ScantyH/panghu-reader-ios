@@ -11,6 +11,8 @@ struct ExploreHomeView: View {
     @State private var showSourcePicker = false
     @State private var showSearchSheet = false
     @State private var showDeleteAll = false
+    @State private var showSourcesSheet = false
+    @State private var showBundlePicker = false
     @AppStorage("search.selectedSources") private var selectedSources = ""
 
     private var visibleSources: [BookSourceRow] {
@@ -54,8 +56,18 @@ struct ExploreHomeView: View {
                         }
                 }
             }
-            .sheet(isPresented: $showSourcePicker) {
-                BackendSearchSourcePicker(sources: sources, selectedRaw: $selectedSources)
+            .sheet(isPresented: $showSourcesSheet) {
+                NavigationStack {
+                    SourcesView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { showSourcesSheet = false }
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showBundlePicker) {
+                BackendBundlePicker(sources: sources, selectedRaw: $selectedSources)
             }
             .confirmationDialog("删除全部书源？", isPresented: $showDeleteAll, titleVisibility: .visible) {
                 Button("全部删除", role: .destructive) {
@@ -75,26 +87,21 @@ struct ExploreHomeView: View {
                 Text("发现")
                     .font(.largeTitle.bold())
                 Spacer()
-                Button {
-                    showSearchSheet = true
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 21, weight: .regular))
-                        .frame(width: 44, height: 44)
-                        .panghuGlass(cornerRadius: 15)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("搜索")
                 Menu {
                     Button {
-                        showSourcePicker = true
+                        showSourcesSheet = true
                     } label: {
-                        Label("选择搜索书源", systemImage: "checklist")
+                        Label("管理书源", systemImage: "network")
                     }
-                    Button(role: .destructive) {
-                        showDeleteAll = true
+                    Button {
+                        showBundlePicker = true
                     } label: {
-                        Label("全部删除书源", systemImage: "trash")
+                        Label("书源选择", systemImage: "checklist")
+                    }
+                    Button {
+                        showSearchSheet = true
+                    } label: {
+                        Label("搜索", systemImage: "magnifyingglass")
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -102,8 +109,6 @@ struct ExploreHomeView: View {
                         .frame(width: 44, height: 44)
                         .panghuGlass(cornerRadius: 15)
                 }
-
-
             }
             Text("下一本好书，在这里遇见")
                 .font(.subheadline)
