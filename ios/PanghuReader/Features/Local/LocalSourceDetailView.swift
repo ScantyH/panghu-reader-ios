@@ -71,6 +71,11 @@ struct LocalSourceDetailView: View {
                     Label("测试搜索", systemImage: "magnifyingglass")
                 }
                 NavigationLink {
+                    LocalSourceLinesView(source: source)
+                } label: {
+                    Label("书源线路", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                NavigationLink {
                     LocalSourceDebugView(source: source)
                 } label: {
                     Label("分阶段调试", systemImage: "ladybug")
