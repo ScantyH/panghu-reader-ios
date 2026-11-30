@@ -87,6 +87,14 @@ final class OfflineSourceStore: ObservableObject {
     private var runtimes: [String: any OfflineBookRuntime] = [:]
     private var searchTask: Task<Void, Never>?
     private let enabledKey = "offline.enabledSources"
+    private let healthKey = "offline.sourceHealth"
+
+    private struct Health: Codable {
+        var ok = 0
+        var fail = 0
+        var lastOk: Double = 0
+        var lastFail: Double = 0
+    }
 
     private init() {
         load()
@@ -249,7 +257,8 @@ final class OfflineSourceStore: ObservableObject {
             onEnd()
             return
         }
-        guard !sources.isEmpty else {
+        let ordered = sources.sorted { healthScore($0) > healthScore($1) }
+        guard !ordered.isEmpty else {
             onError("没有已启用的可执行书源，请到「书源与订阅」启用书源")
             onEnd()
             return
@@ -258,9 +267,9 @@ final class OfflineSourceStore: ObservableObject {
         searchTask = Task { @MainActor in
             await withTaskGroup(of: SearchOutcome.self) { group in
                 var next = 0
-                let workers = max(1, min(concurrency, sources.count))
+                let workers = max(1, min(concurrency, ordered.count))
                 for _ in 0..<workers {
-                    let source = sources[next]
+                    let source = ordered[next]
                     next += 1
                     group.addTask { @MainActor in
                         await self.searchOne(source, word: word)
@@ -273,8 +282,9 @@ final class OfflineSourceStore: ObservableObject {
                     }
                     if !outcome.books.isEmpty { onBooks(outcome.books) }
                     if let error = outcome.error { onError(error) }
-                    if next < sources.count {
-                        let source = sources[next]
+                    recordHealth(outcome.source, success: outcome.error == nil && !outcome.books.isEmpty)
+                    if next < ordered.count {
+                        let source = ordered[next]
                         next += 1
                         group.addTask { @MainActor in
                             await self.searchOne(source, word: word)
@@ -291,6 +301,38 @@ final class OfflineSourceStore: ObservableObject {
     func cancelSearch() {
         searchTask?.cancel()
         searchTask = nil
+    }
+
+    private func healthMap() -> [String: Health] {
+        guard let data = UserDefaults.standard.data(forKey: healthKey),
+              let map = try? JSONDecoder().decode([String: Health].self, from: data) else { return [:] }
+        return map
+    }
+
+    private func saveHealth(_ map: [String: Health]) {
+        if let data = try? JSONEncoder().encode(map) {
+            UserDefaults.standard.set(data, forKey: healthKey)
+        }
+    }
+
+    private func recordHealth(_ source: OfflineSource, success: Bool) {
+        var map = healthMap()
+        var item = map[source.id] ?? Health()
+        if success {
+            item.ok += 1
+            item.lastOk = Date().timeIntervalSince1970
+        } else {
+            item.fail += 1
+            item.lastFail = Date().timeIntervalSince1970
+        }
+        map[source.id] = item
+        saveHealth(map)
+    }
+
+    private func healthScore(_ source: OfflineSource) -> Double {
+        let item = healthMap()[source.id] ?? Health()
+        let recent = item.lastOk > 0 ? max(0, 7 * 86400 - (Date().timeIntervalSince1970 - item.lastOk)) / 86400 : 0
+        return Double(item.ok) * 2 - Double(item.fail) * 3 + recent
     }
 
     private func searchOne(_ source: OfflineSource, word: String) async -> SearchOutcome {
@@ -340,6 +382,7 @@ final class OfflineSourceStore: ObservableObject {
             }
             let runtime = try await runtime(for: source)
             let value = try await runtime.search(keyword, page: 1)
+            recordHealth(source, success: !value.isEmpty)
             return (value.count, nil)
         } catch {
             return (0, error.localizedDescription)
