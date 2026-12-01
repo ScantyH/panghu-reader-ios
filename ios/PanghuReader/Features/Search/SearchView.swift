@@ -171,6 +171,13 @@ struct SearchView: View {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, !searching, let client = session.client else { return }
         let chosen = selectedSourceUrls
+        if chosen.isEmpty {
+            searched = true
+            hits = []
+            searching = false
+            error = "还没有选择搜索书源：请在发现页右上角 ⋯ →「书源选择」里勾选要搜的批次，再回来搜索"
+            return
+        }
         let enabledURLs = Set(sources.filter(\.enabled).map(\.bookSourceUrl))
         // 书源列表还没加载完时不做本地过滤，交给服务端按开关过滤，避免误报全部停用。
         let effective = sources.isEmpty ? chosen : chosen.filter { enabledURLs.contains($0) }
