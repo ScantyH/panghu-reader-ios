@@ -141,10 +141,7 @@ struct OfflineSearchView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showBookmarks) { bookmarkSheet }
-        .sheet(isPresented: $showNotes) { notesSheet }
-        .sheet(isPresented: $showSwitch) { switchSheet }
-        .alert("提示", isPresented: Binding(
+            .alert("提示", isPresented: Binding(
                 get: { message != nil },
                 set: { if !$0 { message = nil } }
             )) {
@@ -405,8 +402,6 @@ struct WebBookReaderView: View {
 
     @State private var book: OfflineSearchBook
 
-    @State private var book: OfflineSearchBook
-
     init(book: OfflineSearchBook) {
         _book = State(initialValue: book)
     }
@@ -613,7 +608,10 @@ struct WebBookReaderView: View {
                 .presentationBackground(.clear)
                 .preferredColorScheme(.dark)
         }
-        .alert("提示", isPresented: Binding(
+                .sheet(isPresented: $showBookmarks) { bookmarkSheet }
+        .sheet(isPresented: $showNotes) { notesSheet }
+        .sheet(isPresented: $showSwitch) { switchSheet }
+.alert("提示", isPresented: Binding(
             get: { notice != nil },
             set: { if !$0 { notice = nil } }
         )) {
