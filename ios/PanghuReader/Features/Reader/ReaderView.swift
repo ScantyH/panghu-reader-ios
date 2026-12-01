@@ -152,7 +152,13 @@ struct ReaderView: View {
             counts[marker.paragraph, default: 0] += marker.count
         }
         return counts
-            .map { DpMarker(paragraph: $0.key, count: $0.value) }
+            .map { entry in
+                DpMarker(
+                    paragraph: entry.key,
+                    count: entry.value,
+                    url: dpMarkers.first { $0.paragraph == entry.key }?.url
+                )
+            }
             .sorted { $0.paragraph < $1.paragraph }
     }
     private var progressFraction: Double {
@@ -1554,7 +1560,8 @@ struct ReaderView: View {
         }
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
-        if let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
+        if convertMode.isEmpty,
+           let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
             index = next
             showingCache = false
             titleScrolledOut = false
@@ -1575,7 +1582,9 @@ struct ReaderView: View {
         do {
             let text = try await provider.content(index: next, convert: convertMode.isEmpty ? nil : convertMode)
             let title = chapters.indices.contains(next) ? chapters[next].title : ""
-            ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text)
+            if convertMode.isEmpty {
+                ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text)
+            }
             index = next
             showingCache = false
             titleScrolledOut = false
@@ -1938,7 +1947,7 @@ struct ReaderView: View {
     private func startPreload(after chapter: Int) {
         guard let provider, !chapters.isEmpty else { return }
         preloadTask?.cancel()
-        let planned = provider.kind == .local ? 20 : preloadCount
+        let planned = preloadCount
         guard planned > 0 else { return }
         let count = planned
         let start = chapter + 1
@@ -2027,8 +2036,9 @@ struct ReaderView: View {
             book = provider.book
             chapters = try await provider.chapters()
             showSourceSwitch = false
-            let target = min(max(0, book.durChapterIndex), max(0, chapters.count - 1))
-            await loadChapter(target, restorePosition: book.durChapterPos, restoring: true)
+            let latest = await provider.progress()
+            let target = min(max(0, latest?.index ?? book.durChapterIndex), max(0, chapters.count - 1))
+            await loadChapter(target, restorePosition: latest?.position ?? book.durChapterPos, restoring: true)
             notice = "已切换到「\(candidate.originName)」"
         } catch {
             notice = error.localizedDescription

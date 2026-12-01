@@ -93,6 +93,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         let chapter = cachedChapters[index]
         let runtime = try await store.runtime(forBook: localBook)
         let raw = try await runtime.content(chapterUrl: chapter.url)
+        ReaderCache.saveRawChapter(bookUrl: book.bookUrl, index: index, raw: raw)
         let parsed = LocalDpParser.parse(raw)
         markersByChapter[index] = parsed.markers.map {
             DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
@@ -208,8 +209,22 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             markersByChapter[index] = cached.markers
             return DpCommentsResult(markers: cached.markers, cards: cached.cards)
         }
-        if let markers = markersByChapter[index] {
+        if let markers = markersByChapter[index], !markers.isEmpty {
             return DpCommentsResult(markers: markers, cards: [])
+        }
+        // 正文从 ReaderCache 直接命中时（例如“缓存后 20 章”之后断网阅读），
+        // 清洗后的缓存不含段评标记，需要从原始正文里重新解析一次。
+        let raw = ReaderCache.loadRawChapter(bookUrl: book.bookUrl, index: index)
+            ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: index)?.text
+        if let raw {
+            let parsed = LocalDpParser.parse(raw)
+            let markers = parsed.markers.map {
+                DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
+            }
+            markersByChapter[index] = markers
+            if !markers.isEmpty {
+                return DpCommentsResult(markers: markers, cards: [])
+            }
         }
         return DpCommentsResult(markers: [], cards: [])
     }

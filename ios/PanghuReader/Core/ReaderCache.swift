@@ -34,6 +34,23 @@ enum ReaderCache {
         AppCache.enforceLimitIfNeeded()
     }
 
+    /// 本地书源的原始正文（含段评 `<img>` 等标记）。统一阅读器展示的是清洗后的正文，
+    /// 但段评定位、图片地址仍需要原始内容，单独存一份避免被清洗后的缓存覆盖。
+    static func saveRawChapter(bookUrl: String, index: Int, raw: String) {
+        ensureFolder()
+        let payload: [String: String] = ["bookUrl": bookUrl, "raw": raw]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        try? data.write(to: file([bookUrl, "raw", String(index)]), options: .atomic)
+        AppCache.enforceLimitIfNeeded()
+    }
+
+    static func loadRawChapter(bookUrl: String, index: Int) -> String? {
+        let target = file([bookUrl, "raw", String(index)])
+        guard let data = try? Data(contentsOf: target),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return nil }
+        return object["raw"]
+    }
+
     static func loadChapter(bookUrl: String, index: Int) -> (title: String, text: String)? {
         let target = file([bookUrl, "chapter", String(index)])
         guard let data = try? Data(contentsOf: target),
@@ -203,7 +220,7 @@ enum ReaderCache {
                 continue
             }
             if let dict = object as? [String: Any] {
-                if dict["text"] is String {
+                if dict["text"] is String || dict["raw"] is String {
                     result.chapter += info.size
                 } else if dict["markers"] != nil {
                     result.dp += info.size

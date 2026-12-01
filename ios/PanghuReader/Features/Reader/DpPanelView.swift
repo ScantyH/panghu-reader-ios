@@ -510,6 +510,8 @@ private struct DpWebView: UIViewRepresentable {
     init(html: String) {
         self.url = nil
         self.html = html
+        self.injectTheme = false
+        self.dark = false
     }
 
     func makeUIView(context: Context) -> WKWebView {
