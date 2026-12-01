@@ -393,6 +393,10 @@ enum CurlPaginator {
                 pageGlyphStart = glyphRange.location
                 pageCharStart = charRange.location
                 rows = gapRows
+            } else {
+                // 页中间的段距同样占行。之前只算页首页尾，段距一大，
+                // 一页里塞进的行数会超过页高，底部就会空出一大块（甚至裁掉正文）。
+                rows += gapRows
             }
             if rows + lineRows > maxRows, rows > 0 {
                 pages.append(makePage(
