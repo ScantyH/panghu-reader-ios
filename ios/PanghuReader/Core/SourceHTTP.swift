@@ -94,7 +94,7 @@ enum SourceHTTP {
     static func decode(_ data: Data, charset: String, contentType: String? = nil, html: Bool = true) -> String? {
         if !data.isEmpty {
             var declared = charset
-            if declared.isEmpty, let contentType, let found = charset(from: contentType) {
+            if declared.isEmpty, let contentType, let found = SourceHTTP.charset(from: contentType) {
                 declared = found
             }
             if let encoding = encoding(for: declared), let text = String(data: data, encoding: encoding) {
