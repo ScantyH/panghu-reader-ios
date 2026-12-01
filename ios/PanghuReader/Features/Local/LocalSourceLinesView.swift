@@ -17,8 +17,11 @@ struct LocalSourceLinesView: View {
         let ns = html as NSString
         for match in regex?.matches(in: html, range: NSRange(location: 0, length: ns.length)) ?? [] {
             let name = ns.substring(with: match.range(at: 1))
-            let url = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if !result.contains(where: { $0.1 == url }) { result.append((name, url)) }
+            let url = ns.substring(with: match.range(at: 2))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // 空地址是书源里预留的“第三线路”，不算可用线路，直接不展示。
+            guard !url.isEmpty, !result.contains(where: { $0.1 == url }) else { continue }
+            result.append((name, url))
         }
         if result.isEmpty,
            let match = try? NSRegularExpression(pattern: "var\\s+API\\s*=\\s*[\"']([^\"']+)[\"']")
@@ -115,17 +118,32 @@ struct LocalSourceLinesView: View {
     private static func measure(_ raw: String) async -> Int? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return nil }
-        if !text.contains("://") { text = "https://" + text }
-        guard let url = URL(string: text) else { return nil }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 8
-        request.httpMethod = "HEAD"
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        let started = Date()
-        if let (_, response) = try? await URLSession.shared.data(for: request),
-           let http = response as? HTTPURLResponse,
-           http.statusCode < 500 {
-            return Int(Date().timeIntervalSince(started) * 1000)
+        var candidates: [String] = []
+        if text.contains("://") {
+            candidates = [text]
+        } else if text.contains(":") {
+            // 只写了 host:port 时，http 优先（胖虎这类 API 走 http），再试 https。
+            candidates = ["http://" + text, "https://" + text]
+        } else {
+            candidates = ["https://" + text, "http://" + text]
+        }
+        for candidate in candidates {
+            guard let url = URL(string: candidate) else { continue }
+            // 先 HEAD，很多 API 网关不支持 HEAD，再用 GET（只取 1 字节）兜底。
+            for method in ["HEAD", "GET"] {
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 8
+                request.httpMethod = method
+                request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+                request.setValue("1", forHTTPHeaderField: "Range-Only")
+                if method == "GET" { request.setValue("bytes=0-0", forHTTPHeaderField: "Range") }
+                let started = Date()
+                if let (_, response) = try? await URLSession.shared.data(for: request),
+                   let http = response as? HTTPURLResponse,
+                   http.statusCode < 500 {
+                    return Int(Date().timeIntervalSince(started) * 1000)
+                }
+            }
         }
         return nil
     }
