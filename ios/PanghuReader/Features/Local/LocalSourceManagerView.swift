@@ -35,6 +35,8 @@ struct LocalSourceManagerView: View {
     @State private var renamingFile: LocalSourceFile?
     @State private var renameFileName = ""
     @State private var deletingFile: LocalSourceFile?
+    @State private var showDeleteAll = false
+    @State private var showBundleManager = false
     @State private var keySource: OfflineSource?
     @State private var loginSource: OfflineSource?
 
@@ -105,6 +107,10 @@ struct LocalSourceManagerView: View {
         }
         .sheet(item: $testingSource) { source in
             NavigationStack { LocalSourceDebugView(source: source) }
+        }
+        .sheet(isPresented: $showBundleManager) {
+            LocalSourceBundleManagerView()
+                .onDisappear { sourceStore.reload(); reload() }
         }
         .sheet(isPresented: $showQRImport) {
             QRCodeImportView { code in
@@ -326,6 +332,12 @@ struct LocalSourceManagerView: View {
         .safeAreaInset(edge: .bottom) {
             if editMode.isEditing { batchBar }
         }
+        .confirmationDialog("删除全部本地书源？", isPresented: $showDeleteAll, titleVisibility: .visible) {
+            Button("全部删除", role: .destructive) { deleteAll() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会删除本机全部书源文件和书架里的对应网络书，操作不可恢复。")
+        }
         .confirmationDialog("删除已选的 \(selection.count) 个书源？", isPresented: $showBatchDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
                 Task { await batchDelete() }
@@ -354,6 +366,9 @@ struct LocalSourceManagerView: View {
                             Image(systemName: "key.fill")
                                 .font(.system(size: 9))
                                 .foregroundStyle(.orange)
+                        }
+                        if source.invalid {
+                            Text("失效").font(.system(size: 10, weight: .semibold)).foregroundStyle(.red)
                         }
                         Text(source.type == "webview" ? "WebView" : "规则")
                             .font(.system(size: 10))
@@ -486,10 +501,20 @@ struct LocalSourceManagerView: View {
                 } label: {
                     Label("检测书源密钥", systemImage: "key.viewfinder")
                 }
+                Button {
+                    showBundleManager = true
+                } label: {
+                    Label("批次管理", systemImage: "shippingbox")
+                }
                 Button(role: .destructive) {
                     Task { await purgeInvalid() }
                 } label: {
                     Label("清理失效书源", systemImage: "trash.slash")
+                }
+                Button(role: .destructive) {
+                    showDeleteAll = true
+                } label: {
+                    Label("删除全部书源", systemImage: "trash")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -582,12 +607,21 @@ struct LocalSourceManagerView: View {
         var ok = 0
         var failed: [String] = []
         for source in targets {
-            let result = await sourceStore.testSource(source, keyword: "斗罗大陆")
+            let result = await sourceStore.testSource(source, keyword: "斗罗大陆", markInvalid: true)
             if result.error == nil { ok += 1 } else { failed.append(source.name) }
         }
         busy = false
         reload()
         message = "密钥检测完成：\(ok) 个可用" + (failed.isEmpty ? "" : "，\(failed.count) 个失败：\(failed.prefix(3).joined(separator: "、"))")
+    }
+
+    private func deleteAll() {
+        let ids = sourceStore.sources.map(\.id)
+        for file in store.files { store.delete(file) }
+        for id in ids { LocalSourceShelf.shared.removeBooks(ofSource: id) }
+        sourceStore.reload()
+        reload()
+        message = "已删除全部书源"
     }
 
     private func purgeInvalid() async {
@@ -620,7 +654,7 @@ struct LocalSourceManagerView: View {
                 bundle: source.fileName,
                 enabled: sourceStore.isEnabled(source),
                 type: source.isWebViewSource ? "webview" : "rule",
-                invalid: false,
+                invalid: sourceStore.isInvalid(source),
                 hasKey: !OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty,
                 requiresKey: source.requiresKey
             )

@@ -116,12 +116,14 @@ final class OfflineSourceStore: ObservableObject {
 
     @Published private(set) var sources: [OfflineSource] = []
     @Published private(set) var enabledIDs: Set<String> = []
+    @Published private(set) var invalidIDs: Set<String> = []
 
     private var runtimes: [String: any OfflineBookRuntime] = [:]
     private var searchTask: Task<Void, Never>?
     private let enabledKey = "offline.enabledSources"
     private let healthKey = "offline.sourceHealth"
     private let orderKey = "offline.sourceOrder"
+    private let invalidKey = "offline.invalidSources"
 
     private struct Health: Codable {
         var ok = 0
@@ -131,6 +133,7 @@ final class OfflineSourceStore: ObservableObject {
     }
 
     private init() {
+        invalidIDs = Set(UserDefaults.standard.stringArray(forKey: invalidKey) ?? [])
         load()
     }
 
@@ -180,6 +183,9 @@ final class OfflineSourceStore: ObservableObject {
         runtimes.values.forEach { $0.dispose() }
         runtimes.removeAll()
         load()
+        let ids = Set(sources.map(\.id))
+        invalidIDs = invalidIDs.filter { ids.contains($0) }
+        UserDefaults.standard.set(Array(invalidIDs), forKey: invalidKey)
     }
 
     private func load() {
@@ -419,12 +425,9 @@ final class OfflineSourceStore: ObservableObject {
     }
 
     /// 曾经失败、从未成功过的源，供“清理失效书源”使用。
+    /// 与后端一致：只返回被“检测并标记失效”的书源。
     func invalidSources() -> [OfflineSource] {
-        let map = healthMap()
-        return sources.filter { source in
-            guard let item = map[source.id] else { return false }
-            return item.ok == 0 && item.fail > 0
-        }
+        sources.filter { invalidIDs.contains($0.id) }
     }
 
     private func searchOne(_ source: OfflineSource, word: String) async -> SearchOutcome {
@@ -466,7 +469,14 @@ final class OfflineSourceStore: ObservableObject {
     }
 
     /// 单源检测：返回结果数量或错误。
-    func testSource(_ source: OfflineSource, keyword: String) async -> (count: Int, error: String?) {
+    func isInvalid(_ source: OfflineSource) -> Bool { invalidIDs.contains(source.id) }
+
+    func setInvalid(_ source: OfflineSource, _ value: Bool) {
+        if value { invalidIDs.insert(source.id) } else { invalidIDs.remove(source.id) }
+        UserDefaults.standard.set(Array(invalidIDs), forKey: invalidKey)
+    }
+
+    func testSource(_ source: OfflineSource, keyword: String, markInvalid: Bool = false) async -> (count: Int, error: String?) {
         if source.requiresKey, OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty {
             return (0, "需要先填写书源密钥")
         }
@@ -479,8 +489,10 @@ final class OfflineSourceStore: ObservableObject {
             let runtime = try await runtime(for: source)
             let value = try await runtime.search(keyword, page: 1)
             recordHealth(source, success: !value.isEmpty)
+            if markInvalid { setInvalid(source, false) }
             return (value.count, nil)
         } catch {
+            if markInvalid { setInvalid(source, true) }
             return (0, error.localizedDescription)
         }
     }

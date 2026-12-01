@@ -469,6 +469,11 @@ struct SourcesView: View {
                     Label("测试书源", systemImage: "checkmark.seal")
                 }
                 Button {
+                    Task { await checkKeys() }
+                } label: {
+                    Label("检测书源密钥", systemImage: "key.viewfinder")
+                }
+                Button {
                     showGroupManager = true
                 } label: {
                     Label("管理分组", systemImage: "folder")

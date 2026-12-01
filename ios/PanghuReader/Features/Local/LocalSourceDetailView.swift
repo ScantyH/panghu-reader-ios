@@ -16,6 +16,7 @@ struct LocalSourceDetailView: View {
     @State private var showTest = false
     @State private var checking = false
     @State private var checkResult: String?
+    @State private var showVars = false
 
     var body: some View {
         Form {
@@ -41,10 +42,10 @@ struct LocalSourceDetailView: View {
                 }
             }
 
-            if !comment.isEmpty {
-                Section("备注") {
-                    Text(comment).font(.footnote)
-                }
+            Section("备注") {
+                TextField("备注（可留空）", text: $comment, axis: .vertical)
+                    .lineLimit(2...6)
+                Button("保存备注") { saveComment() }
             }
 
             Section {
@@ -104,6 +105,11 @@ struct LocalSourceDetailView: View {
                     }
                 }
                 .disabled(checking)
+                Button {
+                    showVars = true
+                } label: {
+                    Label("书源变量", systemImage: "curlybraces.square")
+                }
                 NavigationLink {
                     LocalSourceLinesView(source: source)
                 } label: {
@@ -113,6 +119,14 @@ struct LocalSourceDetailView: View {
                     LocalSourceDebugView(source: source)
                 } label: {
                     Label("分阶段调试", systemImage: "ladybug")
+                }
+                if sourceStore.isInvalid(source) {
+                    Button {
+                        sourceStore.setInvalid(source, false)
+                        message = "已清除失效标记"
+                    } label: {
+                        Label("清除失效标记", systemImage: "checkmark.circle")
+                    }
                 }
             }
 
@@ -144,6 +158,9 @@ struct LocalSourceDetailView: View {
         }
         .sheet(isPresented: $showTest) {
             LocalSourceTestView(source: source)
+        }
+        .sheet(isPresented: $showVars) {
+            OfflineSourceVarsView(source: source)
         }
         .confirmationDialog("删除书源？", isPresented: $showDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
@@ -194,12 +211,12 @@ struct LocalSourceDetailView: View {
         checkResult = nil
         let pingMs = await Self.ping(source.bookSourceUrl)
         let started = Date()
-        let result = await sourceStore.testSource(source, keyword: "斗罗大陆")
+        let result = await sourceStore.testSource(source, keyword: "斗罗大陆", markInvalid: true)
         let searchMs = Int(Date().timeIntervalSince(started) * 1000)
         checking = false
         let pingText = pingMs.map { "连通 \($0) ms" } ?? "地址不通（或不允许直接访问）"
         if let error = result.error {
-            checkResult = "\(keyCheck ? "密钥检测" : "可用性检测")失败：\(pingText)；搜索失败：\(error)"
+            checkResult = "\(keyCheck ? "密钥检测" : "可用性检测")失败：\(pingText)；搜索失败：\(error)（已标记为失效）"
         } else {
             checkResult = "可用（\(pingText)，搜索 \(result.count) 个结果，\(searchMs) ms）"
         }
@@ -221,6 +238,27 @@ struct LocalSourceDetailView: View {
             return Int(Date().timeIntervalSince(started) * 1000)
         }
         return nil
+    }
+
+    private func saveComment() {
+        guard let data = source.rawJSON.data(using: .utf8),
+              var dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            message = "书源 JSON 解析失败"
+            return
+        }
+        dict["bookSourceComment"] = comment
+        guard let newData = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]),
+              let json = String(data: newData, encoding: .utf8) else {
+            message = "备注保存失败"
+            return
+        }
+        do {
+            try store.updateSourceJSON(url: source.bookSourceUrl, json: json)
+            sourceStore.reload()
+            message = "备注已保存"
+        } catch {
+            message = error.localizedDescription
+        }
     }
 
     private func saveKey() {
