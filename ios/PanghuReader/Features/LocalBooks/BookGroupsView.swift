@@ -15,6 +15,8 @@ struct BookGroupsView: View {
     @State private var loading = true
     @State private var showOrder = false
     @State private var showDelete = false
+    @State private var showNewGroup = false
+    @State private var newGroupName = ""
     @State private var message: String?
 
     private var ungrouped: [Book] {
@@ -59,6 +61,12 @@ struct BookGroupsView: View {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button {
+                        newGroupName = ""
+                        showNewGroup = true
+                    } label: {
+                        Label("新建分组", systemImage: "plus")
+                    }
+                    Button {
                         showOrder = true
                     } label: {
                         Label("调整分组顺序", systemImage: "arrow.up.arrow.down")
@@ -96,6 +104,11 @@ struct BookGroupsView: View {
         .sheet(isPresented: $showDelete, onDismiss: { Task { await load() } }) {
             DeleteGroupsView(groups: groups)
         }
+        .alert("新建分组", isPresented: $showNewGroup) {
+            TextField("分组名称", text: $newGroupName)
+            Button("创建") { createGroup() }
+            Button("取消", role: .cancel) {}
+        }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -117,8 +130,28 @@ struct BookGroupsView: View {
         }
     }
 
-    private func load() async {
+    private func createGroup() {
+        let name = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
         if session.localMode {
+            library.addGroup(name)
+            newGroupName = ""
+            Task { await load() }
+            return
+        }
+        guard let client = session.client else { return }
+        Task {
+            do {
+                try await client.saveBookGroup(groupId: nil, name: name)
+                newGroupName = ""
+                await load()
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private func load() async {        if session.localMode {
             let snapshot = ShelfBridge.snapshot()
             books = snapshot.books
             groups = snapshot.groups

@@ -90,13 +90,7 @@ struct MeView: View {
                     } label: {
                         Label("存储用量", systemImage: "chart.pie")
                     }
-                    if session.localMode {
-                        NavigationLink {
-                            LocalServerCacheHintView()
-                        } label: {
-                            Label("服务端缓存", systemImage: "externaldrive.badge.icloud")
-                        }
-                    } else {
+                    if !session.localMode {
                         NavigationLink {
                             ServerCacheView()
                         } label: {

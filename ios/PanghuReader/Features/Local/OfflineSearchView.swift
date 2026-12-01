@@ -304,7 +304,18 @@ struct OfflineSearchView: View {
             message = "所选书源都已在「书源管理」里停用；请打开对应开关，或重新选择要搜的书源"
             return
         }
-        let chosen = scopeURLs
+        // 没有勾选任何书源时，本地模式只搜 WebView 类书源（胖虎这类），
+        // 不再一次跑上千个规则源，避免搜出 97看 之类的杂源结果。
+        let chosen: [String]
+        if rawSelection.isEmpty {
+            chosen = store.executableSources.filter(\.isWebViewSource).map(\.bookSourceUrl)
+            guard !chosen.isEmpty else {
+                message = "请先在「书源选择」里勾选要搜索的书源"
+                return
+            }
+        } else {
+            chosen = scopeURLs
+        }
         guard !store.executableSources.isEmpty else {
             message = "没有可执行的本地书源，请先在「书源管理」导入并启用"
             return
