@@ -286,7 +286,14 @@ final class OfflineSourceStore: ObservableObject {
         }
         let ordered = sources.sorted { healthScore($0) > healthScore($1) }
         guard !ordered.isEmpty else {
-            onError("没有已启用的可执行书源，请到「书源与订阅」启用书源")
+            // 和后端一致：需要密钥又没填的源不弹窗打断搜索，只在真的搜不了时提示一次。
+            if executableSources.contains(where: {
+                $0.requiresKey && OfflineSourceVars.key(for: $0.bookSourceUrl).isEmpty
+            }) {
+                onError("选中的书源需要密钥，已自动跳过；到「书源管理」填写密钥后即可搜索")
+            } else {
+                onError("没有已启用的可执行书源，请到「书源与订阅」启用书源")
+            }
             onEnd()
             return
         }
