@@ -180,6 +180,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     // MARK: - 导航
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        CookieSync.sync(from: webView)
         finishNavigation(error: nil)
     }
 

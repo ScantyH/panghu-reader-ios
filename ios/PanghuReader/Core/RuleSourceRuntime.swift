@@ -41,6 +41,7 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
         webView.customUserAgent = Self.userAgent
         webView.alpha = 0.01
         self.webView = webView
+        CookieSync.seed(into: webView)
         if let window = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .flatMap({ $0.windows })
@@ -137,6 +138,7 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
     // MARK: - 导航
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        CookieSync.sync(from: webView)
         finishNavigation(error: nil)
     }
 

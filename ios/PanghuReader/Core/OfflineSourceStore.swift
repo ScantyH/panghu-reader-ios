@@ -260,6 +260,7 @@ final class OfflineSourceStore: ObservableObject {
         sourceID: String? = nil,
         sourceIDs: [String] = [],
         concurrency: Int = 8,
+        timeoutSeconds: Double = 30,
         onBooks: @escaping ([OfflineSearchBook]) -> Void,
         onError: @escaping (String) -> Void,
         onEnd: @escaping () -> Void
@@ -309,7 +310,7 @@ final class OfflineSourceStore: ObservableObject {
                     let source = limited[next]
                     next += 1
                     group.addTask { @MainActor in
-                        await self.searchOne(source, word: word)
+                        await self.searchOneTimed(source, word: word, seconds: timeoutSeconds)
                     }
                 }
                 while let outcome = await group.next() {
@@ -392,6 +393,33 @@ final class OfflineSourceStore: ObservableObject {
         return Double(item.ok) * 2 - Double(item.fail) * 3 + recent
     }
 
+    /// 单源超时，和服务端 SSE 的 30 秒/源一致。
+    private func searchOneTimed(_ source: OfflineSource, word: String, seconds: Double) async -> SearchOutcome {
+        await withTaskGroup(of: SearchOutcome?.self) { group in
+            group.addTask { await self.searchOne(source, word: word) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(3, seconds) * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? SearchOutcome(
+                source: source,
+                books: [],
+                error: "\(source.name)：搜索超时（\(Int(seconds)) 秒）"
+            )
+        }
+    }
+
+    /// 曾经失败、从未成功过的源，供“清理失效书源”使用。
+    func invalidSources() -> [OfflineSource] {
+        let map = healthMap()
+        return sources.filter { source in
+            guard let item = map[source.id] else { return false }
+            return item.ok == 0 && item.fail > 0
+        }
+    }
+
     private func searchOne(_ source: OfflineSource, word: String) async -> SearchOutcome {
         if source.requiresKey,
            OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty {
@@ -418,10 +446,14 @@ final class OfflineSourceStore: ObservableObject {
             let books = value.compactMap { makeBook($0, source: source) }
             return SearchOutcome(source: source, books: books, error: nil)
         } catch {
+            var message = error.localizedDescription
+            if message.contains("暂不支持") || message.contains("需要同步网络") {
+                message += "（本地引擎暂不支持该能力，可改用后端模式）"
+            }
             return SearchOutcome(
                 source: source,
                 books: [],
-                error: "\(source.name)：\(error.localizedDescription)"
+                error: "\(source.name)：\(message)"
             )
         }
     }

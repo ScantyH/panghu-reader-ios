@@ -17,6 +17,7 @@ struct OfflineSearchView: View {
     @State private var opening: OfflineSearchBook?
     @AppStorage("local.search.selectedSources") private var selectedSourceRaw = ""
     @AppStorage("local.search.precise") private var preciseSearch = false
+    @AppStorage("local.search.concurrency") private var searchConcurrency = 6
     @State private var showSourcePicker = false
     @State private var showSourcesSheet = false
     @State private var autoSearchTask: Task<Void, Never>?
@@ -209,6 +210,7 @@ struct OfflineSearchView: View {
         ToolbarItem(placement: .navigationBarTrailing) {
             Menu {
                 Toggle("精准搜索", isOn: $preciseSearch)
+                Stepper("并发数 \(searchConcurrency)", value: $searchConcurrency, in: 1...30)
                 Button {
                     showSourcePicker = true
                 } label: {
@@ -318,7 +320,7 @@ struct OfflineSearchView: View {
             group: nil,
             sourceID: nil,
             sourceIDs: chosen,
-            concurrency: 8,
+            concurrency: max(1, min(30, searchConcurrency)),
             onBooks: { books in
                 guard searching else { return }
                 append(books)

@@ -32,6 +32,9 @@ struct LocalSourceManagerView: View {
     @State private var detailSource: OfflineSource?
     @State private var editingJSON: OfflineSource?
     @State private var testingSource: OfflineSource?
+    @State private var renamingFile: LocalSourceFile?
+    @State private var renameFileName = ""
+    @State private var deletingFile: LocalSourceFile?
     @State private var keySource: OfflineSource?
     @State private var loginSource: OfflineSource?
 
@@ -119,6 +122,37 @@ struct LocalSourceManagerView: View {
         .sheet(isPresented: $showURLImport) { urlImportSheet }
         .navigationDestination(item: $detailSource) { source in
             LocalSourceDetailView(source: source)
+        }
+        .alert("重命名批次", isPresented: Binding(
+            get: { renamingFile != nil },
+            set: { if !$0 { renamingFile = nil } }
+        )) {
+            TextField("批次名称", text: $renameFileName)
+            Button("保存") {
+                if let file = renamingFile {
+                    store.renameFile(id: file.id, to: renameFileName.trimmingCharacters(in: .whitespacesAndNewlines))
+                    sourceStore.reload()
+                    reload()
+                }
+                renamingFile = nil
+            }
+            Button("取消", role: .cancel) { renamingFile = nil }
+        }
+        .confirmationDialog("删除批次？", isPresented: Binding(
+            get: { deletingFile != nil },
+            set: { if !$0 { deletingFile = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除批次，书源一起移除", role: .destructive) {
+                if let file = deletingFile {
+                    let ids = sourceStore.sources.filter { $0.fileID == file.id }.map(\.id)
+                    store.delete(file)
+                    sourceStore.reload()
+                    for id in ids { LocalSourceShelf.shared.removeBooks(ofSource: id) }
+                    reload()
+                }
+                deletingFile = nil
+            }
+            Button("取消", role: .cancel) { deletingFile = nil }
         }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
@@ -212,6 +246,31 @@ struct LocalSourceManagerView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .contextMenu {
+                        if let file = store.files.first(where: { $0.name == group }) {
+                            Button {
+                                renameFileName = file.name
+                                renamingFile = file
+                            } label: {
+                                Label("重命名批次", systemImage: "pencil")
+                            }
+                            Menu("合并批次到本批") {
+                                ForEach(store.files.filter { $0.id != file.id }) { other in
+                                    Button(other.name) {
+                                        store.merge([other], into: file)
+                                        sourceStore.reload()
+                                        reload()
+                                        message = "已把「\(other.name)」合并进「\(file.name)」"
+                                    }
+                                }
+                            }
+                            Button(role: .destructive) {
+                                deletingFile = file
+                            } label: {
+                                Label("删除批次", systemImage: "trash")
+                            }
+                        }
+                    }
 
                     if !query.isEmpty || expandedGroups.contains(group) {
                         let limit = groupLimits[group] ?? 20
@@ -420,6 +479,16 @@ struct LocalSourceManagerView: View {
                 } label: {
                     Label("管理分组", systemImage: "folder")
                 }
+                Button {
+                    Task { await checkKeys() }
+                } label: {
+                    Label("检测书源密钥", systemImage: "key.viewfinder")
+                }
+                Button(role: .destructive) {
+                    Task { await purgeInvalid() }
+                } label: {
+                    Label("清理失效书源", systemImage: "trash.slash")
+                }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -497,6 +566,40 @@ struct LocalSourceManagerView: View {
                 }
             }
         }
+    }
+
+    // MARK: - 密钥检测 / 失效清理
+
+    private func checkKeys() async {
+        let targets = sourceStore.sources.filter { $0.requiresKey }
+        guard !targets.isEmpty else {
+            message = "没有需要密钥的书源"
+            return
+        }
+        busy = true
+        var ok = 0
+        var failed: [String] = []
+        for source in targets {
+            let result = await sourceStore.testSource(source, keyword: "斗罗大陆")
+            if result.error == nil { ok += 1 } else { failed.append(source.name) }
+        }
+        busy = false
+        reload()
+        message = "密钥检测完成：\(ok) 个可用" + (failed.isEmpty ? "" : "，\(failed.count) 个失败：\(failed.prefix(3).joined(separator: "、"))")
+    }
+
+    private func purgeInvalid() async {
+        let doomed = sourceStore.invalidSources()
+        guard !doomed.isEmpty else {
+            message = "没有检测到失效书源"
+            return
+        }
+        for source in doomed {
+            try? store.deleteSource(url: source.bookSourceUrl)
+        }
+        sourceStore.reload()
+        reload()
+        message = "已清理 \(doomed.count) 个失效书源"
     }
 
     // MARK: - 数据

@@ -121,6 +121,32 @@ final class LocalSourcesStore: ObservableObject {
         return item
     }
 
+    /// 把若干批次合并进目标批次（按 bookSourceUrl 去重），再删掉来源批次。
+    func merge(_ items: [LocalSourceFile], into target: LocalSourceFile) {
+        var merged: [[String: Any]] = []
+        var seen = Set<String>()
+        for item in [target] + items where item.id != target.id {
+            guard let data = try? Data(contentsOf: fileURL(for: item)),
+                  let json = try? JSONSerialization.jsonObject(with: data) else { continue }
+            for object in SourceImportSupport.objects(json) {
+                guard let dict = object as? [String: Any] else { continue }
+                let url = (dict["bookSourceUrl"] as? String) ?? UUID().uuidString
+                if seen.contains(url) { continue }
+                seen.insert(url)
+                merged.append(dict)
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? data.write(to: fileURL(for: target), options: .atomic)
+        for item in items where item.id != target.id {
+            try? FileManager.default.removeItem(at: fileURL(for: item))
+            files.removeAll { $0.id == item.id }
+        }
+        if let index = files.firstIndex(where: { $0.id == target.id }) {
+            files[index].count = merged.count
+        }
+        saveIndex()
+    }
     func delete(_ item: LocalSourceFile) {
         try? FileManager.default.removeItem(at: fileURL(for: item))
         files.removeAll { $0.id == item.id }
