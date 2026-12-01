@@ -28,17 +28,24 @@ struct OfflineSource: Identifiable, Hashable {
         return 0
     }
 
-    /// 胖虎这一类 WebView 源需要先填 key 才能搜索/读正文。
+    /// 与后端 reader3 完全一致的“需要密钥”判定（本地独立执行，不请求服务端）：
+    /// requiresKey = source._keyRequired === true
+    ///   || /pyqdGetKey|qdEnsureKey|source/check|source/hotfix/i.test(source.html)
     var requiresKey: Bool {
-        if isWebViewSource {
-            return html.contains("pyqdGetKey") || html.contains("qdEnsureKey")
-                || html.contains("source/check") || html.contains("source/hotfix")
+        if rawJSON.contains("_keyRequired") {
+            if let data = rawJSON.data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let flag = dict["_keyRequired"] as? Bool, flag { return true }
+                if let number = dict["_keyRequired"] as? NSNumber, number.boolValue { return true }
+                if let text = dict["_keyRequired"] as? String,
+                   text.lowercased() == "true" || text == "1" { return true }
+            }
         }
-        if isRuleSource {
-            return rawJSON.contains("{{key}}") || rawJSON.contains("{{密钥}}")
-                || rawJSON.contains("{{pyqdKey}}") || rawJSON.contains("source/key")
-        }
-        return false
+        guard !html.isEmpty else { return false }
+        return html.range(
+            of: "pyqdGetKey|qdEnsureKey|source/check|source/hotfix",
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
     }
 
     static func == (lhs: OfflineSource, rhs: OfflineSource) -> Bool {
