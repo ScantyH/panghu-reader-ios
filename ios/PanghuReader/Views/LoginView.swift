@@ -97,16 +97,16 @@ struct LoginView: View {
 
     private var background: some View {
         ZStack {
-            Color(red: 0.04, green: 0.045, blue: 0.06).ignoresSafeArea()
+            Color(red: 0.10, green: 0.09, blue: 0.065).ignoresSafeArea()
             RadialGradient(
-                colors: [Color(red: 0.42, green: 0.28, blue: 0.85).opacity(0.35), .clear],
+                colors: [Color(red: 0.96, green: 0.84, blue: 0.50).opacity(0.38), .clear],
                 center: .topTrailing,
                 startRadius: 10,
                 endRadius: 520
             )
             .ignoresSafeArea()
             RadialGradient(
-                colors: [Color(red: 0.92, green: 0.46, blue: 0.32).opacity(0.16), .clear],
+                colors: [Color(red: 0.99, green: 0.91, blue: 0.66).opacity(0.22), .clear],
                 center: .bottomLeading,
                 startRadius: 10,
                 endRadius: 480
@@ -181,7 +181,7 @@ struct LoginView: View {
             HStack(spacing: 10) {
                 Image(systemName: "server.rack")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Color(red: 0.62, green: 0.5, blue: 1))
+                    .foregroundStyle(Color(red: 0.96, green: 0.85, blue: 0.55))
                 Text(session.instance.isEmpty ? "填写服务器地址（例如 \(Session.instancePlaceholder)）" : session.instance)
                     .font(.footnote.monospaced())
                     .foregroundStyle(.white.opacity(0.7))
@@ -255,11 +255,11 @@ struct LoginView: View {
             Toggle(isOn: $session.keepSignedIn) {
                 Text("保持登录").font(.subheadline).foregroundStyle(.white.opacity(0.85))
             }
-            .tint(Color(red: 0.55, green: 0.4, blue: 1))
+            .tint(Color(red: 0.95, green: 0.83, blue: 0.48))
             Toggle(isOn: $session.rememberPassword) {
                 Text("记住账号密码").font(.subheadline).foregroundStyle(.white.opacity(0.85))
             }
-            .tint(Color(red: 0.55, green: 0.4, blue: 1))
+            .tint(Color(red: 0.95, green: 0.83, blue: 0.48))
         }
         .padding(.horizontal, 4)
     }
@@ -268,25 +268,25 @@ struct LoginView: View {
         Button(action: submit) {
             HStack(spacing: 8) {
                 if busy {
-                    ProgressView().tint(.white)
+                    ProgressView().tint(Color(red: 0.21, green: 0.15, blue: 0.05))
                 } else {
                     Text("登录").font(.headline)
                     Image(systemName: "arrow.right")
                         .font(.subheadline.weight(.semibold))
                 }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(Color(red: 0.21, green: 0.15, blue: 0.05))
             .frame(maxWidth: .infinity)
             .frame(height: 54)
             .background(
                 LinearGradient(
-                    colors: [Color(red: 0.55, green: 0.36, blue: 0.98), Color(red: 0.42, green: 0.27, blue: 0.9)],
+                    colors: [Color(red: 0.97, green: 0.86, blue: 0.55), Color(red: 0.92, green: 0.75, blue: 0.36)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
                 in: Capsule()
             )
-            .shadow(color: Color(red: 0.45, green: 0.3, blue: 0.95).opacity(0.45), radius: 18, y: 8)
+            .shadow(color: Color(red: 0.93, green: 0.77, blue: 0.38).opacity(0.35), radius: 18, y: 8)
         }
         .buttonStyle(.plain)
         .disabled(busy)
@@ -319,7 +319,7 @@ struct LoginView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
             }
-            Text("账号信息只会发送到当前服务；记住的账号密码仅保存在本机 Keychain。")
+            Text("账号信息只会发送到当前服务；记住的账号密码仅保存在本机。")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.4))
                 .multilineTextAlignment(.center)

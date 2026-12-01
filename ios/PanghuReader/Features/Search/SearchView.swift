@@ -58,7 +58,6 @@ struct SearchView: View {
             .navigationTitle("搜索")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名 / 作者")
             .onSubmit(of: .search) { runSearch() }
-            .toolbar { toolbar }
             .task {
                 await loadBundles()
                 if let client = session.client {
@@ -173,8 +172,9 @@ struct SearchView: View {
         guard !key.isEmpty, !searching, let client = session.client else { return }
         let chosen = selectedSourceUrls
         let enabledURLs = Set(sources.filter(\.enabled).map(\.bookSourceUrl))
-        let effective = chosen.filter { enabledURLs.contains($0) }
-        if !chosen.isEmpty, effective.isEmpty {
+        // 书源列表还没加载完时不做本地过滤，交给服务端按开关过滤，避免误报全部停用。
+        let effective = sources.isEmpty ? chosen : chosen.filter { enabledURLs.contains($0) }
+        if !sources.isEmpty, !chosen.isEmpty, effective.isEmpty {
             searched = true
             hits = []
             searching = false
@@ -191,9 +191,9 @@ struct SearchView: View {
             baseURL: client.baseURL,
             token: client.token,
             key: key,
-            bundle: scope.isEmpty ? nil : scope,
-            group: groupScope.isEmpty ? nil : groupScope,
-            sourceUrl: sourceScope.isEmpty ? nil : sourceScope,
+            bundle: nil,
+            group: nil,
+            sourceUrl: nil,
             sourceUrls: effective,
             concurrency: searchConcurrency,
             onBooks: { books in

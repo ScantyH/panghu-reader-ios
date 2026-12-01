@@ -101,7 +101,6 @@ struct OfflineSearchView: View {
                     runSearch()
                 }
             }
-            .toolbar { toolbar }
             .onDisappear {
                 autoSearchTask?.cancel()
                 if searching {

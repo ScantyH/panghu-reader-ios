@@ -180,9 +180,8 @@ final class Session: ObservableObject {
         signedIn = false
         authEnabled = nil
         localMode = false
-        UserDefaults.standard.removeObject(forKey: "savedPassword")
-        UserDefaults.standard.removeObject(forKey: "savedUsername")
-        Self.purgeKeychainCredentials()
+        // 只清登录态；勾了“记住账号密码”时保留凭据，后端重启后登录页直接回填。
+        Keychain.delete("token")
     }
 
     /// 登录：先探测实例是否开启账号体系；单用户实例直接进入。
