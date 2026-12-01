@@ -14,6 +14,8 @@ struct LocalSourceDetailView: View {
     @State private var showDelete = false
     @State private var showJSON = false
     @State private var showTest = false
+    @State private var checking = false
+    @State private var checkResult: String?
 
     var body: some View {
         Form {
@@ -51,9 +53,24 @@ struct LocalSourceDetailView: View {
                     .autocorrectionDisabled()
                 Button("保存密钥") { saveKey() }
                 if source.requiresKey {
-                    Text("该书源检测为需要密钥；不填密钥时发现页搜索会自动跳过。")
+                    Button {
+                        Task { await checkAvailability(keyCheck: true) }
+                    } label: {
+                        HStack {
+                            Label(checking ? "检测中…" : "检测密钥 / 连通性", systemImage: "key.viewfinder")
+                            Spacer()
+                            if checking { ProgressView().controlSize(.small) }
+                        }
+                    }
+                    .disabled(checking)
+                    Text("检测会用当前密钥真实搜索一次，并测试书源地址连通性；不填密钥时发现页搜索会自动跳过。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                }
+                if let checkResult {
+                    Text(checkResult)
+                        .font(.caption)
+                        .foregroundStyle(checkResult.hasPrefix("可用") || checkResult.hasPrefix("连通") ? Color.secondary : Color.red)
                 }
             } header: {
                 Text("书源密钥")
@@ -77,6 +94,16 @@ struct LocalSourceDetailView: View {
                 } label: {
                     Label("测试搜索", systemImage: "magnifyingglass")
                 }
+                Button {
+                    Task { await checkAvailability(keyCheck: false) }
+                } label: {
+                    HStack {
+                        Label(checking ? "检测中…" : "检测可用性", systemImage: "checkmark.seal")
+                        Spacer()
+                        if checking { ProgressView().controlSize(.small) }
+                    }
+                }
+                .disabled(checking)
                 NavigationLink {
                     LocalSourceLinesView(source: source)
                 } label: {
@@ -148,6 +175,52 @@ struct LocalSourceDetailView: View {
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func checkAvailability(keyCheck: Bool) async {
+        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if source.requiresKey, value.isEmpty {
+            message = "请先填写书源密钥再检测"
+            return
+        }
+        if !value.isEmpty {
+            var vars = OfflineSourceVars.load(source.bookSourceUrl)
+            vars["密钥"] = value
+            vars["key"] = value
+            OfflineSourceVars.save(source.bookSourceUrl, vars)
+            sourceStore.resetRuntime(source.id)
+        }
+        checking = true
+        checkResult = nil
+        let pingMs = await Self.ping(source.bookSourceUrl)
+        let started = Date()
+        let result = await sourceStore.testSource(source, keyword: "斗罗大陆")
+        let searchMs = Int(Date().timeIntervalSince(started) * 1000)
+        checking = false
+        let pingText = pingMs.map { "连通 \($0) ms" } ?? "地址不通（或不允许直接访问）"
+        if let error = result.error {
+            checkResult = "\(keyCheck ? "密钥检测" : "可用性检测")失败：\(pingText)；搜索失败：\(error)"
+        } else {
+            checkResult = "可用（\(pingText)，搜索 \(result.count) 个结果，\(searchMs) ms）"
+        }
+        message = checkResult
+    }
+
+    private static func ping(_ raw: String) async -> Int? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return nil }
+        if !text.contains("://") { text = "https://" + text }
+        guard let url = URL(string: text) else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        let started = Date()
+        if let (_, response) = try? await URLSession.shared.data(for: request),
+           let http = response as? HTTPURLResponse,
+           (200..<500).contains(http.statusCode) {
+            return Int(Date().timeIntervalSince(started) * 1000)
+        }
+        return nil
     }
 
     private func saveKey() {
