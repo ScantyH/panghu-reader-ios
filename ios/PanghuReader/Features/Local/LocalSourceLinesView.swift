@@ -6,6 +6,7 @@ struct LocalSourceLinesView: View {
     @State private var message: String?
     @State private var latency: [String: Int] = [:]
     @State private var failedLines: Set<String> = []
+    @State private var lineErrors: [String: String] = [:]
     @State private var checking = false
 
     private var lines: [(String, String)] {
@@ -54,7 +55,7 @@ struct LocalSourceLinesView: View {
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             } else if failedLines.contains(line.1) {
-                                Text("不可用")
+                                Text(lineErrors[line.1] ?? "不可用")
                                     .font(.caption2)
                                     .foregroundStyle(.red)
                             }
@@ -105,54 +106,81 @@ struct LocalSourceLinesView: View {
         checking = true
         let key = OfflineSourceVars.key(for: source.bookSourceUrl)
         for line in lines {
-            if let ms = await Self.measure(line.1, key: key) {
+            let result = await Self.measure(line.1, key: key)
+            latency[line.1] = result.ms
+            if let ms = result.ms {
                 latency[line.1] = ms
                 failedLines.remove(line.1)
+                lineErrors.removeValue(forKey: line.1)
             } else {
-                latency[line.1] = nil
                 failedLines.insert(line.1)
+                lineErrors[line.1] = result.reason ?? "不可用"
             }
         }
         checking = false
     }
 
-    private static func measure(_ raw: String, key: String) async -> Int? {
+    private static func measure(_ raw: String, key: String) async -> (ms: Int?, reason: String?) {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty { return nil }
+        if text.isEmpty { return (nil, "空地址") }
         var candidates: [String] = []
         if text.contains("://") {
             candidates = [text]
         } else if text.contains(":") {
-            // 只写了 host:port 时，http 优先（胖虎这类 API 走 http），再试 https。
             candidates = ["http://" + text, "https://" + text]
         } else {
             candidates = ["https://" + text, "http://" + text]
         }
+        var reasons: [String] = []
         for candidate in candidates {
-            // 有密钥时用 /source/check 做真实可用性探测；根路径 401 只说明管理面板要登录。
             var probe = candidate
             if !key.isEmpty {
                 let escaped = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? key
                 probe = candidate.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/source/check?k=" + escaped
             }
-            guard let url = URL(string: probe) else { continue }
-            // 先 HEAD，很多 API 网关不支持 HEAD，再用 GET（只取 1 字节）兜底。
+            guard let url = URL(string: probe) else {
+                reasons.append("地址不合法")
+                continue
+            }
             for method in ["HEAD", "GET"] {
                 var request = URLRequest(url: url)
                 request.timeoutInterval = 8
                 request.httpMethod = method
                 request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-                request.setValue("1", forHTTPHeaderField: "Range-Only")
                 if method == "GET" { request.setValue("bytes=0-0", forHTTPHeaderField: "Range") }
                 let started = Date()
-                if let (_, response) = try? await URLSession.shared.data(for: request),
-                   let http = response as? HTTPURLResponse,
-                   http.statusCode < 500 {
-                    return Int(Date().timeIntervalSince(started) * 1000)
+                do {
+                    let (data, response) = try await URLSession.shared.data(for: request)
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    if code < 500 {
+                        // 有密钥时 /source/check 返回 {"ok":true}；200 但不是 ok 说明密钥无效。
+                        if !key.isEmpty, code == 200,
+                           let body = String(data: data, encoding: .utf8),
+                           body.contains("\"ok\":false") || body.contains("\"ok\": false") {
+                            return (nil, "密钥无效")
+                        }
+                        return (Int(Date().timeIntervalSince(started) * 1000), nil)
+                    }
+                    reasons.append("HTTP \(code)")
+                } catch {
+                    reasons.append(Self.shortError(error))
                 }
             }
         }
-        return nil
+        return (nil, reasons.first ?? "不可用")
+    }
+
+    private static func shortError(_ error: Error) -> String {
+        let ns = error as NSError
+        switch ns.code {
+        case NSURLErrorTimedOut: return "超时"
+        case NSURLErrorCannotConnectToHost: return "端口不通"
+        case NSURLErrorCannotFindHost: return "域名解析失败"
+        case NSURLErrorNotConnectedToInternet: return "没联网"
+        case NSURLErrorSecureConnectionFailed: return "TLS 失败"
+        case NSURLErrorAppTransportSecurityRequiresSecureConnection: return "ATS 拦截"
+        default: return "错误 \(ns.code)"
+        }
     }
 
     private func selectLine(_ url: String) {
