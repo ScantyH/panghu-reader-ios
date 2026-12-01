@@ -17,7 +17,6 @@ struct OfflineSearchView: View {
     @State private var showSourcePicker = false
     @State private var showSourcesSheet = false
     @State private var autoSearchTask: Task<Void, Never>?
-    @State private var keySource: OfflineSource?
     private let initialSourceID: String?
 
     init(initialSourceID: String? = nil) {
@@ -186,9 +185,6 @@ struct OfflineSearchView: View {
                 let filtered = saved.filter { alive.contains($0) }
                 if filtered != saved { selectedSourceRaw = filtered.joined(separator: "\n") }
             }
-            .sheet(item: $keySource, onDismiss: { runSearch() }) { source in
-                OfflineSourceVarsView(source: source)
-            }
             .sheet(isPresented: $showSourcesSheet) {
                 LocalDiscoverSourcesView()
             }
@@ -215,12 +211,6 @@ struct OfflineSearchView: View {
         }
     }
 
-    private var keylessSource: OfflineSource? {
-        store.executableSources.first {
-            $0.requiresKey && OfflineSourceVars.key(for: $0.bookSourceUrl).isEmpty
-        }
-    }
-
     private var scopeGroups: [String] {
         Array(Set(store.executableSources.map { $0.group.isEmpty ? "__none__" : $0.group }))
             .sorted { scopeLabel($0).localizedStandardCompare(scopeLabel($1)) == .orderedAscending }
@@ -238,11 +228,6 @@ struct OfflineSearchView: View {
         }
         guard !store.executableSources.isEmpty else {
             message = "没有可执行的本地书源，请先在「书源与订阅」导入并启用"
-            return
-        }
-        if let keyless = keylessSource {
-            keySource = keyless
-            message = "《\(keyless.name)》需要密钥，填写后会自动重新搜索"
             return
         }
         let alive = Set(store.executableSources.map(\.bookSourceUrl))

@@ -27,9 +27,8 @@ struct PanghuReaderApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if session.signedIn, session.localMode {
-                    LocalMainView()
-                } else if session.signedIn, session.client != nil {
+                // 后端模式与本地模式共用同一套主界面，只在数据来源上分流。
+                if session.signedIn {
                     MainTabView()
                 } else {
                     LoginView()

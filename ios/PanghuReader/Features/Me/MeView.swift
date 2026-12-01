@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// 「我的」页：后端模式与本地模式共用同一套列表、同一套液态玻璃样式。
+/// 本地模式只是把目标页换成等价的本机实现，服务器专属的入口不伪造。
 struct MeView: View {
     @EnvironmentObject private var session: Session
     @State private var info: UserInfo?
@@ -45,56 +47,89 @@ struct MeView: View {
                 }
 
                 Section("阅读") {
-                    NavigationLink { SourcesView() } label: {
+                    NavigationLink {
+                        if session.localMode { LocalSourcesView() } else { SourcesView() }
+                    } label: {
                         Label("书源管理", systemImage: "link")
                     }
-                    NavigationLink { BookmarksView() } label: {
+                    NavigationLink {
+                        if session.localMode { LocalAllBookmarksView() } else { BookmarksView() }
+                    } label: {
                         Label("书签", systemImage: "bookmark")
                     }
-                    NavigationLink { RssView() } label: {
+                    NavigationLink {
+                        if session.localMode { LocalRssView() } else { RssView() }
+                    } label: {
                         Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
                     }
-                    NavigationLink { ReplaceRulesView() } label: {
+                    NavigationLink {
+                        if session.localMode { LocalReplaceRulesView() } else { ReplaceRulesView() }
+                    } label: {
                         Label("替换规则", systemImage: "wand.and.stars")
                     }
                 }
 
                 Section("数据") {
-                    NavigationLink { LocalBooksView() } label: {
-                        Label("本地书与分组", systemImage: "folder.badge.plus")
+                    NavigationLink {
+                        BookGroupsView()
+                    } label: {
+                        Label("书籍与分组", systemImage: "folder.badge.plus")
                     }
-                    NavigationLink { WarehouseView() } label: {
+                    NavigationLink {
+                        if session.localMode { LocalBooksView() } else { WarehouseView() }
+                    } label: {
                         Label("书仓管理", systemImage: "books.vertical")
                     }
-                    NavigationLink { CacheView() } label: {
+                    NavigationLink {
+                        CacheView()
+                    } label: {
                         Label("章节缓存", systemImage: "internaldrive")
                     }
-                    NavigationLink { StorageUsageView() } label: {
+                    NavigationLink {
+                        StorageUsageView()
+                    } label: {
                         Label("存储用量", systemImage: "chart.pie")
                     }
-                    NavigationLink { ServerCacheView() } label: {
-                        Label("服务端缓存", systemImage: "externaldrive.badge.icloud")
+                    if !session.localMode {
+                        NavigationLink {
+                            ServerCacheView()
+                        } label: {
+                            Label("服务端缓存", systemImage: "externaldrive.badge.icloud")
+                        }
                     }
-                    NavigationLink { BackupView() } label: {
+                    NavigationLink {
+                        if session.localMode { LocalBackupView() } else { BackupView() }
+                    } label: {
                         Label("备份与恢复", systemImage: "externaldrive")
                     }
                 }
 
                 Section("设置") {
-                    NavigationLink { AboutView() } label: {
+                    NavigationLink {
+                        AboutView()
+                    } label: {
                         Label("关于与版本信息", systemImage: "info.circle")
                     }
                 }
 
                 Section("服务器") {
-                    LabeledContent("实例", value: session.instance)
+                    if !session.localMode {
+                        LabeledContent("实例", value: session.instance)
+                    }
                     Button {
                         showSwitchServer = true
                     } label: {
                         Label("切换后端 / 本地模式", systemImage: "arrow.triangle.2.circlepath")
                     }
-                    NavigationLink { DiagnosticsView() } label: {
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
                         Label("诊断日志", systemImage: "list.bullet.rectangle")
+                    }
+                    if session.localMode {
+                        Button("退出本地模式", role: .destructive) {
+                            session.exitLocalMode()
+                        }
                     }
                 }
             }

@@ -2,7 +2,10 @@ import SwiftUI
 import Foundation
 
 struct StorageUsageView: View {
+    @EnvironmentObject private var session: Session
+    @ObservedObject private var library = LocalLibrary.shared
     @State private var usage = AppCache.Usage()
+    @State private var localBytes: Int64 = 0
     @State private var loading = true
     @State private var limitMB = AppCache.limitMB
     @State private var lastScan = AppCache.lastScanAt
@@ -13,6 +16,7 @@ struct StorageUsageView: View {
     private let commentColor = Color(red: 0.20, green: 0.68, blue: 0.35)
     private let imageColor = Color(red: 0.95, green: 0.63, blue: 0.20)
     private let otherColor = Color(red: 0.62, green: 0.62, blue: 0.68)
+    private let localColor = Color(red: 0.38, green: 0.40, blue: 0.95)
 
     private struct Segment: Identifiable {
         let id: String
@@ -29,16 +33,20 @@ struct StorageUsageView: View {
     }
 
     private var segments: [Segment] {
-        [
+        var list: [Segment] = [
             Segment(id: "chapter", name: "正文缓存", bytes: usage.chapterBytes, color: chapterColor),
             Segment(id: "comment", name: "段评 / 本章说", bytes: usage.commentBytes, color: commentColor),
             Segment(id: "image", name: "封面 / 图片", bytes: usage.imageBytes, color: imageColor),
             Segment(id: "other", name: "目录 / 其它", bytes: usage.otherBytes, color: otherColor),
         ]
+        if session.localMode, localBytes > 0 {
+            list.append(Segment(id: "local", name: "本地书（用户数据）", bytes: localBytes, color: localColor))
+        }
+        return list
     }
 
     private var donutSlices: [DonutSlice] {
-        let sum = max(1, Double(usage.totalBytes))
+        let sum = max(1, Double(total))
         var cursor = 0.0
         var slices: [DonutSlice] = []
         for segment in segments {
@@ -51,7 +59,7 @@ struct StorageUsageView: View {
         return slices
     }
 
-    private var total: Int64 { usage.totalBytes }
+    private var total: Int64 { usage.totalBytes + (session.localMode ? localBytes : 0) }
     private var limitBytes: Int64 { Int64(limitMB) * 1024 * 1024 }
 
     var body: some View {
@@ -62,6 +70,13 @@ struct StorageUsageView: View {
                 clearButton
                 limitCard
                 NetworkCacheCard()
+                if session.localMode {
+                    Text("本地书是用户数据，不会被「清除缓存」删除；缓存上限只约束阅读正文 / 段评与图片缓存。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 8)
+                }
             }
             .padding(16)
         }
@@ -70,12 +85,14 @@ struct StorageUsageView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
         .confirmationDialog("清除缓存？", isPresented: $confirmingClear, titleVisibility: .visible) {
-            Button("清除 \(format(total))", role: .destructive) {
+            Button("清除 \(format(usage.totalBytes))", role: .destructive) {
                 Task { await clear() }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("会清除本机的正文、段评/本章说、图片和网络缓存；自定义阅读背景与本地头像不会删除。")
+            Text(session.localMode
+                 ? "只清除本机的正文、段评 / 本章说、图片和网络缓存，本地书不会被删除。"
+                 : "会清除本机的正文、段评/本章说、图片和网络缓存；自定义阅读背景与本地头像不会删除。")
         }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
@@ -110,7 +127,7 @@ struct StorageUsageView: View {
                             .font(.system(size: 28, weight: .bold, design: .rounded))
                             .minimumScaleFactor(0.6)
                             .lineLimit(1)
-                        Text("总缓存")
+                        Text(session.localMode ? "本地总占用" : "总缓存")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -161,18 +178,25 @@ struct StorageUsageView: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
+    /// 小号胶囊按钮：比整行铺满的按钮更精致。
     private var clearButton: some View {
-        Button {
-            confirmingClear = true
-        } label: {
-            Text(total > 0 ? "清除缓存 \(format(total))" : "清除缓存")
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
+        HStack {
+            Spacer()
+            Button {
+                confirmingClear = true
+            } label: {
+                Text(usage.totalBytes > 0 ? "清除缓存 \(format(usage.totalBytes))" : "清除缓存")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 9)
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .tint(.blue)
+            .controlSize(.regular)
+            .disabled(usage.totalBytes == 0)
+            Spacer()
         }
-        .buttonStyle(.borderedProminent)
-        .tint(.blue)
-        .disabled(total == 0)
     }
 
     private var limitCard: some View {
@@ -193,8 +217,8 @@ struct StorageUsageView: View {
             }
 
             if limitMB > 0 {
-                ProgressView(value: min(1, Double(total) / Double(max(1, limitBytes))))
-                    .tint(total > limitBytes ? .red : .blue)
+                ProgressView(value: min(1, Double(usage.totalBytes) / Double(max(1, limitBytes))))
+                    .tint(usage.totalBytes > limitBytes ? .red : .blue)
             }
 
             Text(limitMB > 0
@@ -218,6 +242,7 @@ struct StorageUsageView: View {
             AppCache.usage()
         }.value
         usage = result
+        localBytes = session.localMode ? library.storageBytes() : 0
         lastScan = AppCache.lastScanAt
         loading = false
     }

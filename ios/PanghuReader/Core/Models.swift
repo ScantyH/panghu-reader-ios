@@ -191,6 +191,11 @@ struct BookGroup: Identifiable, Codable, Hashable {
         groupId = container.flexInt(.groupId) ?? 0
         groupName = container.flexString(.groupName) ?? "未分组"
     }
+
+    init(groupId: Int, groupName: String) {
+        self.groupId = groupId
+        self.groupName = groupName
+    }
 }
 
 struct AuthMode: Decodable {

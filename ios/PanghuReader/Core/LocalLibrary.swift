@@ -21,6 +21,8 @@ struct LocalBook: Codable, Identifiable, Hashable {
     var progressParagraph: Int? = nil
     var createdAt: Double
     var group: String? = nil
+    /// 最近一次阅读时间。老数据里没有这个字段，缺省回落到 createdAt。
+    var lastReadAt: Double? = nil
 
     var groupName: String { (group?.isEmpty == false) ? group! : "未分组" }
 
@@ -314,6 +316,7 @@ final class LocalLibrary: ObservableObject {
         books[position].progressIndex = max(0, index)
         books[position].progressChars = max(0, chars)
         books[position].progressParagraph = max(0, paragraph)
+        books[position].lastReadAt = Date().timeIntervalSince1970
         save()
     }
 
@@ -324,8 +327,21 @@ final class LocalLibrary: ObservableObject {
     func addGroup(_ name: String) {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !groups.contains(value) else { return }
+        // 追加到末尾，保留用户手动调整过的分组顺序。
         groups.append(value)
-        groups.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+        UserDefaults.standard.set(groups, forKey: groupsKey)
+    }
+
+    /// 调整分组顺序：先按给定顺序，其它未列出的分组保持原样追加在后面。
+    func setGroupOrder(_ names: [String]) {
+        var ordered: [String] = []
+        for name in names where groups.contains(name) && !ordered.contains(name) {
+            ordered.append(name)
+        }
+        for name in groups where !ordered.contains(name) {
+            ordered.append(name)
+        }
+        groups = ordered
         UserDefaults.standard.set(groups, forKey: groupsKey)
     }
 

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct BookshelfView: View {
     @EnvironmentObject private var session: Session
+    @ObservedObject private var library = LocalLibrary.shared
     @State private var books: [Book] = []
     @State private var groups: [BookGroup] = []
     @AppStorage("shelf.activeGroup") private var activeGroup = 0
@@ -16,8 +17,6 @@ struct BookshelfView: View {
     @State private var updateMessage: String?
     @State private var showGroupManager = false
     @AppStorage("shelf.viewMode") private var viewMode = 0
-    @AppStorage("shelf.sortMode") private var sortMode = 0
-    private var isList: Bool { viewMode == 1 }
 
     private let columns = [
         GridItem(.flexible(), spacing: 14, alignment: .top),
@@ -39,10 +38,7 @@ struct BookshelfView: View {
                     ErrorState(message: error) { Task { await load() } }
                 } else if books.isEmpty {
                     if loading { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-                    else {
-                        EmptyStateView(icon: "books.vertical", title: "书架还是空的",
-                                       message: "去「发现」搜索书籍，或在「我的 → 数据 → 本地书与分组」导入 TXT / EPUB。")
-                    }
+                    else { emptyState }
                 } else {
                     shelf
                 }
@@ -58,41 +54,45 @@ struct BookshelfView: View {
             }
             .refreshable { await load() }
             .task {
-                if books.isEmpty, let cached = ShelfSnapshotCache.load(key: cacheKey) {
+                if !session.localMode, books.isEmpty, let cached = ShelfSnapshotCache.load(key: cacheKey) {
                     books = cached.books
-                    groups = cached.groups
+                    groups = cached.groups.filter { $0.groupId != 0 }
                 }
                 await load()
             }
             .onChange(of: activeGroup) { _, _ in displayLimit = 60 }
-            .onChange(of: sortMode) { _, _ in displayLimit = 60 }
             .onChange(of: shelfQuery) { _, _ in displayLimit = 60 }
             .onAppear {
-                // 从阅读器返回时刷新进度；首次出现交给 task
+                // 从阅读器 / 详情页返回时刷新进度；首次出现交给 task
                 if !books.isEmpty {
                     Task { await load() }
                 }
             }
+            .onChange(of: library.books) { _, _ in
+                guard session.localMode else { return }
+                Task { await load() }
+            }
+            .onChange(of: library.groups) { _, _ in
+                guard session.localMode else { return }
+                Task { await load() }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .phShelfChanged)) { _ in
-                // 在详情页改完书名/作者/分类/分组/封面后，返回书架前就把列表刷新好
                 Task { await load() }
             }
             .task {
-                // 书架常驻前台时每 30 秒静默同步一次：在网页/另一台设备改完信息，
-                // 这里不用下拉也会自动出现（不显示加载态，不打断滚动）。
+                // 后端模式书架常驻前台时每 30 秒静默同步一次。
+                guard !session.localMode else { return }
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 30_000_000_000)
                     if Task.isCancelled { break }
                     if !books.isEmpty { await load() }
                 }
             }
-            .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
-            .sheet(isPresented: $showGroupManager) {
-                ShelfGroupManagerView(
-                    groups: $groups,
-                    count: { group in books.filter { $0.group == group.groupId }.count },
-                    onChanged: { await load() }
-                )
+            .navigationDestination(for: Book.self) { book in
+                destination(for: book)
+            }
+            .sheet(isPresented: $showGroupManager, onDismiss: { Task { await load() } }) {
+                groupManager
             }
             .alert("提示", isPresented: Binding(
                 get: { updateMessage != nil },
@@ -106,6 +106,16 @@ struct BookshelfView: View {
     }
 
     // MARK: - 内容
+
+    private var emptyState: some View {
+        EmptyStateView(
+            icon: "books.vertical",
+            title: "书架还是空的",
+            message: session.localMode
+                ? "点右上角「本地书」导入 TXT / EPUB / DOCX / PDF / MOBI / AZW3；本地书和进度只保存在本机。"
+                : "去「发现」搜索书籍，或在「我的 → 数据 → 书籍与分组」导入 TXT / EPUB。"
+        )
+    }
 
     private var shelf: some View {
         ScrollView {
@@ -133,12 +143,14 @@ struct BookshelfView: View {
                     .padding(10)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                if activeGroup == 0, let continueBook, !showShelfSearch {
-                    ContinueReadingCard(book: continueBook, coverURL: session.client?.coverURL(for: continueBook))
+                if let continueBook, !showShelfSearch {
+                    ContinueReadingCard(
+                        book: continueBook,
+                        coverURL: coverURL(for: continueBook),
+                        localBook: session.localMode ? ShelfBridge.localBook(for: continueBook.bookUrl) : nil
+                    )
                 }
-                if groups.contains(where: { $0.groupId != 0 }) {
-                    groupChips
-                }
+                groupChips
                 if showShelfSearch, shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.secondary)
@@ -212,7 +224,8 @@ struct BookshelfView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     chip("全部", 0).id(0)
-                    ForEach(groups.filter { $0.groupId != 0 }) { group in
+                    chip("未分组", -1).id(-1)
+                    ForEach(groups) { group in
                         chip(group.groupName, group.groupId).id(group.groupId)
                     }
                 }
@@ -262,7 +275,7 @@ struct BookshelfView: View {
         ToolbarItem(placement: .navigationBarTrailing) {
             Menu {
                 Button {
-                    Task { await checkUpdates() }
+                    Task { await refreshShelf() }
                 } label: {
                     Label(updateChecking ? "更新中…" : "更新目录", systemImage: "arrow.triangle.2.circlepath")
                 }
@@ -277,30 +290,6 @@ struct BookshelfView: View {
                 } label: {
                     Label("书架分组", systemImage: "square.grid.2x2")
                 }
-                Menu {
-                    Button {
-                        viewMode = 0
-                    } label: {
-                        Label("网格", systemImage: "square.grid.2x2")
-                    }
-                    Button {
-                        viewMode = 1
-                    } label: {
-                        Label("列表", systemImage: "list.bullet")
-                    }
-                    Button {
-                        viewMode = 2
-                    } label: {
-                        Label("紧凑", systemImage: "rectangle.grid.1x2")
-                    }
-                } label: {
-                    Label("书架布局", systemImage: "square.grid.3x3")
-                }
-                NavigationLink {
-                    LocalBooksView()
-                } label: {
-                    Label("文件管理", systemImage: "folder")
-                }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -308,15 +297,24 @@ struct BookshelfView: View {
     }
 
     @ViewBuilder
-    private func sortButton(_ title: String, mode: Int) -> some View {
-        Button {
-            sortMode = mode
-        } label: {
-            if sortMode == mode {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Text(title)
-            }
+    private var groupManager: some View {
+        if session.localMode {
+            LocalBookGroupManagerView()
+        } else {
+            ShelfGroupManagerView(
+                groups: $groups,
+                count: { group in books.filter { $0.group == group.groupId }.count },
+                onChanged: { await load() }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func destination(for book: Book) -> some View {
+        if session.localMode, let local = ShelfBridge.localBook(for: book.bookUrl) {
+            LocalBookDetailView(book: local)
+        } else {
+            BookDetailView(book: book)
         }
     }
 
@@ -326,9 +324,9 @@ struct BookshelfView: View {
     private func bookItem(_ book: Book, asRow: Bool) -> some View {
         let content = Group {
             if asRow {
-                BookRow(book: book, coverURL: session.client?.coverURL(for: book))
+                BookRow(book: book, coverURL: coverURL(for: book))
             } else {
-                BookCard(book: book, coverURL: session.client?.coverURL(for: book))
+                BookCard(book: book, coverURL: coverURL(for: book))
             }
         }
 
@@ -363,18 +361,14 @@ struct BookshelfView: View {
             .contextMenu {
                 Menu("移到分组") {
                     Button("未分组") { Task { await move(book, to: 0) } }
-                    ForEach(groups.filter { $0.groupId != 0 }) { group in
+                    ForEach(groups) { group in
                         Button(group.groupName) { Task { await move(book, to: group.groupId) } }
-                    }
-                    if book.group != 0 {
-                        Divider()
-                        Button("移出分组") { Task { await move(book, to: 0) } }
                     }
                 }
                 Button(role: .destructive) {
                     Task { await remove(book) }
                 } label: {
-                    Label("从书架移除", systemImage: "trash")
+                    Label(session.localMode ? "删除本地书" : "从书架移除", systemImage: "trash")
                 }
             }
         }
@@ -387,7 +381,7 @@ struct BookshelfView: View {
             Spacer()
             Menu {
                 Button("未分组") { Task { await moveSelected(to: 0) } }
-                ForEach(groups.filter { $0.groupId != 0 }) { group in
+                ForEach(groups) { group in
                     Button(group.groupName) { Task { await moveSelected(to: group.groupId) } }
                 }
             } label: {
@@ -418,16 +412,32 @@ struct BookshelfView: View {
         }
     }
 
+    // MARK: - 操作
+
     private func move(_ book: Book, to groupId: Int) async {
+        if session.localMode {
+            guard let local = ShelfBridge.localBook(for: book.bookUrl) else { return }
+            library.setGroup(groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil, for: local)
+            await load()
+            return
+        }
         guard let client = session.client else { return }
         try? await client.saveBookGroupId(bookUrl: book.bookUrl, groupId: groupId)
         await load()
     }
 
     private func moveSelected(to groupId: Int) async {
-        guard let client = session.client else { return }
-        for url in selected {
-            try? await client.saveBookGroupId(bookUrl: url, groupId: groupId)
+        let targets = books.filter { selected.contains($0.bookUrl) }
+        if session.localMode {
+            for book in targets {
+                if let local = ShelfBridge.localBook(for: book.bookUrl) {
+                    library.setGroup(groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil, for: local)
+                }
+            }
+        } else if let client = session.client {
+            for book in targets {
+                try? await client.saveBookGroupId(bookUrl: book.bookUrl, groupId: groupId)
+            }
         }
         selected.removeAll()
         selecting = false
@@ -435,15 +445,47 @@ struct BookshelfView: View {
     }
 
     private func deleteSelected() async {
-        guard let client = session.client else { return }
         let targets = books.filter { selected.contains($0.bookUrl) }
-        try? await client.deleteBooks(targets)
+        if session.localMode {
+            for book in targets {
+                if let local = ShelfBridge.localBook(for: book.bookUrl) {
+                    library.delete(local)
+                }
+            }
+        } else if let client = session.client {
+            try? await client.deleteBooks(targets)
+        }
         selected.removeAll()
         selecting = false
         await load()
     }
 
+    private func remove(_ book: Book) async {
+        if session.localMode {
+            if let local = ShelfBridge.localBook(for: book.bookUrl) { library.delete(local) }
+            books.removeAll { $0.bookUrl == book.bookUrl }
+            return
+        }
+        guard let client = session.client else { return }
+        do {
+            try await client.deleteBooks([book])
+            books.removeAll { $0.bookUrl == book.bookUrl }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     // MARK: - 数据
+
+    private func refreshShelf() async {
+        if session.localMode {
+            library.reload()
+            await load()
+            updateMessage = "已刷新本地书架"
+            return
+        }
+        await checkUpdates()
+    }
 
     private func checkUpdates() async {
         guard let client = session.client else { return }
@@ -489,24 +531,20 @@ struct BookshelfView: View {
 
     private var visibleBooks: [Book] {
         let key = shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let grouped = activeGroup == 0 ? books : books.filter { $0.group == activeGroup }
+        let grouped: [Book]
+        if activeGroup == 0 {
+            grouped = books
+        } else if activeGroup == -1 {
+            grouped = books.filter { $0.group == 0 }
+        } else {
+            grouped = books.filter { $0.group == activeGroup }
+        }
         let filtered = key.isEmpty ? grouped : grouped.filter {
             $0.name.localizedCaseInsensitiveContains(key) || $0.author.localizedCaseInsensitiveContains(key)
         }
         return filtered.sorted {
-            switch sortMode {
-            case 1:
-                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-            case 2:
-                return $0.author.localizedStandardCompare($1.author) == .orderedAscending
-            case 3:
-                if $0.hasUpdate != $1.hasUpdate { return $0.hasUpdate }
-                if $0.newChapterCount != $1.newChapterCount { return $0.newChapterCount > $1.newChapterCount }
-                return $0.durChapterTime > $1.durChapterTime
-            default:
-                if $0.durChapterTime != $1.durChapterTime { return $0.durChapterTime > $1.durChapterTime }
-                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-            }
+            if $0.durChapterTime != $1.durChapterTime { return $0.durChapterTime > $1.durChapterTime }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
 
@@ -528,7 +566,24 @@ struct BookshelfView: View {
         visibleBooks.first { $0.durChapterTime > 0 } ?? visibleBooks.first
     }
 
+    private func coverURL(for book: Book) -> URL? {
+        if session.localMode { return ShelfBridge.coverURL(for: book.bookUrl) }
+        return session.client?.coverURL(for: book)
+    }
+
     private func load() async {
+        if session.localMode {
+            loading = books.isEmpty
+            let snapshot = ShelfBridge.snapshot()
+            books = snapshot.books
+            groups = snapshot.groups
+            if activeGroup != 0, activeGroup != -1,
+               !groups.contains(where: { $0.groupId == activeGroup }) {
+                activeGroup = 0
+            }
+            loading = false
+            return
+        }
         guard let client = session.client else { return }
         loading = true
         error = nil
@@ -536,25 +591,21 @@ struct BookshelfView: View {
             async let shelfBooks = client.bookshelf()
             async let groupList = client.groups()
             books = try await shelfBooks
-            groups = try await groupList
+            let fetched = try await groupList
+            groups = ShelfBridge.orderedGroups(
+                fetched.filter { $0.groupId != 0 },
+                scope: ShelfBridge.orderScope(session: session),
+                local: false
+            )
             ShelfSnapshotCache.save(books: books, groups: groups, key: cacheKey)
-            if activeGroup != 0, !groups.contains(where: { $0.groupId == activeGroup }) {
+            if activeGroup != 0, activeGroup != -1,
+               !groups.contains(where: { $0.groupId == activeGroup }) {
                 activeGroup = 0
             }
         } catch {
             self.error = error.localizedDescription
         }
         loading = false
-    }
-
-    private func remove(_ book: Book) async {
-        guard let client = session.client else { return }
-        do {
-            try await client.deleteBooks([book])
-            books.removeAll { $0.bookUrl == book.bookUrl }
-        } catch {
-            self.error = error.localizedDescription
-        }
     }
 }
 
@@ -563,6 +614,7 @@ struct BookshelfView: View {
 private struct ContinueReadingCard: View {
     let book: Book
     let coverURL: URL?
+    let localBook: LocalBook?
     @State private var showReader = false
 
     var body: some View {
@@ -606,7 +658,11 @@ private struct ContinueReadingCard: View {
         }
         .buttonStyle(PressableCardStyle())
         .fullScreenCover(isPresented: $showReader) {
-            ReaderView(book: book)
+            if let localBook {
+                LocalReaderView(book: localBook)
+            } else {
+                ReaderView(book: book)
+            }
         }
     }
 }

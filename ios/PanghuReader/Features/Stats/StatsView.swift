@@ -2,6 +2,7 @@ import SwiftUI
 
 struct StatsView: View {
     @EnvironmentObject private var session: Session
+    @ObservedObject private var library = LocalLibrary.shared
     @State private var stats: ReadingStats?
     @State private var loading = false
     @State private var error: String?
@@ -11,10 +12,31 @@ struct StatsView: View {
         GridItem(.flexible(), spacing: 12),
     ]
 
+    private var localBooks: [LocalBook] { library.books }
+
+    private var localTotalChapters: Int {
+        localBooks.reduce(0) { $0 + $1.chapters.count }
+    }
+
+    private var localReadChapters: Int {
+        localBooks.reduce(0) { partial, book in
+            guard !book.chapters.isEmpty else { return partial }
+            let done = min(book.chapters.count, max(0, book.progressIndex + 1))
+            return partial + done
+        }
+    }
+
+    private var localProgress: Double {
+        guard localTotalChapters > 0 else { return 0 }
+        return min(1, Double(localReadChapters) / Double(localTotalChapters))
+    }
+
     var body: some View {
         NavigationStack {
             Group {
-                if let error, stats == nil {
+                if session.localMode {
+                    localContent
+                } else if let error, stats == nil {
                     ErrorState(message: error) { Task { await load() } }
                 } else if let stats {
                     content(stats)
@@ -33,6 +55,54 @@ struct StatsView: View {
             }
         }
     }
+
+    private var localContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    MetricCard(icon: "books.vertical", label: "本地书架", value: "\(localBooks.count) 本")
+                    MetricCard(icon: "text.book.closed", label: "章节总数", value: "\(localTotalChapters) 章")
+                    MetricCard(icon: "checkmark.seal", label: "已读章节", value: "\(localReadChapters) 章")
+                    MetricCard(icon: "chart.pie", label: "整体进度", value: "\(Int(localProgress * 100))%")
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("阅读进度")
+                        .font(.headline)
+                    if localBooks.isEmpty {
+                        Text("本地书架还是空的，导入几本书再来看。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 8)
+                    } else {
+                        ForEach(localBooks.sorted { $0.readingProgress > $1.readingProgress }) { book in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(book.title).font(.subheadline).lineLimit(1)
+                                    Spacer()
+                                    Text("\(Int(book.readingProgress * 100))%")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                ReadingProgressBar(value: book.readingProgress)
+                                Text("\(min(book.chapters.count, max(0, book.progressIndex + 1))) / \(book.chapters.count) 章")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 6)
+                        }
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .padding(20)
+            .padding(.bottom, 20)
+        }
+    }
+
 
     private func content(_ stats: ReadingStats) -> some View {
         ScrollView {

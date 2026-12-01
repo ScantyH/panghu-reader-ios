@@ -1,8 +1,12 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 本地书（导入）与分组：两种模式共用。
+/// - 后端模式：文件上传到服务器，分组走 `reader3/saveBookGroup`。
+/// - 本地模式：文件进 `LocalLibrary`，分组只存在本机。
 struct LocalBooksView: View {
     @EnvironmentObject private var session: Session
+    @ObservedObject private var library = LocalLibrary.shared
     @State private var books: [Book] = []
     @State private var groups: [BookGroup] = []
     @State private var loading = true
@@ -10,19 +14,15 @@ struct LocalBooksView: View {
     @State private var showFilePicker = false
     @State private var newGroupName = ""
     @State private var message: String?
-    @State private var showBatch = false
 
     private var localBooks: [Book] {
-        books.filter { $0.origin.hasPrefix("local://") }
-    }
-
-    private var groupNames: [Int: String] {
-        Dictionary(uniqueKeysWithValues: groups.map { ($0.groupId, $0.groupName) })
+        if session.localMode { return books }
+        return books.filter { $0.origin.hasPrefix("local://") }
     }
 
     private var ungroupedBooks: [Book] {
         let known = Set(groups.map(\.groupId))
-        return localBooks.filter { !known.contains($0.group) }
+        return localBooks.filter { !known.contains($0.group) || $0.group == 0 }
     }
 
     var body: some View {
@@ -39,6 +39,19 @@ struct LocalBooksView: View {
             }
 
             Section {
+                NavigationLink {
+                    LocalBookGroupDetailView(title: "未分组", books: ungroupedBooks)
+                } label: {
+                    HStack {
+                        Image(systemName: "tray")
+                            .foregroundStyle(.secondary)
+                        Text("未分组")
+                        Spacer()
+                        Text("\(ungroupedBooks.count) 本")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 ForEach(groups) { group in
                     NavigationLink {
                         LocalBookGroupDetailView(
@@ -64,19 +77,6 @@ struct LocalBooksView: View {
                         }
                     }
                 }
-                NavigationLink {
-                    LocalBookGroupDetailView(title: "未分组", books: ungroupedBooks)
-                } label: {
-                    HStack {
-                        Image(systemName: "tray")
-                            .foregroundStyle(.secondary)
-                        Text("未分组")
-                        Spacer()
-                        Text("\(ungroupedBooks.count) 本")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
             } header: {
                 Text("分组（\(localBooks.count) 本）")
             } footer: {
@@ -93,20 +93,8 @@ struct LocalBooksView: View {
                 }
             }
         }
-        .navigationTitle("本地书与分组")
+        .navigationTitle("本地书")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    showBatch = true
-                } label: {
-                    Image(systemName: "checklist")
-                }
-            }
-        }
-        .sheet(isPresented: $showBatch) {
-            LocalBookBatchView()
-        }
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $showFilePicker) {
@@ -133,14 +121,28 @@ struct LocalBooksView: View {
     }
 
     private func load() async {
-        guard let client = session.client else { return }
+        if session.localMode {
+            let snapshot = ShelfBridge.snapshot()
+            books = snapshot.books
+            groups = snapshot.groups
+            loading = false
+            return
+        }
+        guard let client = session.client else {
+            loading = false
+            return
+        }
         loading = true
         do {
             async let shelf = client.bookshelf()
             async let groupList = client.groups()
             books = try await shelf
-            groups = try await groupList
-            groups = groups.filter { $0.groupId != 0 }
+            let fetched = try await groupList
+            groups = ShelfBridge.orderedGroups(
+                fetched.filter { $0.groupId != 0 },
+                scope: ShelfBridge.orderScope(session: session),
+                local: false
+            )
         } catch {
             message = error.localizedDescription
         }
@@ -148,8 +150,21 @@ struct LocalBooksView: View {
     }
 
     private func importBook(_ url: URL) async {
-        guard let client = session.client else { return }
         importing = true
+        if session.localMode {
+            do {
+                let book = try library.importFile(url: url)
+                message = "《\(book.title)》导入成功，共 \(book.chapters.count) 章"
+            } catch {
+                message = error.localizedDescription
+            }
+            importing = false
+            return
+        }
+        guard let client = session.client else {
+            importing = false
+            return
+        }
         do {
             let book = try await client.uploadBook(fileURL: url)
             message = "《\(book.name)》导入成功，共 \(book.totalChapterNum) 章"
@@ -161,9 +176,15 @@ struct LocalBooksView: View {
     }
 
     private func addGroup() async {
-        guard let client = session.client else { return }
         let name = newGroupName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
+        if session.localMode {
+            library.addGroup(name)
+            newGroupName = ""
+            await load()
+            return
+        }
+        guard let client = session.client else { return }
         do {
             try await client.saveBookGroup(groupId: nil, name: name)
             newGroupName = ""
@@ -174,6 +195,11 @@ struct LocalBooksView: View {
     }
 
     private func deleteGroup(_ group: BookGroup) async {
+        if session.localMode {
+            library.deleteGroup(group.groupName)
+            await load()
+            return
+        }
         guard let client = session.client else { return }
         do {
             try await client.deleteBookGroup(groupId: group.groupId)
@@ -185,7 +211,7 @@ struct LocalBooksView: View {
     }
 }
 
-private struct LocalBookGroupDetailView: View {
+struct LocalBookGroupDetailView: View {
     let title: String
     let books: [Book]
     @EnvironmentObject private var session: Session
@@ -193,14 +219,14 @@ private struct LocalBookGroupDetailView: View {
     var body: some View {
         List {
             if books.isEmpty {
-                Text("这个分组还没有本地书").foregroundStyle(.secondary)
+                Text("这个分组还没有书").foregroundStyle(.secondary)
             }
             ForEach(books) { book in
                 NavigationLink {
-                    BookDetailView(book: book)
+                    destination(for: book)
                 } label: {
                     HStack(spacing: 12) {
-                        CoverImage(url: session.client?.coverURL(for: book), name: book.name)
+                        CoverImage(url: coverURL(for: book), name: book.name)
                             .frame(width: 38, height: 52)
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
@@ -215,5 +241,19 @@ private struct LocalBookGroupDetailView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func destination(for book: Book) -> some View {
+        if session.localMode, let local = ShelfBridge.localBook(for: book.bookUrl) {
+            LocalBookDetailView(book: local)
+        } else {
+            BookDetailView(book: book)
+        }
+    }
+
+    private func coverURL(for book: Book) -> URL? {
+        if session.localMode { return ShelfBridge.coverURL(for: book.bookUrl) }
+        return session.client?.coverURL(for: book)
     }
 }
