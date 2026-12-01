@@ -61,13 +61,6 @@ struct OfflineSearchView: View {
         return disabledCount > 0 ? base + "（\(disabledCount) 个已停用，跳过）" : base
     }
 
-    /// 用户勾选过的源（不管开关状态，选择本身要保留）。
-    private var selectedSources: [OfflineSource] {
-        let urls = selectedURLs
-        guard !urls.isEmpty else { return [] }
-        return store.sources.filter { urls.contains($0.bookSourceUrl) }
-    }
-
     /// 本次真正会搜的源：所选 ∩ 已启用且可执行。
     private var enabledSelected: [OfflineSource] {
         let urls = selectedURLs
