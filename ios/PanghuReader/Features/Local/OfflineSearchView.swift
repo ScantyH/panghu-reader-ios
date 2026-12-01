@@ -46,7 +46,7 @@ struct OfflineSearchView: View {
 
     private var scopeSummary: String {
         let urls = selectedURLs
-        if urls.isEmpty { return "全部已启用书源（\(store.executableSources.count) 个）" }
+        if urls.isEmpty { return "未选择书源" }
         let enabled = enabledSelected
         let names = enabled.map(\.name)
         let disabledCount = urls.count - enabled.count
@@ -178,6 +178,11 @@ struct OfflineSearchView: View {
                 }
             }
         } else {
+            Text("搜索范围：\(scopeSummary) · 共 \(scopeURLs.count) 个书源")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
             LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                 ForEach(results) { book in
                     Button {
@@ -302,7 +307,11 @@ struct OfflineSearchView: View {
         let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !word.isEmpty, !searching else { return }
         let rawSelection = selectedURLs
-        if !rawSelection.isEmpty, scopeURLs.isEmpty {
+        if rawSelection.isEmpty {
+            message = "还没有选择搜索书源：请在发现页右上角 ⋯ →「书源选择」里勾选要搜的书源（可点「全选」），再回来搜索"
+            return
+        }
+        if scopeURLs.isEmpty {
             message = "所选书源都已在「书源管理」里停用；请打开对应开关，或重新选择要搜的书源"
             return
         }
