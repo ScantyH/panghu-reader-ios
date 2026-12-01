@@ -55,7 +55,9 @@ enum LocalDpParser {
     }
 
     private static func clean(_ text: String) -> String {
-        text
+        var value = text
+        if value.hasPrefix("@html:") { value = String(value.dropFirst(6)) }
+        return value
             .replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
             .replacingOccurrences(of: "(?i)</p>", with: "\n", options: .regularExpression)
             .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)

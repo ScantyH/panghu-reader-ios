@@ -235,6 +235,17 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         if url.isEmpty {
             url = markersByChapter[index]?.first { $0.paragraph == paragraph }?.url ?? ""
         }
+        if url.isEmpty {
+            let raw = ReaderCache.loadRawChapter(bookUrl: book.bookUrl, index: index)
+                ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: index)?.text
+            if let raw {
+                let parsed = LocalDpParser.parse(raw)
+                markersByChapter[index] = parsed.markers.map {
+                    DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
+                }
+                url = parsed.markers.first { $0.paragraph == paragraph }?.url ?? ""
+            }
+        }
         guard !url.isEmpty else {
             return DpPanelResult(limit: limit)
         }
@@ -274,6 +285,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         var candidates: [SwitchCandidate] = []
         for item in results {
             guard item.bookUrl != localBook.bookUrl else { continue }
+            guard item.mediaType == 0 else { continue }
             let sameName = item.name.caseInsensitiveCompare(book.name) == .orderedSame
             let sameAuthor = !book.author.isEmpty
                 && item.author.caseInsensitiveCompare(book.author) == .orderedSame
