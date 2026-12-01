@@ -426,6 +426,7 @@ struct WebBookReaderView: View {
     @State private var loadingSwitch = false
     @State private var lastParagraph = 0
     @State private var pendingParagraph: Int?
+    @State private var jsAction: SourceJSRequest?
     @StateObject private var speech = SourceSpeechReader()
     @ObservedObject private var bookmarkStore = LocalBookmarksStore.shared
 
@@ -454,12 +455,64 @@ struct WebBookReaderView: View {
         text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-            .map { replaceStore.apply($0) }
-            .map { Self.plainText($0) }
-            .filter { !$0.isEmpty }
     }
 
-    /// 按书源规则说明处理正文：img 标签本地不渲染图片，段评图片转成文字提示，其余 HTML 去掉。
+    /// 把一段正文按 <img> 拆成文字/图片片段，图片支持 headers / js / imageDecode / dp:。
+    static func parseSegments(_ raw: String) -> [SourceSegment] {
+        let pattern = "<img[^>]*src\\s*=\\s*[\"']([^\"']*)[\"'][^>]*>"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return [.text(raw)]
+        }
+        let ns = raw as NSString
+        var segments: [SourceSegment] = []
+        var cursor = 0
+        for match in regex.matches(in: raw, range: NSRange(location: 0, length: ns.length)) {
+            if match.range.location > cursor {
+                let value = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                segments.append(.text(value))
+            }
+            let src = ns.substring(with: match.range(at: 1))
+            segments.append(.image(parseImage(src)))
+            cursor = match.range.location + match.range.length
+        }
+        if cursor < ns.length {
+            segments.append(.text(ns.substring(from: cursor)))
+        }
+        return segments
+    }
+
+    static func parseImage(_ src: String) -> SourceImage {
+        var urlPart = src
+        var headers: [String: String] = [:]
+        var js = ""
+        var imageDecode = false
+        var dpCount: Int?
+
+        if let range = src.range(of: ",\\s*\\{", options: .regularExpression) {
+            urlPart = String(src[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+            var jsonText = String(src[range.lowerBound...])
+            if let comma = jsonText.firstIndex(of: ",") { jsonText = String(jsonText[jsonText.index(after: comma)...]) }
+            jsonText = jsonText.replacingOccurrences(of: "'", with: "\"")
+            if let data = jsonText.data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let map = dict["headers"] as? [String: Any] {
+                    for (key, value) in map { headers[key] = String(describing: value) }
+                }
+                js = (dict["js"] as? String) ?? ""
+                imageDecode = (dict["imageDecode"] as? Bool) ?? false
+            }
+        }
+
+        if urlPart.hasPrefix("dp:") {
+            let raw = String(urlPart.dropFirst(3))
+            dpCount = Int(raw.components(separatedBy: CharacterSet.decimalDigits.inverted).first ?? "") ?? 0
+            urlPart = ""
+        }
+
+        return SourceImage(url: urlPart, headers: headers, js: js, imageDecode: imageDecode, dpCount: dpCount)
+    }
+
+    /// 按书源规则说明处理正文：img 标签由专门视图渲染，段评图片转成段评气泡，其余 HTML 去掉。
     static func plainText(_ value: String) -> String {
         var text = value
         if text.hasPrefix("@html:") { text = String(text.dropFirst(6)) }
@@ -507,12 +560,47 @@ struct WebBookReaderView: View {
                         } else {
                             ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text(paragraph)
-                                        .font(.system(size: fontSize))
-                                        .lineSpacing(max(0, fontSize * (lineHeight - 1)))
-                                        .tracking(letterSpacing)
-                                        .foregroundStyle(theme.text)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    let inline = !Self.plainText(paragraph).isEmpty
+                                    ForEach(Array(Self.parseSegments(paragraph).enumerated()), id: \.offset) { _, segment in
+                                        switch segment {
+                                        case .text(let value):
+                                            let cleaned = replaceStore.apply(Self.plainText(value))
+                                            if !cleaned.isEmpty {
+                                                Text(cleaned)
+                                                    .font(.system(size: fontSize))
+                                                    .lineSpacing(max(0, fontSize * (lineHeight - 1)))
+                                                    .tracking(letterSpacing)
+                                                    .foregroundStyle(theme.text)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                        case .image(let image):
+                                            if let count = image.dpCount {
+                                                Button {
+                                                    if !image.js.isEmpty {
+                                                        jsAction = SourceJSRequest(js: image.js)
+                                                    }
+                                                } label: {
+                                                    Label("段评 \(count)", systemImage: "text.bubble")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(theme.text.opacity(0.7))
+                                                        .padding(.horizontal, 9)
+                                                        .padding(.vertical, 4)
+                                                        .background(theme.text.opacity(0.08), in: Capsule())
+                                                }
+                                                .buttonStyle(.plain)
+                                            } else {
+                                                Button {
+                                                    if !image.js.isEmpty {
+                                                        jsAction = SourceJSRequest(js: image.js)
+                                                    }
+                                                } label: {
+                                                    SourceImageView(image: image, compact: inline)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .disabled(image.js.isEmpty)
+                                            }
+                                        }
+                                    }
                                     if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
                                         dpBubble(marker)
                                     }
@@ -629,7 +717,20 @@ struct WebBookReaderView: View {
                 .presentationBackground(.clear)
                 .preferredColorScheme(.dark)
         }
-                .sheet(isPresented: $showBookmarks) { bookmarkSheet }
+                .sheet(item: $jsAction) { request in
+            NavigationStack {
+                SourceJSRunner(js: request.js)
+                    .ignoresSafeArea(edges: .bottom)
+                    .navigationTitle("书源交互")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { jsAction = nil }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: $showBookmarks) { bookmarkSheet }
         .sheet(isPresented: $showNotes) { notesSheet }
         .sheet(isPresented: $showSwitch) { switchSheet }
 .alert("提示", isPresented: Binding(
@@ -1178,5 +1279,81 @@ private struct OfflineCoverImage: View {
               let decoded = UIImage(data: data) else { return }
         OfflineCoverCache.shared.setObject(decoded, forKey: key)
         image = decoded
+    }
+}
+
+
+// MARK: - 书源正文图片 / 段评
+
+enum SourceSegment {
+    case text(String)
+    case image(SourceImage)
+}
+
+struct SourceImage {
+    let url: String
+    let headers: [String: String]
+    let js: String
+    let imageDecode: Bool
+    let dpCount: Int?
+}
+
+struct SourceJSRequest: Identifiable {
+    let id = UUID()
+    let js: String
+}
+
+private struct SourceImageView: View {
+    let image: SourceImage
+    let compact: Bool
+    @State private var loaded: UIImage?
+
+    var body: some View {
+        Group {
+            if let loaded {
+                Image(uiImage: loaded)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: compact ? 120 : .infinity)
+            } else {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.gray.opacity(0.12))
+                    .frame(height: compact ? 72 : 160)
+                    .overlay(ProgressView().controlSize(.small))
+                    .frame(maxWidth: compact ? 120 : .infinity)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .task(id: image.url) { await load() }
+    }
+
+    private func load() async {
+        guard !image.url.isEmpty, let url = URL(string: image.url) else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        for (key, value) in image.headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        if let (data, _) = try? await URLSession.shared.data(for: request),
+           let uiImage = UIImage(data: data) {
+            loaded = uiImage
+        }
+    }
+}
+
+private struct SourceJSRunner: UIViewRepresentable {
+    let js: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let webView = WKWebView()
+        webView.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 }
