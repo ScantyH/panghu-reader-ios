@@ -5,6 +5,7 @@ struct LocalBundlePicker: View {
     let sources: [OfflineSource]
     @Binding var selectedRaw: String
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var store = OfflineSourceStore.shared
 
     @State private var selected: Set<String>
 
@@ -17,8 +18,11 @@ struct LocalBundlePicker: View {
     }
 
     private var groups: [(LocalSourceFile, [OfflineSource])] {
+        // 只展示“书源管理里已打开开关”的批次和书源。
         files.compactMap { file in
-            let items = sources.filter { $0.fileID == file.id && $0.isExecutable }
+            let items = sources.filter {
+                $0.fileID == file.id && $0.isExecutable && store.isEnabled($0)
+            }
             return items.isEmpty ? nil : (file, items)
         }
     }

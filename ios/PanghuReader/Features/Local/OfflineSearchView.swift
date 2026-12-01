@@ -126,7 +126,7 @@ struct OfflineSearchView: View {
             }
             .sheet(isPresented: $showSourcePicker) {
                 LocalSearchSourcePicker(
-                    sources: store.sources.filter(\.isExecutable),
+                    sources: store.executableSources,
                     selectedRaw: $selectedSourceRaw
                 )
             }
