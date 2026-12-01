@@ -39,15 +39,7 @@ struct BookGroupsView: View {
                     groupRow(icon: "tray", title: "未分组", count: ungrouped.count)
                 }
                 ForEach(groups) { group in
-                    NavigationLink {
-                        LocalBookGroupDetailView(
-                            title: group.groupName,
-                            books: books.filter { $0.group == group.groupId }
-                        )
-                    } label: {
-                        groupRow(icon: "folder", title: group.groupName,
-                                 count: books.filter { $0.group == group.groupId }.count)
-                    }
+                    groupLink(group)
                 }
             } header: {
                 Text("分组（\(books.count) 本）")
@@ -116,6 +108,19 @@ struct BookGroupsView: View {
             Button("好") { message = nil }
         } message: {
             Text(message ?? "")
+        }
+    }
+
+    private func books(in group: BookGroup) -> [Book] {
+        books.filter { $0.group == group.groupId }
+    }
+
+    private func groupLink(_ group: BookGroup) -> some View {
+        let items = books(in: group)
+        return NavigationLink {
+            LocalBookGroupDetailView(title: group.groupName, books: items)
+        } label: {
+            groupRow(icon: "folder", title: group.groupName, count: items.count)
         }
     }
 
