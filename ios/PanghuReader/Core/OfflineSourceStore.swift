@@ -259,7 +259,7 @@ final class OfflineSourceStore: ObservableObject {
         group: String? = nil,
         sourceID: String? = nil,
         sourceIDs: [String] = [],
-        concurrency: Int = 4,
+        concurrency: Int = 8,
         onBooks: @escaping ([OfflineSearchBook]) -> Void,
         onError: @escaping (String) -> Void,
         onEnd: @escaping () -> Void
@@ -297,13 +297,16 @@ final class OfflineSourceStore: ObservableObject {
             onEnd()
             return
         }
+        // 与后端 SSE 一致：没有显式范围时最多 300 个源；显式批次/分组/书源时不截断。
+        let explicitScope = !sourceIDs.isEmpty || !(sourceID ?? "").isEmpty || !(group ?? "").isEmpty
+        let limited = explicitScope ? ordered : Array(ordered.prefix(300))
         searchTask?.cancel()
         searchTask = Task { @MainActor in
             await withTaskGroup(of: SearchOutcome.self) { group in
                 var next = 0
-                let workers = max(1, min(concurrency, ordered.count))
+                let workers = max(1, min(concurrency, limited.count))
                 for _ in 0..<workers {
-                    let source = ordered[next]
+                    let source = limited[next]
                     next += 1
                     group.addTask { @MainActor in
                         await self.searchOne(source, word: word)
@@ -317,8 +320,8 @@ final class OfflineSourceStore: ObservableObject {
                     if !outcome.books.isEmpty { onBooks(outcome.books) }
                     if let error = outcome.error { onError(error) }
                     recordHealth(outcome.source, success: outcome.error == nil && !outcome.books.isEmpty)
-                    if next < ordered.count {
-                        let source = ordered[next]
+                    if next < limited.count {
+                        let source = limited[next]
                         next += 1
                         group.addTask { @MainActor in
                             await self.searchOne(source, word: word)

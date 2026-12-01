@@ -215,13 +215,14 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
             }
         }
         let contentType = args.count > 5 ? String(describing: args[5]) : ""
+        let charset = args.count > 6 ? String(describing: args[6]) : ""
         if !contentType.isEmpty {
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         if method != "GET", method != "HEAD", args.count > 2 {
             let body = String(describing: args[2])
             if !body.isEmpty, body != "nil", body != "<null>" {
-                request.httpBody = Data(body.utf8)
+                request.httpBody = SourceHTTP.encodeBody(body, charset: charset)
             }
         }
         if let cookie = HTTPCookieStorage.shared.cookies(for: url)?
@@ -242,7 +243,7 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
                 "url": response.url?.absoluteString ?? rawURL,
                 "headers": headers,
                 "body": data.base64EncodedString(),
-                "data": LocalLibrary.decodeText(data) ?? "",
+                "data": SourceHTTP.decode(data, charset: charset, contentType: http?.value(forHTTPHeaderField: "Content-Type")) ?? "",
                 "statusMessage": "",
             ]
         } catch {
@@ -289,7 +290,7 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
         var headers = init.headers || {};
         var contentType = '';
         try { contentType = headers['content-type'] || headers['Content-Type'] || ''; } catch (e) {}
-        var args = [init.method || 'GET', String(url), init.body == null ? '' : String(init.body), JSON.stringify(headers), true, contentType];
+        var args = [init.method || 'GET', String(url), init.body == null ? '' : String(init.body), JSON.stringify(headers), true, contentType, init.charset || ''];
         return window.flutter_inappwebview.callHandler('http', ...args).then(function (res) {
           if (!res || res.__error) throw new Error((res && res.__error) || 'http failed');
           var bytes = base64Bytes(res.body);
