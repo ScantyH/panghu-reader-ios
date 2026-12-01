@@ -3,13 +3,24 @@ import PhotosUI
 import AVFoundation
 import UIKit
 
+@MainActor
 struct ReaderView: View {
     @State private var book: Book
     private let startChapter: Int?
+    private let localBook: OfflineSearchBook?
+    @State private var provider: (any ReaderDataProvider)?
 
     init(book: Book, startChapter: Int? = nil) {
         _book = State(initialValue: book)
         self.startChapter = startChapter
+        self.localBook = nil
+    }
+
+    /// 本地网络书：同一套 ReaderView，数据由 LocalReaderDataProvider 提供。
+    init(localBook: OfflineSearchBook, startChapter: Int? = nil) {
+        _book = State(initialValue: LocalReaderDataProvider.makeBook(for: localBook))
+        self.startChapter = startChapter
+        self.localBook = localBook
     }
 
     @EnvironmentObject private var session: Session
@@ -269,6 +280,8 @@ struct ReaderView: View {
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(hideReaderStatusBar && !showChrome)
         .task {
+            ensureProvider()
+            guard let provider, provider.supportsSourceLines else { return }
             await refreshSourceLines()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 3600_000_000_000)
@@ -293,6 +306,12 @@ struct ReaderView: View {
         .onChange(of: followSystemBrightness) { _ in applyScreenBrightness() }
         .onChange(of: showBrightnessControl) { _ in applyScreenBrightness() }
         .task {
+            ensureProvider()
+            guard provider != nil else {
+                error = "未登录或后端未连接"
+                loading = false
+                return
+            }
             await loadChapters()
             startProgressStream()
             while !Task.isCancelled {
@@ -397,57 +416,77 @@ struct ReaderView: View {
             .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showDiscussSheet) {
-            ChapterDiscussSheet(
-                book: book,
-                index: index,
-                markers: sortedMarkers,
-                paragraphs: paragraphs,
-                chapterTitle: chapterTitle,
-                cards: dpCards,
-                discussions: discussions,
-                theme: theme,
-                client: session.client,
-                onShowAll: {
-                    showDiscussSheet = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        showDpSheet = true
+            if let provider {
+                ChapterDiscussSheet(
+                    book: book,
+                    index: index,
+                    markers: sortedMarkers,
+                    paragraphs: paragraphs,
+                    chapterTitle: chapterTitle,
+                    cards: dpCards,
+                    discussions: discussions,
+                    theme: theme,
+                    provider: provider,
+                    onShowAll: {
+                        showDiscussSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            showDpSheet = true
+                        }
                     }
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
         }
         .sheet(isPresented: $showDpSheet) {
-            DpSheet(
-                book: book,
-                index: index,
-                markers: sortedMarkers,
-                paragraphs: paragraphs,
-                chapterTitle: chapterTitle,
-                focus: dpFocus,
-                theme: theme
-            )
-            .presentationDetents([.medium, .large])
-            .preferredColorScheme(theme.isDark ? .dark : .light)
-        }
-        .sheet(item: $dpPanelTarget) { marker in
-            DpPanelView(book: book, index: index, marker: marker, quote: dpPanelQuote, theme: theme, cards: dpCards)
+            if let provider {
+                DpSheet(
+                    book: book,
+                    index: index,
+                    markers: sortedMarkers,
+                    paragraphs: paragraphs,
+                    chapterTitle: chapterTitle,
+                    focus: dpFocus,
+                    theme: theme,
+                    provider: provider
+                )
                 .presentationDetents([.medium, .large])
                 .preferredColorScheme(theme.isDark ? .dark : .light)
+            }
+        }
+        .sheet(item: $dpPanelTarget) { marker in
+            if let provider {
+                DpPanelView(
+                    provider: provider,
+                    book: book,
+                    index: index,
+                    marker: marker,
+                    quote: dpPanelQuote,
+                    theme: theme,
+                    cards: dpCards
+                )
+                .presentationDetents([.medium, .large])
+                .preferredColorScheme(theme.isDark ? .dark : .light)
+            }
         }
         .sheet(isPresented: $showNotes) {
-            NotesSheet(
-                book: book,
-                currentIndex: index,
-                currentQuote: paragraphs.indices.contains(topParagraph) ? paragraphs[topParagraph] : ""
-            )
-            .presentationDetents([.medium, .large])
+            if let provider {
+                NotesSheet(
+                    provider: provider,
+                    book: book,
+                    currentIndex: index,
+                    currentQuote: paragraphs.indices.contains(topParagraph) ? paragraphs[topParagraph] : ""
+                )
+                .presentationDetents([.medium, .large])
+            }
         }
         .sheet(isPresented: $showQuickNote) {
-            NavigationStack {
-                AddNoteView(book: book, chapterIndex: index, quote: quickQuote) {}
+            if let provider {
+                NavigationStack {
+                    AddNoteView(provider: provider, book: book, chapterIndex: index, quote: quickQuote) {}
+                }
+                .presentationDetents([.medium, .large])
             }
-            .presentationDetents([.medium, .large])
         }
         .alert("提示", isPresented: Binding(
             get: { notice != nil },
@@ -456,6 +495,18 @@ struct ReaderView: View {
             Button("好") { notice = nil }
         } message: {
             Text(notice ?? "")
+        }
+    }
+
+    @MainActor
+    private func ensureProvider() {
+        guard provider == nil else { return }
+        if let localBook {
+            let local = LocalReaderDataProvider(localBook: localBook)
+            provider = local
+            book = local.book
+        } else if let client = session.client {
+            provider = BackendReaderDataProvider(book: book, client: client)
         }
     }
 
@@ -670,7 +721,7 @@ struct ReaderView: View {
                             markers: sortedMarkers,
                             paragraphs: paragraphs,
                             theme: theme,
-                            client: session.client,
+                            provider: provider,
                             hasNext: index + 1 < chapters.count,
                             onOpen: { marker in openDpPanel(marker) },
                             onOpenAll: { showDpSheet = true },
@@ -805,7 +856,7 @@ struct ReaderView: View {
                     }
                     // 在正文第一行之前的神评论 / 本章说卡片，后端把段落序号标记成 -1
                     ForEach(dpCards.filter { $0.paragraph < 0 }) { card in
-                        DpCardView(card: card, theme: theme, client: session.client, onRetry: { refreshParagraphComments() })
+                        DpCardView(card: card, theme: theme, provider: provider, onRetry: { refreshParagraphComments() })
                     }
                     ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
                         VStack(alignment: .leading, spacing: 6) {
@@ -845,7 +896,7 @@ struct ReaderView: View {
                                 .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                             }
                             ForEach(dpCards.filter { $0.paragraph == offset }) { card in
-                                DpCardView(card: card, theme: theme, client: session.client, onRetry: { refreshParagraphComments() })
+                                DpCardView(card: card, theme: theme, provider: provider, onRetry: { refreshParagraphComments() })
                             }
                             if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
                                let hot = discussion.hot {
@@ -879,7 +930,7 @@ struct ReaderView: View {
                         }
                     }
                     ForEach(dpCards.filter { $0.paragraph >= paragraphs.count }) { card in
-                        DpCardView(card: card, theme: theme, client: session.client, onRetry: { refreshParagraphComments() })
+                        DpCardView(card: card, theme: theme, provider: provider, onRetry: { refreshParagraphComments() })
                     }
                     if !sortedMarkers.isEmpty {
                         ChapterCommentsSection(
@@ -887,7 +938,7 @@ struct ReaderView: View {
                             markers: sortedMarkers,
                             paragraphs: paragraphs,
                             theme: theme,
-                            client: session.client,
+                            provider: provider,
                             onOpen: { marker in openDpPanel(marker) },
                             onOpenAll: { showDpSheet = true }
                         )
@@ -1144,25 +1195,27 @@ struct ReaderView: View {
                 } label: {
                     Label(convertMode == "tw" ? "转回简体" : "繁体转换", systemImage: "character.book.closed")
                 }
-                Menu {
-                    if sourceLines.isEmpty {
-                        Button("检测书源线路") { Task { await refreshSourceLines(announce: true) } }
-                    } else {
-                        ForEach(sourceLines) { line in
-                            Button(lineTitle(line)) {
-                                Task { await switchLine(line) }
+                if localBook == nil {
+                    Menu {
+                        if sourceLines.isEmpty {
+                            Button("检测书源线路") { Task { await refreshSourceLines(announce: true) } }
+                        } else {
+                            ForEach(sourceLines) { line in
+                                Button(lineTitle(line)) {
+                                    Task { await switchLine(line) }
+                                }
                             }
+                            Divider()
+                            Button("重新检测延迟") { Task { await refreshSourceLines(announce: true) } }
                         }
-                        Divider()
-                        Button("重新检测延迟") { Task { await refreshSourceLines(announce: true) } }
+                    } label: {
+                        Label(
+                            sourceLines.isEmpty
+                                ? "检测书源线路"
+                                : "线路检测 · \(sourceLines.count) 条",
+                            systemImage: "antenna.radiowaves.left.and.right"
+                        )
                     }
-                } label: {
-                    Label(
-                        sourceLines.isEmpty
-                            ? "检测书源线路"
-                            : "线路检测 · \(sourceLines.count) 条",
-                        systemImage: "antenna.radiowaves.left.and.right"
-                    )
                 }
                 Divider()
                 Button {
@@ -1237,12 +1290,11 @@ struct ReaderView: View {
     }
 
     private func refreshSourceLines(announce: Bool = false) async {
-        guard let client = session.client else { return }
-        if book.origin.isEmpty || book.origin.hasPrefix("local://") {
-            if announce { notice = "本地书籍没有书源线路" }
+        guard let provider, provider.supportsSourceLines else {
+            if announce { notice = "本地书源没有线路检测" }
             return
         }
-        guard let result = try? await client.sourceLines(url: book.origin) else {
+        guard let result = try? await provider.sourceLines() else {
             if announce { notice = "检测失败：书源线路接口没有返回数据" }
             return
         }
@@ -1260,7 +1312,7 @@ struct ReaderView: View {
         }
         let usable = result.lines.filter { $0.ok && $0.latency > 0 }.sorted { $0.latency < $1.latency }
         if let best = usable.first, best.url != result.current {
-            try? await client.setSourceLine(url: book.origin, lineURL: best.url)
+            try? await provider.setSourceLine(best.url)
             currentLineURL = best.url
             lineNotice = "已切到低延迟线路：\(best.name)（\(best.latency)ms）"
             refreshParagraphComments()
@@ -1274,9 +1326,9 @@ struct ReaderView: View {
     }
 
     private func switchLine(_ line: SourceLine) async {
-        guard let client = session.client else { return }
+        guard let provider, provider.supportsSourceLines else { return }
         do {
-            try await client.setSourceLine(url: book.origin, lineURL: line.url)
+            try await provider.setSourceLine(line.url)
             currentLineURL = line.url
             lineNotice = "已切换线路：\(line.name)"
             refreshParagraphComments()
@@ -1418,10 +1470,10 @@ struct ReaderView: View {
     }
 
     private func saveProgress(force: Bool = false) {
-        guard let client = session.client, !chapters.isEmpty else { return }
+        guard let provider, !chapters.isEmpty else { return }
         let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
         Task {
-            _ = try? await client.saveProgress(book: book, index: index, position: position, chapterTitle: chapterTitle)
+            await provider.saveProgress(index: index, position: position, chapterTitle: chapterTitle)
         }
     }
 
@@ -1439,15 +1491,16 @@ struct ReaderView: View {
     }
 
     private func loadChapters() async {
-        guard let client = session.client else { return }
+        guard let provider else { return }
         loading = true
         error = nil
         do {
-            // 目录缓存优先：只要本机有 TOC，就不再请求后端；清缓存后才会重新拉取。
-            if let cached = ReaderCache.loadTOC(bookUrl: book.bookUrl), !cached.isEmpty {
+            // 后端目录缓存优先；本地书源每次打开都先拉新目录，失败再退回缓存。
+            if provider.kind == .server,
+               let cached = ReaderCache.loadTOC(bookUrl: book.bookUrl), !cached.isEmpty {
                 chapters = cached
             } else {
-                chapters = try await client.chapters(book: book)
+                chapters = try await provider.chapters()
                 guard !chapters.isEmpty else {
                     self.error = "这本书的目录是空的，书源可能暂时不可用"
                     loading = false
@@ -1458,9 +1511,9 @@ struct ReaderView: View {
             var target = min(max(0, startChapter ?? book.durChapterIndex), max(0, chapters.count - 1))
             if startChapter != nil {
                 await loadChapter(target, restorePosition: 0, restoring: false)
-            } else if let latest = try? await client.bookProgress(book: book),
+            } else if let latest = await provider.progress(),
                       latest.index != target || latest.position != book.durChapterPos {
-                // 打开时先以服务端最新进度为准（另一台设备可能刚读过）
+                // 打开时先以最新进度为准（另一台设备可能刚读过）
                 target = lowestPaced(latest.index, chapters.count)
                 await loadChapter(target, restorePosition: latest.position, restoring: true)
                 if latest.index != book.durChapterIndex {
@@ -1490,7 +1543,7 @@ struct ReaderView: View {
     }
 
     private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false) async {
-        guard let client = session.client, !chapters.isEmpty else { return }
+        guard let provider, !chapters.isEmpty else { return }
         // 连点目录/翻页时只认第一次，避免两个异步结果互相覆盖
         guard !loadingChapter else { return }
         loadingChapter = true
@@ -1520,7 +1573,7 @@ struct ReaderView: View {
             return
         }
         do {
-            let text = try await client.content(book: book, index: next, convert: convertMode.isEmpty ? nil : convertMode)
+            let text = try await provider.content(index: next, convert: convertMode.isEmpty ? nil : convertMode)
             let title = chapters.indices.contains(next) ? chapters[next].title : ""
             ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text)
             index = next
@@ -1606,7 +1659,11 @@ struct ReaderView: View {
             discussions = cached
             discussionsLoadedChapter = index
         }
-        guard let client = session.client else {
+        guard let provider else {
+            discussionsLoadedChapter = index
+            return
+        }
+        guard provider.hasNativeComments else {
             discussionsLoadedChapter = index
             return
         }
@@ -1628,12 +1685,14 @@ struct ReaderView: View {
             var results: [ParagraphDiscussion] = []
             for marker in list {
                 guard chapter == index else { return }
-                guard let panel = try? await client.paragraphCommentPanel(
-                    book: currentBook,
+                guard let panel = try? await provider.paragraphCommentPanel(
                     index: chapter,
                     paragraph: marker.paragraph,
+                    offset: 0,
                     limit: 6,
-                    sort: "hot"
+                    tab: "all",
+                    sort: "hot",
+                    panelURLHint: nil
                 ) else { continue }
                 let comments = panel.comments.filter { !$0.content.isEmpty }
                 guard !comments.isEmpty else { continue }
@@ -1680,7 +1739,7 @@ struct ReaderView: View {
     }
 
     private func refreshParagraphComments() {
-        guard let client = session.client else {
+        guard let provider else {
             discussionsLoadedChapter = index
             return
         }
@@ -1692,7 +1751,7 @@ struct ReaderView: View {
             if !cached.markers.isEmpty { fetchChapterComments(sortedMarkers) }
         }
         Task {
-            let result = (try? await client.paragraphComments(book: currentBook, index: chapter))
+            let result = (try? await provider.paragraphComments(index: chapter))
             if chapter == index, let result {
                 if !result.markers.isEmpty || !result.cards.isEmpty {
                     dpMarkers = result.markers
@@ -1700,14 +1759,17 @@ struct ReaderView: View {
                     ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: result.markers, cards: result.cards)
                     if !result.markers.isEmpty { fetchChapterComments(sortedMarkers) }
                 } else if dpMarkers.isEmpty {
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    if chapter == index,
-                       let retry = try? await client.paragraphComments(book: currentBook, index: chapter),
-                       !retry.markers.isEmpty || !retry.cards.isEmpty {
-                        dpMarkers = retry.markers
-                        dpCards = retry.cards
-                        ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: retry.markers, cards: retry.cards)
-                        if !retry.markers.isEmpty { fetchChapterComments(sortedMarkers) }
+                    // 后端段评有时是异步生成的，稍等再取一次；本地书源没有这个必要。
+                    if provider.kind == .server {
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        if chapter == index,
+                           let retry = try? await provider.paragraphComments(index: chapter),
+                           !retry.markers.isEmpty || !retry.cards.isEmpty {
+                            dpMarkers = retry.markers
+                            dpCards = retry.cards
+                            ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: retry.markers, cards: retry.cards)
+                            if !retry.markers.isEmpty { fetchChapterComments(sortedMarkers) }
+                        }
                     }
                 }
             }
@@ -1719,11 +1781,12 @@ struct ReaderView: View {
 
     private func startPolling() {
         pollTask?.cancel()
+        guard let provider, provider.supportsRemoteProgress else { return }
         pollTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
-                guard !Task.isCancelled, let client = session.client else { return }
-                if let latest = try? await client.bookProgress(book: book),
+                guard !Task.isCancelled else { return }
+                if let latest = await provider.progress(),
                    latest.index != index,
                    latest.updatedAt > book.durChapterTime {
                     await loadChapter(latest.index, restorePosition: latest.position, restoring: true)
@@ -1738,7 +1801,7 @@ struct ReaderView: View {
 
     /// 实时进度推送：网页端写入后立即跟到同一章。
     private func startProgressStream() {
-        guard let base = session.baseURL else { return }
+        guard provider?.supportsRemoteProgress == true, let base = session.baseURL else { return }
         stream.start(baseURL: base, token: session.token) { progress in
             handleRemote(progress)
         }
@@ -1773,13 +1836,13 @@ struct ReaderView: View {
     }
 
     private func flushReadingTime() {
-        guard let client = session.client, readSeconds >= 60, !chapters.isEmpty else { return }
+        guard let provider, readSeconds >= 60, !chapters.isEmpty else { return }
         let seconds = readSeconds
         let chaptersRead = pendingChapters
         readSeconds = 0
         pendingChapters = 0
         Task {
-            try? await client.saveReadingTime(bookUrl: book.bookUrl, seconds: seconds, chapters: chaptersRead)
+            await provider.saveReadingTime(seconds: seconds, chapters: chaptersRead)
         }
     }
 
@@ -1791,9 +1854,17 @@ struct ReaderView: View {
     }
 
     private func addBookmark() async {
-        guard let client = session.client else { return }
+        guard let provider else { return }
+        let excerpt = paragraphs.indices.contains(topParagraph)
+            ? String(paragraphs[topParagraph].prefix(48))
+            : ""
         do {
-            try await client.saveBookmark(book: book, index: index, title: chapterTitle)
+            try await provider.saveBookmark(
+                index: index,
+                title: chapterTitle,
+                paragraph: topParagraph,
+                excerpt: excerpt
+            )
             Haptics.success()
             notice = "已加入书签"
         } catch {
@@ -1865,29 +1936,28 @@ struct ReaderView: View {
     }
 
     private func startPreload(after chapter: Int) {
-        guard !chapters.isEmpty else { return }
+        guard let provider, !chapters.isEmpty else { return }
         preloadTask?.cancel()
-        let isLocal = book.origin.hasPrefix("local://") || book.bookUrl.hasPrefix("local://")
-        let planned = isLocal ? 20 : preloadCount
+        let planned = provider.kind == .local ? 20 : preloadCount
         guard planned > 0 else { return }
         let count = planned
         let start = chapter + 1
         let end = min(chapters.count, start + count)
-        guard end > start, let client = session.client else { return }
+        guard end > start else { return }
         let currentBook = book
         let titles = chapters
         preloadTask = Task {
             for target in start..<end {
                 if Task.isCancelled { return }
                 if ReaderCache.loadChapter(bookUrl: currentBook.bookUrl, index: target) == nil {
-                    if let text = try? await client.content(book: currentBook, index: target, convert: nil) {
+                    if let text = try? await provider.content(index: target, convert: nil) {
                         let title = titles.indices.contains(target) ? titles[target].title : ""
                         ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text)
                         prewarmLayout(index: target, text: text, title: title)
                     }
                 }
                 if Task.isCancelled { return }
-                if let dp = try? await client.paragraphComments(book: currentBook, index: target),
+                if let dp = try? await provider.paragraphComments(index: target),
                    !dp.markers.isEmpty || !dp.cards.isEmpty {
                     ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: target, markers: dp.markers, cards: dp.cards)
                 }
@@ -1897,7 +1967,7 @@ struct ReaderView: View {
 
     /// 三点菜单里的「缓存后 20 章」：只把正文下载到本机，不碰后端缓存。
     private func cacheNextChapters(count: Int = 20) async {
-        guard session.client != nil, !chapters.isEmpty else { return }
+        guard provider != nil, !chapters.isEmpty else { return }
         let start = index
         let end = min(chapters.count, start + count)
         guard end > start else { return }
@@ -1907,14 +1977,14 @@ struct ReaderView: View {
 
     /// 把从当前章开始的 N 章抓到本地，供断网时阅读。
     private func downloadOfflineChapters(count: Int) async {
-        guard let client = session.client, !chapters.isEmpty else { return }
+        guard let provider, !chapters.isEmpty else { return }
         let start = index
         let end = min(chapters.count, start + count)
         guard end > start else { return }
         var done = 0
         for chapterIndex in start..<end {
             do {
-                let text = try await client.content(book: book, index: chapterIndex, convert: nil)
+                let text = try await provider.content(index: chapterIndex, convert: nil)
                 let title = chapters.indices.contains(chapterIndex) ? chapters[chapterIndex].title : ""
                 ReaderCache.saveChapter(bookUrl: book.bookUrl, index: chapterIndex, title: title, text: text)
                 done += 1
@@ -1929,25 +1999,17 @@ struct ReaderView: View {
     }
 
     private func openWebReader() {
-        guard let client = session.client, let url = client.readerWebURL(book: book) else { return }
+        guard let provider, let url = provider.readerWebURL() else { return }
         openURL(url)
     }
 
     private func findSources() async {
-        guard let client = session.client else { return }
-        if book.origin.hasPrefix("local://") {
-            notice = "本地书籍不需要换源"
-            return
-        }
+        guard let provider else { return }
         sourceCandidates = []
         showSourceSwitch = true
         sourceLoading = true
         do {
-            sourceCandidates = try await client.availableSources(
-                name: book.name,
-                author: book.author,
-                origin: book.origin
-            )
+            sourceCandidates = try await provider.availableSources()
             if sourceCandidates.isEmpty {
                 notice = "其它书源里没找到同名书"
             }
@@ -1958,19 +2020,15 @@ struct ReaderView: View {
     }
 
     private func switchTo(_ candidate: SwitchCandidate) async {
-        guard let client = session.client else { return }
+        guard let provider else { return }
         sourceLoading = true
         do {
-            let switched = try await client.switchSource(
-                bookUrl: book.bookUrl,
-                newUrl: candidate.bookUrl,
-                bookSourceUrl: candidate.origin
-            )
-            book = switched
-            chapters = try await client.chapters(book: switched)
+            _ = try await provider.switchSource(candidate)
+            book = provider.book
+            chapters = try await provider.chapters()
             showSourceSwitch = false
-            let target = min(max(0, switched.durChapterIndex), max(0, chapters.count - 1))
-            await loadChapter(target, restorePosition: switched.durChapterPos, restoring: true)
+            let target = min(max(0, book.durChapterIndex), max(0, chapters.count - 1))
+            await loadChapter(target, restorePosition: book.durChapterPos, restoring: true)
             notice = "已切换到「\(candidate.originName)」"
         } catch {
             notice = error.localizedDescription

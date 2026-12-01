@@ -4,10 +4,11 @@ import WebKit
 /// 正文里的神评论 / 本章说卡片图。
 /// 后端把原图代理成 `/reader3/contentImage?id=…`，这里兼容 PNG/JPEG 与 SVG（data URI 或网络地址），
 /// 失败时显示描述文字与重试按钮，避免卡片静默消失。
+@MainActor
 struct DpCardView: View {
     let card: DpCard
     let theme: ReaderTheme
-    let client: APIClient?
+    let provider: (any ReaderDataProvider)?
     var onRetry: (() -> Void)? = nil
 
     @State private var image: UIImage?
@@ -60,6 +61,7 @@ struct DpCardView: View {
         .background(theme.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
+    @MainActor
     private func load() async {
         guard image == nil, svg == nil else { return }
         loading = true
@@ -71,8 +73,8 @@ struct DpCardView: View {
             return
         }
 
-        guard let client else { return }
-        guard let url = client.mediaURL(card.src) else { return }
+        guard let provider else { return }
+        guard let url = provider.mediaURL(card.src) else { return }
         do {
             var request = URLRequest(url: url)
             request.timeoutInterval = 20

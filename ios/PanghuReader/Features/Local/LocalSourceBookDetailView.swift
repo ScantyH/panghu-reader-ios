@@ -77,7 +77,7 @@ struct LocalSourceBookDetailView: View {
                 if book.mediaType != 0 {
                     LocalMediaBrowserView(book: book.searchBook)
                 } else {
-                    WebBookReaderView(book: book.searchBook)
+                    ReaderView(localBook: book.searchBook)
                 }
             }
         }

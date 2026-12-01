@@ -694,7 +694,7 @@ private struct ContinueReadingCard: View {
                 if sourceBook.mediaType != 0 {
                     LocalMediaBrowserView(book: sourceBook.searchBook)
                 } else {
-                    WebBookReaderView(book: sourceBook.searchBook)
+                    ReaderView(localBook: sourceBook.searchBook)
                 }
             } else {
                 ReaderView(book: book)

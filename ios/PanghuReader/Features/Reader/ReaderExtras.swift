@@ -1,5 +1,6 @@
 import SwiftUI
 
+@MainActor
 struct DpSheet: View {
     let book: Book
     let index: Int
@@ -8,6 +9,7 @@ struct DpSheet: View {
     let chapterTitle: String
     let focus: Int?
     let theme: ReaderTheme
+    let provider: any ReaderDataProvider
 
     @Environment(\.dismiss) private var dismiss
 
@@ -29,6 +31,7 @@ struct DpSheet: View {
                     List(orderedMarkers) { marker in
                         NavigationLink {
                             DpPanelView(
+                                provider: provider,
                                 book: book,
                                 index: index,
                                 marker: marker,
@@ -66,8 +69,9 @@ struct DpSheet: View {
     }
 }
 
+@MainActor
 struct NotesSheet: View {
-    @EnvironmentObject private var session: Session
+    let provider: any ReaderDataProvider
     let book: Book
     let currentIndex: Int
     let currentQuote: String
@@ -119,7 +123,7 @@ struct NotesSheet: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     NavigationLink {
-                        AddNoteView(book: book, chapterIndex: currentIndex, quote: currentQuote) {
+                        AddNoteView(provider: provider, book: book, chapterIndex: currentIndex, quote: currentQuote) {
                             await load()
                         }
                     } label: {
@@ -132,23 +136,22 @@ struct NotesSheet: View {
     }
 
     private func load() async {
-        guard let client = session.client else { return }
         loading = true
-        notes = (try? await client.chapterNotes(bookUrl: book.bookUrl)) ?? []
+        notes = (try? await provider.chapterNotes()) ?? []
         loading = false
     }
 
     private func remove(_ note: ChapterNote) async {
-        guard let client = session.client else { return }
-        try? await client.deleteChapterNote(bookUrl: book.bookUrl, id: note.id)
+        try? await provider.deleteChapterNote(id: note.id)
         notes.removeAll { $0.id == note.id }
     }
 }
 
+@MainActor
 struct AddNoteView: View {
-    @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
 
+    let provider: any ReaderDataProvider
     let book: Book
     let chapterIndex: Int
     let quote: String
@@ -182,9 +185,7 @@ struct AddNoteView: View {
     }
 
     private func save() async {
-        guard let client = session.client else { return }
-        _ = try? await client.saveChapterNote(
-            bookUrl: book.bookUrl,
+        _ = try? await provider.saveChapterNote(
             chapterIndex: chapterIndex,
             quote: quote,
             note: noteText
@@ -195,10 +196,11 @@ struct AddNoteView: View {
 }
 
 /// 正文里的神评论/本章说卡片图：按段落顺序展示，点击图片可保存/分享。
+@MainActor
 struct DpCardsSheet: View {
     let cards: [DpCard]
     let theme: ReaderTheme
-    let client: APIClient?
+    let provider: (any ReaderDataProvider)?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -210,7 +212,7 @@ struct DpCardsSheet: View {
                             Text(card.alt.isEmpty ? "神评论 / 本章说" : card.alt)
                                 .font(.caption)
                                 .foregroundStyle(theme.text.opacity(0.6))
-                            DpCardView(card: card, theme: theme, client: client)
+                            DpCardView(card: card, theme: theme, provider: provider)
                         }
                     }
                 }
@@ -235,12 +237,13 @@ struct DpCardsSheet: View {
 }
 
 /// 章末「本章说」：直接铺玻璃气泡卡片，点某一条进入该段的全部段评。
+@MainActor
 struct ChapterCommentsSection: View {
     let discussions: [ParagraphDiscussion]
     let markers: [DpMarker]
     let paragraphs: [String]
     let theme: ReaderTheme
-    let client: APIClient?
+    let provider: (any ReaderDataProvider)?
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
 
@@ -349,7 +352,7 @@ struct ChapterCommentsSection: View {
 
     @ViewBuilder
     private func avatar(for comment: DpComment) -> some View {
-        if !comment.avatar.isEmpty, let url = client?.mediaURL(comment.avatar) {
+        if !comment.avatar.isEmpty, let url = provider?.mediaURL(comment.avatar) {
             AsyncImage(url: url) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFill()
@@ -407,6 +410,7 @@ struct ChapterCommentsSection: View {
 
 /// 阅读器里的「神评论 / 本章说」面板：卡片图 + 章末讨论。
 /// 滚动模式下正文里已经有同样的内容；卷页模式从这里进入。
+@MainActor
 struct ChapterDiscussSheet: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -418,7 +422,7 @@ struct ChapterDiscussSheet: View {
     let cards: [DpCard]
     let discussions: [ParagraphDiscussion]
     let theme: ReaderTheme
-    let client: APIClient?
+    let provider: any ReaderDataProvider
     let onShowAll: () -> Void
 
     @State private var panelMarker: DpMarker?
@@ -436,7 +440,7 @@ struct ChapterDiscussSheet: View {
                         )
                     }
                     ForEach(cards) { card in
-                        DpCardView(card: card, theme: theme, client: client)
+                        DpCardView(card: card, theme: theme, provider: provider)
                     }
                     if !markers.isEmpty {
                         ChapterCommentsSection(
@@ -444,7 +448,7 @@ struct ChapterDiscussSheet: View {
                             markers: markers,
                             paragraphs: paragraphs,
                             theme: theme,
-                            client: client,
+                            provider: provider,
                             onOpen: { marker in open(marker) },
                             onOpenAll: onShowAll
                         )
@@ -463,9 +467,17 @@ struct ChapterDiscussSheet: View {
         }
         .preferredColorScheme(theme.isDark ? .dark : .light)
         .sheet(item: $panelMarker) { marker in
-            DpPanelView(book: book, index: index, marker: marker, quote: panelQuote, theme: theme, cards: cards)
-                .presentationDetents([.medium, .large])
-                .preferredColorScheme(theme.isDark ? .dark : .light)
+            DpPanelView(
+                provider: provider,
+                book: book,
+                index: index,
+                marker: marker,
+                quote: panelQuote,
+                theme: theme,
+                cards: cards
+            )
+            .presentationDetents([.medium, .large])
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
     }
 
@@ -632,12 +644,13 @@ struct GodCommentArtCard: View {
 }
 
 /// 卷页模式最后一页：章末本章说，直接铺卡片。
+@MainActor
 struct ChapterCommentsPage: View {
     let discussions: [ParagraphDiscussion]
     let markers: [DpMarker]
     let paragraphs: [String]
     let theme: ReaderTheme
-    let client: APIClient?
+    let provider: (any ReaderDataProvider)?
     let hasNext: Bool
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
@@ -653,7 +666,7 @@ struct ChapterCommentsPage: View {
                         markers: markers,
                         paragraphs: paragraphs,
                         theme: theme,
-                        client: client,
+                        provider: provider,
                         onOpen: onOpen,
                         onOpenAll: onOpenAll
                     )

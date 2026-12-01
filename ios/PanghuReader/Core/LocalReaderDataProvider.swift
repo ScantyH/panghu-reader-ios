@@ -1,0 +1,352 @@
+import Foundation
+
+/// 本地网络书（导入书源搜索出来的书）的数据提供者。
+/// 正文、目录、段评网页都走离屏书源运行时；进度/书签/笔记落在本机，
+/// 但界面和交互与后端模式共用同一个 `ReaderView`。
+@MainActor
+final class LocalReaderDataProvider: ReaderDataProvider {
+    private let store: OfflineSourceStore
+    private let shelf: LocalSourceShelf
+    private let bookmarkStore: LocalBookmarksStore
+
+    private var localBook: OfflineSearchBook
+    private(set) var book: Book
+
+    private var cachedChapters: [Chapter] = []
+    private var markersByChapter: [Int: [DpMarker]] = [:]
+    private var textByChapter: [Int: String] = [:]
+    private var switchResults: [String: OfflineSearchBook] = [:]
+
+    let kind: ReaderProviderKind = .local
+    let supportsRemoteProgress = false
+    let supportsSourceLines = false
+    let hasNativeComments = false
+    let commentsUnavailableMessage = "这个书源没有提供段评/本章说数据"
+
+    private var progressKey: String { "offline.progress.\(book.bookUrl)" }
+    private var positionKey: String { "offline.reader.position.\(book.bookUrl)" }
+    private var notesKey: String { "offline.chapterNotes.\(book.bookUrl)" }
+
+    nonisolated static func makeBook(for localBook: OfflineSearchBook) -> Book {
+        let defaults = UserDefaults.standard
+        let index = defaults.object(forKey: "offline.progress.\(localBook.bookUrl)") as? Int ?? 0
+        let position = defaults.object(forKey: "offline.reader.position.\(localBook.bookUrl)") as? Int ?? 0
+        return Book(
+            bookUrl: localBook.bookUrl,
+            name: localBook.name,
+            author: localBook.author,
+            kind: localBook.kind,
+            intro: localBook.intro,
+            coverUrl: localBook.coverUrl,
+            origin: localBook.sourceID,
+            originName: localBook.sourceName,
+            tocUrl: localBook.tocUrl,
+            totalChapterNum: 0,
+            durChapterIndex: max(0, index),
+            durChapterPos: max(0, position),
+            durChapterTitle: "",
+            latestChapterTitle: localBook.lastChapter
+        )
+    }
+
+    init(localBook: OfflineSearchBook) {
+        self.store = OfflineSourceStore.shared
+        self.shelf = LocalSourceShelf.shared
+        self.bookmarkStore = LocalBookmarksStore.shared
+        self.localBook = localBook
+        self.book = Self.makeBook(for: localBook)
+        if let saved = shelf.book(byUrl: localBook.bookUrl) {
+            if UserDefaults.standard.object(forKey: "offline.progress.\(localBook.bookUrl)") == nil {
+                book.durChapterIndex = max(0, saved.progressIndex)
+            }
+            book.durChapterTitle = saved.progressTitle
+            book.totalChapterNum = saved.chapterCount
+        }
+    }
+
+    // MARK: - 目录 / 正文
+
+    func chapters() async throws -> [Chapter] {
+        let runtime = try await store.runtime(forBook: localBook)
+        let list = try await store.chapters(for: localBook, runtime: runtime)
+        guard !list.isEmpty else { throw LocalReaderProviderError.emptyTOC }
+        cachedChapters = list.enumerated().map { offset, chapter in
+            Chapter(index: offset, title: chapter.title, url: chapter.url)
+        }
+        book.totalChapterNum = cachedChapters.count
+        return cachedChapters
+    }
+
+    func content(index: Int, convert: String?) async throws -> String {
+        if cachedChapters.isEmpty {
+            // 断网时 ReaderView 会从 ReaderCache 恢复目录，这里沿用同一份目录，
+            // 不再重复请求书源。
+            if let cached = ReaderCache.loadTOC(bookUrl: book.bookUrl), !cached.isEmpty {
+                cachedChapters = cached
+            } else {
+                _ = try await chapters()
+            }
+        }
+        guard cachedChapters.indices.contains(index) else {
+            throw LocalReaderProviderError.missingChapter
+        }
+        let chapter = cachedChapters[index]
+        let runtime = try await store.runtime(forBook: localBook)
+        let raw = try await runtime.content(chapterUrl: chapter.url)
+        let parsed = LocalDpParser.parse(raw)
+        markersByChapter[index] = parsed.markers.map {
+            DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
+        }
+        let text = convertText(parsed.text, mode: convert)
+        textByChapter[index] = text
+        return text
+    }
+
+    // MARK: - 进度
+
+    func progress() async -> Progress? {
+        let defaults = UserDefaults.standard
+        let index = defaults.object(forKey: progressKey) as? Int ?? book.durChapterIndex
+        var position = defaults.object(forKey: positionKey) as? Int ?? 0
+        if defaults.object(forKey: positionKey) == nil {
+            // 老版本只存了段落号，迁移成字符偏移，交给统一阅读器还原。
+            let paragraph = defaults.integer(forKey: progressKey + ".p")
+            if paragraph > 0 {
+                position = characterOffset(forParagraph: paragraph, chapterIndex: index)
+                defaults.set(position, forKey: positionKey)
+            }
+        }
+        let title = cachedChapters.indices.contains(index)
+            ? cachedChapters[index].title
+            : book.durChapterTitle
+        return Progress(
+            bookUrl: book.bookUrl,
+            index: index,
+            position: max(0, position),
+            chapterTitle: title,
+            updatedAt: Int(Date().timeIntervalSince1970),
+            device: "app:ios-local",
+            accepted: true
+        )
+    }
+
+    func saveProgress(index: Int, position: Int, chapterTitle: String) async {
+        let defaults = UserDefaults.standard
+        defaults.set(index, forKey: progressKey)
+        defaults.set(position, forKey: positionKey)
+        let paragraph = paragraphIndex(for: position, chapterIndex: index)
+        shelf.updateProgress(
+            bookUrl: book.bookUrl,
+            index: index,
+            title: chapterTitle,
+            chapterCount: cachedChapters.isEmpty ? book.totalChapterNum : cachedChapters.count,
+            paragraph: paragraph
+        )
+        book.durChapterIndex = index
+        book.durChapterPos = position
+        book.durChapterTitle = chapterTitle
+    }
+
+    func saveReadingTime(seconds: Int, chapters: Int) async {
+        // 本地模式没有账号统计；阅读时长仍由后端模式上报。
+    }
+
+    func saveBookmark(index: Int, title: String, paragraph: Int, excerpt: String) async throws {
+        bookmarkStore.add(LocalBookmark(
+            id: UUID().uuidString,
+            bookID: book.bookUrl,
+            chapterIndex: index,
+            chapterTitle: title,
+            paragraph: paragraph,
+            excerpt: excerpt,
+            createdAt: Date().timeIntervalSince1970
+        ))
+    }
+
+    // MARK: - 笔记
+
+    func chapterNotes() async throws -> [ChapterNote] {
+        if let data = UserDefaults.standard.data(forKey: notesKey),
+           let list = try? JSONDecoder().decode([ChapterNote].self, from: data) {
+            return list
+        }
+        let legacyKey = "offline.notes.\(book.bookUrl)"
+        let legacy = UserDefaults.standard.stringArray(forKey: legacyKey) ?? []
+        guard !legacy.isEmpty else { return [] }
+        let now = Int(Date().timeIntervalSince1970)
+        let migrated = legacy.enumerated().map { offset, value in
+            ChapterNote(chapterIndex: 0, quote: "", note: value, createdAt: now - offset)
+        }
+        saveNotes(migrated)
+        return migrated
+    }
+
+    func saveChapterNote(chapterIndex: Int, quote: String, note: String) async throws -> ChapterNote {
+        var list = (try? await chapterNotes()) ?? []
+        let item = ChapterNote(chapterIndex: chapterIndex, quote: quote, note: note)
+        list.insert(item, at: 0)
+        saveNotes(list)
+        return item
+    }
+
+    func deleteChapterNote(id: String) async throws {
+        var list = (try? await chapterNotes()) ?? []
+        list.removeAll { $0.id == id }
+        saveNotes(list)
+    }
+
+    private func saveNotes(_ list: [ChapterNote]) {
+        guard let data = try? JSONEncoder().encode(list) else { return }
+        UserDefaults.standard.set(data, forKey: notesKey)
+    }
+
+    // MARK: - 段评
+
+    func paragraphComments(index: Int) async throws -> DpCommentsResult {
+        if let cached = ReaderCache.loadDP(bookUrl: book.bookUrl, index: index),
+           !cached.markers.isEmpty {
+            markersByChapter[index] = cached.markers
+            return DpCommentsResult(markers: cached.markers, cards: cached.cards)
+        }
+        if let markers = markersByChapter[index] {
+            return DpCommentsResult(markers: markers, cards: [])
+        }
+        return DpCommentsResult(markers: [], cards: [])
+    }
+
+    func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
+                               tab: String, sort: String, panelURLHint: String?) async throws -> DpPanelResult {
+        var url = panelURLHint ?? ""
+        if url.isEmpty {
+            url = markersByChapter[index]?.first { $0.paragraph == paragraph }?.url ?? ""
+        }
+        guard !url.isEmpty else {
+            return DpPanelResult(limit: limit)
+        }
+        return DpPanelResult(panelURL: url)
+    }
+
+    func commentReplies(index: Int, paragraph: Int, rootReviewId: String, page: Int) async throws -> DpRepliesResult {
+        DpRepliesResult()
+    }
+
+    func mediaURL(_ src: String) -> URL? {
+        guard !src.isEmpty else { return nil }
+        if src.hasPrefix("//") { return URL(string: "https:" + src) }
+        if let url = URL(string: src), url.scheme != nil { return url }
+        return URL(string: src, relativeTo: URL(string: localBook.bookUrl))?.absoluteURL
+    }
+
+    func dpPageURL(panelURL: String, theme: String, background: String) -> URL? {
+        guard !panelURL.isEmpty else { return nil }
+        if let url = URL(string: panelURL), url.scheme != nil { return url }
+        return URL(string: panelURL, relativeTo: URL(string: localBook.bookUrl))?.absoluteURL
+    }
+
+    // MARK: - 换源
+
+    func sourceLines() async throws -> SourceLinesResult? {
+        nil
+    }
+
+    func setSourceLine(_ lineURL: String) async throws {
+        throw LocalReaderProviderError.noSourceLines
+    }
+
+    func availableSources() async throws -> [SwitchCandidate] {
+        let (results, _) = await store.search(book.name)
+        var mapping: [String: OfflineSearchBook] = [:]
+        var candidates: [SwitchCandidate] = []
+        for item in results {
+            guard item.bookUrl != localBook.bookUrl else { continue }
+            let sameName = item.name.caseInsensitiveCompare(book.name) == .orderedSame
+            let sameAuthor = !book.author.isEmpty
+                && item.author.caseInsensitiveCompare(book.author) == .orderedSame
+            guard sameName || sameAuthor else { continue }
+            let candidate = SwitchCandidate(
+                name: item.name,
+                author: item.author,
+                bookUrl: item.bookUrl,
+                tocUrl: item.tocUrl,
+                origin: item.sourceID,
+                originName: item.sourceName,
+                coverUrl: item.coverUrl
+            )
+            mapping[candidate.id] = item
+            candidates.append(candidate)
+        }
+        switchResults = mapping
+        return candidates
+    }
+
+    func switchSource(_ candidate: SwitchCandidate) async throws -> Book {
+        guard let target = switchResults[candidate.id] else {
+            throw LocalReaderProviderError.missingSource
+        }
+        localBook = target
+        let saved = shelf.add(target)
+        cachedChapters = []
+        markersByChapter = [:]
+        textByChapter = [:]
+        switchResults = [:]
+        book = Self.makeBook(for: target)
+        book.durChapterIndex = max(0, saved.progressIndex)
+        book.durChapterPos = max(0, saved.progressParagraph ?? 0)
+        book.durChapterTitle = saved.progressTitle
+        book.totalChapterNum = saved.chapterCount
+        return book
+    }
+
+    func readerWebURL() -> URL? {
+        URL(string: localBook.bookUrl)
+    }
+
+    // MARK: - 辅助
+
+    private func characterOffset(forParagraph paragraph: Int, chapterIndex: Int) -> Int {
+        guard let text = textByChapter[chapterIndex]
+                ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: chapterIndex)?.text else { return 0 }
+        return paragraphs(from: text).prefix(max(0, paragraph)).reduce(0) { $0 + $1.count }
+    }
+
+    private func paragraphIndex(for position: Int, chapterIndex: Int) -> Int {
+        guard let text = textByChapter[chapterIndex]
+                ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: chapterIndex)?.text else { return 0 }
+        let list = paragraphs(from: text)
+        var accumulated = 0
+        for (index, paragraph) in list.enumerated() {
+            accumulated += paragraph.count
+            if accumulated >= position { return index }
+        }
+        return max(0, list.count - 1)
+    }
+
+    private func paragraphs(from text: String) -> [String] {
+        text.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private func convertText(_ text: String, mode: String?) -> String {
+        guard let mode, !mode.isEmpty else { return text }
+        let mutable = NSMutableString(string: text)
+        CFStringTransform(mutable, nil, (mode == "tw" ? "Hans-Hant" : "Hant-Hans") as CFString, false)
+        return mutable as String
+    }
+}
+
+enum LocalReaderProviderError: LocalizedError {
+    case emptyTOC
+    case missingChapter
+    case missingSource
+    case noSourceLines
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyTOC: return "书源没有返回目录"
+        case .missingChapter: return "找不到这一章的地址，请刷新目录"
+        case .missingSource: return "换源结果已失效，请重新搜索"
+        case .noSourceLines: return "本地书源没有线路切换"
+        }
+    }
+}

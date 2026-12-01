@@ -46,7 +46,7 @@ enum ReaderCache {
         ensureFolder()
         let payload: [String: Any] = [
             "bookUrl": bookUrl,
-            "markers": markers.map { ["paragraph": $0.paragraph, "count": $0.count] },
+            "markers": markers.map { ["paragraph": $0.paragraph, "count": $0.count, "url": $0.url ?? ""] },
             "cards": cards.map { ["paragraph": $0.paragraph, "src": $0.src, "alt": $0.alt] },
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }

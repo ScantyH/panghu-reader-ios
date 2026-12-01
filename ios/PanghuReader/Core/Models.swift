@@ -152,6 +152,14 @@ struct Chapter: Identifiable, Hashable, Decodable {
         isVolume = (try? container.decodeIfPresent(Bool.self, forKey: .isVolume)) ?? false
         tag = container.flexString(.tag) ?? ""
     }
+
+    init(index: Int, title: String, url: String, isVolume: Bool = false, tag: String = "") {
+        self.index = index
+        self.title = title
+        self.url = url
+        self.isVolume = isVolume
+        self.tag = tag
+    }
 }
 
 struct Progress: Decodable {
@@ -176,6 +184,17 @@ struct Progress: Decodable {
         updatedAt = container.flexInt(.updatedAt) ?? 0
         device = container.flexString(.device) ?? ""
         accepted = try? container.decodeIfPresent(Bool.self, forKey: .accepted)
+    }
+
+    init(bookUrl: String, index: Int, position: Int, chapterTitle: String,
+         updatedAt: Int, device: String, accepted: Bool? = nil) {
+        self.bookUrl = bookUrl
+        self.index = index
+        self.position = position
+        self.chapterTitle = chapterTitle
+        self.updatedAt = updatedAt
+        self.device = device
+        self.accepted = accepted
     }
 }
 
@@ -608,24 +627,46 @@ struct SwitchCandidate: Identifiable, Decodable, Hashable {
         originName = container.flexString(.originName) ?? "书源"
         coverUrl = container.flexString(.coverUrl) ?? ""
     }
+
+    init(name: String, author: String, bookUrl: String, tocUrl: String,
+         origin: String, originName: String, coverUrl: String) {
+        self.name = name
+        self.author = author
+        self.bookUrl = bookUrl
+        self.tocUrl = tocUrl
+        self.origin = origin
+        self.originName = originName
+        self.coverUrl = coverUrl
+    }
 }
 
 struct DpMarker: Identifiable, Codable, Hashable {
     let paragraph: Int
     let count: Int
+    /// 本地书源的段评网页地址；后端返回的 marker 没有这个字段。
+    let url: String?
     var id: Int { paragraph }
 
-    enum CodingKeys: String, CodingKey { case paragraph, count }
+    enum CodingKeys: String, CodingKey { case paragraph, count, url }
 
-    init(paragraph: Int, count: Int) {
+    init(paragraph: Int, count: Int, url: String? = nil) {
         self.paragraph = paragraph
         self.count = count
+        self.url = url
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         paragraph = container.flexInt(.paragraph) ?? 0
         count = container.flexInt(.count) ?? 0
+        url = try? container.decodeIfPresent(String.self, forKey: .url)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(paragraph, forKey: .paragraph)
+        try container.encode(count, forKey: .count)
+        try container.encodeIfPresent(url, forKey: .url)
     }
 }
 
@@ -655,6 +696,11 @@ struct DpCommentsResult: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         markers = (try? container.decodeIfPresent([DpMarker].self, forKey: .markers)) ?? []
         cards = (try? container.decodeIfPresent([DpCard].self, forKey: .cards)) ?? []
+    }
+
+    init(markers: [DpMarker], cards: [DpCard]) {
+        self.markers = markers
+        self.cards = cards
     }
 }
 
@@ -747,6 +793,18 @@ struct DpPanelResult: Decodable {
         html = container.flexString(.html) ?? ""
         counts = (try? container.decodeIfPresent(DpCounts.self, forKey: .counts)) ?? .zero
     }
+
+    init(comments: [DpComment] = [], total: Int = 0, offset: Int = 0, limit: Int = 10,
+         hasMore: Bool = false, panelURL: String = "", html: String = "", counts: DpCounts = .zero) {
+        self.comments = comments
+        self.total = total
+        self.offset = offset
+        self.limit = limit
+        self.hasMore = hasMore
+        self.panelURL = panelURL
+        self.html = html
+        self.counts = counts
+    }
 }
 
 struct DpReply: Identifiable, Decodable, Hashable {
@@ -788,6 +846,12 @@ struct DpRepliesResult: Decodable {
         replies = (try? container.decodeIfPresent([DpReply].self, forKey: .replies)) ?? []
         total = container.flexInt(.total) ?? 0
         hasMore = (try? container.decodeIfPresent(Bool.self, forKey: .hasMore)) ?? false
+    }
+
+    init(replies: [DpReply] = [], total: Int = 0, hasMore: Bool = false) {
+        self.replies = replies
+        self.total = total
+        self.hasMore = hasMore
     }
 }
 
@@ -844,7 +908,7 @@ struct SimpleResult: Decodable {
     init(from decoder: Decoder) throws { ok = true }
 }
 
-struct ChapterNote: Identifiable, Decodable, Hashable {
+struct ChapterNote: Identifiable, Codable, Hashable {
     let id: String
     let chapterIndex: Int
     let quote: String
@@ -860,6 +924,24 @@ struct ChapterNote: Identifiable, Decodable, Hashable {
         quote = container.flexString(.quote) ?? ""
         note = container.flexString(.note) ?? ""
         createdAt = container.flexInt(.createdAt) ?? 0
+    }
+
+    init(id: String = UUID().uuidString, chapterIndex: Int, quote: String,
+         note: String, createdAt: Int = Int(Date().timeIntervalSince1970)) {
+        self.id = id
+        self.chapterIndex = chapterIndex
+        self.quote = quote
+        self.note = note
+        self.createdAt = createdAt
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(chapterIndex, forKey: .chapterIndex)
+        try container.encode(quote, forKey: .quote)
+        try container.encode(note, forKey: .note)
+        try container.encode(createdAt, forKey: .createdAt)
     }
 }
 

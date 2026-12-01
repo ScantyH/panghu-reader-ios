@@ -4,10 +4,11 @@ import WebKit
 
 /// 段评 / 本章说 / 神评论面板：对齐网页版的「全部 / 配图 / 配音 + 排序 + 楼中楼」，
 /// 拿不到 JSON 时退回后端代理的原网页（WKWebView），保证起点面板的交互仍然可用。
+@MainActor
 struct DpPanelView: View {
-    @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
 
+    let provider: any ReaderDataProvider
     let book: Book
     let index: Int
     let marker: DpMarker
@@ -36,8 +37,6 @@ struct DpPanelView: View {
     @State private var panelHTML = ""
     @State private var panelURL = ""
     @State private var replies: [String: ReplyState] = [:]
-
-    private var client: APIClient? { session.client }
 
     var body: some View {
         NavigationStack {
@@ -75,10 +74,10 @@ struct DpPanelView: View {
 
     private var webPanel: some View {
         Group {
-            if let url = client?.dpPageURL(panelURL: panelURL,
-                                           theme: theme == .dark ? "dark" : "light",
-                                           background: theme.hex) {
-                DpWebView(url: url)
+            if let url = provider.dpPageURL(panelURL: panelURL,
+                                            theme: theme == .dark ? "dark" : "light",
+                                            background: theme.hex) {
+                DpWebView(url: url, injectTheme: provider.kind == .local, dark: theme.isDark)
             } else if !panelHTML.isEmpty {
                 DpWebView(html: panelHTML)
             }
@@ -107,7 +106,7 @@ struct DpPanelView: View {
                     DpCommentCard(
                         comment: comment,
                         theme: theme,
-                        mediaURL: { client?.mediaURL($0) }
+                        mediaURL: { provider.mediaURL($0) }
                     ) {
                         Task { await toggleReplies(comment) }
                     }
@@ -243,7 +242,6 @@ struct DpPanelView: View {
     // MARK: - 数据
 
     private func load(reset: Bool) async {
-        guard let client else { return }
         if reset {
             loading = true
             error = nil
@@ -258,14 +256,14 @@ struct DpPanelView: View {
             loadingMore = true
         }
         do {
-            let result = try await client.paragraphCommentPanel(
-                book: book,
+            let result = try await provider.paragraphCommentPanel(
                 index: index,
                 paragraph: marker.paragraph,
                 offset: reset ? 0 : comments.count,
                 limit: reset ? 10 : 6,
                 tab: tab,
-                sort: sort
+                sort: sort,
+                panelURLHint: marker.url
             )
             if !result.comments.isEmpty {
                 comments = reset ? result.comments : comments + result.comments
@@ -280,7 +278,7 @@ struct DpPanelView: View {
             } else if !result.panelURL.isEmpty {
                 panelURL = result.panelURL
             } else if reset {
-                error = "没有取到段评内容"
+                error = provider.commentsUnavailableMessage
             }
         } catch {
             if reset { self.error = error.localizedDescription }
@@ -308,13 +306,11 @@ struct DpPanelView: View {
     }
 
     private func fetchReplies(comment: DpComment, page: Int, replace: Bool) async {
-        guard let client else { return }
         var state = replies[comment.id] ?? ReplyState()
         state.loading = true
         replies[comment.id] = state
         do {
-            let result = try await client.commentReplies(
-                book: book,
+            let result = try await provider.commentReplies(
                 index: index,
                 paragraph: marker.paragraph,
                 rootReviewId: comment.id,
@@ -335,6 +331,7 @@ struct DpPanelView: View {
 
 // MARK: - 评论卡片
 
+@MainActor
 private struct DpCommentCard: View {
     let comment: DpComment
     let theme: ReaderTheme
@@ -500,10 +497,14 @@ private struct DpAudioButton: View {
 private struct DpWebView: UIViewRepresentable {
     var url: URL?
     var html: String?
+    var injectTheme = false
+    var dark = false
 
-    init(url: URL) {
+    init(url: URL, injectTheme: Bool = false, dark: Bool = false) {
         self.url = url
         self.html = nil
+        self.injectTheme = injectTheme
+        self.dark = dark
     }
 
     init(html: String) {
@@ -514,11 +515,24 @@ private struct DpWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        if injectTheme {
+            let css = dark
+                ? "document.documentElement.style.colorScheme='dark';document.documentElement.style.background='#111';document.body.style.background='#111';document.body.style.color='#ddd';"
+                : "document.documentElement.style.colorScheme='light';"
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: css,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            ))
+        }
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
         view.allowsBackForwardNavigationGestures = false
+        if injectTheme {
+            view.overrideUserInterfaceStyle = dark ? .dark : .light
+        }
         return view
     }
 
