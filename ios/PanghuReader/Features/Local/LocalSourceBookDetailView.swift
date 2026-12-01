@@ -162,7 +162,7 @@ struct LocalSourceBookDetailView: View {
     private var introCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("简介").font(.headline)
-            Text(book.intro)
+            Text(displayIntro)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .lineSpacing(3)
@@ -170,6 +170,14 @@ struct LocalSourceBookDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var displayIntro: String {
+        var text = book.intro
+        if text.hasPrefix("@html:") { text = String(text.dropFirst(6)) }
+        text = text.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
+        text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var infoCard: some View {

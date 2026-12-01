@@ -455,6 +455,28 @@ struct WebBookReaderView: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .map { replaceStore.apply($0) }
+            .map { Self.plainText($0) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 按书源规则说明处理正文：img 标签本地不渲染图片，段评图片转成文字提示，其余 HTML 去掉。
+    static func plainText(_ value: String) -> String {
+        var text = value
+        if text.hasPrefix("@html:") { text = String(text.dropFirst(6)) }
+        let dpPattern = "<img[^>]*src=[\"']dp:(\\d+)[^>]*>"
+        if let regex = try? NSRegularExpression(pattern: dpPattern, options: [.caseInsensitive]) {
+            let ns = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                var count = "评论"
+                if match.numberOfRanges > 1 { count = ns.substring(with: match.range(at: 1)) }
+                text = (text as NSString).replacingCharacters(in: match.range, with: "［段评 \(count)］")
+            }
+        }
+        text = text.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
+        text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        return text.replacingOccurrences(of: "&nbsp;", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var progressKey: String { "offline.progress.\(book.bookUrl)" }

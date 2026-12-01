@@ -274,10 +274,14 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             return htmlToText(String(describing: args.first ?? ""))
         case "getWebViewUA":
             return Self.userAgent
-        case "id", "device":
+        case "id":
             return deviceID
-        case "version", "buildNumber":
-            return "1.1.1"
+        case "device":
+            return "ios"
+        case "version":
+            return Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        case "buildNumber":
+            return Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         case "getsourceurl":
             return source.bookSourceUrl
         case "getReadBook":
@@ -292,8 +296,57 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             return String(describing: args.first ?? "")
         case "utf8ToGbkUrlEncoded":
             return String(describing: args.first ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        case "log", "text", "showToast", "showLongToast", "addbook":
+        case "log", "text", "showToast", "showLongToast", "addbook", "back", "voice",
+             "showsvg", "startBrowserDp", "startBrowserDpwithHtml",
+             "startBrowserDpWithShouldOverrideUrlLoading", "searchbook",
+             "getVerificationCode", "setHtml", "showvideoplay":
             return ""
+        case "getsvg", "addsvg":
+            return []
+        case "CookieJar":
+            return true
+        case "cache.allget":
+            return UserDefaults.standard.string(forKey: "offline.globalCache." + String(describing: args.first ?? "")) ?? ""
+        case "cache.allset":
+            let key = String(describing: args.first ?? "")
+            let value = String(describing: args.dropFirst().first ?? "")
+            UserDefaults.standard.set(value, forKey: "offline.globalCache." + key)
+            return ""
+        case "cache.allremove":
+            UserDefaults.standard.removeObject(forKey: "offline.globalCache." + String(describing: args.first ?? ""))
+            return ""
+        case "getWidth":
+            return Int(UIScreen.main.bounds.width)
+        case "getHeight":
+            return Int(UIScreen.main.bounds.height)
+        case "getDirectoryList":
+            let bookUrl = String(describing: args.first ?? "")
+            let chapters = ReaderCache.loadTOC(bookUrl: bookUrl) ?? []
+            return chapters.map { ["index": $0.index, "name": $0.title, "url": $0.url] }
+        case "refreshContent", "refreshExplore":
+            NotificationCenter.default.post(name: .phShelfChanged, object: nil)
+            return ""
+        case "openurl":
+            let raw = String(describing: args.first ?? "")
+            if let url = URL(string: raw) {
+                await MainActor.run { UIApplication.shared.open(url) }
+            }
+            return true
+        case "putLyric":
+            let book = String(describing: args.first ?? "")
+            let index = String(describing: args.dropFirst().first ?? "")
+            let lyric = String(describing: args.dropFirst(2).first ?? "")
+            UserDefaults.standard.set(lyric, forKey: "offline.lyric.\(book).\(index)")
+            return true
+        case "startBrowser", "startBrowserWithShouldOverrideUrlLoading":
+            let url = String(describing: args.first ?? "")
+            let header = args.count > 2 ? String(describing: args[2]) : ""
+            return await fetchText(url: url, headersJSON: header) ?? ""
+        case "webviewajax":
+            let url = String(describing: args.first ?? "")
+            let body = args.count > 2 ? String(describing: args[2]) : ""
+            let header = args.count > 3 ? String(describing: args[3]) : ""
+            return await fetchText(url: url, headersJSON: header, method: "POST", body: body) ?? ""
         default:
             Diagnostics.shared.record("SOURCE", "bridge 未实现：\(name)")
             return ""
@@ -327,6 +380,33 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     private static func md5(_ text: String) -> String {
         let digest = Insecure.MD5.hash(data: Data(text.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 书源规则里的 startBrowser / webviewajax：用原生 HTTP 拉页面并返回正文。
+    private func fetchText(url raw: String, headersJSON: String, method: String = "GET", body: String = "") async -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return nil }
+        if !text.contains("://") { text = "https://" + text }
+        guard let url = URL(string: text) else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.httpMethod = method
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        if let data = headersJSON.data(using: .utf8),
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for (name, value) in dict {
+                request.setValue(String(describing: value), forHTTPHeaderField: name)
+            }
+        }
+        if !body.isEmpty {
+            request.httpBody = Data(body.utf8)
+            if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            }
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
+        let mime = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+        return SourceHTTP.decode(data, charset: "", contentType: mime) ?? LocalLibrary.decodeText(data)
     }
 
     private func performHTTP(_ args: [Any]) async -> Any {
