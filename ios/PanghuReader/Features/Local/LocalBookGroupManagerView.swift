@@ -30,6 +30,7 @@ struct LocalBookGroupManagerView: View {
                             .font(.caption)
                             Button("删除", role: .destructive) {
                                 library.deleteGroup(group)
+                                LocalSourceShelf.shared.clearGroup(group)
                                 message = "已删除分组「\(group)」，书移到未分组"
                             }
                             .font(.caption)
@@ -89,6 +90,7 @@ struct LocalBookGroupManagerView: View {
                                 }
                                 library.deleteGroup(old)
                                 library.addGroup(new)
+                                LocalSourceShelf.shared.renameGroup(old, to: new)
                                 renameTarget = nil
                                 message = "已重命名为「\(new)」"
                             }

@@ -9,6 +9,7 @@ import SwiftUI
 struct BookGroupsView: View {
     @EnvironmentObject private var session: Session
     @ObservedObject private var library = LocalLibrary.shared
+    @ObservedObject private var sourceShelf = LocalSourceShelf.shared
     @State private var books: [Book] = []
     @State private var groups: [BookGroup] = []
     @State private var loading = true
@@ -82,6 +83,10 @@ struct BookGroupsView: View {
             Task { await load() }
         }
         .onChange(of: library.groups) { _, _ in
+            guard session.localMode else { return }
+            Task { await load() }
+        }
+        .onChange(of: sourceShelf.books) { _, _ in
             guard session.localMode else { return }
             Task { await load() }
         }
@@ -303,6 +308,7 @@ struct DeleteGroupsView: View {
         busy = true
         if session.localMode {
             library.deleteGroup(group.groupName)
+            LocalSourceShelf.shared.clearGroup(group.groupName)
             items.removeAll { $0.groupId == group.groupId }
             busy = false
             message = "已删除分组「\(group.groupName)」，书回到未分组"

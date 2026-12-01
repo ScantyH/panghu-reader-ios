@@ -7,8 +7,10 @@ import Foundation
 struct LocalShelfSnapshot {
     var books: [Book] = []
     var groups: [BookGroup] = []
-    /// bookUrl -> 本地书，读取正文、封面、进度时用。
+    /// bookUrl -> 本地导入书，读取正文、封面、进度时用。
     var lookup: [String: LocalBook] = [:]
+    /// bookUrl -> 书源网络书（本地模式搜索后加入书架的书）。
+    var sources: [String: LocalSourceBook] = [:]
 }
 
 @MainActor
@@ -31,7 +33,40 @@ enum ShelfBridge {
             snapshot.books.append(book)
             snapshot.lookup[book.bookUrl] = local
         }
+        for source in LocalSourceShelf.shared.books {
+            let book = book(from: source, groupIdByName: groupIdByName)
+            snapshot.books.append(book)
+            snapshot.sources[book.bookUrl] = source
+        }
         return snapshot
+    }
+
+    /// 书源网络书 -> 统一书架条目。bookUrl 保持书源原始地址，章节缓存直接复用同一把 key。
+    static func book(from source: LocalSourceBook, groupIdByName: [String: Int]) -> Book {
+        let total = source.chapterCount
+        let index = total > 0 ? min(max(0, source.progressIndex), total - 1) : max(0, source.progressIndex)
+        let readAt = source.lastReadAt ?? source.createdAt
+        return Book(
+            bookUrl: source.bookUrl,
+            name: source.name,
+            author: source.author.isEmpty ? source.sourceName : source.author,
+            kind: source.kind,
+            intro: source.intro,
+            coverUrl: source.coverUrl,
+            customCoverUrl: "",
+            origin: source.sourceID,
+            originName: source.sourceName,
+            tocUrl: source.tocUrl,
+            group: groupIdByName[source.group ?? ""] ?? 0,
+            totalChapterNum: total,
+            durChapterIndex: index,
+            durChapterPos: 0,
+            durChapterTime: Int(readAt * 1000),
+            durChapterTitle: source.progressTitle,
+            latestChapterTitle: source.lastChapter,
+            hasUpdate: false,
+            newChapterCount: 0
+        )
     }
 
     static func book(from local: LocalBook, groupIdByName: [String: Int]) -> Book {
@@ -68,9 +103,18 @@ enum ShelfBridge {
         return LocalLibrary.shared.books.first { $0.id == id }
     }
 
+    static func sourceBook(for bookUrl: String) -> LocalSourceBook? {
+        LocalSourceShelf.shared.book(byUrl: bookUrl)
+    }
+
     static func coverURL(for bookUrl: String) -> URL? {
-        guard let local = localBook(for: bookUrl) else { return nil }
-        return LocalLibrary.shared.coverURL(for: local)
+        if let local = localBook(for: bookUrl) {
+            return LocalLibrary.shared.coverURL(for: local)
+        }
+        if let source = sourceBook(for: bookUrl) {
+            return LocalSourceShelf.shared.coverURL(for: source)
+        }
+        return nil
     }
 
     static func groupName(for id: Int) -> String {

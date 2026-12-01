@@ -14,6 +14,7 @@ struct OfflineSearchView: View {
     @State private var message: String?
     @State private var opening: OfflineSearchBook?
     @AppStorage("local.search.selectedSources") private var selectedSourceRaw = ""
+    @ObservedObject private var shelf = LocalSourceShelf.shared
     @State private var showSourcePicker = false
     @State private var showSourcesSheet = false
     @State private var autoSearchTask: Task<Void, Never>?
@@ -62,6 +63,8 @@ struct OfflineSearchView: View {
                     List {
                         ForEach(results) { book in
                             Button {
+                                // 本地模式没有后端书架：点开书源书就自动进本机书架并记住进度。
+                                addToShelf(book)
                                 opening = book
                             } label: {
                                 HStack(spacing: 12) {
@@ -94,10 +97,26 @@ struct OfflineSearchView: View {
                                         }
                                     }
                                     Spacer()
+                                    if shelf.contains(book.bookUrl) {
+                                        Image(systemName: "books.vertical.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                                 .padding(.vertical, 4)
                             }
                             .buttonStyle(PlainButtonStyle())
+                            .contextMenu {
+                                if shelf.contains(book.bookUrl) {
+                                    Label("已在书架", systemImage: "checkmark")
+                                } else {
+                                    Button {
+                                        addToShelf(book)
+                                    } label: {
+                                        Label("加入书架", systemImage: "plus")
+                                    }
+                                }
+                            }
                         }
                         if !errors.isEmpty {
                             Section("部分书源失败") {
@@ -262,8 +281,25 @@ struct OfflineSearchView: View {
         )
     }
 
-    private func append(_ books: [OfflineSearchBook]) {
-        var seen = Set(results.map(\.id))
+    /// 把书源书放进本机书架，并在后台补全章节数与当前章节标题。
+    private func addToShelf(_ book: OfflineSearchBook) {
+        let entry = shelf.add(book)
+        guard entry.chapterCount == 0 else { return }
+        Task {
+            guard let runtime = try? await store.runtime(forBook: book) else { return }
+            let chapters = (try? await store.chapters(for: book, runtime: runtime)) ?? []
+            guard !chapters.isEmpty else { return }
+            let index = min(max(0, entry.progressIndex), chapters.count - 1)
+            shelf.updateProgress(
+                bookUrl: entry.bookUrl,
+                index: index,
+                title: chapters[index].title,
+                chapterCount: chapters.count
+            )
+        }
+    }
+
+    private func append(_ books: [OfflineSearchBook]) {        var seen = Set(results.map(\.id))
         for book in books where !seen.contains(book.id) {
             if library.books.contains(where: {
                 $0.id == book.bookUrl ||
@@ -572,6 +608,12 @@ struct WebBookReaderView: View {
             }
             let saved = UserDefaults.standard.integer(forKey: progressKey)
             index = min(max(0, saved), chapters.count - 1)
+            LocalSourceShelf.shared.updateProgress(
+                bookUrl: book.bookUrl,
+                index: index,
+                title: chapters[index].title,
+                chapterCount: chapters.count
+            )
             await loadContent(index)
         } catch {
             self.error = error.localizedDescription
@@ -595,6 +637,12 @@ struct WebBookReaderView: View {
                 text = parsed.text
                 dpMarkers = parsed.markers
                 UserDefaults.standard.set(target, forKey: progressKey)
+                LocalSourceShelf.shared.updateProgress(
+                    bookUrl: book.bookUrl,
+                    index: target,
+                    title: chapters[target].title,
+                    chapterCount: chapters.count
+                )
                 return
             }
         }
@@ -614,6 +662,12 @@ struct WebBookReaderView: View {
             text = parsed.text
             dpMarkers = parsed.markers
             UserDefaults.standard.set(target, forKey: progressKey)
+            LocalSourceShelf.shared.updateProgress(
+                bookUrl: book.bookUrl,
+                index: target,
+                title: chapters[target].title,
+                chapterCount: chapters.count
+            )
         } catch {
             self.error = error.localizedDescription
         }

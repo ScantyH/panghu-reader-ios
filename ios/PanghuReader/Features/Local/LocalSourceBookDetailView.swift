@@ -1,0 +1,204 @@
+import SwiftUI
+
+/// 本地模式下「书源网络书」的详情页：从书架 / 书籍与分组点进来。
+struct LocalSourceBookDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var library = LocalLibrary.shared
+    @ObservedObject private var shelf = LocalSourceShelf.shared
+    @State private var book: LocalSourceBook
+    @State private var showReader = false
+    @State private var showDelete = false
+    @State private var message: String?
+
+    init(book: LocalSourceBook) {
+        _book = State(initialValue: book)
+    }
+
+    private var coverURL: URL? { LocalSourceShelf.shared.coverURL(for: book) }
+
+    private var cachedChapters: Int {
+        ReaderCache.chapterCounts()[book.bookUrl] ?? 0
+    }
+
+    private var progress: Double {
+        guard book.chapterCount > 0 else { return 0 }
+        return min(1, Double(book.progressIndex + 1) / Double(book.chapterCount))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                actions
+                if !book.intro.isEmpty { introCard }
+                infoCard
+            }
+            .padding(20)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle(book.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Menu("移到分组") {
+                        Button("未分组") { move(to: nil) }
+                        ForEach(library.groups, id: \.self) { group in
+                            Button(group) { move(to: group) }
+                        }
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        showDelete = true
+                    } label: {
+                        Label("从书架移除", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+        }
+        .confirmationDialog("从书架移除《\(book.name)》？", isPresented: $showDelete, titleVisibility: .visible) {
+            Button("移除", role: .destructive) {
+                shelf.remove(book)
+                dismiss()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只从书架移除，已缓存的章节会保留在「章节缓存」里。")
+        }
+        .fullScreenCover(isPresented: $showReader) {
+            BookOpeningView(coverURL: coverURL, title: book.name) {
+                if book.mediaType != 0 {
+                    LocalMediaBrowserView(book: book.searchBook)
+                } else {
+                    WebBookReaderView(book: book.searchBook)
+                }
+            }
+        }
+        .onAppear { refresh() }
+        .onChange(of: shelf.books) { _, _ in refresh() }
+        .alert("提示", isPresented: Binding(
+            get: { message != nil },
+            set: { if !$0 { message = nil } }
+        )) {
+            Button("好") { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 16) {
+            CoverImage(url: coverURL, name: book.name)
+                .frame(width: 112, height: 150)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(book.name)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(2)
+                Text(book.author.isEmpty ? book.sourceName : book.author)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text("来源：\(book.sourceName)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                if book.chapterCount > 0 {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("已读 \(book.progressIndex + 1) / \(book.chapterCount) 章")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ReadingProgressBar(value: progress)
+                    }
+                    .padding(.top, 4)
+                } else {
+                    Text("章节数会在第一次打开后自动补全")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            Button {
+                showReader = true
+            } label: {
+                Label(book.progressIndex > 0 ? "继续阅读" : "开始阅读", systemImage: "book")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.primary)
+
+            Menu {
+                Button("未分组") { move(to: nil) }
+                ForEach(library.groups, id: \.self) { group in
+                    Button(group) { move(to: group) }
+                }
+            } label: {
+                Image(systemName: "folder")
+                    .font(.headline)
+                    .frame(width: 46, height: 46)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("移到分组")
+        }
+    }
+
+    private var introCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("简介").font(.headline)
+            Text(book.intro)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineSpacing(3)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var infoCard: some View {
+        VStack(spacing: 0) {
+            row("分组", book.groupName)
+            Divider().padding(.leading, 16)
+            row("章节", book.chapterCount > 0 ? "\(book.chapterCount) 章" : "未知")
+            Divider().padding(.leading, 16)
+            row("本机缓存", "\(cachedChapters) 章")
+            Divider().padding(.leading, 16)
+            row("最新章", book.lastChapter.isEmpty ? "—" : book.lastChapter)
+        }
+        .padding(.horizontal, 16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).font(.subheadline).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).font(.subheadline).lineLimit(1)
+        }
+        .padding(.vertical, 12)
+    }
+
+    private func move(to group: String?) {
+        shelf.setGroup(group, for: book)
+        refresh()
+        message = "已移到「\(group ?? "未分组")」"
+    }
+
+    private func refresh() {
+        if let updated = shelf.book(byUrl: book.bookUrl) {
+            book = updated
+        }
+    }
+}

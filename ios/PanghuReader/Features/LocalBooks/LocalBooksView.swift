@@ -16,8 +16,8 @@ struct LocalBooksView: View {
     @State private var message: String?
 
     private var localBooks: [Book] {
-        if session.localMode { return books }
-        return books.filter { $0.origin.hasPrefix("local://") }
+        // 这一页只负责“导入的本地文件”，书源网络书在书架 / 书籍与分组里。
+        books.filter { $0.origin.hasPrefix("local://") }
     }
 
     private var ungroupedBooks: [Book] {
@@ -197,6 +197,7 @@ struct LocalBooksView: View {
     private func deleteGroup(_ group: BookGroup) async {
         if session.localMode {
             library.deleteGroup(group.groupName)
+            LocalSourceShelf.shared.clearGroup(group.groupName)
             await load()
             return
         }
@@ -231,7 +232,7 @@ struct LocalBookGroupDetailView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(book.name).font(.subheadline)
-                            Text("共 \(book.totalChapterNum) 章")
+                            Text(book.totalChapterNum > 0 ? "共 \(book.totalChapterNum) 章" : "章节数待同步")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -247,6 +248,8 @@ struct LocalBookGroupDetailView: View {
     private func destination(for book: Book) -> some View {
         if session.localMode, let local = ShelfBridge.localBook(for: book.bookUrl) {
             LocalBookDetailView(book: local)
+        } else if session.localMode, let source = ShelfBridge.sourceBook(for: book.bookUrl) {
+            LocalSourceBookDetailView(book: source)
         } else {
             BookDetailView(book: book)
         }

@@ -10,6 +10,8 @@ struct LocalBackupPayload: Codable {
     var bookmarks: [LocalBookmark]
     var replaceRules: [LocalReplaceRule]? = nil
     var rssFeeds: [String]? = nil
+    /// 书源网络书（本地模式搜索后加入书架的书）。
+    var sourceBooks: [LocalSourceBook]? = nil
 }
 
 enum LocalWebDAVClient {
@@ -62,6 +64,7 @@ struct LocalBackupView: View {
     @ObservedObject private var bookmarks = LocalBookmarksStore.shared
     @ObservedObject private var replaceRules = LocalReplaceRulesStore.shared
     @ObservedObject private var rss = LocalRssStore.shared
+    @ObservedObject private var sourceShelf = LocalSourceShelf.shared
 
     @AppStorage("webdav.url") private var url = ""
     @AppStorage("webdav.username") private var username = ""
@@ -103,7 +106,7 @@ struct LocalBackupView: View {
                 }
                 .disabled(busy || url.trimmingCharacters(in: .whitespaces).isEmpty)
             } footer: {
-                Text("备份包含本地书（正文、进度、封面）、分组、书源文件和书签；恢复会覆盖当前本地数据。")
+                Text("备份包含本地书（正文、进度、封面）、书源网络书书架、分组、书源文件和书签；恢复会覆盖当前本地数据。")
             }
         }
         .navigationTitle("本地备份")
@@ -138,7 +141,8 @@ struct LocalBackupView: View {
                 sources: sources.backup(),
                 bookmarks: bookmarks.bookmarks,
                 replaceRules: replaceRules.rules,
-                rssFeeds: rss.feedURLs
+                rssFeeds: rss.feedURLs,
+                sourceBooks: sourceShelf.books
             )
             let data = try JSONEncoder().encode(payload)
             try await LocalWebDAVClient.upload(
@@ -147,7 +151,7 @@ struct LocalBackupView: View {
                 username: username,
                 password: password
             )
-            message = "已备份 \(library.books.count) 本书、\(sources.files.count) 个书源文件，共 \(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))"
+            message = "已备份 \(library.books.count + sourceShelf.books.count) 本书、\(sources.files.count) 个书源文件，共 \(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))"
         } catch {
             message = error.localizedDescription
         }
@@ -168,8 +172,9 @@ struct LocalBackupView: View {
             bookmarks.replaceAll(payload.bookmarks)
             replaceRules.replaceAll(payload.replaceRules ?? [])
             rss.replaceFeedURLs(payload.rssFeeds ?? [])
+            sourceShelf.restore(payload.sourceBooks ?? [])
             OfflineSourceStore.shared.reload()
-            message = "已恢复 \(payload.books.count) 本书、\(payload.sources.count) 个书源文件"
+            message = "已恢复 \(payload.books.count + (payload.sourceBooks?.count ?? 0)) 本书、\(payload.sources.count) 个书源文件"
         } catch {
             message = error.localizedDescription
         }

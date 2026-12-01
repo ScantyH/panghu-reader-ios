@@ -3,6 +3,7 @@ import SwiftUI
 struct StatsView: View {
     @EnvironmentObject private var session: Session
     @ObservedObject private var library = LocalLibrary.shared
+    @ObservedObject private var sourceShelf = LocalSourceShelf.shared
     @State private var stats: ReadingStats?
     @State private var loading = false
     @State private var error: String?
@@ -12,10 +13,39 @@ struct StatsView: View {
         GridItem(.flexible(), spacing: 12),
     ]
 
+    private struct LocalProgressRow: Identifiable {
+        let id: String
+        let title: String
+        let progress: Double
+        let detail: String
+    }
+
     private var localBooks: [LocalBook] { library.books }
 
+    private var localProgressRows: [LocalProgressRow] {
+        var rows: [LocalProgressRow] = localBooks.map { book in
+            LocalProgressRow(
+                id: "local://\(book.id)",
+                title: book.title,
+                progress: book.readingProgress,
+                detail: "\(min(book.chapters.count, max(0, book.progressIndex + 1))) / \(book.chapters.count) 章"
+            )
+        }
+        rows.append(contentsOf: sourceShelf.books.map { book in
+            LocalProgressRow(
+                id: book.bookUrl,
+                title: book.name,
+                progress: book.readingProgress,
+                detail: book.chapterCount > 0
+                    ? "\(min(book.chapterCount, max(0, book.progressIndex + 1))) / \(book.chapterCount) 章"
+                    : "\(book.sourceName) · 进度未知"
+            )
+        })
+        return rows.sorted { $0.progress > $1.progress }
+    }
+
     private var localTotalChapters: Int {
-        localBooks.reduce(0) { $0 + $1.chapters.count }
+        localBooks.reduce(0) { $0 + $1.chapters.count } + sourceShelf.books.reduce(0) { $0 + $1.chapterCount }
     }
 
     private var localReadChapters: Int {
@@ -23,6 +53,8 @@ struct StatsView: View {
             guard !book.chapters.isEmpty else { return partial }
             let done = min(book.chapters.count, max(0, book.progressIndex + 1))
             return partial + done
+        } + sourceShelf.books.reduce(0) { partial, book in
+            partial + min(book.chapterCount, max(0, book.progressIndex + 1))
         }
     }
 
@@ -60,7 +92,7 @@ struct StatsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 LazyVGrid(columns: columns, spacing: 12) {
-                    MetricCard(icon: "books.vertical", label: "本地书架", value: "\(localBooks.count) 本")
+                    MetricCard(icon: "books.vertical", label: "本地书架", value: "\(localBooks.count + sourceShelf.books.count) 本")
                     MetricCard(icon: "text.book.closed", label: "章节总数", value: "\(localTotalChapters) 章")
                     MetricCard(icon: "checkmark.seal", label: "已读章节", value: "\(localReadChapters) 章")
                     MetricCard(icon: "chart.pie", label: "整体进度", value: "\(Int(localProgress * 100))%")
@@ -69,23 +101,23 @@ struct StatsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("阅读进度")
                         .font(.headline)
-                    if localBooks.isEmpty {
+                    if localProgressRows.isEmpty {
                         Text("本地书架还是空的，导入几本书再来看。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 8)
                     } else {
-                        ForEach(localBooks.sorted { $0.readingProgress > $1.readingProgress }) { book in
+                        ForEach(localProgressRows) { row in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    Text(book.title).font(.subheadline).lineLimit(1)
+                                    Text(row.title).font(.subheadline).lineLimit(1)
                                     Spacer()
-                                    Text("\(Int(book.readingProgress * 100))%")
+                                    Text("\(Int(row.progress * 100))%")
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                 }
-                                ReadingProgressBar(value: book.readingProgress)
-                                Text("\(min(book.chapters.count, max(0, book.progressIndex + 1))) / \(book.chapters.count) 章")
+                                ReadingProgressBar(value: row.progress)
+                                Text(row.detail)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }

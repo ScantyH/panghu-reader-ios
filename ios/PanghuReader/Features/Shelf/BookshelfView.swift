@@ -3,6 +3,7 @@ import SwiftUI
 struct BookshelfView: View {
     @EnvironmentObject private var session: Session
     @ObservedObject private var library = LocalLibrary.shared
+    @ObservedObject private var sourceShelf = LocalSourceShelf.shared
     @State private var books: [Book] = []
     @State private var groups: [BookGroup] = []
     @AppStorage("shelf.activeGroup") private var activeGroup = 0
@@ -73,6 +74,10 @@ struct BookshelfView: View {
                 Task { await load() }
             }
             .onChange(of: library.groups) { _, _ in
+                guard session.localMode else { return }
+                Task { await load() }
+            }
+            .onChange(of: sourceShelf.books) { _, _ in
                 guard session.localMode else { return }
                 Task { await load() }
             }
@@ -147,7 +152,8 @@ struct BookshelfView: View {
                     ContinueReadingCard(
                         book: continueBook,
                         coverURL: coverURL(for: continueBook),
-                        localBook: session.localMode ? ShelfBridge.localBook(for: continueBook.bookUrl) : nil
+                        localBook: session.localMode ? ShelfBridge.localBook(for: continueBook.bookUrl) : nil,
+                        sourceBook: session.localMode ? ShelfBridge.sourceBook(for: continueBook.bookUrl) : nil
                     )
                 }
                 groupChips
@@ -313,6 +319,8 @@ struct BookshelfView: View {
     private func destination(for book: Book) -> some View {
         if session.localMode, let local = ShelfBridge.localBook(for: book.bookUrl) {
             LocalBookDetailView(book: local)
+        } else if session.localMode, let source = ShelfBridge.sourceBook(for: book.bookUrl) {
+            LocalSourceBookDetailView(book: source)
         } else {
             BookDetailView(book: book)
         }
@@ -416,8 +424,12 @@ struct BookshelfView: View {
 
     private func move(_ book: Book, to groupId: Int) async {
         if session.localMode {
-            guard let local = ShelfBridge.localBook(for: book.bookUrl) else { return }
-            library.setGroup(groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil, for: local)
+            let name = groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil
+            if let local = ShelfBridge.localBook(for: book.bookUrl) {
+                library.setGroup(name, for: local)
+            } else if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
+                sourceShelf.setGroup(name, for: source)
+            }
             await load()
             return
         }
@@ -429,9 +441,12 @@ struct BookshelfView: View {
     private func moveSelected(to groupId: Int) async {
         let targets = books.filter { selected.contains($0.bookUrl) }
         if session.localMode {
+            let name = groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil
             for book in targets {
                 if let local = ShelfBridge.localBook(for: book.bookUrl) {
-                    library.setGroup(groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil, for: local)
+                    library.setGroup(name, for: local)
+                } else if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
+                    sourceShelf.setGroup(name, for: source)
                 }
             }
         } else if let client = session.client {
@@ -450,6 +465,8 @@ struct BookshelfView: View {
             for book in targets {
                 if let local = ShelfBridge.localBook(for: book.bookUrl) {
                     library.delete(local)
+                } else if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
+                    sourceShelf.remove(source)
                 }
             }
         } else if let client = session.client {
@@ -462,7 +479,11 @@ struct BookshelfView: View {
 
     private func remove(_ book: Book) async {
         if session.localMode {
-            if let local = ShelfBridge.localBook(for: book.bookUrl) { library.delete(local) }
+            if let local = ShelfBridge.localBook(for: book.bookUrl) {
+                library.delete(local)
+            } else if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
+                sourceShelf.remove(source)
+            }
             books.removeAll { $0.bookUrl == book.bookUrl }
             return
         }
@@ -615,6 +636,7 @@ private struct ContinueReadingCard: View {
     let book: Book
     let coverURL: URL?
     let localBook: LocalBook?
+    let sourceBook: LocalSourceBook?
     @State private var showReader = false
 
     var body: some View {
@@ -627,17 +649,21 @@ private struct ContinueReadingCard: View {
                     Text(book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    Text("第 \(book.durChapterIndex + 1) 章 · 共 \(book.totalChapterNum) 章")
+                    Text(book.totalChapterNum > 0
+                         ? "第 \(book.durChapterIndex + 1) 章 · 共 \(book.totalChapterNum) 章"
+                         : (book.durChapterTitle.isEmpty ? "上次读到第 \(book.durChapterIndex + 1) 章" : "上次读到：\(book.durChapterTitle)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.top, 6)
-                    HStack(spacing: 8) {
-                        ReadingProgressBar(value: book.progressFraction).frame(width: 110)
-                        Text("\(Int(book.progressFraction * 100))%")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                    if book.totalChapterNum > 0 {
+                        HStack(spacing: 8) {
+                            ReadingProgressBar(value: book.progressFraction).frame(width: 110)
+                            Text("\(Int(book.progressFraction * 100))%")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.top, 4)
                     }
-                    .padding(.top, 4)
                     Text("继续阅读")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color(uiColor: .systemBackground))
@@ -660,6 +686,12 @@ private struct ContinueReadingCard: View {
         .fullScreenCover(isPresented: $showReader) {
             if let localBook {
                 LocalReaderView(book: localBook)
+            } else if let sourceBook {
+                if sourceBook.mediaType != 0 {
+                    LocalMediaBrowserView(book: sourceBook.searchBook)
+                } else {
+                    WebBookReaderView(book: sourceBook.searchBook)
+                }
             } else {
                 ReaderView(book: book)
             }
@@ -701,10 +733,16 @@ private struct BookCard: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            ReadingProgressBar(value: book.progressFraction)
-            Text("已读 \(Int(book.progressFraction * 100))%")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            if book.totalChapterNum > 0 {
+                ReadingProgressBar(value: book.progressFraction)
+                Text("已读 \(Int(book.progressFraction * 100))%")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("章节数待同步")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

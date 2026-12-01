@@ -1223,8 +1223,14 @@ struct LocalSourcesView: View {
                                         Label("重命名批次", systemImage: "pencil")
                                     }
                                     Button(role: .destructive) {
+                                        let removedIDs = sourceStore.sources
+                                            .filter { $0.fileID == item.id }
+                                            .map(\.id)
                                         store.delete(item)
                                         OfflineSourceStore.shared.reload()
+                                        for id in removedIDs {
+                                            LocalSourceShelf.shared.removeBooks(ofSource: id)
+                                        }
                                     } label: {
                                         Label("删除批次", systemImage: "trash")
                                     }
@@ -1534,6 +1540,7 @@ struct LocalSourcesView: View {
                 do {
                     try store.deleteSource(url: source.bookSourceUrl)
                     sourceStore.reload()
+                    LocalSourceShelf.shared.removeBooks(ofSource: source.bookSourceUrl)
                     message = "已删除书源「\(source.name)」"
                 } catch {
                     message = error.localizedDescription
