@@ -459,6 +459,9 @@ struct WebBookReaderView: View {
     @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
     @AppStorage("reader.textAlignment") private var textAlignment = "leading"
     @AppStorage("reader.turnMode") private var turnMode = "curl"
+    @AppStorage("reader.titleScale") private var titleScale = 1.3
+    @AppStorage("reader.fontName") private var fontName = ""
+    @State private var tocQuery = ""
 
     private var theme: ReaderTheme {
         if themeRaw == "auto" {
@@ -559,7 +562,7 @@ struct WebBookReaderView: View {
                         if chapters.indices.contains(index) {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text(chapters[index].title)
-                                    .font(.system(size: fontSize * 1.3, weight: .bold))
+                                    .font(Self.font(name: fontName, size: fontSize * titleScale, weight: .bold))
                                     .foregroundStyle(theme.text)
                                 if let marker = dpMarkers.first(where: { $0.paragraph == -1 }) {
                                     dpBubble(marker)
@@ -668,18 +671,35 @@ struct WebBookReaderView: View {
         .toolbar(.hidden, for: .tabBar)
         .sheet(isPresented: $showTOC) {
             NavigationStack {
-                List(chapters) { chapter in
-                    Button {
-                        showTOC = false
-                        Task { await jump(chapter.index) }
-                    } label: {
-                        HStack {
-                            Text(chapter.title).font(.subheadline).lineLimit(1)
-                            Spacer()
-                            if chapter.index == index { Image(systemName: "checkmark").font(.caption) }
+                List {
+                    Section {
+                        Slider(value: Binding(
+                            get: { Double(index) },
+                            set: { value in
+                                let target = Int(value.rounded())
+                                guard chapters.indices.contains(target) else { return }
+                                showTOC = false
+                                Task { await jump(target) }
+                            }
+                        ), in: 0...Double(max(1, chapters.count - 1)), step: 1)
+                        Text("第 \(index + 1) / \(chapters.count) 章")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(chapters.filter { tocQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(tocQuery) }) { chapter in
+                        Button {
+                            showTOC = false
+                            Task { await jump(chapter.index) }
+                        } label: {
+                            HStack {
+                                Text(chapter.title).font(.subheadline).lineLimit(1)
+                                Spacer()
+                                if chapter.index == index { Image(systemName: "checkmark").font(.caption) }
+                            }
                         }
                     }
                 }
+                .searchable(text: $tocQuery, prompt: "搜索章节")
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .toolbarBackground(.hidden, for: .navigationBar)
@@ -716,8 +736,8 @@ struct WebBookReaderView: View {
                 rightPadding: $rightPadding,
                 topPadding: $topPadding,
                 bottomPadding: $bottomPadding,
-                titleScale: .constant(1.3),
-                fontName: .constant(""),
+                titleScale: $titleScale,
+                fontName: $fontName,
                 convertMode: .constant(""),
                 showChapterHUD: .constant(true),
                 chapterHUDAlign: .constant("leading"),
@@ -820,6 +840,11 @@ struct WebBookReaderView: View {
                 } label: {
                     Label("换源", systemImage: "arrow.triangle.2.circlepath")
                 }
+                Button {
+                    Task { await cacheNext() }
+                } label: {
+                    Label("缓存后 20 章", systemImage: "arrow.down.circle")
+                }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -870,6 +895,39 @@ struct WebBookReaderView: View {
             .background(theme.text.opacity(0.08), in: Capsule())
         }
         .buttonStyle(.plain)
+    }
+
+    static func font(name: String, size: Double, weight: Font.Weight = .regular) -> Font {
+        if name.isEmpty { return .system(size: size, weight: weight) }
+        return .custom(name, size: size)
+    }
+
+    private func cacheNext() async {
+        guard !chapters.isEmpty else { return }
+        let start = max(0, index + 1)
+        let end = min(chapters.count, start + 20)
+        guard end > start else {
+            notice = "已经是最后几章了"
+            return
+        }
+        notice = "正在缓存后 \(end - start) 章…"
+        for target in start..<end {
+            if ReaderCache.loadChapter(bookUrl: book.bookUrl, index: target) != nil { continue }
+            do {
+                let runtime = try await store.runtime(forBook: book)
+                let content = try await runtime.content(chapterUrl: chapters[target].url)
+                ReaderCache.saveChapter(
+                    bookUrl: book.bookUrl,
+                    index: target,
+                    title: chapters[target].title,
+                    text: content
+                )
+            } catch {
+                notice = "缓存中断：\(error.localizedDescription)"
+                return
+            }
+        }
+        notice = "已缓存后 \(end - start) 章"
     }
 
     private var progressParagraphKey: String { progressKey + ".p" }
