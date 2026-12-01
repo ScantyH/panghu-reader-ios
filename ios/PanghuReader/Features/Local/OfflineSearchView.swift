@@ -16,6 +16,7 @@ struct OfflineSearchView: View {
     @State private var errors: [String] = []
     @State private var message: String?
     @State private var opening: OfflineSearchBook?
+    @State private var previewBook: OfflineSearchBook?
     @AppStorage("local.search.selectedSources") private var selectedSourceRaw = ""
     @AppStorage("local.search.precise") private var preciseSearch = false
     @AppStorage("local.search.concurrency") private var searchConcurrency = 6
@@ -131,6 +132,13 @@ struct OfflineSearchView: View {
                     selectedRaw: $selectedSourceRaw
                 )
             }
+            .sheet(item: $previewBook) { book in
+                LocalSearchBookDetailView(book: book) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        opening = book
+                    }
+                }
+            }
             .fullScreenCover(item: $opening) { book in
                 BookOpeningView(coverURL: URL(string: book.coverUrl), title: book.name) {
                     if book.mediaType != 0 {
@@ -186,7 +194,7 @@ struct OfflineSearchView: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                 ForEach(results) { book in
                     Button {
-                        open(book)
+                        previewBook = book
                     } label: {
                         LocalSearchCard(book: book)
                     }
@@ -281,7 +289,6 @@ struct OfflineSearchView: View {
     }
 
     private func open(_ book: OfflineSearchBook) {
-        addToShelf(book)
         opening = book
     }
 
@@ -1238,7 +1245,7 @@ private final class OfflineCoverCache {
 }
 
 /// 离线书源封面：补 Referer 后再下载，避免部分源图床 403。
-private struct OfflineCoverImage: View {
+struct OfflineCoverImage: View {
     let urlString: String
     let referer: String
     let name: String
