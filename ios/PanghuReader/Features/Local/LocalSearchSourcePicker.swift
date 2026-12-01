@@ -4,6 +4,7 @@ struct LocalSearchSourcePicker: View {
     let sources: [OfflineSource]
     @Binding var selectedRaw: String
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var store = OfflineSourceStore.shared
 
     @State private var selected: Set<String>
     @State private var query = ""
@@ -61,7 +62,14 @@ struct LocalSearchSourcePicker: View {
                                 Image(systemName: selected.contains(source.bookSourceUrl) ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(selected.contains(source.bookSourceUrl) ? Color.accentColor : Color.secondary)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(source.name).font(.subheadline).lineLimit(1)
+                                    HStack(spacing: 5) {
+                                        Text(source.name).font(.subheadline).lineLimit(1)
+                                        if !store.isEnabled(source) {
+                                            Text("已停用")
+                                                .font(.system(size: 9))
+                                                .foregroundStyle(.red)
+                                        }
+                                    }
                                     Text(source.group.isEmpty ? "未分组" : source.group)
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)

@@ -164,15 +164,23 @@ struct SearchView: View {
            !sources.contains(where: { $0.bookSourceUrl == sourceScope }) {
             sourceScope = ""
         }
-        let alive = Set(sources.filter(\.enabled).map(\.bookSourceUrl))
-        let saved = selectedSourceRaw.split(separator: "\n").map(String.init)
-        let filtered = saved.filter { alive.contains($0) }
-        if filtered != saved { selectedSourceRaw = filtered.joined(separator: "\n") }
+        // 书源管理里的开关只决定“能不能用”，不覆盖用户在“书源选择”里的勾选：
+        // 不再把已停用的源从选择里删掉，只在搜索时跳过。
     }
 
     private func runSearch() {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, !searching, let client = session.client else { return }
+        let chosen = selectedSourceUrls
+        let enabledURLs = Set(sources.filter(\.enabled).map(\.bookSourceUrl))
+        let effective = chosen.filter { enabledURLs.contains($0) }
+        if !chosen.isEmpty, effective.isEmpty {
+            searched = true
+            hits = []
+            searching = false
+            error = "所选书源都已在「书源管理」里停用，请先打开对应开关"
+            return
+        }
         searching = true
         searched = true
         error = nil
@@ -186,7 +194,7 @@ struct SearchView: View {
             bundle: scope.isEmpty ? nil : scope,
             group: groupScope.isEmpty ? nil : groupScope,
             sourceUrl: sourceScope.isEmpty ? nil : sourceScope,
-            sourceUrls: selectedSourceUrls,
+            sourceUrls: effective,
             concurrency: searchConcurrency,
             onBooks: { books in
                 append(books)

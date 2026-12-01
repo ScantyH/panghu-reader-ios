@@ -44,19 +44,42 @@ struct OfflineSearchView: View {
 
     private var scopeSummary: String {
         let urls = selectedURLs
-        if urls.isEmpty { return "全部书源（\(store.executableSources.count) 个）" }
-        let names = selectedSources.map(\.name)
-        if names.isEmpty { return "已选书源不可用" }
-        if names.count == 1 { return names[0] }
-        if names.count <= 3 { return names.joined(separator: "、") }
-        return "已选 \(names.count) 个书源"
+        if urls.isEmpty { return "全部已启用书源（\(store.executableSources.count) 个）" }
+        let enabled = enabledSelected
+        let names = enabled.map(\.name)
+        let disabledCount = urls.count - enabled.count
+        let base: String
+        if names.isEmpty {
+            base = "所选书源都已停用"
+        } else if names.count == 1 {
+            base = names[0]
+        } else if names.count <= 3 {
+            base = names.joined(separator: "、")
+        } else {
+            base = "已选 \(names.count) 个书源"
+        }
+        return disabledCount > 0 ? base + "（\(disabledCount) 个已停用，跳过）" : base
     }
 
+    /// 用户勾选过的源（不管开关状态，选择本身要保留）。
+    private var selectedSources: [OfflineSource] {
+        let urls = selectedURLs
+        guard !urls.isEmpty else { return [] }
+        return store.sources.filter { urls.contains($0.bookSourceUrl) }
+    }
+
+    /// 本次真正会搜的源：所选 ∩ 已启用且可执行。
+    private var enabledSelected: [OfflineSource] {
+        let urls = selectedURLs
+        guard !urls.isEmpty else { return [] }
+        return store.executableSources.filter { urls.contains($0.bookSourceUrl) }
+    }
+
+    /// 有选择就只搜选中的；没有选择才是全部已启用书源。
     private var scopeURLs: [String] {
-        // 有选择就只搜选中的；没有选择才是全部。
         let urls = selectedURLs
         if urls.isEmpty { return [] }
-        return selectedSources.map(\.bookSourceUrl)
+        return enabledSelected.map(\.bookSourceUrl)
     }
 
     var body: some View {
@@ -95,10 +118,8 @@ struct OfflineSearchView: View {
                 if let initialSourceID, !initialSourceID.isEmpty {
                     selectedSourceRaw = initialSourceID
                 }
-                let alive = Set(store.executableSources.map(\.bookSourceUrl))
-                let saved = selectedSourceRaw.split(separator: "\n").map(String.init)
-                let filtered = saved.filter { alive.contains($0) }
-                if filtered != saved { selectedSourceRaw = filtered.joined(separator: "\n") }
+                // 选择是“想搜哪些源”，书源管理的开关是“这个源能不能用”。
+                // 这里不再改写用户的选择，开关变化只在搜索时跳过停用的源。
             }
             .sheet(isPresented: $showSourcesSheet) {
                 NavigationStack {
@@ -111,7 +132,10 @@ struct OfflineSearchView: View {
                 }
             }
             .sheet(isPresented: $showSourcePicker) {
-                LocalSearchSourcePicker(sources: store.executableSources, selectedRaw: $selectedSourceRaw)
+                LocalSearchSourcePicker(
+                    sources: store.sources.filter(\.isExecutable),
+                    selectedRaw: $selectedSourceRaw
+                )
             }
             .fullScreenCover(item: $opening) { book in
                 BookOpeningView(coverURL: URL(string: book.coverUrl), title: book.name) {
@@ -284,13 +308,10 @@ struct OfflineSearchView: View {
         guard !word.isEmpty, !searching else { return }
         let rawSelection = selectedURLs
         if !rawSelection.isEmpty, scopeURLs.isEmpty {
-            message = "所选书源不可用，请到「书源管理」里检查是否启用"
+            message = "所选书源都已在「书源管理」里停用；请打开对应开关，或重新选择要搜的书源"
             return
         }
         let chosen = scopeURLs
-        if !rawSelection.isEmpty, chosen.count != rawSelection.count {
-            selectedSourceRaw = chosen.joined(separator: "\n")
-        }
         guard !store.executableSources.isEmpty else {
             message = "没有可执行的本地书源，请先在「书源管理」导入并启用"
             return
