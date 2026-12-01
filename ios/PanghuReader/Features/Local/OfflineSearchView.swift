@@ -7,149 +7,72 @@ import UIKit
 struct OfflineSearchView: View {
     @ObservedObject private var store = OfflineSourceStore.shared
     @ObservedObject private var library = LocalLibrary.shared
+    @ObservedObject private var shelf = LocalSourceShelf.shared
     @State private var keyword = ""
     @State private var searching = false
+    @State private var searched = false
     @State private var results: [OfflineSearchBook] = []
     @State private var errors: [String] = []
     @State private var message: String?
     @State private var opening: OfflineSearchBook?
     @AppStorage("local.search.selectedSources") private var selectedSourceRaw = ""
-    @ObservedObject private var shelf = LocalSourceShelf.shared
+    @AppStorage("local.search.precise") private var preciseSearch = false
     @State private var showSourcePicker = false
     @State private var showSourcesSheet = false
     @State private var autoSearchTask: Task<Void, Never>?
     private let initialSourceID: String?
 
+    private let columns = [
+        GridItem(.flexible(), spacing: 14, alignment: .top),
+        GridItem(.flexible(), spacing: 14, alignment: .top),
+        GridItem(.flexible(), spacing: 14, alignment: .top),
+    ]
+
     init(initialSourceID: String? = nil) {
         self.initialSourceID = initialSourceID
     }
 
+    private var selectedURLs: [String] {
+        selectedSourceRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    private var selectedSources: [OfflineSource] {
+        let urls = selectedURLs
+        guard !urls.isEmpty else { return [] }
+        return store.executableSources.filter { urls.contains($0.bookSourceUrl) }
+    }
+
+    private var scopeSummary: String {
+        let urls = selectedURLs
+        if urls.isEmpty { return "全部书源（\(store.executableSources.count) 个）" }
+        let names = selectedSources.map(\.name)
+        if names.isEmpty { return "已选书源不可用" }
+        if names.count == 1 { return names[0] }
+        if names.count <= 3 { return names.joined(separator: "、") }
+        return "已选 \(names.count) 个书源"
+    }
+
+    private var scopeURLs: [String] {
+        // 有选择就只搜选中的；没有选择才是全部。
+        let urls = selectedURLs
+        if urls.isEmpty { return [] }
+        return selectedSources.map(\.bookSourceUrl)
+    }
+
     var body: some View {
         NavigationStack {
-            Group {
-                if searching && results.isEmpty {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        Text("正在通过本地书源搜索…").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if results.isEmpty {
-                    VStack(spacing: 14) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 40, weight: .light))
-                            .foregroundStyle(.secondary)
-                        Text(store.executableSources.isEmpty ? "还没有可离线运行的书源" : "输入书名开始搜索")
-                            .font(.headline)
-                        Text(store.executableSources.isEmpty
-                             ? "先到「我的 → 本地书源与订阅」导入书源；WebView 源和规则源都支持离线运行。"
-                             : "会依次使用已启用的书源搜索，速度取决于书源本身。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 36)
-                        Text("已启用 \(store.enabledSources.count) 个 · 可执行 \(store.executableSources.count) 个")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                        if !errors.isEmpty {
-                            Text(errors.prefix(3).joined(separator: "\n"))
-                                .font(.caption2)
-                                .foregroundStyle(.red)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 24)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    List {
-                        ForEach(results) { book in
-                            Button {
-                                // 本地模式没有后端书架：点开书源书就自动进本机书架并记住进度。
-                                addToShelf(book)
-                                opening = book
-                            } label: {
-                                HStack(spacing: 12) {
-                                    OfflineCoverImage(
-                                        urlString: book.coverUrl,
-                                        referer: book.referer,
-                                        name: book.name
-                                    )
-                                    .frame(width: 46, height: 64)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 5) {
-                                            Text(book.name).font(.subheadline.weight(.medium)).lineLimit(2)
-                                            if book.mediaType == 1 {
-                                                Text("音频").font(.system(size: 10)).foregroundStyle(.orange)
-                                            } else if book.mediaType == 2 {
-                                                Text("漫画").font(.system(size: 10)).foregroundStyle(.orange)
-                                            }
-                                        }
-                                        Text(book.author.isEmpty ? book.sourceName : "\(book.author) · \(book.sourceName)")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                        if !book.lastChapter.isEmpty {
-                                            Text("最新：\(book.lastChapter)")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer()
-                                    if shelf.contains(book.bookUrl) {
-                                        Image(systemName: "books.vertical.fill")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .padding(.vertical, 4)
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                            .contextMenu {
-                                if shelf.contains(book.bookUrl) {
-                                    Label("已在书架", systemImage: "checkmark")
-                                } else {
-                                    Button {
-                                        addToShelf(book)
-                                    } label: {
-                                        Label("加入书架", systemImage: "plus")
-                                    }
-                                }
-                            }
-                        }
-                        if !errors.isEmpty {
-                            Section("部分书源失败") {
-                                ForEach(errors.prefix(5), id: \.self) { error in
-                                    Text(error).font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        if searching {
-                            Section {
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text("正在并行搜索其他书源…")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Button("停止") {
-                                        store.cancelSearch()
-                                        searching = false
-                                    }
-                                    .font(.caption)
-                                }
-                            }
-                        }
-                    }
-                    .listStyle(.plain)
-                }
+            ScrollView {
+                content
             }
-            .navigationTitle("发现")
-            .searchable(text: $keyword, prompt: "搜索书名或作者")
-            .onSubmit(of: .search) {
-                runSearch()
-            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("搜索")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $keyword,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "书名 / 作者"
+            )
+            .onSubmit(of: .search) { runSearch() }
             .onChange(of: keyword) { _, value in
                 autoSearchTask?.cancel()
                 let word = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -160,52 +83,32 @@ struct OfflineSearchView: View {
                     runSearch()
                 }
             }
+            .toolbar { toolbar }
             .onDisappear {
                 autoSearchTask?.cancel()
-            }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        showSourcesSheet = true
-                    } label: {
-                        Image(systemName: "shippingbox")
-                    }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        showSourcePicker = true
-                    } label: {
-                        Image(systemName: "line.3.horizontal.decrease.circle")
-                    }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    if searching {
-                        Button("停止") {
-                            store.cancelSearch()
-                            searching = false
-                        }
-                    } else {
-                        Button {
-                            runSearch()
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                        }
-                        .disabled(keyword.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
+                if searching {
+                    store.cancelSearch()
+                    searching = false
                 }
             }
             .task {
                 if let initialSourceID, !initialSourceID.isEmpty {
                     selectedSourceRaw = initialSourceID
                 }
-                // 记住的书源如果被删除，自动从选择里移除。
                 let alive = Set(store.executableSources.map(\.bookSourceUrl))
                 let saved = selectedSourceRaw.split(separator: "\n").map(String.init)
                 let filtered = saved.filter { alive.contains($0) }
                 if filtered != saved { selectedSourceRaw = filtered.joined(separator: "\n") }
             }
             .sheet(isPresented: $showSourcesSheet) {
-                LocalDiscoverSourcesView()
+                NavigationStack {
+                    LocalSourceManagerView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { showSourcesSheet = false }
+                            }
+                        }
+                }
             }
             .sheet(isPresented: $showSourcePicker) {
                 LocalSearchSourcePicker(sources: store.executableSources, selectedRaw: $selectedSourceRaw)
@@ -230,55 +133,132 @@ struct OfflineSearchView: View {
         }
     }
 
-    private var scopeGroups: [String] {
-        Array(Set(store.executableSources.map { $0.group.isEmpty ? "__none__" : $0.group }))
-            .sorted { scopeLabel($0).localizedStandardCompare(scopeLabel($1)) == .orderedAscending }
-    }
-
-    private func scopeLabel(_ value: String) -> String {
-        value == "__none__" ? "未分组" : value
-    }
-
-    private func runSearch() {
-        let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !word.isEmpty, !searching else { return }
-        if store.enabledSources.isEmpty, !store.executableSources.isEmpty {
-            store.enableAllExecutable()
-        }
-        guard !store.executableSources.isEmpty else {
-            message = "没有可执行的本地书源，请先在「书源与订阅」导入并启用"
-            return
-        }
-        let alive = Set(store.executableSources.map(\.bookSourceUrl))
-        let chosen = selectedSourceRaw.split(separator: "\n").map(String.init).filter { alive.contains($0) }
-        if chosen.count != selectedSourceRaw.split(separator: "\n").count {
-            selectedSourceRaw = chosen.joined(separator: "\n")
-        }
-        searching = true
-        errors = []
-        results = []
-        store.searchStreaming(
-            word,
-            group: nil,
-            sourceID: nil,
-            sourceIDs: chosen,
-            concurrency: 4,
-            onBooks: { books in
-                guard searching else { return }
-                append(books)
-            },
-            onError: { message in
-                guard searching else { return }
-                errors.append(message)
-            },
-            onEnd: {
-                guard searching else { return }
-                searching = false
-                if results.isEmpty, let first = errors.first {
-                    message = first
+    @ViewBuilder
+    private var content: some View {
+        if searching && results.isEmpty {
+            EmptyStateView(
+                icon: "magnifyingglass",
+                title: "正在搜索…",
+                message: "\(scopeSummary) 并发搜索，结果会陆续出现。"
+            )
+        } else if results.isEmpty {
+            VStack(spacing: 0) {
+                EmptyStateView(
+                    icon: searched ? "sparkle.magnifyingglass" : "sparkle.magnifyingglass",
+                    title: searched ? "没有找到" : "搜索书籍",
+                    message: searched
+                        ? "换个书名或作者再试；需要密钥的书源会自动跳过。"
+                        : "输入书名或作者，回车开始跨书源搜索。\n当前范围：\(scopeSummary)"
+                )
+                if !errors.isEmpty {
+                    Text(errors.prefix(2).joined(separator: "\n"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                        .padding(.bottom, 30)
                 }
             }
-        )
+        } else {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                ForEach(results) { book in
+                    Button {
+                        open(book)
+                    } label: {
+                        LocalSearchCard(book: book)
+                    }
+                    .buttonStyle(PressableCardStyle())
+                    .contextMenu {
+                        if shelf.contains(book.bookUrl) {
+                            Label("已在书架", systemImage: "books.vertical.fill")
+                        } else {
+                            Button {
+                                addToShelf(book)
+                            } label: {
+                                Label("加入书架", systemImage: "plus")
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            statusFooter
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Menu {
+                Toggle("精准搜索", isOn: $preciseSearch)
+                Button {
+                    showSourcePicker = true
+                } label: {
+                    Label("书源范围 · \(scopeSummary)", systemImage: "scope")
+                }
+                Button {
+                    showSourcesSheet = true
+                } label: {
+                    Label("管理书源", systemImage: "network")
+                }
+                if searching {
+                    Button("停止搜索", systemImage: "stop.fill", role: .destructive) {
+                        store.cancelSearch()
+                        searching = false
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("搜索选项")
+        }
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Button {
+                showSourcePicker = true
+            } label: {
+                Image(systemName: "checklist")
+            }
+            .accessibilityLabel("选择搜索书源")
+        }
+    }
+
+    @ViewBuilder
+    private var statusFooter: some View {
+        if searching {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在搜索其他书源…")
+                Spacer()
+                Button("停止") {
+                    store.cancelSearch()
+                    searching = false
+                }
+                .font(.caption.weight(.medium))
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
+            .padding(.bottom, 20)
+        } else if !errors.isEmpty {
+            Text("部分书源暂时不可用，已跳过；已找到的结果不受影响")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .padding(.bottom, 20)
+        } else {
+            Color.clear.frame(height: 24)
+        }
+    }
+
+    private func open(_ book: OfflineSearchBook) {
+        addToShelf(book)
+        opening = book
     }
 
     /// 把书源书放进本机书架，并在后台补全章节数与当前章节标题。
@@ -299,8 +279,58 @@ struct OfflineSearchView: View {
         }
     }
 
-    private func append(_ books: [OfflineSearchBook]) {        var seen = Set(results.map(\.id))
+    private func runSearch() {
+        let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty, !searching else { return }
+        let rawSelection = selectedURLs
+        if !rawSelection.isEmpty, scopeURLs.isEmpty {
+            message = "所选书源不可用，请到「书源管理」里检查是否启用"
+            return
+        }
+        let chosen = scopeURLs
+        if !rawSelection.isEmpty, chosen.count != rawSelection.count {
+            selectedSourceRaw = chosen.joined(separator: "\n")
+        }
+        guard !store.executableSources.isEmpty else {
+            message = "没有可执行的本地书源，请先在「书源管理」导入并启用"
+            return
+        }
+        searching = true
+        searched = true
+        errors = []
+        results = []
+        store.searchStreaming(
+            word,
+            group: nil,
+            sourceID: nil,
+            sourceIDs: chosen,
+            concurrency: 4,
+            onBooks: { books in
+                guard searching else { return }
+                append(books)
+            },
+            onError: { error in
+                guard searching else { return }
+                errors.append(error)
+            },
+            onEnd: {
+                guard searching else { return }
+                searching = false
+                if results.isEmpty, let first = errors.first {
+                    message = first
+                }
+            }
+        )
+    }
+
+    private func append(_ books: [OfflineSearchBook]) {
+        var seen = Set(results.map(\.id))
         for book in books where !seen.contains(book.id) {
+            if preciseSearch {
+                let key = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard book.name.caseInsensitiveCompare(key) == .orderedSame
+                        || book.author.caseInsensitiveCompare(key) == .orderedSame else { continue }
+            }
             if library.books.contains(where: {
                 $0.id == book.bookUrl ||
                 ($0.title.caseInsensitiveCompare(book.name) == .orderedSame &&
@@ -312,7 +342,33 @@ struct OfflineSearchView: View {
     }
 }
 
+private struct LocalSearchCard: View {
+    let book: OfflineSearchBook
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            OfflineCoverImage(urlString: book.coverUrl, referer: book.referer, name: book.name)
+                .aspectRatio(3.0 / 4.0, contentMode: .fill)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+            Text(book.name)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(2, reservesSpace: true)
+            Text(book.author.isEmpty ? book.sourceName : book.author)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(book.sourceName)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
+    }
+}
+
 // MARK: - 离线书源阅读器
+
 
 struct WebBookReaderView: View {
     @Environment(\.dismiss) private var dismiss

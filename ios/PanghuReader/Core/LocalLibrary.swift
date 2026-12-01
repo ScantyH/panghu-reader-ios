@@ -487,17 +487,18 @@ final class LocalLibrary: ObservableObject {
     }
 
     static func decodeText(_ data: Data) -> String? {
-        if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
-        let gb = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
-            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
-        ))
-        if let text = String(data: data, encoding: gb) { return text }
+        // 先用严格 UTF-8：大多数网页 / JSON 都是 UTF-8。
+        if let utf8 = String(data: data, encoding: .utf8), !utf8.contains("\u{FFFD}") { return utf8 }
+        // UTF-8 里夹了少量坏字节时，不要整页回退 GBK（会把正常中文解成“鎒戫…”），
+        // 用 lossy UTF-8 保住绝大部分正文。
+        let lossy = String(decoding: data, as: UTF8.self)
+        let scalars = lossy.unicodeScalars.count
+        let bad = lossy.unicodeScalars.filter { $0.value == 0xFFFD }.count
+        if scalars > 0, Double(bad) / Double(scalars) < 0.01 { return lossy }
+        if let text = String(data: data, encoding: SourceHTTP.gbEncoding) { return text }
         if let text = String(data: data, encoding: .utf16) { return text }
-        let big5 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
-            CFStringEncoding(CFStringEncodings.big5.rawValue)
-        ))
-        if let text = String(data: data, encoding: big5) { return text }
-        return nil
+        if let text = String(data: data, encoding: SourceHTTP.big5Encoding) { return text }
+        return lossy.isEmpty ? nil : lossy
     }
 }
 

@@ -17,10 +17,12 @@ enum NativeRuleSearch {
 
         guard !containsUnsupportedJS(ruleSearch) else { return nil }
 
-        var urlText = stripSearchConfig(searchUrl)
+        let options = SourceHTTP.split(searchUrl)
+        var urlText = options.url
         let key = OfflineSourceVars.key(for: source.bookSourceUrl)
         let replacements: [String: String] = [
-            "{{key}}": encode(key),
+            "{{key}}": SourceHTTP.percentEncode(key, charset: options.charset),
+            "{{密钥}}": SourceHTTP.percentEncode(key, charset: options.charset),
             "{{page}}": "1",
             "{{page-1}}": "0",
             "{{page+1}}": "2",
@@ -29,9 +31,11 @@ enum NativeRuleSearch {
             urlText = urlText.replacingOccurrences(of: token, with: value)
         }
         if urlText.contains("{{") { return nil }
+        urlText = absolute(urlText, base: source.bookSourceUrl)
         guard let url = URL(string: urlText) else { return nil }
 
         var request = URLRequest(url: url)
+        request.httpMethod = options.method
         request.timeoutInterval = 20
         request.setValue(
             "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
@@ -41,9 +45,22 @@ enum NativeRuleSearch {
            let scheme = referer.scheme, let host = referer.host {
             request.setValue("\(scheme)://\(host)/", forHTTPHeaderField: "Referer")
         }
+        for (name, value) in options.headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        if !options.body.isEmpty {
+            let body = options.body
+                .replacingOccurrences(of: "{{key}}", with: SourceHTTP.percentEncode(key, charset: options.charset))
+                .replacingOccurrences(of: "{{密钥}}", with: SourceHTTP.percentEncode(key, charset: options.charset))
+            request.httpBody = SourceHTTP.encodeBody(body, charset: options.charset)
+            if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            }
+        }
 
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let text = LocalLibrary.decodeText(data),
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
+        let mime = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+        guard let text = SourceHTTP.decode(data, charset: options.charset, contentType: mime),
               text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{")
                 || text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("["),
               let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else {

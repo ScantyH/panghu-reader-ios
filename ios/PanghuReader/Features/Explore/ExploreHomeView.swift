@@ -51,7 +51,7 @@ struct ExploreHomeView: View {
             .sheet(isPresented: $showSourcesSheet) {
                 NavigationStack {
                     if session.localMode {
-                        LocalSourcesView()
+                        LocalSourceManagerView()
                             .toolbar {
                                 ToolbarItem(placement: .cancellationAction) {
                                     Button("关闭") { showSourcesSheet = false }

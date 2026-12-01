@@ -15,22 +15,40 @@ enum NativeHTMLSearch {
               let listRule = rules["bookList"] as? String,
               !listRule.contains("$") else { return nil }
 
-        var urlText = stripConfig(searchUrl)
+        let options = SourceHTTP.split(searchUrl)
+        var urlText = options.url
         let key = OfflineSourceVars.key(for: source.bookSourceUrl)
         urlText = urlText
-            .replacingOccurrences(of: "{{key}}", with: encode(key))
+            .replacingOccurrences(of: "{{key}}", with: SourceHTTP.percentEncode(key, charset: options.charset))
+            .replacingOccurrences(of: "{{密钥}}", with: SourceHTTP.percentEncode(key, charset: options.charset))
             .replacingOccurrences(of: "{{page}}", with: "1")
             .replacingOccurrences(of: "{{page-1}}", with: "0")
-        guard !urlText.contains("{{"), let url = URL(string: urlText) else { return nil }
+        guard !urlText.contains("{{") else { return nil }
+        urlText = absolute(urlText, base: source.bookSourceUrl)
+        guard let url = URL(string: urlText) else { return nil }
 
         var request = URLRequest(url: url)
+        request.httpMethod = options.method
         request.timeoutInterval = 20
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         if let base = URL(string: source.bookSourceUrl), let scheme = base.scheme, let host = base.host {
             request.setValue("\(scheme)://\(host)/", forHTTPHeaderField: "Referer")
         }
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let html = LocalLibrary.decodeText(data) else { return nil }
+        for (name, value) in options.headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        if !options.body.isEmpty {
+            let body = options.body
+                .replacingOccurrences(of: "{{key}}", with: SourceHTTP.percentEncode(key, charset: options.charset))
+                .replacingOccurrences(of: "{{密钥}}", with: SourceHTTP.percentEncode(key, charset: options.charset))
+            request.httpBody = SourceHTTP.encodeBody(body, charset: options.charset)
+            if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            }
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
+        let mime = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+        guard let html = SourceHTTP.decode(data, charset: options.charset, contentType: mime) else { return nil }
 
         let document = LiteHTML(html)
         var roots: [LiteNode] = []

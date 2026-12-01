@@ -48,7 +48,7 @@ struct MeView: View {
 
                 Section("阅读") {
                     NavigationLink {
-                        if session.localMode { LocalSourcesView() } else { SourcesView() }
+                        if session.localMode { LocalSourceManagerView() } else { SourcesView() }
                     } label: {
                         Label("书源管理", systemImage: "link")
                     }

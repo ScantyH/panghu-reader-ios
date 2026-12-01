@@ -37,9 +37,8 @@ struct BookshelfView: View {
             Group {
                 if let error, books.isEmpty {
                     ErrorState(message: error) { Task { await load() } }
-                } else if books.isEmpty {
-                    if loading { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-                    else { emptyState }
+                } else if loading && books.isEmpty {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     shelf
                 }
@@ -112,16 +111,6 @@ struct BookshelfView: View {
 
     // MARK: - 内容
 
-    private var emptyState: some View {
-        EmptyStateView(
-            icon: "books.vertical",
-            title: "书架还是空的",
-            message: session.localMode
-                ? "点右上角「本地书」导入 TXT / EPUB / DOCX / PDF / MOBI / AZW3；本地书和进度只保存在本机。"
-                : "去「发现」搜索书籍，或在「我的 → 数据 → 书籍与分组」导入 TXT / EPUB。"
-        )
-    }
-
     private var shelf: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
@@ -157,7 +146,23 @@ struct BookshelfView: View {
                     )
                 }
                 groupChips
-                if showShelfSearch, shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if books.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "books.vertical")
+                            .font(.system(size: 46, weight: .light))
+                            .foregroundStyle(.tertiary)
+                        Text("书架还是空的").font(.headline)
+                        Text(session.localMode
+                             ? "去「发现」搜索书籍，或点右上角「本地书」导入 TXT / EPUB 加入书架阅读。"
+                             : "去「发现」搜索书籍，或在「我的 → 数据 → 书籍与分组」导入 TXT / EPUB。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 56)
+                } else if showShelfSearch, shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.secondary)
                         Text("输入书名或作者搜索书架").font(.footnote).foregroundStyle(.secondary)
@@ -263,12 +268,11 @@ struct BookshelfView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigationBarLeading) {
-            if !books.isEmpty {
-                Button(selecting ? "完成" : "选择") {
-                    selecting.toggle()
-                    if !selecting { selected.removeAll() }
-                }
+            Button(selecting ? "完成" : "选择") {
+                selecting.toggle()
+                if !selecting { selected.removeAll() }
             }
+            .disabled(books.isEmpty)
         }
         ToolbarItem(placement: .navigationBarTrailing) {
             Button {

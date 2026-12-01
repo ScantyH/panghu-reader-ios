@@ -347,6 +347,20 @@ struct BookSourceRow: Identifiable, Decodable, Hashable {
         requiresKey = (try? container.decodeIfPresent(Bool.self, forKey: .requiresKey)) ?? false
     }
 
+    init(bookSourceUrl: String, bookSourceName: String, bookSourceGroup: String = "",
+         bundle: String = "", enabled: Bool = true, type: String = "rule",
+         invalid: Bool = false, hasKey: Bool = false, requiresKey: Bool = false) {
+        self.bookSourceUrl = bookSourceUrl
+        self.bookSourceName = bookSourceName
+        self.bookSourceGroup = bookSourceGroup
+        self.bundle = bundle
+        self.enabled = enabled
+        self.type = type
+        self.invalid = invalid
+        self.hasKey = hasKey
+        self.requiresKey = requiresKey
+    }
+
     var displayGroup: String {
         if !bundle.isEmpty { return bundle }
         if !bookSourceGroup.isEmpty { return bookSourceGroup }
