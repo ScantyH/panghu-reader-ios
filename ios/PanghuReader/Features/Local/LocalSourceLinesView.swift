@@ -103,8 +103,9 @@ struct LocalSourceLinesView: View {
     private func measureAll() async {
         guard !checking else { return }
         checking = true
+        let key = OfflineSourceVars.key(for: source.bookSourceUrl)
         for line in lines {
-            if let ms = await Self.measure(line.1) {
+            if let ms = await Self.measure(line.1, key: key) {
                 latency[line.1] = ms
                 failedLines.remove(line.1)
             } else {
@@ -115,7 +116,7 @@ struct LocalSourceLinesView: View {
         checking = false
     }
 
-    private static func measure(_ raw: String) async -> Int? {
+    private static func measure(_ raw: String, key: String) async -> Int? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return nil }
         var candidates: [String] = []
@@ -128,7 +129,13 @@ struct LocalSourceLinesView: View {
             candidates = ["https://" + text, "http://" + text]
         }
         for candidate in candidates {
-            guard let url = URL(string: candidate) else { continue }
+            // 有密钥时用 /source/check 做真实可用性探测；根路径 401 只说明管理面板要登录。
+            var probe = candidate
+            if !key.isEmpty {
+                let escaped = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? key
+                probe = candidate.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/source/check?k=" + escaped
+            }
+            guard let url = URL(string: probe) else { continue }
             // 先 HEAD，很多 API 网关不支持 HEAD，再用 GET（只取 1 字节）兜底。
             for method in ["HEAD", "GET"] {
                 var request = URLRequest(url: url)
