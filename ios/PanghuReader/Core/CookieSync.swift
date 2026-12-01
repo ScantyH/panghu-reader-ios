@@ -14,6 +14,15 @@ enum CookieSync {
         }
     }
 
+    /// 登录/阅读后把 WKWebView 里的全部 Cookie 灌进原生请求用的存储，再继续搜索。
+    static func syncAll(completion: @escaping () -> Void) {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        store.getAllCookies { cookies in
+            for cookie in cookies { HTTPCookieStorage.shared.setCookie(cookie) }
+            DispatchQueue.main.async { completion() }
+        }
+    }
+
     static func seed(into webView: WKWebView) {
         let store = webView.configuration.websiteDataStore.httpCookieStore
         for cookie in HTTPCookieStorage.shared.cookies ?? [] {

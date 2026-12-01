@@ -95,7 +95,9 @@ struct LocalSourceManagerView: View {
         }
         .sheet(item: $loginSource) { source in
             LocalSourceLoginView(source: source)
-                .onDisappear { reload() }
+                .onDisappear {
+                    CookieSync.syncAll { reload() }
+                }
         }
         .sheet(item: $editingJSON) { source in
             LocalSourceEditorView(source: source)

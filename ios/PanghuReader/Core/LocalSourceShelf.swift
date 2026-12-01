@@ -25,6 +25,7 @@ struct LocalSourceBook: Codable, Identifiable, Hashable {
     var chapterCount: Int = 0
     var createdAt: Double = 0
     var lastReadAt: Double? = nil
+    var progressParagraph: Int? = nil
     var coverFile: String? = nil
 
     var id: String { sourceID + "|" + bookUrl }
@@ -166,12 +167,28 @@ final class LocalSourceShelf: ObservableObject {
         save()
     }
 
-    func updateProgress(bookUrl: String, index: Int, title: String, chapterCount: Int) {
+    func updateProgress(bookUrl: String, index: Int, title: String, chapterCount: Int, paragraph: Int = 0) {
         guard let position = books.firstIndex(where: { $0.bookUrl == bookUrl }) else { return }
         books[position].progressIndex = max(0, index)
         books[position].progressTitle = title
+        books[position].progressParagraph = max(0, paragraph)
         if chapterCount > 0 { books[position].chapterCount = chapterCount }
         books[position].lastReadAt = Date().timeIntervalSince1970
+        save()
+    }
+
+    /// 从书源 info 规则刷新书名/作者/简介/分类/封面/最新章。
+    func updateInfo(bookUrl: String, name: String, author: String, intro: String, kind: String, coverUrl: String, lastChapter: String) {
+        guard let index = books.firstIndex(where: { $0.bookUrl == bookUrl }) else { return }
+        if !name.isEmpty { books[index].name = name }
+        if !author.isEmpty { books[index].author = author }
+        if !intro.isEmpty { books[index].intro = intro }
+        if !kind.isEmpty { books[index].kind = kind }
+        if !coverUrl.isEmpty {
+            books[index].coverUrl = coverUrl
+            books[index].coverFile = nil
+        }
+        if !lastChapter.isEmpty { books[index].lastChapter = lastChapter }
         save()
     }
 

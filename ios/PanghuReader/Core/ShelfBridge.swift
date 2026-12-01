@@ -60,7 +60,7 @@ enum ShelfBridge {
             group: groupIdByName[source.group ?? ""] ?? 0,
             totalChapterNum: total,
             durChapterIndex: index,
-            durChapterPos: 0,
+            durChapterPos: source.progressParagraph ?? 0,
             durChapterTime: Int(readAt * 1000),
             durChapterTitle: source.progressTitle,
             latestChapterTitle: source.lastChapter,

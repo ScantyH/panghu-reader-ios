@@ -41,6 +41,11 @@ struct LocalSourceBookDetailView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
+                    Button {
+                        refreshInfo()
+                    } label: {
+                        Label("刷新书籍信息", systemImage: "arrow.clockwise")
+                    }
                     Menu("移到分组") {
                         Button("未分组") { move(to: nil) }
                         ForEach(library.groups, id: \.self) { group in
@@ -171,6 +176,8 @@ struct LocalSourceBookDetailView: View {
         VStack(spacing: 0) {
             row("分组", book.groupName)
             Divider().padding(.leading, 16)
+            row("分类", book.kind.isEmpty ? "—" : book.kind)
+            Divider().padding(.leading, 16)
             row("章节", book.chapterCount > 0 ? "\(book.chapterCount) 章" : "未知")
             Divider().padding(.leading, 16)
             row("本机缓存", "\(cachedChapters) 章")
@@ -188,6 +195,35 @@ struct LocalSourceBookDetailView: View {
             Text(value).font(.subheadline).lineLimit(1)
         }
         .padding(.vertical, 12)
+    }
+
+    private func refreshInfo() {
+        Task {
+            guard let source = OfflineSourceStore.shared.sources.first(where: { $0.id == book.sourceID }),
+                  let runtime = try? await OfflineSourceStore.shared.runtime(for: source),
+                  let info = try? await runtime.info(book.bookUrl),
+                  let dict = info as? [String: Any] else {
+                message = "书源没有返回书籍信息"
+                return
+            }
+            func text(_ keys: [String]) -> String {
+                for key in keys {
+                    if let value = dict[key] as? String, !value.isEmpty { return value }
+                }
+                return ""
+            }
+            LocalSourceShelf.shared.updateInfo(
+                bookUrl: book.bookUrl,
+                name: text(["name", "bookName"]),
+                author: text(["author"]),
+                intro: text(["intro", "desc"]),
+                kind: text(["kind", "category"]),
+                coverUrl: text(["coverUrl", "cover"]),
+                lastChapter: text(["lastChapter", "latestChapterTitle"])
+            )
+            refresh()
+            message = "已刷新书籍信息"
+        }
     }
 
     private func move(to group: String?) {

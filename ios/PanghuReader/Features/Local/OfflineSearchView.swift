@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import UIKit
+import AVFoundation
 
 // MARK: - 本地书源搜索
 
@@ -140,7 +141,10 @@ struct OfflineSearchView: View {
                     }
                 }
             }
-            .alert("提示", isPresented: Binding(
+            .sheet(isPresented: $showBookmarks) { bookmarkSheet }
+        .sheet(isPresented: $showNotes) { notesSheet }
+        .sheet(isPresented: $showSwitch) { switchSheet }
+        .alert("提示", isPresented: Binding(
                 get: { message != nil },
                 set: { if !$0 { message = nil } }
             )) {
@@ -311,6 +315,13 @@ struct OfflineSearchView: View {
             message = "没有可执行的本地书源，请先在「书源管理」导入并启用"
             return
         }
+        // 登录态在 WKWebView 里，搜索前先同步 Cookie 到原生请求。
+        CookieSync.syncAll {
+            startSearch(word, chosen: chosen)
+        }
+    }
+
+    private func startSearch(_ word: String, chosen: [String]) {
         searching = true
         searched = true
         errors = []
@@ -392,7 +403,13 @@ struct WebBookReaderView: View {
     @ObservedObject private var store = OfflineSourceStore.shared
     @ObservedObject private var replaceStore = LocalReplaceRulesStore.shared
 
-    let book: OfflineSearchBook
+    @State private var book: OfflineSearchBook
+
+    @State private var book: OfflineSearchBook
+
+    init(book: OfflineSearchBook) {
+        _book = State(initialValue: book)
+    }
 
     @State private var chapters: [OfflineChapter] = []
     @State private var index = 0
@@ -406,6 +423,17 @@ struct WebBookReaderView: View {
     @State private var notice: String?
     @State private var dpMarkers: [LocalDpMarker] = []
     @State private var dpTarget: LocalDpMarker?
+    @State private var showBookmarks = false
+    @State private var showNotes = false
+    @State private var noteText = ""
+    @State private var notes: [String] = []
+    @State private var showSwitch = false
+    @State private var switchCandidates: [OfflineSearchBook] = []
+    @State private var loadingSwitch = false
+    @State private var lastParagraph = 0
+    @State private var pendingParagraph: Int?
+    @StateObject private var speech = SourceSpeechReader()
+    @ObservedObject private var bookmarkStore = LocalBookmarksStore.shared
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -473,6 +501,8 @@ struct WebBookReaderView: View {
                                         dpBubble(marker)
                                     }
                                 }
+                                .id(offset)
+                                .onAppear { lastParagraph = offset }
                             }
                             if paragraphs.isEmpty, !loadingContent {
                                 Text("这一章没有返回正文").font(.footnote).foregroundStyle(.secondary)
@@ -499,6 +529,13 @@ struct WebBookReaderView: View {
                     withAnimation(.easeInOut(duration: 0.15)) {
                         proxy.scrollTo("title", anchor: .top)
                     }
+                }
+                .onChange(of: pendingParagraph) { _, value in
+                    guard let value else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(value, anchor: .top)
+                    }
+                    pendingParagraph = nil
                 }
             }
             topBar
@@ -585,6 +622,10 @@ struct WebBookReaderView: View {
             Text(notice ?? "")
         }
         .task { await loadChapters() }
+        .onDisappear {
+            persistParagraph()
+            speech.stop()
+        }
     }
 
     @ViewBuilder
@@ -618,6 +659,35 @@ struct WebBookReaderView: View {
                     .lineLimit(1)
             }
             Spacer()
+            Menu {
+                Button { addBookmark() } label: { Label("添加书签", systemImage: "bookmark") }
+                Button {
+                    showBookmarks = true
+                } label: {
+                    Label("书签列表", systemImage: "bookmark.fill")
+                }
+                Button {
+                    noteText = ""
+                    notes = loadNotes()
+                    showNotes = true
+                } label: {
+                    Label("笔记", systemImage: "note.text")
+                }
+                Button {
+                    toggleSpeech()
+                } label: {
+                    Label(speech.isSpeaking ? "停止朗读" : "朗读本章", systemImage: "speaker.wave.2")
+                }
+                Button {
+                    showSwitch = true
+                    loadSwitchCandidates()
+                } label: {
+                    Label("换源", systemImage: "arrow.triangle.2.circlepath")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("阅读选项")
             Text("离线").font(.caption2).opacity(0.55)
         }
         .foregroundStyle(theme.text)
@@ -666,6 +736,216 @@ struct WebBookReaderView: View {
         .buttonStyle(.plain)
     }
 
+    private var progressParagraphKey: String { progressKey + ".p" }
+
+    private func persistParagraph() {
+        guard chapters.indices.contains(index) else { return }
+        UserDefaults.standard.set(lastParagraph, forKey: progressParagraphKey)
+        LocalSourceShelf.shared.updateProgress(
+            bookUrl: book.bookUrl,
+            index: index,
+            title: chapters[index].title,
+            chapterCount: chapters.count,
+            paragraph: lastParagraph
+        )
+    }
+
+    private func addBookmark() {
+        guard chapters.indices.contains(index) else { return }
+        let excerpt = paragraphs.indices.contains(lastParagraph)
+            ? String(paragraphs[lastParagraph].prefix(48))
+            : ""
+        bookmarkStore.add(LocalBookmark(
+            id: UUID().uuidString,
+            bookID: book.bookUrl,
+            chapterIndex: index,
+            chapterTitle: chapters[index].title,
+            paragraph: lastParagraph,
+            excerpt: excerpt,
+            createdAt: Date().timeIntervalSince1970
+        ))
+        notice = "已添加书签"
+    }
+
+    private func jumpTo(_ target: Int, paragraph: Int) {
+        guard chapters.indices.contains(target) else { return }
+        index = target
+        lastParagraph = max(0, paragraph)
+        Task {
+            await loadContent(target)
+            pendingParagraph = lastParagraph
+        }
+    }
+
+    private func toggleSpeech() {
+        if speech.isSpeaking {
+            speech.stop()
+        } else {
+            speech.speak(text)
+            if !speech.isSpeaking { notice = "本章没有可朗读的正文" }
+        }
+    }
+
+    private func loadSwitchCandidates() {
+        guard !loadingSwitch else { return }
+        loadingSwitch = true
+        switchCandidates = []
+        Task {
+            let result = await store.search(book.name)
+            switchCandidates = result.results.filter {
+                $0.bookUrl != book.bookUrl &&
+                ($0.name.caseInsensitiveCompare(book.name) == .orderedSame
+                 || (!book.author.isEmpty && $0.author.caseInsensitiveCompare(book.author) == .orderedSame))
+            }
+            loadingSwitch = false
+            if switchCandidates.isEmpty { notice = "没有找到同名书源" }
+        }
+    }
+
+    private func switchTo(_ candidate: OfflineSearchBook) {
+        LocalSourceShelf.shared.add(candidate)
+        book = candidate
+        chapters = []
+        cache = [:]
+        text = ""
+        index = 0
+        lastParagraph = 0
+        showSwitch = false
+        Task { await loadChapters() }
+    }
+
+    private var notesKey: String { "offline.notes.\(book.bookUrl)" }
+
+    private func loadNotes() -> [String] {
+        UserDefaults.standard.stringArray(forKey: notesKey) ?? []
+    }
+
+    private func addNote(_ value: String) {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        var list = loadNotes()
+        list.insert(text, at: 0)
+        UserDefaults.standard.set(list, forKey: notesKey)
+        notes = list
+        noteText = ""
+        notice = "已保存笔记"
+    }
+
+    private func deleteNote(_ value: String) {
+        var list = loadNotes()
+        list.removeAll { $0 == value }
+        UserDefaults.standard.set(list, forKey: notesKey)
+        notes = list
+    }
+
+    private var bookmarkSheet: some View {
+        NavigationStack {
+            List {
+                let items = bookmarkStore.forBook(book.bookUrl)
+                if items.isEmpty {
+                    Text("还没有书签").foregroundStyle(.secondary)
+                }
+                ForEach(items) { item in
+                    Button {
+                        showBookmarks = false
+                        jumpTo(item.chapterIndex, paragraph: item.paragraph)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.chapterTitle).font(.subheadline).lineLimit(1)
+                            if !item.excerpt.isEmpty {
+                                Text(item.excerpt).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                .onDelete { offsets in
+                    let list = bookmarkStore.forBook(book.bookUrl)
+                    for offset in offsets where list.indices.contains(offset) {
+                        bookmarkStore.remove(list[offset])
+                    }
+                }
+            }
+            .navigationTitle("书签")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showBookmarks = false }
+                }
+            }
+        }
+    }
+
+    private var notesSheet: some View {
+        NavigationStack {
+            List {
+                Section("新建笔记") {
+                    TextEditor(text: $noteText)
+                        .frame(minHeight: 90)
+                    Button("保存笔记") { addNote(noteText) }
+                        .disabled(noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Section("已保存") {
+                    if notes.isEmpty {
+                        Text("还没有笔记").foregroundStyle(.secondary)
+                    }
+                    ForEach(notes, id: \.self) { note in
+                        Text(note).font(.subheadline)
+                    }
+                    .onDelete { offsets in
+                        let list = notes
+                        for offset in offsets where list.indices.contains(offset) {
+                            deleteNote(list[offset])
+                        }
+                    }
+                }
+            }
+            .navigationTitle("笔记")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showNotes = false }
+                }
+            }
+        }
+    }
+
+    private var switchSheet: some View {
+        NavigationStack {
+            List {
+                if loadingSwitch {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("正在搜索同名书源…").font(.footnote).foregroundStyle(.secondary)
+                    }
+                } else if switchCandidates.isEmpty {
+                    Text("没有找到同名书源").foregroundStyle(.secondary)
+                }
+                ForEach(switchCandidates) { candidate in
+                    Button {
+                        switchTo(candidate)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(candidate.name).font(.subheadline).lineLimit(1)
+                            Text(candidate.author.isEmpty ? candidate.sourceName : "\(candidate.author) · \(candidate.sourceName)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .navigationTitle("换源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showSwitch = false }
+                }
+            }
+        }
+    }
+
     private func loadChapters() async {
         guard chapters.isEmpty else { return }
         loadingChapters = true
@@ -680,13 +960,16 @@ struct WebBookReaderView: View {
             }
             let saved = UserDefaults.standard.integer(forKey: progressKey)
             index = min(max(0, saved), chapters.count - 1)
+            lastParagraph = UserDefaults.standard.integer(forKey: progressKey + ".p")
             LocalSourceShelf.shared.updateProgress(
                 bookUrl: book.bookUrl,
                 index: index,
                 title: chapters[index].title,
-                chapterCount: chapters.count
+                chapterCount: chapters.count,
+                paragraph: lastParagraph
             )
             await loadContent(index)
+            pendingParagraph = lastParagraph
         } catch {
             self.error = error.localizedDescription
         }
@@ -696,6 +979,7 @@ struct WebBookReaderView: View {
     private func jump(_ target: Int) async {
         guard chapters.indices.contains(target) else { return }
         index = target
+        lastParagraph = 0
         await loadContent(target)
     }
 
