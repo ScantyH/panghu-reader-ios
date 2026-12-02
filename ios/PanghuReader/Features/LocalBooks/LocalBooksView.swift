@@ -39,17 +39,19 @@ struct LocalBooksView: View {
             }
 
             Section {
-                NavigationLink {
-                    LocalBookGroupDetailView(title: "未分组", books: ungroupedBooks)
-                } label: {
-                    HStack {
-                        Image(systemName: "tray")
-                            .foregroundStyle(.secondary)
-                        Text("未分组")
-                        Spacer()
-                        Text("\(ungroupedBooks.count) 本")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                if !ungroupedBooks.isEmpty {
+                    NavigationLink {
+                        LocalBookGroupDetailView(title: "未分组", books: ungroupedBooks)
+                    } label: {
+                        HStack {
+                            Image(systemName: "tray")
+                                .foregroundStyle(.secondary)
+                            Text("未分组")
+                            Spacer()
+                            Text("\(ungroupedBooks.count) 本")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 ForEach(groups) { group in

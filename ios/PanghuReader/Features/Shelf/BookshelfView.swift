@@ -80,6 +80,11 @@ struct BookshelfView: View {
                 guard session.localMode else { return }
                 Task { await load() }
             }
+            .onChange(of: books) { _, newBooks in
+                if activeGroup == -1, !newBooks.contains(where: { $0.group == 0 }) {
+                    activeGroup = 0
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .phShelfChanged)) { _ in
                 Task { await load() }
             }
@@ -235,7 +240,9 @@ struct BookshelfView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     chip("全部", 0).id(0)
-                    chip("未分组", -1).id(-1)
+                    if books.contains(where: { $0.group == 0 }) {
+                        chip("未分组", -1).id(-1)
+                    }
                     ForEach(groups) { group in
                         chip(group.groupName, group.groupId).id(group.groupId)
                     }
@@ -378,6 +385,11 @@ struct BookshelfView: View {
                     }
                 }
                 Button(role: .destructive) {
+                    clearBookCache(book)
+                } label: {
+                    Label("清除本书缓存", systemImage: "trash.slash")
+                }
+                Button(role: .destructive) {
                     Task { await remove(book) }
                 } label: {
                     Label(session.localMode ? "删除本地书" : "从书架移除", systemImage: "trash")
@@ -426,8 +438,13 @@ struct BookshelfView: View {
 
     // MARK: - 操作
 
-    private func move(_ book: Book, to groupId: Int) async {
-        if session.localMode {
+    private func clearBookCache(_ book: Book) {
+        ReaderCache.clear(bookUrl: book.bookUrl)
+        Haptics.success()
+        updateMessage = "已清除《\(book.name)》的本机缓存"
+    }
+
+    private func move(_ book: Book, to groupId: Int) async {        if session.localMode {
             let name = groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil
             if let local = ShelfBridge.localBook(for: book.bookUrl) {
                 library.setGroup(name, for: local)

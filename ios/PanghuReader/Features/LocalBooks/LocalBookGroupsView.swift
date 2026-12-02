@@ -40,16 +40,18 @@ struct LocalBookGroupsView: View {
                         }
                     }
                 }
-                NavigationLink {
-                    LocalGroupBookList(title: "未分组", books: ungrouped)
-                } label: {
-                    HStack {
-                        Image(systemName: "tray").foregroundStyle(.secondary)
-                        Text("未分组")
-                        Spacer()
-                        Text("\(ungrouped.count) 本")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                if !ungrouped.isEmpty {
+                    NavigationLink {
+                        LocalGroupBookList(title: "未分组", books: ungrouped)
+                    } label: {
+                        HStack {
+                            Image(systemName: "tray").foregroundStyle(.secondary)
+                            Text("未分组")
+                            Spacer()
+                            Text("\(ungrouped.count) 本")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             } header: {

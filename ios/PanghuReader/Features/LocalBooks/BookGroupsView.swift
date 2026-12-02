@@ -33,10 +33,12 @@ struct BookGroupsView: View {
                 }
             }
             Section {
-                NavigationLink {
-                    LocalBookGroupDetailView(title: "未分组", books: ungrouped)
-                } label: {
-                    groupRow(icon: "tray", title: "未分组", count: ungrouped.count)
+                if !ungrouped.isEmpty {
+                    NavigationLink {
+                        LocalBookGroupDetailView(title: "未分组", books: ungrouped)
+                    } label: {
+                        groupRow(icon: "tray", title: "未分组", count: ungrouped.count)
+                    }
                 }
                 ForEach(groups) { group in
                     groupLink(group)
@@ -44,7 +46,7 @@ struct BookGroupsView: View {
             } header: {
                 Text("分组（\(books.count) 本）")
             } footer: {
-                Text("本地书和网络书都在这里；未分组固定排在最前。")
+                Text("本地书和网络书都在这里；有未分组书籍时显示在最前。")
             }
         }
         .navigationTitle("书籍与分组")
