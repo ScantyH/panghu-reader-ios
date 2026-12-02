@@ -714,7 +714,7 @@ private struct ContinueReadingCard: View {
         .buttonStyle(PressableCardStyle())
         .fullScreenCover(isPresented: $showReader) {
             if let localBook {
-                LocalReaderView(book: localBook)
+                ReaderView(localFileBook: localBook)
             } else if let sourceBook {
                 if sourceBook.mediaType != 0 {
                     LocalMediaBrowserView(book: sourceBook.searchBook)

@@ -15,7 +15,9 @@ private struct ChapterLoadRequest {
 struct ReaderView: View {
     @State private var book: Book
     private let startChapter: Int?
+    private let startPosition: Int?
     private let localBook: OfflineSearchBook?
+    private let localFileBook: LocalBook?
     @State private var provider: (any ReaderDataProvider)?
     @State private var loadedBookUrl = ""
     @State private var loadedIndex: Int?
@@ -25,14 +27,27 @@ struct ReaderView: View {
     init(book: Book, startChapter: Int? = nil) {
         _book = State(initialValue: book)
         self.startChapter = startChapter
+        self.startPosition = nil
         self.localBook = nil
+        self.localFileBook = nil
     }
 
     /// 本地网络书：同一套 ReaderView，数据由 LocalReaderDataProvider 提供。
     init(localBook: OfflineSearchBook, startChapter: Int? = nil) {
         _book = State(initialValue: LocalReaderDataProvider.makeBook(for: localBook))
         self.startChapter = startChapter
+        self.startPosition = nil
         self.localBook = localBook
+        self.localFileBook = nil
+    }
+
+    /// 导入到本机的本地文件：同一套 ReaderView，数据由 LocalFileReaderDataProvider 提供。
+    init(localFileBook: LocalBook, startChapter: Int? = nil, startPosition: Int? = nil) {
+        _book = State(initialValue: LocalFileReaderDataProvider.makeBook(for: localFileBook))
+        self.startChapter = startChapter
+        self.startPosition = startPosition
+        self.localBook = nil
+        self.localFileBook = localFileBook
     }
 
     @EnvironmentObject private var session: Session
@@ -537,7 +552,11 @@ struct ReaderView: View {
     @MainActor
     private func ensureProvider() {
         guard provider == nil else { return }
-        if let localBook {
+        if let localFileBook {
+            let local = LocalFileReaderDataProvider(localBook: localFileBook)
+            provider = local
+            book = local.book
+        } else if let localBook {
             let local = LocalReaderDataProvider(localBook: localBook)
             provider = local
             book = local.book
@@ -1730,7 +1749,7 @@ struct ReaderView: View {
             }
             var target = min(max(0, startChapter ?? book.durChapterIndex), max(0, chapters.count - 1))
             if startChapter != nil {
-                await loadChapter(target, restorePosition: 0, restoring: false)
+                await loadChapter(target, restorePosition: startPosition ?? 0, restoring: false)
             } else if let latest = await provider.progress(),
                       latest.index != target || latest.position != book.durChapterPos {
                 // 打开时先以最新进度为准（另一台设备可能刚读过）
@@ -1825,7 +1844,7 @@ struct ReaderView: View {
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
         let expectedTitle = chapters.indices.contains(next) ? chapters[next].title : ""
-        if !ignoringCache, convertMode.isEmpty,
+        if !ignoringCache, localFileBook == nil, convertMode.isEmpty,
            let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next),
            cached.title.isEmpty || cached.title == expectedTitle {
             guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
@@ -1909,7 +1928,8 @@ struct ReaderView: View {
             }
             startPreload(after: next)
         } catch {
-            if let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next),
+            if localFileBook == nil,
+               let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next),
                cached.title.isEmpty || cached.title == expectedTitle {
                 guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
                     loading = false
@@ -2076,6 +2096,7 @@ struct ReaderView: View {
             dpMarkers = cached.markers
             dpCards = cached.cards
             loadDpCardImages()
+            prefetchDpWebPages(for: cached.markers, provider: provider)
             if !cached.markers.isEmpty { fetchChapterComments(sortedMarkers) }
         }
         Task {
@@ -2085,6 +2106,7 @@ struct ReaderView: View {
                     dpMarkers = result.markers
                     dpCards = result.cards
                     loadDpCardImages()
+                    prefetchDpWebPages(for: result.markers, provider: provider)
                     ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: result.markers, cards: result.cards)
                     if !result.markers.isEmpty { fetchChapterComments(sortedMarkers) }
                 } else if dpMarkers.isEmpty {
@@ -2276,7 +2298,7 @@ struct ReaderView: View {
     }
 
     private func startPreload(after chapter: Int) {
-        guard let provider, !chapters.isEmpty else { return }
+        guard localFileBook == nil, let provider, !chapters.isEmpty else { return }
         preloadTask?.cancel()
         let planned = preloadCount
         guard planned > 0 else { return }
@@ -2345,6 +2367,28 @@ struct ReaderView: View {
                 ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: target, discussions: discussions)
             }
         }
+        if provider.kind == .local, let dp, !dp.markers.isEmpty {
+            prefetchDpWebPages(for: dp.markers, provider: provider)
+        }
+    }
+
+    /// 本地书源的段评是 qddp 网页：只静默预热阅读器会展示的前 3 段，
+    /// 不截取所有段落，避免预加载变慢和流量过大。
+    private func prefetchDpWebPages(for markers: [DpMarker], provider: any ReaderDataProvider) {
+        guard provider.kind == .local else { return }
+        let themed = markers
+            .filter { !$0.url.isEmpty }
+            .sorted { $0.count > $1.count }
+            .prefix(3)
+        let urls = themed.compactMap {
+            provider.dpPageURL(
+                panelURL: $0.url,
+                theme: theme.isDark ? "dark" : "light",
+                background: theme.hex
+            )
+        }
+        guard !urls.isEmpty else { return }
+        DpWebPrefetcher.shared.prefetch(urls)
     }
 
     /// 预加载/打开章节时拉取“神评论/本章说”的段落讨论；不修改当前阅读界面状态。

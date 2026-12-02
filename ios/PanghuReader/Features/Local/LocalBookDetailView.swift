@@ -79,7 +79,7 @@ struct LocalBookDetailView: View {
         }
         .fullScreenCover(isPresented: $showReader) {
             BookOpeningView(coverURL: coverURL, title: book.title) {
-                LocalReaderView(book: book)
+                ReaderView(localFileBook: book)
             }
         }
     }

@@ -37,6 +37,7 @@ struct DpPanelView: View {
     @State private var panelHTML = ""
     @State private var panelURL = ""
     @State private var panelReloadToken = 0
+    @State private var webLoaded = false
     @State private var replies: [String: ReplyState] = [:]
 
     var body: some View {
@@ -45,7 +46,8 @@ struct DpPanelView: View {
                 if !panelHTML.isEmpty || !panelURL.isEmpty {
                     webPanel
                 } else if loading, comments.isEmpty {
-                    ProgressView("正在加载段评…")
+                    // 预加载/快照还没到时保持安静，不再显示转圈。
+                    Rectangle().fill(theme.background)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let error, comments.isEmpty {
                     ErrorState(message: error) { Task { await load(reset: true) } }
@@ -78,17 +80,31 @@ struct DpPanelView: View {
             if let url = provider.dpPageURL(panelURL: panelURL,
                                             theme: theme == .dark ? "dark" : "light",
                                             background: theme.hex) {
-                DpWebView(
-                    url: url,
-                    injectTheme: provider.kind == .local,
-                    dark: theme.isDark,
-                    reloadToken: panelReloadToken
-                )
+                ZStack {
+                    if let snapshot = DpWebPrefetcher.shared.snapshot(for: url) {
+                        Image(uiImage: snapshot)
+                            .resizable()
+                            .scaledToFill()
+                            .clipped()
+                    } else {
+                        Rectangle().fill(theme.background)
+                    }
+                    DpWebView(
+                        url: url,
+                        injectTheme: provider.kind == .local,
+                        dark: theme.isDark,
+                        reloadToken: panelReloadToken,
+                        onLoaded: { webLoaded = true }
+                    )
+                    .opacity(webLoaded ? 1 : 0)
+                }
             } else if !panelHTML.isEmpty {
                 DpWebView(html: panelHTML)
             }
         }
         .ignoresSafeArea(edges: .bottom)
+        .onChange(of: panelURL) { _ in webLoaded = false }
+        .onChange(of: panelReloadToken) { _ in webLoaded = false }
     }
 
     // MARK: - 原生面板
@@ -257,6 +273,7 @@ struct DpPanelView: View {
             hasMore = false
             panelHTML = ""
             panelURL = ""
+            webLoaded = false
             panelReloadToken += 1
             replies = [:]
         } else {
@@ -507,13 +524,16 @@ private struct DpWebView: UIViewRepresentable {
     var injectTheme = false
     var dark = false
     var reloadToken = 0
+    var onLoaded: () -> Void = {}
 
-    init(url: URL, injectTheme: Bool = false, dark: Bool = false, reloadToken: Int = 0) {
+    init(url: URL, injectTheme: Bool = false, dark: Bool = false, reloadToken: Int = 0,
+         onLoaded: @escaping () -> Void = {}) {
         self.url = url
         self.html = nil
         self.injectTheme = injectTheme
         self.dark = dark
         self.reloadToken = reloadToken
+        self.onLoaded = onLoaded
     }
 
     init(html: String) {
@@ -522,12 +542,26 @@ private struct DpWebView: UIViewRepresentable {
         self.injectTheme = false
         self.dark = false
         self.reloadToken = 0
+        self.onLoaded = {}
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator {
+    final class Coordinator: NSObject, WKNavigationDelegate {
         var lastReloadToken = -1
+        var onLoaded: (() -> Void)?
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            onLoaded?()
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            onLoaded?()
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            onLoaded?()
+        }
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -548,6 +582,8 @@ private struct DpWebView: UIViewRepresentable {
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
         view.allowsBackForwardNavigationGestures = false
+        view.navigationDelegate = context.coordinator
+        context.coordinator.onLoaded = onLoaded
         if injectTheme {
             view.overrideUserInterfaceStyle = dark ? .dark : .light
         }
@@ -555,6 +591,7 @@ private struct DpWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.onLoaded = onLoaded
         if let url {
             if view.url != url || context.coordinator.lastReloadToken != reloadToken {
                 context.coordinator.lastReloadToken = reloadToken

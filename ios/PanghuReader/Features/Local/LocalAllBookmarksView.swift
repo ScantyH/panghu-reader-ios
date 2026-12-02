@@ -49,10 +49,16 @@ struct LocalAllBookmarksView: View {
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(item: $opening) { bookmark in
             if let book = library.books.first(where: { $0.id == bookmark.bookID }) {
-                LocalReaderView(
-                    book: book,
-                    startIndex: bookmark.chapterIndex,
-                    startParagraph: bookmark.paragraph
+                let chapter = book.chapters.indices.contains(bookmark.chapterIndex)
+                    ? book.chapters[bookmark.chapterIndex]
+                    : nil
+                ReaderView(
+                    localFileBook: book,
+                    startChapter: bookmark.chapterIndex,
+                    startPosition: LocalFileReaderDataProvider.characterOffset(
+                        forParagraph: bookmark.paragraph,
+                        in: chapter?.content ?? ""
+                    )
                 )
             } else if let sourceBook = shelf.books.first(where: { $0.bookUrl == bookmark.bookID }) {
                 ReaderView(localBook: sourceBook.searchBook, startChapter: bookmark.chapterIndex)
