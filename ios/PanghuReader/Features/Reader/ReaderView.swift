@@ -432,7 +432,7 @@ struct ReaderView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.clear)
-                .preferredColorScheme(.light)
+                .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSearch) {
             ReaderSearchSheet(paragraphs: paragraphs) { index in
@@ -1191,6 +1191,7 @@ struct ReaderView: View {
             .padding(.vertical, 2)
             .contentShape(Rectangle())
             .shadow(color: theme.background.opacity(0.6), radius: 2)
+            .allowsHitTesting(false)
     }
 
     private var pageHUD: some View {
@@ -1198,6 +1199,7 @@ struct ReaderView: View {
             .font(.caption2.monospacedDigit())
             .foregroundStyle(theme.text.opacity(0.55))
             .padding(.horizontal, 16)
+            .allowsHitTesting(false)
     }
 
     private var percentHUD: some View {
@@ -1205,6 +1207,7 @@ struct ReaderView: View {
             .font(.caption2.monospacedDigit())
             .foregroundStyle(theme.text.opacity(0.55))
             .padding(.horizontal, 16)
+            .allowsHitTesting(false)
     }
 
     private func hudAlignment(_ value: String) -> Alignment {
