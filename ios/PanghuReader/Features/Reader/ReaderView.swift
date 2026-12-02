@@ -287,7 +287,9 @@ struct ReaderView: View {
         .statusBarHidden(hideReaderStatusBar && !showChrome)
         .task {
             ensureProvider()
-            guard let provider, provider.supportsSourceLines else { return }
+            // 本地书源线路是本机测速，打开阅读器时不自动跑，避免阻塞/误切线路；
+            // 由右上角菜单里的「检测书源线路」按需触发。
+            guard let provider, provider.supportsSourceLines, provider.kind == .server else { return }
             await refreshSourceLines()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 3600_000_000_000)
@@ -1201,27 +1203,25 @@ struct ReaderView: View {
                 } label: {
                     Label(convertMode == "tw" ? "转回简体" : "繁体转换", systemImage: "character.book.closed")
                 }
-                if localBook == nil {
-                    Menu {
-                        if sourceLines.isEmpty {
-                            Button("检测书源线路") { Task { await refreshSourceLines(announce: true) } }
-                        } else {
-                            ForEach(sourceLines) { line in
-                                Button(lineTitle(line)) {
-                                    Task { await switchLine(line) }
-                                }
+                Menu {
+                    if sourceLines.isEmpty {
+                        Button("检测书源线路") { Task { await refreshSourceLines(announce: true) } }
+                    } else {
+                        ForEach(sourceLines) { line in
+                            Button(lineTitle(line)) {
+                                Task { await switchLine(line) }
                             }
-                            Divider()
-                            Button("重新检测延迟") { Task { await refreshSourceLines(announce: true) } }
                         }
-                    } label: {
-                        Label(
-                            sourceLines.isEmpty
-                                ? "检测书源线路"
-                                : "线路检测 · \(sourceLines.count) 条",
-                            systemImage: "antenna.radiowaves.left.and.right"
-                        )
+                        Divider()
+                        Button("重新检测延迟") { Task { await refreshSourceLines(announce: true) } }
                     }
+                } label: {
+                    Label(
+                        sourceLines.isEmpty
+                            ? "检测书源线路"
+                            : "线路检测 · \(sourceLines.count) 条",
+                        systemImage: "antenna.radiowaves.left.and.right"
+                    )
                 }
                 Divider()
                 Button {

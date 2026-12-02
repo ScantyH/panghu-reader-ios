@@ -385,7 +385,10 @@ enum CurlPaginator {
             let rawGap = lastLineBottom > 0 ? max(0, rect.minY - lastLineBottom) : 0
             let gapRows = Int(round(rawGap / lineHeight))
             // 卡片附件可能占多行，按行高折算行数；普通文本行恒为 1 行。
-            let lineRows = max(1, Int(ceil(rect.height / lineHeight)))
+            // 这里必须用 round 而不是 ceil：TextKit 的行高会向上取整到像素，
+            // 普通行 rect.height / lineHeight 常常是 1.000x，ceil 会误判成 2 行，
+            // 导致每页只排一半正文、底部空出一大块。
+            let lineRows = max(1, Int((rect.height / lineHeight).rounded()))
             if !pageOpen {
                 pageOpen = true
                 // 页首如果承接段后间距，把这段空白也算进行格，避免下一页多出一行。

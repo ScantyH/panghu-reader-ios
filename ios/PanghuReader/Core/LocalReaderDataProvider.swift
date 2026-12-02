@@ -19,9 +19,13 @@ final class LocalReaderDataProvider: ReaderDataProvider {
 
     let kind: ReaderProviderKind = .local
     let supportsRemoteProgress = false
-    let supportsSourceLines = false
+    let supportsSourceLines = true
     let hasNativeComments = false
     let commentsUnavailableMessage = "这个书源没有提供段评/本章说数据"
+
+    private var localSource: OfflineSource? {
+        store.sources.first { $0.id == localBook.sourceID }
+    }
 
     private var progressKey: String { "offline.progress.\(book.bookUrl)" }
     private var positionKey: String { "offline.reader.position.\(book.bookUrl)" }
@@ -272,11 +276,34 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     // MARK: - 换源
 
     func sourceLines() async throws -> SourceLinesResult? {
-        nil
+        guard let source = localSource else { return nil }
+        let items = LocalSourceLineProbe.lines(for: source)
+        let current = LocalSourceLineProbe.currentLine(for: source)
+        guard !items.isEmpty else {
+            return SourceLinesResult(sourceName: source.name, current: current, lines: [])
+        }
+        let key = OfflineSourceVars.key(for: source.bookSourceUrl)
+        var lines: [SourceLine] = []
+        for item in items {
+            let result = await LocalSourceLineProbe.measure(item.url, key: key)
+            lines.append(SourceLine(
+                name: item.name,
+                url: item.url,
+                latency: result.ms ?? -1,
+                ok: result.ms != nil
+            ))
+        }
+        return SourceLinesResult(sourceName: source.name, current: current, lines: lines)
     }
 
     func setSourceLine(_ lineURL: String) async throws {
-        throw LocalReaderProviderError.noSourceLines
+        guard let source = localSource else {
+            throw LocalReaderProviderError.missingBookSource
+        }
+        var cache = UserDefaults.standard.dictionary(forKey: "offline.cache.\(source.bookSourceUrl)") ?? [:]
+        cache["qdBaseOverride"] = lineURL
+        UserDefaults.standard.set(cache, forKey: "offline.cache.\(source.bookSourceUrl)")
+        store.resetRuntime(source.id)
     }
 
     func availableSources() async throws -> [SwitchCandidate] {
@@ -366,6 +393,7 @@ enum LocalReaderProviderError: LocalizedError {
     case emptyTOC
     case missingChapter
     case missingSource
+    case missingBookSource
     case noSourceLines
 
     var errorDescription: String? {
@@ -373,6 +401,7 @@ enum LocalReaderProviderError: LocalizedError {
         case .emptyTOC: return "书源没有返回目录"
         case .missingChapter: return "找不到这一章的地址，请刷新目录"
         case .missingSource: return "换源结果已失效，请重新搜索"
+        case .missingBookSource: return "找不到当前书源，无法切换线路"
         case .noSourceLines: return "本地书源没有线路切换"
         }
     }

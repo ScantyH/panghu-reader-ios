@@ -873,6 +873,13 @@ struct SourceLine: Identifiable, Decodable, Hashable {
         latency = container.flexInt(.latency) ?? -1
         ok = (try? container.decodeIfPresent(Bool.self, forKey: .ok)) ?? false
     }
+
+    init(name: String, url: String, latency: Int, ok: Bool) {
+        self.name = name
+        self.url = url
+        self.latency = latency
+        self.ok = ok
+    }
 }
 
 struct SourceLinesResult: Decodable {
@@ -887,6 +894,12 @@ struct SourceLinesResult: Decodable {
         sourceName = container.flexString(.sourceName) ?? ""
         current = container.flexString(.current) ?? ""
         lines = (try? container.decodeIfPresent([SourceLine].self, forKey: .lines)) ?? []
+    }
+
+    init(sourceName: String, current: String, lines: [SourceLine]) {
+        self.sourceName = sourceName
+        self.current = current
+        self.lines = lines
     }
 }
 
