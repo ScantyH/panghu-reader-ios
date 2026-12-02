@@ -39,16 +39,52 @@ final class CurlChapterLayout {
     let pages: [CurlPage]
     let textLength: Int
 
-    /// 让每页正文最后一行都落在同一个底部基线上：
-    /// 分页只决定“这一页装哪些行”，绘制时把整页内容向下补足到正文底边。
-    /// 这样段距造成的剩余空白会出现在页首，而不是每页底部忽多忽少。
-    func bottomOffset(for page: CurlPage, boundsHeight: CGFloat) -> CGFloat {
-        guard page.glyphRange.length > 0 else { return 0 }
-        let glyph = max(page.glyphRange.location, NSMaxRange(page.glyphRange) - 1)
-        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        let contentBottom = line.maxY - page.pageTop + textInsets.top
-        let targetBottom = boundsHeight - textInsets.bottom
-        return max(0, targetBottom - contentBottom)
+    /// 分页只决定“这一页装哪些行”；绘制时把这一页的剩余高度平均摊到行与行之间，
+    /// 使第一行贴住上边距、最后一行贴住下边距。这样页首、页底基线都稳定，
+    /// 不会再把段距余量堆到页首或页底。
+    struct RenderedLine {
+        let glyphRange: NSRange
+        let rect: CGRect
+    }
+
+    func renderedLines(for page: CurlPage) -> [RenderedLine] {
+        guard page.glyphRange.length > 0 else { return [] }
+        var lines: [RenderedLine] = []
+        layoutManager.enumerateLineFragments(forGlyphRange: page.glyphRange) { rect, _, _, glyphRange, _ in
+            lines.append(RenderedLine(glyphRange: glyphRange, rect: rect))
+        }
+        return lines
+    }
+
+    func lineGapExtra(for page: CurlPage, boundsHeight: CGFloat) -> CGFloat {
+        let lines = renderedLines(for: page)
+        guard lines.count > 1,
+              let first = lines.first,
+              let last = lines.last else { return 0 }
+        let available = max(0, boundsHeight - textInsets.top - textInsets.bottom)
+        let contentHeight = max(0, last.rect.maxY - first.rect.minY)
+        return max(0, (available - contentHeight) / CGFloat(lines.count - 1))
+    }
+
+    /// 把屏幕坐标换算回 TextKit 容器坐标，供段评气泡/链接点击使用。
+    func containerPoint(for point: CGPoint, page: CurlPage, boundsHeight: CGFloat) -> CGPoint {
+        let lines = renderedLines(for: page)
+        guard let first = lines.first else {
+            return CGPoint(x: point.x - textInsets.left, y: point.y - textInsets.top)
+        }
+        let gap = lineGapExtra(for: page, boundsHeight: boundsHeight)
+        let contentTop = first.rect.minY
+        for (offset, line) in lines.enumerated() {
+            let minY = textInsets.top + (line.rect.minY - contentTop) + CGFloat(offset) * gap
+            let maxY = minY + line.rect.height
+            if point.y >= minY, point.y <= maxY {
+                return CGPoint(
+                    x: point.x - textInsets.left,
+                    y: line.rect.minY + (point.y - minY)
+                )
+            }
+        }
+        return CGPoint(x: point.x - textInsets.left, y: point.y - textInsets.top)
     }
 
     init(
@@ -845,12 +881,22 @@ private final class CurlTextPageView: UIView {
             height: max(1, bounds.height - layout.textInsets.top - layout.textInsets.bottom)
         )
         context.clip(to: textRect)
-        let bottomOffset = layout.bottomOffset(for: page, boundsHeight: bounds.height)
-        context.translateBy(
-            x: layout.textInsets.left,
-            y: layout.textInsets.top - page.pageTop + bottomOffset
-        )
-        layout.layoutManager.drawGlyphs(forGlyphRange: page.glyphRange, at: .zero)
+        let lines = layout.renderedLines(for: page)
+        let gap = layout.lineGapExtra(for: page, boundsHeight: bounds.height)
+        guard let first = lines.first else {
+            context.restoreGState()
+            return
+        }
+        let contentTop = first.rect.minY
+        for (offset, line) in lines.enumerated() {
+            context.saveGState()
+            context.translateBy(
+                x: layout.textInsets.left,
+                y: layout.textInsets.top - contentTop + CGFloat(offset) * gap
+            )
+            layout.layoutManager.drawGlyphs(forGlyphRange: line.glyphRange, at: .zero)
+            context.restoreGState()
+        }
         context.restoreGState()
     }
 }
@@ -885,9 +931,10 @@ private final class CurlTextPageController: UIViewController {
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
         let point = recognizer.location(in: pageView)
-        let containerPoint = CGPoint(
-            x: point.x - layout.textInsets.left,
-            y: point.y - layout.textInsets.top - layout.bottomOffset(for: page, boundsHeight: view.bounds.height) + page.pageTop
+        let containerPoint = layout.containerPoint(
+            for: point,
+            page: page,
+            boundsHeight: view.bounds.height
         )
 
         let glyphIndex = layout.layoutManager.glyphIndex(for: containerPoint, in: layout.textContainer)
