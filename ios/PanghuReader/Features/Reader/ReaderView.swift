@@ -1337,6 +1337,20 @@ struct ReaderView: View {
             try await provider.setSourceLine(line.url)
             currentLineURL = line.url
             lineNotice = "已切换线路：\(line.name)"
+            if provider.kind == .local {
+                // 本地线路会影响目录/正文的地址解析，切完重新拉一次目录和当前章。
+                let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
+                let fresh = try await provider.chapters()
+                chapters = fresh
+                ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: fresh)
+                let target = min(max(0, index), max(0, fresh.count - 1))
+                await loadChapter(
+                    target,
+                    restorePosition: position,
+                    restoring: false,
+                    ignoringCache: true
+                )
+            }
             refreshParagraphComments()
         } catch {
             lineNotice = error.localizedDescription
@@ -1548,7 +1562,7 @@ struct ReaderView: View {
         min(max(0, value), max(0, count - 1))
     }
 
-    private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false) async {
+    private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false, ignoringCache: Bool = false) async {
         guard let provider, !chapters.isEmpty else { return }
         // 连点目录/翻页时只认第一次，避免两个异步结果互相覆盖
         guard !loadingChapter else { return }
@@ -1560,7 +1574,7 @@ struct ReaderView: View {
         }
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
-        if convertMode.isEmpty,
+        if !ignoringCache, convertMode.isEmpty,
            let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
             index = next
             showingCache = false
