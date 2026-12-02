@@ -639,6 +639,7 @@ struct LocalReaderView: View {
                 firstLineIndent: firstLineIndent,
                 alignment: textAlignment,
                 fontName: fontName,
+                letterSpacing: letterSpacing,
                 theme: theme,
                 textInsets: insets,
                 title: chapter.title,
@@ -662,6 +663,7 @@ struct LocalReaderView: View {
                 firstLineIndent: firstLineIndent,
                 alignment: textAlignment,
                 fontName: fontName,
+                letterSpacing: letterSpacing,
                 theme: theme,
                 textInsets: insets,
                 title: chapter?.title ?? "",
@@ -691,7 +693,7 @@ struct LocalReaderView: View {
                 onCenterTap: {
                     withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
                 },
-                onDpTap: { _ in },
+                onDpTap: { _, _ in },
                 onCardTap: { _ in },
                 commentsContent: nil,
                 onSizeChange: { size in curlViewSize = size }

@@ -625,6 +625,7 @@ struct ReaderView: View {
             firstLineIndent: firstLineIndent,
             alignment: textAlignment,
             fontName: fontName,
+            letterSpacing: letterSpacing,
             theme: theme,
             textInsets: UIEdgeInsets(top: topInset, left: leftPadding, bottom: bottomInset, right: rightPadding),
             title: chapterTitle.isEmpty ? "" : "　" + chapterTitle,
@@ -654,7 +655,7 @@ struct ReaderView: View {
         if !chapterTitle.isEmpty {
             titlePrefix = "　" + chapterTitle
             if let marker = sortedMarkers.first(where: { $0.paragraph == -1 }) {
-                titlePrefix += " 💬\(marker.count)"
+                titlePrefix += " 💬\(marker.count)/-1"
             }
             titlePrefix += "\n\n"
         }
@@ -663,7 +664,7 @@ struct ReaderView: View {
         for (offset, paragraph) in paragraphs.enumerated() {
             appendText(paragraph, paragraph: offset)
             if let marker = sortedMarkers.first(where: { $0.paragraph == offset }) {
-                appendText(" 💬\(marker.count)", paragraph: offset)
+                appendText(" 💬\(marker.count)/\(offset)", paragraph: offset)
             }
             if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
                let hot = discussion.hot,
@@ -712,9 +713,9 @@ struct ReaderView: View {
                         if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
                         withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
                     },
-                    onDpTap: { count in
+                    onDpTap: { _, paragraph in
                         lastDPTap = Date()
-                        if let marker = sortedMarkers.first(where: { $0.count == count }) {
+                        if let marker = sortedMarkers.first(where: { $0.paragraph == paragraph }) {
                             openDpPanel(marker)
                         }
                     },
@@ -761,7 +762,7 @@ struct ReaderView: View {
                 .task(id: "\(index)-\(displayPages.count)") {
                     syncCurlPage(displayPages)
                 }
-                .id("curl-\(index)-\(displayPages.count)-\(discussions.count)-\(dpMarkers.count)")
+                .id("curl-\(index)-\(displayPages.count)-\(discussions.count)-\(dpMarkers.count)-\(text.hashValue)")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1115,6 +1116,7 @@ struct ReaderView: View {
             firstLineIndent: firstLineIndent,
             alignment: textAlignment,
             fontName: fontName,
+            letterSpacing: letterSpacing,
             theme: theme
         )
         let width = max(160, UIScreen.main.bounds.width - leftPadding - rightPadding - 8)
@@ -1502,8 +1504,11 @@ struct ReaderView: View {
     private func saveProgress(force: Bool = false) {
         guard let provider, !chapters.isEmpty else { return }
         let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
+        // 捕获当前章节：异步 Task 真正执行时 index 可能已经被翻页改掉。
+        let chapterIndex = index
+        let title = chapterTitle
         Task {
-            await provider.saveProgress(index: index, position: position, chapterTitle: chapterTitle)
+            await provider.saveProgress(index: chapterIndex, position: position, chapterTitle: title)
         }
     }
 
@@ -1942,9 +1947,10 @@ struct ReaderView: View {
             firstLineIndent: firstLineIndent,
             alignment: textAlignment,
             fontName: fontName,
+            letterSpacing: letterSpacing,
             theme: theme,
             textInsets: UIEdgeInsets(top: topInset, left: leftPadding, bottom: bottomInset, right: rightPadding),
-            title: title,
+            title: title.isEmpty ? "" : "　" + title,
             titleFontSize: fontSize * titleScale
         )
         let paragraphs = text.components(separatedBy: "\n")
@@ -2059,6 +2065,9 @@ struct ReaderView: View {
             _ = try await provider.switchSource(candidate)
             book = provider.book
             chapters = try await provider.chapters()
+            ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: chapters)
+            sourceLines = []
+            currentLineURL = ""
             showSourceSwitch = false
             let latest = await provider.progress()
             let target = min(max(0, latest?.index ?? book.durChapterIndex), max(0, chapters.count - 1))

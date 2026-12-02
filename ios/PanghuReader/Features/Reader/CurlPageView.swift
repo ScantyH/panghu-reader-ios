@@ -62,6 +62,7 @@ struct CurlPageConfig {
     var firstLineIndent: Double
     var alignment: String
     var fontName: String
+    var letterSpacing: Double = 0
     var theme: ReaderTheme
     var textInsets: UIEdgeInsets = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
     var title: String = ""
@@ -83,7 +84,7 @@ struct CurlPageConfig {
         UIColor(theme.text)
     }
 
-    static func dpAttachment(count: Int, color: UIColor, maxHeight: CGFloat = 26) -> NSAttributedString? {
+    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, maxHeight: CGFloat = 26) -> NSAttributedString? {
         let label = "\(count)"
         let height = max(14, min(26, maxHeight))
         let font = UIFont.systemFont(ofSize: min(12, height * 0.46), weight: .semibold)
@@ -107,7 +108,7 @@ struct CurlPageConfig {
         attachment.image = image
         attachment.bounds = CGRect(x: 0, y: -(height - font.lineHeight) / 2, width: width, height: height)
         let attributed = NSMutableAttributedString(attachment: attachment)
-        attributed.addAttribute(.link, value: "panghu-dp://\(count)", range: NSRange(location: 0, length: attributed.length))
+        attributed.addAttribute(.link, value: "panghu-dp://\(count)/\(paragraph)", range: NSRange(location: 0, length: attributed.length))
         return attributed
     }
 
@@ -141,6 +142,7 @@ struct CurlPageConfig {
             .font: font,
             .foregroundColor: textColor,
             .paragraphStyle: paragraph,
+            .kern: NSNumber(value: letterSpacing),
         ]
 
         let output = NSMutableAttributedString()
@@ -155,7 +157,7 @@ struct CurlPageConfig {
         }
 
         var cursor = 0
-        if let regex = try? NSRegularExpression(pattern: "💬(\\d+)|\u{0003}CARD(\\d+)\u{0003}\n?") {
+        if let regex = try? NSRegularExpression(pattern: "💬(\\d+)(?:/(\\d+))?|\u{0003}CARD(\\d+)\u{0003}\n?") {
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
             for match in matches {
                 let matchRange = match.range
@@ -163,14 +165,22 @@ struct CurlPageConfig {
                 appendPlain(NSRange(location: cursor, length: matchRange.location - cursor))
                 if match.range(at: 1).location != NSNotFound {
                     let count = Int(nsText.substring(with: match.range(at: 1))) ?? 0
-                    if let attachment = Self.dpAttachment(count: count, color: textColor, maxHeight: font.lineHeight) {
+                    let paragraph = match.range(at: 2).location != NSNotFound
+                        ? (Int(nsText.substring(with: match.range(at: 2))) ?? 0)
+                        : 0
+                    if let attachment = Self.dpAttachment(
+                        count: count,
+                        paragraph: paragraph,
+                        color: textColor,
+                        maxHeight: font.lineHeight
+                    ) {
                         output.append(attachment)
                         plainMap.append(matchRange.location)
                     } else {
                         appendPlain(matchRange)
                     }
-                } else if match.range(at: 2).location != NSNotFound {
-                    let paragraph = Int(nsText.substring(with: match.range(at: 2))) ?? 0
+                } else if match.range(at: 3).location != NSNotFound {
+                    let paragraph = Int(nsText.substring(with: match.range(at: 3))) ?? 0
                     let cardParagraph = NSMutableParagraphStyle()
                     // 卡片高度已经取整到行高倍数；卡片行不再额外加行距，避免多出半行。
                     cardParagraph.lineSpacing = 0
@@ -253,7 +263,8 @@ enum CurlPaginator {
         config: CurlPageConfig,
         paragraphMap: [Int] = []
     ) -> CurlChapterLayout {
-        let key = "\(text.hashValue)|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.title)|\(config.fontName)|\(config.alignment)|\(config.inlineCardImages.count)"
+        let cardSignature = config.inlineCardImages.keys.sorted().map(String.init).joined(separator: ",")
+        let key = "\(text.hashValue)|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
         let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
         CurlLayoutCache.shared.set(key, result)
@@ -480,7 +491,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
     let onPageChanged: (Int, Int) -> Void
     let onBoundary: (Bool) -> Void
     let onCenterTap: () -> Void
-    let onDpTap: (Int) -> Void
+    let onDpTap: (Int, Int) -> Void
     let onCardTap: (Int) -> Void
     let commentsContent: AnyView?
     let onSizeChange: (CGSize) -> Void
@@ -786,7 +797,7 @@ private final class CurlTextPageController: UIViewController {
     private let layout: CurlChapterLayout
     private let pageView: CurlTextPageView
     var onTap: ((CGFloat) -> Void)?
-    var onDpTap: ((Int) -> Void)?
+    var onDpTap: ((Int, Int) -> Void)?
     var onCardTap: ((Int) -> Void)?
 
     init(layout: CurlChapterLayout, page: CurlPage) {
@@ -823,10 +834,14 @@ private final class CurlTextPageController: UIViewController {
                 let charIndex = layout.layoutManager.characterIndexForGlyph(at: glyphIndex)
                 if charIndex < layout.storage.length,
                    let link = layout.storage.attribute(.link, at: charIndex, effectiveRange: nil) as? String {
-                    if link.hasPrefix("panghu-dp://"),
-                       let count = Int(link.replacingOccurrences(of: "panghu-dp://", with: "")) {
-                        onDpTap?(count)
-                        return
+                    if link.hasPrefix("panghu-dp://") {
+                        let payload = link.replacingOccurrences(of: "panghu-dp://", with: "")
+                        let parts = payload.split(separator: "/")
+                        if let count = parts.first.flatMap({ Int($0) }) {
+                            let paragraph = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+                            onDpTap?(count, paragraph)
+                            return
+                        }
                     }
                     if link.hasPrefix("panghu-card://"),
                        let paragraph = Int(link.replacingOccurrences(of: "panghu-card://", with: "")) {
