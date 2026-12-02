@@ -636,7 +636,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             controller.setViewControllers(
                 [snapshot],
                 direction: forward ? .forward : .reverse,
-                animated: turnMode != "none"
+                animated: parent.turnMode != "none"
             ) { [weak self] completed in
                 guard let self else { return }
                 self.boundaryTurning = false
@@ -721,7 +721,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard target != current else { return }
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
             turning = true
-            controller?.setViewControllers([pageController(for: target)], direction: direction, animated: turnMode != "none") { [weak self] _ in
+            controller?.setViewControllers([pageController(for: target)], direction: direction, animated: parent.turnMode != "none") { [weak self] _ in
                 guard let self else { return }
                 self.current = target
                 self.turning = false
