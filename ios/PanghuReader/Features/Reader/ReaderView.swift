@@ -1850,9 +1850,11 @@ struct ReaderView: View {
                 if turnMode != "scroll" {
                     curlTargetOffset = offset
                     lastCurlChapter = -1
-                    curlPageIndex = startAtEnd ? -1 : 0
+                    curlPageIndex = 0
                 }
-                restoreTarget = startAtEnd ? nil : (offset > 0 ? (paragraphIndex(for: offset) > 0 ? paragraphIndex(for: offset) : -1) : -1)
+                restoreTarget = startAtEnd
+                    ? max(0, paragraphs.count - 1)
+                    : (offset > 0 ? (paragraphIndex(for: offset) > 0 ? paragraphIndex(for: offset) : -1) : -1)
                 if offset == 0 { saveProgress(force: true) }
                 startPreload(after: next)
                 return
@@ -1888,10 +1890,10 @@ struct ReaderView: View {
             if turnMode != "scroll" {
                 curlTargetOffset = offset
                 lastCurlChapter = -1
-                curlPageIndex = startAtEnd ? -1 : 0
+                curlPageIndex = 0
             }
             if startAtEnd {
-                restoreTarget = nil
+                restoreTarget = max(0, paragraphs.count - 1)
             } else if offset > 0 {
                 // 先还原到上次位置；如果还在第一段，就保留大章节标题，
                 // 否则开头只剩正文、章节名被滚出屏幕。
@@ -2201,7 +2203,7 @@ struct ReaderView: View {
     /// 从本章第一页往回翻：加载上一章正文第一页。
     private func goToPreviousChapter() async {
         guard index > 0 else { return }
-        await loadChapter(index - 1)
+        await loadChapter(index - 1, startAtEnd: true)
     }
 
     /// 从本章第一页往回翻：加载上一章，并直接落到上一章的最后一页（本章说）。
