@@ -148,9 +148,12 @@ struct ReaderDisplayPanel: View {
             Divider().overlay(Color.primary.opacity(0.08))
 
             Toggle(isOn: justified) {
-                Text("两端对齐").font(.subheadline).foregroundStyle(.secondary)
+                Text(turnMode == "scroll" ? "两端对齐（翻页模式）" : "两端对齐")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
             .tint(Color(red: 0.32, green: 0.78, blue: 0.38))
+            .disabled(turnMode == "scroll")
         }
     }
 

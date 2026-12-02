@@ -153,7 +153,14 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     }
 
     func saveReadingTime(seconds: Int, chapters: Int) async {
-        // 本地模式没有账号统计；阅读时长仍由后端模式上报。
+        guard seconds > 0 else { return }
+        let defaults = UserDefaults.standard
+        let totalKey = "offline.readingSeconds.total"
+        defaults.set(defaults.integer(forKey: totalKey) + seconds, forKey: totalKey)
+        let bookKey = "offline.readingSeconds.\(book.bookUrl)"
+        defaults.set(defaults.integer(forKey: bookKey) + seconds, forKey: bookKey)
+        let chapterKey = "offline.readChapters.total"
+        defaults.set(defaults.integer(forKey: chapterKey) + max(0, chapters), forKey: chapterKey)
     }
 
     func saveBookmark(index: Int, title: String, paragraph: Int, excerpt: String) async throws {

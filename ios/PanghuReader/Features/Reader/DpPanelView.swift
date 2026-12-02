@@ -36,6 +36,7 @@ struct DpPanelView: View {
     @State private var sort = "default"
     @State private var panelHTML = ""
     @State private var panelURL = ""
+    @State private var panelReloadToken = 0
     @State private var replies: [String: ReplyState] = [:]
 
     var body: some View {
@@ -77,7 +78,12 @@ struct DpPanelView: View {
             if let url = provider.dpPageURL(panelURL: panelURL,
                                             theme: theme == .dark ? "dark" : "light",
                                             background: theme.hex) {
-                DpWebView(url: url, injectTheme: provider.kind == .local, dark: theme.isDark)
+                DpWebView(
+                    url: url,
+                    injectTheme: provider.kind == .local,
+                    dark: theme.isDark,
+                    reloadToken: panelReloadToken
+                )
             } else if !panelHTML.isEmpty {
                 DpWebView(html: panelHTML)
             }
@@ -251,6 +257,7 @@ struct DpPanelView: View {
             hasMore = false
             panelHTML = ""
             panelURL = ""
+            panelReloadToken += 1
             replies = [:]
         } else {
             loadingMore = true
@@ -499,12 +506,14 @@ private struct DpWebView: UIViewRepresentable {
     var html: String?
     var injectTheme = false
     var dark = false
+    var reloadToken = 0
 
-    init(url: URL, injectTheme: Bool = false, dark: Bool = false) {
+    init(url: URL, injectTheme: Bool = false, dark: Bool = false, reloadToken: Int = 0) {
         self.url = url
         self.html = nil
         self.injectTheme = injectTheme
         self.dark = dark
+        self.reloadToken = reloadToken
     }
 
     init(html: String) {
@@ -512,6 +521,13 @@ private struct DpWebView: UIViewRepresentable {
         self.html = html
         self.injectTheme = false
         self.dark = false
+        self.reloadToken = 0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        var lastReloadToken = -1
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -540,11 +556,15 @@ private struct DpWebView: UIViewRepresentable {
 
     func updateUIView(_ view: WKWebView, context: Context) {
         if let url {
-            if view.url != url {
+            if view.url != url || context.coordinator.lastReloadToken != reloadToken {
+                context.coordinator.lastReloadToken = reloadToken
                 view.load(URLRequest(url: url))
             }
         } else if let html {
-            view.loadHTMLString(html, baseURL: nil)
+            if context.coordinator.lastReloadToken != reloadToken {
+                context.coordinator.lastReloadToken = reloadToken
+                view.loadHTMLString(html, baseURL: nil)
+            }
         }
     }
 }

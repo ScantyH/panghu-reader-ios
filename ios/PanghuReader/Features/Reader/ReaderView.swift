@@ -813,6 +813,8 @@ struct ReaderView: View {
 
     private func godCommentImage(_ comment: DpComment, width: CGFloat) -> UIImage? {
         guard width > 0 else { return nil }
+        let cacheKey = "\(comment.id)|\(comment.content.prefix(24))|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)" as NSString
+        if let cached = GodCommentImageCache.shared.object(forKey: cacheKey) { return cached }
         let base = ImageRenderer(content: GodCommentArtCard(comment: comment, theme: theme, width: width))
         base.scale = UIScreen.main.scale
         guard let natural = base.uiImage else { return nil }
@@ -832,7 +834,9 @@ struct ReaderView: View {
             targetHeight: targetHeight
         ))
         renderer.scale = UIScreen.main.scale
-        return renderer.uiImage ?? natural
+        let result = renderer.uiImage ?? natural
+        GodCommentImageCache.shared.setObject(result, forKey: cacheKey)
+        return result
     }
 
     private func syncCurlPage(_ pages: [CurlPage]) {
@@ -2301,6 +2305,10 @@ struct ReaderView: View {
 
 private final class OffsetsBox {
     var values: [Int: CGFloat] = [:]
+}
+
+private final class GodCommentImageCache {
+    static let shared = NSCache<NSString, UIImage>()
 }
 
 private struct ScrollOffsetKey: PreferenceKey {
