@@ -303,7 +303,7 @@ struct ReaderView: View {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
-            if loading { ProgressView().tint(theme.text.opacity(0.5)) }
+            if loading && paragraphs.isEmpty { ProgressView().tint(theme.text.opacity(0.5)) }
             if let error, paragraphs.isEmpty {
                 ErrorState(message: error) { Task { await loadChapters() } }
             }
@@ -746,6 +746,7 @@ struct ReaderView: View {
                 CurlPagerView(
                     layout: layout,
                     pages: displayPages,
+                    chapterKey: "\(book.bookUrl)#\(index)",
                     turnMode: turnMode,
                     currentIndex: $curlPageIndex,
                     boundaryRequest: $boundaryRequest,
@@ -843,7 +844,7 @@ struct ReaderView: View {
                         }
                     }
                 )
-                .id("curl-\(index)-\(displayPages.count)-\(discussions.count)-\(dpMarkers.count)-\(text.hashValue)-\(theme.rawValue)-\(titleScale)-\(letterSpacing)-\(fontSize)-\(lineHeight)-\(turnMode)-\(readerBackgroundKey)")
+                .id("curl-style-\(styleRevision)-\(theme.rawValue)-\(turnMode)-\(readerBackgroundKey)")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1875,7 +1876,7 @@ struct ReaderView: View {
                     curlPageIndex = 0
                 }
                 restoreTarget = startAtEnd
-                    ? max(0, paragraphs.count - 1)
+                    ? (turnMode == "scroll" ? max(0, paragraphs.count - 1) : nil)
                     : (offset > 0 ? (paragraphIndex(for: offset) > 0 ? paragraphIndex(for: offset) : -1) : -1)
                 if offset == 0 { saveProgress(force: true) }
                 startPreload(after: next)
@@ -1915,7 +1916,7 @@ struct ReaderView: View {
                 curlPageIndex = 0
             }
             if startAtEnd {
-                restoreTarget = max(0, paragraphs.count - 1)
+                restoreTarget = turnMode == "scroll" ? max(0, paragraphs.count - 1) : nil
             } else if offset > 0 {
                 // 先还原到上次位置；如果还在第一段，就保留大章节标题，
                 // 否则开头只剩正文、章节名被滚出屏幕。

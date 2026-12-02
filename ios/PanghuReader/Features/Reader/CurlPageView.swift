@@ -39,6 +39,18 @@ final class CurlChapterLayout {
     let pages: [CurlPage]
     let textLength: Int
 
+    /// 让每页正文最后一行都落在同一个底部基线上：
+    /// 分页只决定“这一页装哪些行”，绘制时把整页内容向下补足到正文底边。
+    /// 这样段距造成的剩余空白会出现在页首，而不是每页底部忽多忽少。
+    func bottomOffset(for page: CurlPage, boundsHeight: CGFloat) -> CGFloat {
+        guard page.glyphRange.length > 0 else { return 0 }
+        let glyph = max(page.glyphRange.location, NSMaxRange(page.glyphRange) - 1)
+        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let contentBottom = line.maxY - page.pageTop + textInsets.top
+        let targetBottom = boundsHeight - textInsets.bottom
+        return max(0, targetBottom - contentBottom)
+    }
+
     init(
         storage: NSTextStorage,
         layoutManager: NSLayoutManager,
@@ -495,6 +507,7 @@ enum CurlPaginator {
 struct CurlPagerView: UIViewControllerRepresentable {
     let layout: CurlChapterLayout
     let pages: [CurlPage]
+    let chapterKey: String
     let turnMode: String
     @Binding var currentIndex: Int
     @Binding var boundaryRequest: Int
@@ -522,7 +535,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         controller.delegate = context.coordinator
         controller.view.backgroundColor = UIColor(layout.theme.background)
         context.coordinator.controller = controller
-        context.coordinator.rebuild(pages: pages, current: currentIndex)
+        context.coordinator.rebuild(pages: pages, current: currentIndex, chapterKey: chapterKey)
         let coordinator = context.coordinator
         let callback = onSizeChange
 
@@ -564,10 +577,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 callback(size)
             }
         }
-        if context.coordinator.pageCount != pages.count {
-            context.coordinator.rebuild(pages: pages, current: currentIndex)
+        if context.coordinator.chapterKey != chapterKey || context.coordinator.pageCount != pages.count {
+            context.coordinator.rebuild(pages: pages, current: currentIndex, chapterKey: chapterKey)
             return
         }
+        if context.coordinator.isWaitingForBoundary { return }
         let target = currentIndex < 0 ? max(0, pages.count - 1) : currentIndex
         context.coordinator.sync(to: target, animated: false)
     }
@@ -580,6 +594,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private var current = 0
         private var turning = false
         private var boundaryTurning = false
+        private var pendingBoundary: Int?
+        var chapterKey = ""
+        var isWaitingForBoundary: Bool { pendingBoundary != nil }
         var lastSize: CGSize = .zero
 
         var pageCount: Int { pageList.count }
@@ -588,10 +605,38 @@ struct CurlPagerView: UIViewControllerRepresentable {
             self.parent = parent
         }
 
-        func rebuild(pages: [CurlPage], current: Int) {
+        func rebuild(pages: [CurlPage], current: Int, chapterKey: String) {
+            let incomingKey = chapterKey
+            let pending = pendingBoundary
+            pendingBoundary = nil
+            boundaryTurning = false
+            self.chapterKey = incomingKey
             pageList = pages
             pageControllers.removeAll()
             guard let controller, !pages.isEmpty else { return }
+
+            if let pending {
+                // 跨章时不在旧页上做假动画：等下一章真实页面准备好，
+                // 再用同一个系统分页控制器从旧页翻到真实的新页/上一章最后一页。
+                let target = pending > 0 ? 0 : pages.count - 1
+                self.current = target
+                parent.currentIndex = target
+                turning = true
+                controller.setViewControllers(
+                    [pageController(for: target)],
+                    direction: pending > 0 ? .forward : .reverse,
+                    animated: parent.turnMode != "none"
+                ) { [weak self] _ in
+                    guard let self else { return }
+                    self.turning = false
+                    self.parent.currentIndex = target
+                    if pages.indices.contains(target) {
+                        self.parent.onPageChanged(target, pages[target].start)
+                    }
+                }
+                return
+            }
+
             // current < 0 表示“落到本章最后一页”（上一章回来时定位到本章说）
             let index = current < 0 ? pages.count - 1 : min(max(0, current), pages.count - 1)
             self.current = index
@@ -623,32 +668,18 @@ struct CurlPagerView: UIViewControllerRepresentable {
             }
         }
 
-        /// 跨章节翻页：用系统 pageCurl 翻到当前页的快照，动画结束后再由外层加载相邻章节。
-        /// 这样翻页效果和章节内翻页完全一致，不是自定义的位移/旋转。
+        /// 跨章节翻页：先让外层加载相邻章节，等真实页面准备好后由 `rebuild` 用系统分页动画翻过去。
+        /// 旧实现先翻当前页快照、再加载章节，会在快照和真实页之间闪一下。
         func performBoundaryTurn(forward: Bool) {
-            guard !boundaryTurning, let controller, !controller.view.bounds.isEmpty else { return }
+            guard !boundaryTurning, !isWaitingForBoundary, controller != nil else { return }
             boundaryTurning = true
-            let bounds = controller.view.bounds
-            let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
-                controller.view.drawHierarchy(in: bounds, afterScreenUpdates: false)
-            }
-            let snapshot = CurlSnapshotController(image: image, background: parent.layout.theme.background)
-            controller.setViewControllers(
-                [snapshot],
-                direction: forward ? .forward : .reverse,
-                animated: parent.turnMode != "none"
-            ) { [weak self] completed in
-                guard let self else { return }
+            pendingBoundary = forward ? 1 : -1
+            parent.onBoundary(forward)
+            // 外层加载失败/没有相邻章节时，别把整个分页器卡死在等待状态。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self, self.pendingBoundary != nil else { return }
+                self.pendingBoundary = nil
                 self.boundaryTurning = false
-                guard completed else {
-                    self.controller?.setViewControllers(
-                        [self.pageController(for: self.current)],
-                        direction: .reverse,
-                        animated: false
-                    )
-                    return
-                }
-                self.parent.onBoundary(forward)
             }
         }
 
@@ -814,9 +845,10 @@ private final class CurlTextPageView: UIView {
             height: max(1, bounds.height - layout.textInsets.top - layout.textInsets.bottom)
         )
         context.clip(to: textRect)
+        let bottomOffset = layout.bottomOffset(for: page, boundsHeight: bounds.height)
         context.translateBy(
             x: layout.textInsets.left,
-            y: layout.textInsets.top - page.pageTop
+            y: layout.textInsets.top - page.pageTop + bottomOffset
         )
         layout.layoutManager.drawGlyphs(forGlyphRange: page.glyphRange, at: .zero)
         context.restoreGState()
@@ -855,7 +887,7 @@ private final class CurlTextPageController: UIViewController {
         let point = recognizer.location(in: pageView)
         let containerPoint = CGPoint(
             x: point.x - layout.textInsets.left,
-            y: point.y - layout.textInsets.top + page.pageTop
+            y: point.y - layout.textInsets.top - layout.bottomOffset(for: page, boundsHeight: view.bounds.height) + page.pageTop
         )
 
         let glyphIndex = layout.layoutManager.glyphIndex(for: containerPoint, in: layout.textContainer)
