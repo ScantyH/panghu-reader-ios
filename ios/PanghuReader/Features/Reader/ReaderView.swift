@@ -1975,6 +1975,11 @@ struct ReaderView: View {
            let cached = ReaderCache.loadDiscussions(bookUrl: book.bookUrl, index: index) {
             discussions = cached
             discussionsLoadedChapter = index
+            if !force, !cached.isEmpty {
+                // 已经预加载/读过的评论直接显示，不再让用户等网络。
+                discussionsFetchedChapter = index
+                return
+            }
         }
         guard let provider else {
             discussionsLoadedChapter = index
@@ -2318,12 +2323,55 @@ struct ReaderView: View {
             }
         }
         if Task.isCancelled { return }
-        if let dp = try? await provider.paragraphComments(index: target),
-           !Task.isCancelled,
-           provider.book.bookUrl == providerBookUrl,
+        let dp = try? await provider.paragraphComments(index: target)
+        if let dp, !Task.isCancelled, provider.book.bookUrl == providerBookUrl,
            !dp.markers.isEmpty || !dp.cards.isEmpty {
             ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: target, markers: dp.markers, cards: dp.cards)
         }
+        if provider.hasNativeComments,
+           ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) == nil,
+           let dp, !dp.markers.isEmpty, provider.book.bookUrl == providerBookUrl {
+            let discussions = await loadDiscussions(
+                for: target,
+                markers: dp.markers,
+                provider: provider
+            )
+            if !discussions.isEmpty {
+                ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: target, discussions: discussions)
+            }
+        }
+    }
+
+    /// 预加载/打开章节时拉取“神评论/本章说”的段落讨论；不修改当前阅读界面状态。
+    private func loadDiscussions(
+        for chapter: Int,
+        markers: [DpMarker],
+        provider: any ReaderDataProvider
+    ) async -> [ParagraphDiscussion] {
+        guard provider.hasNativeComments else { return [] }
+        let targets = markers
+            .filter { $0.paragraph >= 0 }
+            .sorted { $0.count > $1.count }
+            .prefix(3)
+            .sorted { $0.paragraph < $1.paragraph }
+        guard !targets.isEmpty else { return [] }
+        var results: [ParagraphDiscussion] = []
+        for marker in targets {
+            guard !Task.isCancelled else { return results }
+            guard let panel = try? await provider.paragraphCommentPanel(
+                index: chapter,
+                paragraph: marker.paragraph,
+                offset: 0,
+                limit: 6,
+                tab: "all",
+                sort: "hot",
+                panelURLHint: nil
+            ) else { continue }
+            let comments = panel.comments.filter { !$0.content.isEmpty }
+            guard !comments.isEmpty else { continue }
+            results.append(ParagraphDiscussion(marker: marker, comments: comments))
+        }
+        return results.sorted { $0.marker.paragraph < $1.marker.paragraph }
     }
 
     /// 三点菜单里的「缓存后 20 章」：只把正文下载到本机，不碰后端缓存。
