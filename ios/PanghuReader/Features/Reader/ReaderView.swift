@@ -1837,27 +1837,26 @@ struct ReaderView: View {
                 && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
                 ? LocalDpParser.parse(cached.text).text
                 : cached.text
-            if isSourceKeyPrompt(cachedText) {
+            if ReaderKeyPrompt.isPrompt(cachedText) {
+                // 旧缓存里是密钥占位：删掉这一章，继续走网络重试。
+                ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next)
+            } else {
+                applyContent(cachedText)
+                loadedBookUrl = book.bookUrl
+                loadedIndex = next
+                topParagraph = 0
                 loading = false
-                self.error = "这个书源需要密钥，请到书源管理填写后再阅读"
-                notice = self.error
+                let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
+                if turnMode != "scroll" {
+                    curlTargetOffset = offset
+                    lastCurlChapter = -1
+                    curlPageIndex = startAtEnd ? -1 : 0
+                }
+                restoreTarget = startAtEnd ? nil : (offset > 0 ? (paragraphIndex(for: offset) > 0 ? paragraphIndex(for: offset) : -1) : -1)
+                if offset == 0 { saveProgress(force: true) }
+                startPreload(after: next)
                 return
             }
-            applyContent(cachedText)
-            loadedBookUrl = book.bookUrl
-            loadedIndex = next
-            topParagraph = 0
-            loading = false
-            let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
-            if turnMode != "scroll" {
-                curlTargetOffset = offset
-                lastCurlChapter = -1
-                curlPageIndex = startAtEnd ? -1 : 0
-            }
-            restoreTarget = startAtEnd ? nil : (offset > 0 ? (paragraphIndex(for: offset) > 0 ? paragraphIndex(for: offset) : -1) : -1)
-            if offset == 0 { saveProgress(force: true) }
-            startPreload(after: next)
-            return
         }
         do {
             let text = try await provider.content(index: next, convert: convertMode.isEmpty ? nil : convertMode)
@@ -1867,7 +1866,7 @@ struct ReaderView: View {
                 loading = false
                 return
             }
-            if isSourceKeyPrompt(text) {
+            if ReaderKeyPrompt.isPrompt(text) {
                 loading = false
                 self.error = "这个书源需要密钥，请到书源管理填写后再阅读"
                 notice = self.error
@@ -1917,21 +1916,19 @@ struct ReaderView: View {
                     && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
                     ? LocalDpParser.parse(cached.text).text
                     : cached.text
-                if isSourceKeyPrompt(cachedText) {
+                if ReaderKeyPrompt.isPrompt(cachedText) {
+                    ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next)
+                } else {
+                    applyContent(cachedText)
+                    loadedBookUrl = book.bookUrl
+                    loadedIndex = next
+                    topParagraph = 0
                     loading = false
-                    self.error = "这个书源需要密钥，请到书源管理填写后再阅读"
-                    notice = self.error
+                    showingCache = true
+                    restoreTarget = restoreTarget ?? -1
+                    notice = "网络不可用，已显示本地缓存的本章"
                     return
                 }
-                applyContent(cachedText)
-                loadedBookUrl = book.bookUrl
-                loadedIndex = next
-                topParagraph = 0
-                loading = false
-                showingCache = true
-                restoreTarget = restoreTarget ?? -1
-                notice = "网络不可用，已显示本地缓存的本章"
-                return
             }
             if paragraphs.isEmpty {
                 self.error = error.localizedDescription
@@ -1940,15 +1937,6 @@ struct ReaderView: View {
             }
             loading = false
         }
-    }
-
-    private func isSourceKeyPrompt(_ text: String) -> Bool {
-        let compact = text
-            .replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: "\n", with: "")
-        if compact.contains("请先登录书源密钥") { return true }
-        if compact.contains("需要先填写书源密钥") { return true }
-        return compact.contains("登录") && compact.contains("书源密钥")
     }
 
     private func applyContent(_ text: String) {

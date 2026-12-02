@@ -94,9 +94,28 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         guard cachedChapters.indices.contains(index) else {
             throw LocalReaderProviderError.missingChapter
         }
-        let chapter = cachedChapters[index]
-        let runtime = try await store.runtime(forBook: localBook)
-        let raw = try await runtime.content(chapterUrl: chapter.url)
+        var chapter = cachedChapters[index]
+        var runtime = try await store.runtime(forBook: localBook)
+        var raw = try await runtime.content(chapterUrl: chapter.url)
+        // 书源运行时第一次请求可能在密钥/登录态就绪前返回占位页；重置运行时并重试，
+        // 避免第一章永远显示“请先登录书源密钥”，而第二章正常。
+        if ReaderKeyPrompt.isPrompt(raw) {
+            ReaderCache.clearChapter(bookUrl: book.bookUrl, index: index)
+            store.resetRuntime(localBook.sourceID)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            runtime = try await store.runtime(forBook: localBook)
+            if let fresh = try? await chapters(), fresh.indices.contains(index) {
+                chapter = fresh[index]
+            }
+            raw = try await runtime.content(chapterUrl: chapter.url)
+            if ReaderKeyPrompt.isPrompt(raw) {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                raw = try await runtime.content(chapterUrl: chapter.url)
+            }
+        }
+        if ReaderKeyPrompt.isPrompt(raw) {
+            throw ReaderProviderError.needKey
+        }
         ReaderCache.saveRawChapter(bookUrl: book.bookUrl, index: index, raw: raw)
         let parsed = LocalDpParser.parse(raw)
         markersByChapter[index] = parsed.markers.map {

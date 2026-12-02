@@ -86,6 +86,15 @@ enum ReaderCache {
         try? FileManager.default.removeItem(at: file([bookUrl, "dp", String(index)]))
     }
 
+    /// 清掉某一章的正文、原始正文、段评和讨论缓存，用于密钥占位/错误正文重试。
+    static func clearChapter(bookUrl: String, index: Int) {
+        let suffix = String(index)
+        try? FileManager.default.removeItem(at: file([bookUrl, "chapter", suffix]))
+        try? FileManager.default.removeItem(at: file([bookUrl, "raw", suffix]))
+        try? FileManager.default.removeItem(at: file([bookUrl, "dp", suffix]))
+        try? FileManager.default.removeItem(at: file([bookUrl, "comments", suffix]))
+    }
+
     /// 本地书源切线路后，整本书的段评网页地址都可能失效，统一清掉。
     static func clearAllDP(bookUrl: String) {
         guard let names = try? FileManager.default.contentsOfDirectory(

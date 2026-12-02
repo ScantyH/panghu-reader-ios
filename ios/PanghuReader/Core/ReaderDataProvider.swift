@@ -44,6 +44,27 @@ enum ReaderProviderKind: Equatable {
     case local
 }
 
+enum ReaderKeyPrompt {
+    static func isPrompt(_ text: String) -> Bool {
+        let compact = text
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+        if compact.contains("请先登录书源密钥") { return true }
+        if compact.contains("需要先填写书源密钥") { return true }
+        return compact.contains("登录") && compact.contains("书源密钥")
+    }
+}
+
+enum ReaderProviderError: LocalizedError {
+    case needKey
+
+    var errorDescription: String? {
+        switch self {
+        case .needKey: return "这个书源需要密钥，请到书源管理填写后再阅读"
+        }
+    }
+}
+
 /// 后端模式：现有 `APIClient` 的薄封装。
 @MainActor
 final class BackendReaderDataProvider: ReaderDataProvider {
@@ -66,7 +87,22 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     func content(index: Int, convert: String?) async throws -> String {
-        try await client.content(book: book, index: index, convert: convert)
+        var text = try await client.content(book: book, index: index, convert: convert)
+        // 服务端可能缓存了“请先登录书源密钥”的占位正文。清掉该书缓存并重试，
+        // 避免密钥已经配好、第一章仍一直显示占位提示。
+        if ReaderKeyPrompt.isPrompt(text) {
+            try? await client.deleteBookCache(bookUrl: book.bookUrl)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            text = try await client.content(book: book, index: index, convert: convert)
+            if ReaderKeyPrompt.isPrompt(text) {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                text = try await client.content(book: book, index: index, convert: convert)
+            }
+        }
+        if ReaderKeyPrompt.isPrompt(text) {
+            throw ReaderProviderError.needKey
+        }
+        return text
     }
 
     func progress() async -> Progress? {
