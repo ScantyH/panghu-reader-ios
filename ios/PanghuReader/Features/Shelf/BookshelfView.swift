@@ -81,9 +81,7 @@ struct BookshelfView: View {
                 Task { await load() }
             }
             .onChange(of: books) { _, newBooks in
-                if activeGroup == -1, !newBooks.contains(where: { $0.group == 0 }) {
-                    activeGroup = 0
-                }
+                resetEmptyUngroupedSelection(newBooks)
             }
             .onReceive(NotificationCenter.default.publisher(for: .phShelfChanged)) { _ in
                 Task { await load() }
@@ -437,6 +435,12 @@ struct BookshelfView: View {
     }
 
     // MARK: - 操作
+
+    private func resetEmptyUngroupedSelection(_ list: [Book]) {
+        guard activeGroup == -1 else { return }
+        guard !list.contains(where: { $0.group == 0 }) else { return }
+        activeGroup = 0
+    }
 
     private func clearBookCache(_ book: Book) {
         ReaderCache.clear(bookUrl: book.bookUrl)
