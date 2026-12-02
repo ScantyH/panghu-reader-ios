@@ -195,6 +195,42 @@ struct AddNoteView: View {
     }
 }
 
+/// 卷页正文里逐段内嵌的神评论/本章说卡片图。先把图片预取成 UIImage，
+/// 再用 ImageRenderer 合成一张可插入 TextKit 的图片。
+@MainActor
+struct InlineDpCardStack: View {
+    let cards: [DpCard]
+    let images: [String: UIImage]
+    let theme: ReaderTheme
+    let width: CGFloat
+    var targetHeight: CGFloat? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(cards) { card in
+                VStack(alignment: .leading, spacing: 6) {
+                    if let image = images[card.src] {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    if !card.alt.isEmpty {
+                        Text(card.alt)
+                            .font(.caption2)
+                            .foregroundStyle(theme.text.opacity(0.6))
+                            .lineLimit(2)
+                    }
+                }
+                .padding(8)
+                .frame(width: width, alignment: .leading)
+                .background(theme.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .frame(width: width, height: targetHeight, alignment: .topLeading)
+    }
+}
+
 /// 正文里的神评论/本章说卡片图：按段落顺序展示，点击图片可保存/分享。
 @MainActor
 struct DpCardsSheet: View {
@@ -651,7 +687,6 @@ struct ChapterCommentsPage: View {
     let paragraphs: [String]
     let theme: ReaderTheme
     let provider: (any ReaderDataProvider)?
-    let cards: [DpCard]
     let hasNext: Bool
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
@@ -662,9 +697,6 @@ struct ChapterCommentsPage: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    ForEach(cards) { card in
-                        DpCardView(card: card, theme: theme, provider: provider)
-                    }
                     ChapterCommentsSection(
                         discussions: discussions,
                         markers: markers,

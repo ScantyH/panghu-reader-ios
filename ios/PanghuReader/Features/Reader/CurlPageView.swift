@@ -166,7 +166,7 @@ struct CurlPageConfig {
         }
 
         var cursor = 0
-        if let regex = try? NSRegularExpression(pattern: "💬(-?\\d+)(?:/(-?\\d+))?|\u{0003}CARD(\\d+)\u{0003}\n?") {
+        if let regex = try? NSRegularExpression(pattern: "💬(-?\\d+)(?:/(-?\\d+))?|\u{0003}CARD(-?\\d+)\u{0003}\n?") {
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
             for match in matches {
                 let matchRange = match.range

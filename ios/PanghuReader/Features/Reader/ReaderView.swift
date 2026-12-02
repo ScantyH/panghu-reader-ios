@@ -69,6 +69,7 @@ struct ReaderView: View {
     @State private var bannerTask: Task<Void, Never>?
     @State private var dpMarkers: [DpMarker] = []
     @State private var dpCards: [DpCard] = []
+    @State private var dpCardImages: [String: UIImage] = [:]
     @State private var dpBubbleFrames: [Int: CGRect] = [:]
     @State private var dpFocus: Int?
     @State private var dpPanelTarget: DpMarker?
@@ -690,19 +691,33 @@ struct ReaderView: View {
             titlePrefix += "\n\n"
         }
         appendText(titlePrefix, paragraph: 0)
+        let topCards = dpCards.filter { $0.paragraph < 0 }
+        if let image = inlineDpCardImage(topCards, width: cardWidth) {
+            cardImages[-1] = image
+            appendText("\u{0003}CARD-1\u{0003}\n", paragraph: 0)
+        }
 
         for (offset, paragraph) in paragraphs.enumerated() {
             appendText(paragraph, paragraph: offset)
             if let marker = sortedMarkers.first(where: { $0.paragraph == offset }) {
                 appendText(" 💬\(marker.count)/\(offset)", paragraph: offset)
             }
-            if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
-               let hot = discussion.hot,
-               let image = godCommentImage(hot, width: cardWidth) {
+            let paragraphCards = dpCards.filter { $0.paragraph == offset }
+            if let image = inlineDpCardImage(paragraphCards, width: cardWidth) {
+                cardImages[offset] = image
+                appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
+            } else if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
+                      let hot = discussion.hot,
+                      let image = godCommentImage(hot, width: cardWidth) {
                 cardImages[offset] = image
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             }
             if offset + 1 < paragraphs.count { appendText("\n", paragraph: offset) }
+        }
+        let trailingCards = dpCards.filter { $0.paragraph >= paragraphs.count }
+        if let image = inlineDpCardImage(trailingCards, width: cardWidth) {
+            cardImages[paragraphs.count] = image
+            appendText("\n\u{0003}CARD\(paragraphs.count)\u{0003}", paragraph: max(0, paragraphs.count - 1))
         }
         config.inlineCardImages = cardImages
         config.inlineCardWidth = cardWidth
@@ -710,7 +725,7 @@ struct ReaderView: View {
         let textLength = (text as NSString).length
         let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: paragraphMap)
         var pages = layout.pages
-        if (!sortedMarkers.isEmpty || !dpCards.isEmpty), !pages.isEmpty {
+        if !sortedMarkers.isEmpty, !pages.isEmpty {
             pages.append(.comments(start: textLength, paragraph: max(0, paragraphs.count - 1)))
         }
         let displayPages = pages
@@ -757,14 +772,13 @@ struct ReaderView: View {
                             openDpPanel(marker)
                         }
                     },
-                    commentsContent: (sortedMarkers.isEmpty && dpCards.isEmpty) ? nil : AnyView(
+                    commentsContent: sortedMarkers.isEmpty ? nil : AnyView(
                         ChapterCommentsPage(
                             discussions: discussions,
                             markers: sortedMarkers,
                             paragraphs: paragraphs,
                             theme: theme,
                             provider: provider,
-                            cards: dpCards,
                             hasNext: index + 1 < chapters.count,
                             onOpen: { marker in openDpPanel(marker) },
                             onOpenAll: { showDpSheet = true },
@@ -809,6 +823,74 @@ struct ReaderView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.background)
         .ignoresSafeArea()
+    }
+
+    private func loadDpCardImages() {
+        let cards = dpCards
+        guard !cards.isEmpty else { return }
+        Task {
+            for card in cards where !card.src.isEmpty && dpCardImages[card.src] == nil {
+                if let image = await loadDpCardImage(card) {
+                    dpCardImages[card.src] = image
+                }
+            }
+        }
+    }
+
+    private func loadDpCardImage(_ card: DpCard) async -> UIImage? {
+        if card.src.hasPrefix("data:") {
+            guard let comma = card.src.firstIndex(of: ",") else { return nil }
+            let meta = card.src[card.src.startIndex..<comma]
+            let payload = String(card.src[card.src.index(after: comma)...])
+            let data: Data?
+            if meta.contains(";base64") {
+                data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
+            } else if let decoded = payload.removingPercentEncoding {
+                data = decoded.data(using: .utf8)
+            } else {
+                data = nil
+            }
+            guard let data else { return nil }
+            return UIImage(data: data)
+        }
+        guard let provider, let url = provider.mediaURL(card.src) else { return nil }
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (((response as? HTTPURLResponse)?.statusCode) ?? 200) < 400 else { return nil }
+        return UIImage(data: data)
+    }
+
+    private func inlineDpCardImage(_ cards: [DpCard], width: CGFloat) -> UIImage? {
+        guard width > 0,
+              !cards.isEmpty,
+              cards.allSatisfy({ dpCardImages[$0.src] != nil }) else { return nil }
+        let key = "dpcard|\(cards.map(\.src).joined(separator: "|"))|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)" as NSString
+        if let cached = GodCommentImageCache.shared.object(forKey: key) { return cached }
+        let base = ImageRenderer(content: InlineDpCardStack(
+            cards: cards,
+            images: dpCardImages,
+            theme: theme,
+            width: width
+        ))
+        base.scale = UIScreen.main.scale
+        guard let natural = base.uiImage else { return nil }
+
+        let font = fontName.isEmpty
+            ? UIFont.systemFont(ofSize: fontSize)
+            : (UIFont(name: fontName, size: fontSize) ?? UIFont.systemFont(ofSize: fontSize))
+        let lineUnit = max(1, font.lineHeight + max(0, fontSize * (lineHeight - 1)))
+        let rows = max(1, Int(ceil(natural.size.height / lineUnit)))
+        let targetHeight = CGFloat(rows) * lineUnit
+        let renderer = ImageRenderer(content: InlineDpCardStack(
+            cards: cards,
+            images: dpCardImages,
+            theme: theme,
+            width: width,
+            targetHeight: targetHeight
+        ))
+        renderer.scale = UIScreen.main.scale
+        let result = renderer.uiImage ?? natural
+        GodCommentImageCache.shared.setObject(result, forKey: key)
+        return result
     }
 
     private func godCommentImage(_ comment: DpComment, width: CGFloat) -> UIImage? {
@@ -1966,6 +2048,7 @@ struct ReaderView: View {
         if let cached = ReaderCache.loadDP(bookUrl: book.bookUrl, index: chapter) {
             dpMarkers = cached.markers
             dpCards = cached.cards
+            loadDpCardImages()
             if !cached.markers.isEmpty { fetchChapterComments(sortedMarkers) }
         }
         Task {
@@ -1974,6 +2057,7 @@ struct ReaderView: View {
                 if !result.markers.isEmpty || !result.cards.isEmpty {
                     dpMarkers = result.markers
                     dpCards = result.cards
+                    loadDpCardImages()
                     ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: result.markers, cards: result.cards)
                     if !result.markers.isEmpty { fetchChapterComments(sortedMarkers) }
                 } else if dpMarkers.isEmpty {
@@ -1985,6 +2069,7 @@ struct ReaderView: View {
                            !retry.markers.isEmpty || !retry.cards.isEmpty {
                             dpMarkers = retry.markers
                             dpCards = retry.cards
+                            loadDpCardImages()
                             ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: retry.markers, cards: retry.cards)
                             if !retry.markers.isEmpty { fetchChapterComments(sortedMarkers) }
                         }
