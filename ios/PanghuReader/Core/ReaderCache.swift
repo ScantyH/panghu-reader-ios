@@ -125,6 +125,12 @@ enum ReaderCache {
 
     /// 只清除这本书的本机缓存；没有 bookUrl 的旧缓存无法归属，会保留。
     static func clear(bookUrl: String) {
+        // 先读出目录标题，再删 TOC；否则下面认领旧缓存的标题集合永远是空的。
+        let tocTitles: Set<String> = {
+            guard let data = try? Data(contentsOf: file([bookUrl, "toc"])),
+                  let list = try? JSONDecoder().decode([Chapter].self, from: data) else { return [] }
+            return Set(list.map { $0.title })
+        }()
         clearTOC(bookUrl: bookUrl)
         guard let names = try? FileManager.default.contentsOfDirectory(
             at: root,
@@ -132,11 +138,6 @@ enum ReaderCache {
             options: [.skipsHiddenFiles]
         ) else { return }
         // 旧版本缓存没有 bookUrl；用目录里的章节标题认领旧正文缓存。
-        let tocTitles: Set<String> = {
-            guard let data = try? Data(contentsOf: file([bookUrl, "toc"])),
-                  let list = try? JSONDecoder().decode([Chapter].self, from: data) else { return [] }
-            return Set(list.map { $0.title })
-        }()
         for url in names {
             guard let data = try? Data(contentsOf: url),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }

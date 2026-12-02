@@ -3,12 +3,24 @@ import PhotosUI
 import AVFoundation
 import UIKit
 
+private struct ChapterLoadRequest {
+    let target: Int
+    let restorePosition: Int?
+    let restoring: Bool
+    let startAtEnd: Bool
+    let ignoringCache: Bool
+}
+
 @MainActor
 struct ReaderView: View {
     @State private var book: Book
     private let startChapter: Int?
     private let localBook: OfflineSearchBook?
     @State private var provider: (any ReaderDataProvider)?
+    @State private var loadedBookUrl = ""
+    @State private var loadedIndex: Int?
+    @State private var loadGeneration = 0
+    @State private var pendingChapter: ChapterLoadRequest?
 
     init(book: Book, startChapter: Int? = nil) {
         _book = State(initialValue: book)
@@ -360,7 +372,10 @@ struct ReaderView: View {
         .sheet(isPresented: $showTTS) {
             TTSControlView(tts: tts)
         }
-        .sheet(isPresented: $showSettings, onDismiss: { applyScreenSettings() }) {
+        .sheet(isPresented: $showSettings, onDismiss: {
+            applyScreenSettings()
+            resetCurlAnchorForReflow()
+        }) {
             ReaderScreenPanel(
                 screenOrientation: $screenOrientation,
                 keepScreenAwake: $keepScreenAwake,
@@ -369,14 +384,22 @@ struct ReaderView: View {
                 showBrightnessControl: $showBrightnessControl,
                 followSystemBrightness: $followSystemBrightness,
                 brightness: $readerBrightness,
-                onApply: { styleRevision += 1; refreshPageStats() }
+                onApply: {
+                    styleRevision += 1
+                    refreshPageStats()
+                    resetCurlAnchorForReflow()
+                }
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .presentationBackground(.clear)
             .preferredColorScheme(theme.isDark ? .dark : .light)
         }
-        .sheet(isPresented: $showAppearance) {
+        .sheet(isPresented: $showAppearance, onDismiss: {
+            styleRevision += 1
+            refreshPageStats()
+            resetCurlAnchorForReflow()
+        }) {
             ReaderDisplayPanel(
                 fontSize: $fontSize,
                 lineHeight: $lineHeight,
@@ -399,7 +422,11 @@ struct ReaderView: View {
                 pageHUDAlign: $pageHUDAlign,
                 showPercentHUD: $showPercentHUD,
                 percentHUDAlign: $percentHUDAlign,
-                onApply: { styleRevision += 1; refreshPageStats() }
+                onApply: {
+                    styleRevision += 1
+                    refreshPageStats()
+                    resetCurlAnchorForReflow()
+                }
             )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -695,6 +722,7 @@ struct ReaderView: View {
                     currentIndex: $curlPageIndex,
                     boundaryRequest: $boundaryRequest,
                     onPageChanged: { page, _ in
+                        lastScrollAt = Date()
                         chapterPage = page + 1
                         chapterPageCount = displayPages.count
                         titleScrolledOut = page > 0
@@ -704,6 +732,7 @@ struct ReaderView: View {
                     },
                     onBoundary: { forward in
                         if forward {
+                            guard index + 1 < chapters.count else { return }
                             Task { await loadChapter(index + 1) }
                         } else {
                             Task { await goToPreviousChapterComments() }
@@ -742,7 +771,7 @@ struct ReaderView: View {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                                     guard Date().timeIntervalSince(lastDPTap) >= 0.6 else { return }
                                     if x > width * 0.7 {
-                                        boundaryRequest = 1
+                                        if index + 1 < chapters.count { boundaryRequest = 1 }
                                     } else if x < width * 0.3 {
                                         curlPageIndex = max(0, curlPageIndex - 1)
                                     } else {
@@ -759,7 +788,14 @@ struct ReaderView: View {
                         }
                     }
                 )
-                .task(id: "\(index)-\(displayPages.count)") {
+                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)") {
+                    // 搜索跳转和同章远程同步在卷页模式没有 ScrollViewReader，
+                    // 需要先把段落号换算成字符偏移，再让 syncCurlPage 定位页码。
+                    if let target = restoreTarget {
+                        curlTargetOffset = characterOffset(of: max(0, target))
+                        lastCurlChapter = -1
+                        restoreTarget = nil
+                    }
                     syncCurlPage(displayPages)
                 }
                 .id("curl-\(index)-\(displayPages.count)-\(discussions.count)-\(dpMarkers.count)-\(text.hashValue)-\(theme.rawValue)-\(titleScale)-\(letterSpacing)-\(fontSize)-\(lineHeight)")
@@ -797,7 +833,14 @@ struct ReaderView: View {
     private func syncCurlPage(_ pages: [CurlPage]) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
-        let titlePrefix = chapterTitle.isEmpty ? 0 : chapterTitle.count + 3
+        let titlePrefix: Int = {
+            guard !chapterTitle.isEmpty else { return 0 }
+            var length = 1 + chapterTitle.count + 2 // "　" + 标题 + "\n\n"
+            if let count = sortedMarkers.first(where: { $0.paragraph == -1 })?.count {
+                length += " 💬\(count)/-1".count
+            }
+            return length
+        }()
         let target = curlTargetOffset + titlePrefix
         let textPages = pages.enumerated().filter { $0.element.kind == .text }
         guard let match = textPages.last(where: { $0.element.start <= target }) ?? textPages.first else { return }
@@ -1354,8 +1397,16 @@ struct ReaderView: View {
     /// 本地线路会影响目录/正文的地址解析，切完重新拉一次目录和当前章。
     private func reloadAfterLocalLineChange() async {
         guard let provider, provider.kind == .local else { return }
+        preloadTask?.cancel()
+        pendingChapter = nil
+        loadGeneration += 1
+        loadedBookUrl = ""
+        loadedIndex = nil
         let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
-        guard let fresh = try? await provider.chapters() else { return }
+        guard let fresh = try? await provider.chapters() else {
+            lineNotice = "线路已切换，但重新拉取目录失败"
+            return
+        }
         chapters = fresh
         ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: fresh)
         let target = min(max(0, index), max(0, fresh.count - 1))
@@ -1502,18 +1553,32 @@ struct ReaderView: View {
     }
 
     private func saveProgress(force: Bool = false) {
-        guard let provider, !chapters.isEmpty else { return }
+        guard let provider,
+              !chapters.isEmpty,
+              !paragraphs.isEmpty,
+              loadedBookUrl == book.bookUrl,
+              loadedIndex == index else { return }
         let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
         // 捕获当前章节：异步 Task 真正执行时 index 可能已经被翻页改掉。
         let chapterIndex = index
         let title = chapterTitle
+        let bookUrl = book.bookUrl
         Task {
+            // 换源/切线路会把 loadedBookUrl 清空，旧书进度不能再写到新书上。
+            guard loadedBookUrl == bookUrl else { return }
             await provider.saveProgress(index: chapterIndex, position: position, chapterTitle: title)
         }
     }
 
     private func characterOffset(of paragraph: Int) -> Int {
         paragraphs.prefix(max(0, min(paragraph, paragraphs.count))).reduce(0) { $0 + $1.count }
+    }
+
+    /// 外观/字号变化后重新分页时，按当前段落重新定位，而不是沿用旧的页码数字。
+    private func resetCurlAnchorForReflow() {
+        guard turnMode != "scroll" else { return }
+        lastCurlChapter = -1
+        curlTargetOffset = characterOffset(of: topParagraph)
     }
 
     private func paragraphIndex(for offset: Int) -> Int {
@@ -1579,26 +1644,61 @@ struct ReaderView: View {
 
     private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false, ignoringCache: Bool = false) async {
         guard let provider, !chapters.isEmpty else { return }
-        // 连点目录/翻页时只认第一次，避免两个异步结果互相覆盖
-        guard !loadingChapter else { return }
+        // 连点目录/翻页/换源时只保留最后一次请求：当前请求结束后再执行最新请求。
+        guard !loadingChapter else {
+            pendingChapter = ChapterLoadRequest(
+                target: target,
+                restorePosition: restorePosition,
+                restoring: restoring,
+                startAtEnd: startAtEnd,
+                ignoringCache: ignoringCache
+            )
+            return
+        }
         loadingChapter = true
-        defer { loadingChapter = false }
+        loadGeneration += 1
+        let generation = loadGeneration
+        let targetBookUrl = book.bookUrl
+        let targetProviderBookUrl = provider.book.bookUrl
+        defer {
+            loadingChapter = false
+            if let pending = pendingChapter {
+                pendingChapter = nil
+                Task {
+                    await loadChapter(
+                        pending.target,
+                        restorePosition: pending.restorePosition,
+                        restoring: pending.restoring,
+                        startAtEnd: pending.startAtEnd,
+                        ignoringCache: pending.ignoringCache
+                    )
+                }
+            }
+        }
         let next = lowestPaced(target, chapters.count)
         if next != index {
             tts.stop()
         }
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
+        let expectedTitle = chapters.indices.contains(next) ? chapters[next].title : ""
         if !ignoringCache, convertMode.isEmpty,
-           let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
+           let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next),
+           cached.title.isEmpty || cached.title == expectedTitle {
+            guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
+                loading = false
+                return
+            }
             index = next
             showingCache = false
             titleScrolledOut = false
             applyContent(cached.text)
+            loadedBookUrl = book.bookUrl
+            loadedIndex = next
             topParagraph = 0
             loading = false
             let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
-            if turnMode == "curl" {
+            if turnMode != "scroll" {
                 curlTargetOffset = offset
                 lastCurlChapter = -1
                 curlPageIndex = startAtEnd ? -1 : 0
@@ -1610,6 +1710,12 @@ struct ReaderView: View {
         }
         do {
             let text = try await provider.content(index: next, convert: convertMode.isEmpty ? nil : convertMode)
+            guard generation == loadGeneration,
+                  targetBookUrl == book.bookUrl,
+                  provider.book.bookUrl == targetProviderBookUrl else {
+                loading = false
+                return
+            }
             let title = chapters.indices.contains(next) ? chapters[next].title : ""
             if convertMode.isEmpty {
                 ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text)
@@ -1618,10 +1724,12 @@ struct ReaderView: View {
             showingCache = false
             titleScrolledOut = false
             applyContent(text)
+            loadedBookUrl = book.bookUrl
+            loadedIndex = next
             let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
             topParagraph = 0
             loading = false
-            if turnMode == "curl" {
+            if turnMode != "scroll" {
                 curlTargetOffset = offset
                 lastCurlChapter = -1
                 curlPageIndex = startAtEnd ? -1 : 0
@@ -1640,10 +1748,17 @@ struct ReaderView: View {
             }
             startPreload(after: next)
         } catch {
-            if let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next) {
+            if let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next),
+               cached.title.isEmpty || cached.title == expectedTitle {
+                guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
+                    loading = false
+                    return
+                }
                 Diagnostics.shared.record("CACHE", "第 \(next + 1) 章使用本地缓存")
                 index = next
                 applyContent(cached.text)
+                loadedBookUrl = book.bookUrl
+                loadedIndex = next
                 topParagraph = 0
                 loading = false
                 showingCache = true
@@ -1985,11 +2100,14 @@ struct ReaderView: View {
         guard end > start else { return }
         let currentBook = book
         let titles = chapters
+        let providerBookUrl = provider.book.bookUrl
         preloadTask = Task {
             for target in start..<end {
                 if Task.isCancelled { return }
                 if ReaderCache.loadChapter(bookUrl: currentBook.bookUrl, index: target) == nil {
-                    if let text = try? await provider.content(index: target, convert: nil) {
+                    if let text = try? await provider.content(index: target, convert: nil),
+                       !Task.isCancelled,
+                       provider.book.bookUrl == providerBookUrl {
                         let title = titles.indices.contains(target) ? titles[target].title : ""
                         ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text)
                         prewarmLayout(index: target, text: text, title: title)
@@ -1997,6 +2115,8 @@ struct ReaderView: View {
                 }
                 if Task.isCancelled { return }
                 if let dp = try? await provider.paragraphComments(index: target),
+                   !Task.isCancelled,
+                   provider.book.bookUrl == providerBookUrl,
                    !dp.markers.isEmpty || !dp.cards.isEmpty {
                     ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: target, markers: dp.markers, cards: dp.cards)
                 }
@@ -2020,10 +2140,13 @@ struct ReaderView: View {
         let start = index
         let end = min(chapters.count, start + count)
         guard end > start else { return }
+        let targetBookUrl = book.bookUrl
+        let providerBookUrl = provider.book.bookUrl
         var done = 0
         for chapterIndex in start..<end {
             do {
                 let text = try await provider.content(index: chapterIndex, convert: nil)
+                guard book.bookUrl == targetBookUrl, provider.book.bookUrl == providerBookUrl else { return }
                 let title = chapters.indices.contains(chapterIndex) ? chapters[chapterIndex].title : ""
                 ReaderCache.saveChapter(bookUrl: book.bookUrl, index: chapterIndex, title: title, text: text)
                 done += 1
@@ -2061,10 +2184,26 @@ struct ReaderView: View {
     private func switchTo(_ candidate: SwitchCandidate) async {
         guard let provider else { return }
         sourceLoading = true
+        preloadTask?.cancel()
+        pollTask?.cancel()
+        saveTask?.cancel()
+        pendingChapter = nil
+        loadGeneration += 1
+        loadedBookUrl = ""
+        loadedIndex = nil
         do {
             _ = try await provider.switchSource(candidate)
-            book = provider.book
-            chapters = try await provider.chapters()
+            let newBook = provider.book
+            let newChapters = try await provider.chapters()
+            if newChapters.isEmpty {
+                throw NSError(
+                    domain: "ReaderView",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "新书源没有返回目录"]
+                )
+            }
+            book = newBook
+            chapters = newChapters
             ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: chapters)
             sourceLines = []
             currentLineURL = ""
@@ -2072,9 +2211,19 @@ struct ReaderView: View {
             let latest = await provider.progress()
             let target = min(max(0, latest?.index ?? book.durChapterIndex), max(0, chapters.count - 1))
             await loadChapter(target, restorePosition: latest?.position ?? book.durChapterPos, restoring: true)
+            startPolling()
             notice = "已切换到「\(candidate.originName)」"
         } catch {
-            notice = error.localizedDescription
+            // provider 可能已经切到新书，但目录没拿到；不要把旧正文继续挂在新书下面。
+            book = provider.book
+            chapters = []
+            paragraphs = []
+            index = 0
+            loadedBookUrl = ""
+            loadedIndex = nil
+            showSourceSwitch = false
+            loading = false
+            self.error = "换源失败：\(error.localizedDescription)"
         }
         sourceLoading = false
     }

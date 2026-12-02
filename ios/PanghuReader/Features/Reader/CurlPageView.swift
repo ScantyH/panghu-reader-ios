@@ -136,7 +136,7 @@ struct CurlPageConfig {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = max(0, fontSize * (lineHeight - 1))
         paragraph.paragraphSpacing = max(0, fontSize * paragraphSpacing)
-        paragraph.alignment = alignment == "center" ? .center : .left
+        paragraph.alignment = alignment == "center" ? .center : (alignment == "justify" ? .justified : .left)
         paragraph.firstLineHeadIndent = max(0, firstLineIndent) * fontSize
         let baseAttributes: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -157,7 +157,7 @@ struct CurlPageConfig {
         }
 
         var cursor = 0
-        if let regex = try? NSRegularExpression(pattern: "💬(\\d+)(?:/(\\d+))?|\u{0003}CARD(\\d+)\u{0003}\n?") {
+        if let regex = try? NSRegularExpression(pattern: "💬(-?\\d+)(?:/(-?\\d+))?|\u{0003}CARD(\\d+)\u{0003}\n?") {
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
             for match in matches {
                 let matchRange = match.range
@@ -219,7 +219,7 @@ struct CurlPageConfig {
             let titleParagraph = NSMutableParagraphStyle()
             titleParagraph.lineSpacing = 6
             titleParagraph.paragraphSpacing = max(10, fontSize * 0.8)
-            titleParagraph.alignment = alignment == "center" ? .center : .left
+            titleParagraph.alignment = alignment == "center" ? .center : (alignment == "justify" ? .justified : .left)
             let range = (output.string as NSString).range(of: title)
             if range.location != NSNotFound {
                 output.addAttributes([
@@ -263,7 +263,7 @@ enum CurlPaginator {
         config: CurlPageConfig,
         paragraphMap: [Int] = []
     ) -> CurlChapterLayout {
-        let cardSignature = config.inlineCardImages.keys.sorted().map(String.init).joined(separator: ",")
+        let cardSignature = config.inlineCardImages.keys.sorted().map { String($0) }.joined(separator: ",")
         let key = "\(text.hashValue)|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
         let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
@@ -837,7 +837,7 @@ private final class CurlTextPageController: UIViewController {
                     if link.hasPrefix("panghu-dp://") {
                         let payload = link.replacingOccurrences(of: "panghu-dp://", with: "")
                         let parts = payload.split(separator: "/")
-                        if let count = parts.first.flatMap({ Int($0) }) {
+                        if let first = parts.first, let count = Int(first) {
                             let paragraph = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
                             onDpTap?(count, paragraph)
                             return
