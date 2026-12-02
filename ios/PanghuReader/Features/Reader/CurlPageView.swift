@@ -34,6 +34,8 @@ final class CurlChapterLayout {
     let textContainer: NSTextContainer
     let textInsets: UIEdgeInsets
     let theme: ReaderTheme
+    let backgroundImage: UIImage?
+    let backgroundDim: Double
     let pages: [CurlPage]
     let textLength: Int
 
@@ -43,6 +45,8 @@ final class CurlChapterLayout {
         textContainer: NSTextContainer,
         textInsets: UIEdgeInsets,
         theme: ReaderTheme,
+        backgroundImage: UIImage?,
+        backgroundDim: Double,
         pages: [CurlPage]
     ) {
         self.storage = storage
@@ -50,6 +54,8 @@ final class CurlChapterLayout {
         self.textContainer = textContainer
         self.textInsets = textInsets
         self.theme = theme
+        self.backgroundImage = backgroundImage
+        self.backgroundDim = backgroundDim
         self.pages = pages
         self.textLength = storage.length
     }
@@ -67,6 +73,9 @@ struct CurlPageConfig {
     var textInsets: UIEdgeInsets = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
     var title: String = ""
     var titleFontSize: Double = 24
+    var backgroundImage: UIImage? = nil
+    var backgroundDim: Double = 0
+    var backgroundKey: String = ""
     /// 段落序号 → 神评论卡片图（卷页模式把卡片渲染成附件插在正文里）
     var inlineCardImages: [Int: UIImage] = [:]
     var inlineCardWidth: CGFloat = 0
@@ -264,7 +273,7 @@ enum CurlPaginator {
         paragraphMap: [Int] = []
     ) -> CurlChapterLayout {
         let cardSignature = config.inlineCardImages.keys.sorted().map { String($0) }.joined(separator: ",")
-        let key = "\(text.hashValue)|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)"
+        let key = "\(text.hashValue)|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
         let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
         CurlLayoutCache.shared.set(key, result)
@@ -342,6 +351,8 @@ enum CurlPaginator {
             textContainer: container,
             textInsets: config.textInsets,
             theme: config.theme,
+            backgroundImage: config.backgroundImage,
+            backgroundDim: config.backgroundDim,
             pages: pages
         )
     }
@@ -454,6 +465,8 @@ enum CurlPaginator {
             textContainer: container,
             textInsets: config.textInsets,
             theme: config.theme,
+            backgroundImage: config.backgroundImage,
+            backgroundDim: config.backgroundDim,
             pages: pages
         )
     }
@@ -482,6 +495,7 @@ enum CurlPaginator {
 struct CurlPagerView: UIViewControllerRepresentable {
     let layout: CurlChapterLayout
     let pages: [CurlPage]
+    let turnMode: String
     @Binding var currentIndex: Int
     @Binding var boundaryRequest: Int
     let onPageChanged: (Int, Int) -> Void
@@ -497,8 +511,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIPageViewController {
+        let transition: UIPageViewController.TransitionStyle = turnMode == "curl" ? .pageCurl : .scroll
         let controller = UIPageViewController(
-            transitionStyle: .pageCurl,
+            transitionStyle: transition,
             navigationOrientation: .horizontal,
             options: [.spineLocation: UIPageViewController.SpineLocation.min.rawValue]
         )
@@ -621,7 +636,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             controller.setViewControllers(
                 [snapshot],
                 direction: forward ? .forward : .reverse,
-                animated: true
+                animated: turnMode != "none"
             ) { [weak self] completed in
                 guard let self else { return }
                 self.boundaryTurning = false
@@ -669,7 +684,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 let vc = CurlCommentsController(
                     page: page,
                     content: parent.commentsContent ?? AnyView(EmptyView()),
-                    background: parent.layout.theme.background
+                    background: parent.layout.theme.background,
+                    backgroundImage: parent.layout.backgroundImage,
+                    backgroundDim: parent.layout.backgroundDim
                 )
                 pageControllers[index] = vc
                 return vc
@@ -704,7 +721,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard target != current else { return }
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
             turning = true
-            controller?.setViewControllers([pageController(for: target)], direction: direction, animated: true) { [weak self] _ in
+            controller?.setViewControllers([pageController(for: target)], direction: direction, animated: turnMode != "none") { [weak self] _ in
                 guard let self else { return }
                 self.current = target
                 self.turning = false
@@ -772,6 +789,24 @@ private final class CurlTextPageView: UIView {
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         context.saveGState()
+        if let image = layout.backgroundImage {
+            let bounds = self.bounds
+            let scale = max(bounds.width / max(1, image.size.width), bounds.height / max(1, image.size.height))
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            image.draw(in: CGRect(
+                x: (bounds.width - size.width) / 2,
+                y: (bounds.height - size.height) / 2,
+                width: size.width,
+                height: size.height
+            ))
+            if layout.backgroundDim > 0 {
+                UIColor.black.withAlphaComponent(layout.backgroundDim).setFill()
+                context.fill(bounds)
+            }
+        } else {
+            UIColor(layout.theme.background).setFill()
+            context.fill(bounds)
+        }
         let textRect = CGRect(
             x: 0,
             y: layout.textInsets.top,
@@ -881,11 +916,15 @@ private final class CurlSnapshotController: UIViewController {
 private final class CurlCommentsController: UIViewController {    let page: CurlPage
     private let content: AnyView
     private let background: Color
+    private let backgroundImage: UIImage?
+    private let backgroundDim: Double
 
-    init(page: CurlPage, content: AnyView, background: Color) {
+    init(page: CurlPage, content: AnyView, background: Color, backgroundImage: UIImage?, backgroundDim: Double) {
         self.page = page
         self.content = content
         self.background = background
+        self.backgroundImage = backgroundImage
+        self.backgroundDim = backgroundDim
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -894,6 +933,31 @@ private final class CurlCommentsController: UIViewController {    let page: Curl
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(background)
+        if let image = backgroundImage {
+            let imageView = UIImageView(image: image)
+            imageView.contentMode = .scaleAspectFill
+            imageView.clipsToBounds = true
+            imageView.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(imageView)
+            NSLayoutConstraint.activate([
+                imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                imageView.topAnchor.constraint(equalTo: view.topAnchor),
+                imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+            if backgroundDim > 0 {
+                let dim = UIView()
+                dim.backgroundColor = UIColor.black.withAlphaComponent(backgroundDim)
+                dim.translatesAutoresizingMaskIntoConstraints = false
+                view.addSubview(dim)
+                NSLayoutConstraint.activate([
+                    dim.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                    dim.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                    dim.topAnchor.constraint(equalTo: view.topAnchor),
+                    dim.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                ])
+            }
+        }
 
         let host = UIHostingController(rootView: content)
         host.view.backgroundColor = .clear

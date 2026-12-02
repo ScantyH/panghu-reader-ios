@@ -679,6 +679,7 @@ struct LocalReaderView: View {
             CurlPagerView(
                 layout: layout,
                 pages: layout.pages,
+                turnMode: turnMode,
                 currentIndex: $curlPageIndex,
                 boundaryRequest: $curlBoundary,
                 onPageChanged: { page, _ in

@@ -114,7 +114,8 @@ struct BookDetailView: View {
         guard let client = session.client else { return }
         do {
             let result = try await client.reparseBookToc(bookUrl: detail.bookUrl)
-            ReaderCache.clearTOC(bookUrl: detail.bookUrl)
+            // 目录结构变了，按 index 保存的正文/段评缓存必须一起清掉，避免串章。
+            ReaderCache.clear(bookUrl: detail.bookUrl)
             infoMessage = "识别完成：\(result.oldCount) 章 → \(result.newCount) 章；下次打开会从后端重新拉取目录。"
             await load()
         } catch {

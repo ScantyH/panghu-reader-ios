@@ -651,6 +651,7 @@ struct ChapterCommentsPage: View {
     let paragraphs: [String]
     let theme: ReaderTheme
     let provider: (any ReaderDataProvider)?
+    let cards: [DpCard]
     let hasNext: Bool
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
@@ -661,6 +662,9 @@ struct ChapterCommentsPage: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    ForEach(cards) { card in
+                        DpCardView(card: card, theme: theme, provider: provider)
+                    }
                     ChapterCommentsSection(
                         discussions: discussions,
                         markers: markers,

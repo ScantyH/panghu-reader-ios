@@ -643,8 +643,8 @@ struct ReaderView: View {
         let screen = UIScreen.main.bounds.size
         // 上下左右边距全部独立，并且都是相对屏幕物理边缘的绝对值：
         // 0 = 贴边，100 = 离边 100pt。
-        let topInset = CGFloat(topPadding)
-        let bottomInset = CGFloat(bottomPadding)
+        let topInset = max(CGFloat(topPadding), windowSafeAreaInsets.top)
+        let bottomInset = max(CGFloat(bottomPadding), windowSafeAreaInsets.bottom)
         var config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
@@ -656,7 +656,10 @@ struct ReaderView: View {
             theme: theme,
             textInsets: UIEdgeInsets(top: topInset, left: leftPadding, bottom: bottomInset, right: rightPadding),
             title: chapterTitle.isEmpty ? "" : "　" + chapterTitle,
-            titleFontSize: fontSize * titleScale
+            titleFontSize: fontSize * titleScale,
+            backgroundImage: readerBackgroundImage,
+            backgroundDim: readerBackgroundDim,
+            backgroundKey: readerBackgroundKey
         )
         let size = CGSize(
             width: max(120, (curlViewSize.width > 1 ? curlViewSize.width : screen.width) - config.textInsets.left - config.textInsets.right),
@@ -707,7 +710,7 @@ struct ReaderView: View {
         let textLength = (text as NSString).length
         let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: paragraphMap)
         var pages = layout.pages
-        if !sortedMarkers.isEmpty, !pages.isEmpty {
+        if (!sortedMarkers.isEmpty || !dpCards.isEmpty), !pages.isEmpty {
             pages.append(.comments(start: textLength, paragraph: max(0, paragraphs.count - 1)))
         }
         let displayPages = pages
@@ -719,6 +722,7 @@ struct ReaderView: View {
                 CurlPagerView(
                     layout: layout,
                     pages: displayPages,
+                    turnMode: turnMode,
                     currentIndex: $curlPageIndex,
                     boundaryRequest: $boundaryRequest,
                     onPageChanged: { page, _ in
@@ -753,13 +757,14 @@ struct ReaderView: View {
                             openDpPanel(marker)
                         }
                     },
-                    commentsContent: sortedMarkers.isEmpty ? nil : AnyView(
+                    commentsContent: (sortedMarkers.isEmpty && dpCards.isEmpty) ? nil : AnyView(
                         ChapterCommentsPage(
                             discussions: discussions,
                             markers: sortedMarkers,
                             paragraphs: paragraphs,
                             theme: theme,
                             provider: provider,
+                            cards: dpCards,
                             hasNext: index + 1 < chapters.count,
                             onOpen: { marker in openDpPanel(marker) },
                             onOpenAll: { showDpSheet = true },
@@ -798,7 +803,7 @@ struct ReaderView: View {
                     }
                     syncCurlPage(displayPages)
                 }
-                .id("curl-\(index)-\(displayPages.count)-\(discussions.count)-\(dpMarkers.count)-\(text.hashValue)-\(theme.rawValue)-\(titleScale)-\(letterSpacing)-\(fontSize)-\(lineHeight)")
+                .id("curl-\(index)-\(displayPages.count)-\(discussions.count)-\(dpMarkers.count)-\(text.hashValue)-\(theme.rawValue)-\(titleScale)-\(letterSpacing)-\(fontSize)-\(lineHeight)-\(turnMode)-\(readerBackgroundKey)")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1013,8 +1018,8 @@ struct ReaderView: View {
                 .animation(.easeInOut(duration: 0.18), value: index)
                 .padding(.leading, leftPadding)
                 .padding(.trailing, rightPadding)
-                .padding(.top, topPadding)
-                .padding(.bottom, bottomPadding)
+                .padding(.top, CGFloat(topPadding) + windowSafeAreaInsets.top)
+                .padding(.bottom, CGFloat(bottomPadding) + windowSafeAreaInsets.bottom)
             }
             .coordinateSpace(name: "reader")
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
@@ -1089,18 +1094,15 @@ struct ReaderView: View {
     }
 
     private var chapterHUD: some View {
-        Button { dismiss() } label: {
-            Text(chapterTitle)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .foregroundStyle(theme.text.opacity(0.62))
-                .padding(.leading, leftPadding + 30)
+        Text(chapterTitle)
+            .font(.caption.weight(.medium))
+            .lineLimit(1)
+            .foregroundStyle(theme.text.opacity(0.62))
+            .padding(.leading, leftPadding + 30)
             .padding(.trailing, 10)
             .padding(.vertical, 2)
             .contentShape(Rectangle())
             .shadow(color: theme.background.opacity(0.6), radius: 2)
-        }
-        .buttonStyle(.plain)
     }
 
     private var pageHUD: some View {
@@ -1570,6 +1572,31 @@ struct ReaderView: View {
         }
     }
 
+    private var windowSafeAreaInsets: UIEdgeInsets {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?.safeAreaInsets ?? .zero
+    }
+
+    private var readerBackgroundImage: UIImage? {
+        if customBackground, let image = customBackgrounds.image { return image }
+        if let name = theme.backgroundImage { return UIImage(named: name) }
+        return nil
+    }
+
+    private var readerBackgroundDim: Double {
+        customBackground && customBackgrounds.image != nil ? 0.16 : 0
+    }
+
+    private var readerBackgroundKey: String {
+        if customBackground, let image = customBackgrounds.image {
+            return "custom-\(image.hashValue)"
+        }
+        if let name = theme.backgroundImage { return "theme-\(name)" }
+        return "color-\(theme.rawValue)"
+    }
+
     private func characterOffset(of paragraph: Int) -> Int {
         paragraphs.prefix(max(0, min(paragraph, paragraphs.count))).reduce(0) { $0 + $1.count }
     }
@@ -1594,11 +1621,13 @@ struct ReaderView: View {
         guard let provider else { return }
         loading = true
         error = nil
+        var usedCachedTOC = false
         do {
             // 后端目录缓存优先；本地书源每次打开都先拉新目录，失败再退回缓存。
             if provider.kind == .server,
                let cached = ReaderCache.loadTOC(bookUrl: book.bookUrl), !cached.isEmpty {
                 chapters = cached
+                usedCachedTOC = true
             } else {
                 chapters = try await provider.chapters()
                 guard !chapters.isEmpty else {
@@ -1623,6 +1652,9 @@ struct ReaderView: View {
                 await loadChapter(target, restorePosition: book.durChapterPos, restoring: true)
             }
             startPolling()
+            if usedCachedTOC {
+                Task { await refreshServerTOCIfNeeded() }
+            }
         } catch {
             if let cached = ReaderCache.loadTOC(bookUrl: book.bookUrl), !cached.isEmpty {
                 chapters = cached
@@ -1631,11 +1663,31 @@ struct ReaderView: View {
                 let target = min(max(0, book.durChapterIndex), cached.count - 1)
                 await loadChapter(target, restorePosition: book.durChapterPos, restoring: true)
                 startPolling()
+                Task { await refreshServerTOCIfNeeded() }
             } else {
                 self.error = error.localizedDescription
                 loading = false
             }
         }
+    }
+
+    /// 后端目录缓存先显示，再后台对一次；只接受“前缀完全一致、末尾新增”的更新，
+    /// 避免目录重排时把当前阅读位置挪到别的章。
+    private func refreshServerTOCIfNeeded() async {
+        guard let provider, provider.kind == .server else { return }
+        let bookUrl = book.bookUrl
+        let cached = chapters
+        guard !cached.isEmpty else { return }
+        guard let fresh = try? await provider.chapters(), !fresh.isEmpty else { return }
+        guard book.bookUrl == bookUrl, provider.book.bookUrl == bookUrl else { return }
+        let common = min(cached.count, fresh.count)
+        let prefixMatches = (0..<common).allSatisfy {
+            cached[$0].title == fresh[$0].title && cached[$0].url == fresh[$0].url
+        }
+        guard prefixMatches, fresh.count > cached.count else { return }
+        chapters = fresh
+        ReaderCache.saveTOC(bookUrl: bookUrl, chapters: fresh)
+        notice = "目录已更新，新增 \(fresh.count - cached.count) 章"
     }
 
     private func lowestPaced(_ value: Int, _ count: Int) -> Int {
@@ -2058,8 +2110,8 @@ struct ReaderView: View {
     @MainActor
     private func prewarmLayout(index target: Int, text: String, title: String) {
         guard curlViewSize.width > 1, curlViewSize.height > 1 else { return }
-        let topInset = CGFloat(topPadding)
-        let bottomInset = CGFloat(bottomPadding)
+        let topInset = max(CGFloat(topPadding), windowSafeAreaInsets.top)
+        let bottomInset = max(CGFloat(bottomPadding), windowSafeAreaInsets.bottom)
         let size = CGSize(
             width: max(120, curlViewSize.width - leftPadding - rightPadding),
             height: max(160, curlViewSize.height - topInset - bottomInset)
@@ -2075,7 +2127,10 @@ struct ReaderView: View {
             theme: theme,
             textInsets: UIEdgeInsets(top: topInset, left: leftPadding, bottom: bottomInset, right: rightPadding),
             title: title.isEmpty ? "" : "　" + title,
-            titleFontSize: fontSize * titleScale
+            titleFontSize: fontSize * titleScale,
+            backgroundImage: readerBackgroundImage,
+            backgroundDim: readerBackgroundDim,
+            backgroundKey: readerBackgroundKey
         )
         let paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
