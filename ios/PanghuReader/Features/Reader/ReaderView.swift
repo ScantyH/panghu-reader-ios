@@ -1692,7 +1692,12 @@ struct ReaderView: View {
             index = next
             showingCache = false
             titleScrolledOut = false
-            applyContent(cached.text)
+            // 旧版本本地阅读器把书源原始 HTML 直接写进了章节缓存，命中时先清洗。
+            let cachedText = (provider.kind == .local
+                && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
+                ? LocalDpParser.parse(cached.text).text
+                : cached.text
+            applyContent(cachedText)
             loadedBookUrl = book.bookUrl
             loadedIndex = next
             topParagraph = 0
@@ -1756,7 +1761,11 @@ struct ReaderView: View {
                 }
                 Diagnostics.shared.record("CACHE", "第 \(next + 1) 章使用本地缓存")
                 index = next
-                applyContent(cached.text)
+                let cachedText = (provider.kind == .local
+                    && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
+                    ? LocalDpParser.parse(cached.text).text
+                    : cached.text
+                applyContent(cachedText)
                 loadedBookUrl = book.bookUrl
                 loadedIndex = next
                 topParagraph = 0

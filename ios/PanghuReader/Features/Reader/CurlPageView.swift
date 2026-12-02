@@ -354,8 +354,7 @@ enum CurlPaginator {
         config: CurlPageConfig,
         paragraphMap: [Int]
     ) -> CurlChapterLayout {
-        // 混合方案：字号吸附 0.5 磅，行距吸附 0.05，段距量化到整行；
-        // 再按吸附后的字体算全局行数，并回填剩余高度。
+        // 字号吸附 0.5 磅、行距吸附 0.05；段距保留原始值，下面按实际占行计算。
         var adjusted = config
         adjusted.fontSize = max(12, (config.fontSize * 2).rounded() / 2)
         adjusted.lineHeight = max(1.0, (config.lineHeight * 20).rounded() / 20)
@@ -367,9 +366,6 @@ enum CurlPaginator {
         let maxRows = max(1, Int(floor((size.height + 0.5) / baseLineHeight)))
         let lineHeight = max(1, size.height / CGFloat(maxRows))
         adjusted.lineHeight = 1 + max(0, lineHeight - adjusted.font.lineHeight) / max(1, adjusted.fontSize)
-        // 段距量化到整行，避免页面底部留下不足一行的空白。
-        let paragraphPoints = max(0, adjusted.fontSize * config.paragraphSpacing)
-        adjusted.paragraphSpacing = (round(paragraphPoints / lineHeight) * lineHeight) / max(1, adjusted.fontSize)
         let (attributed, plainMap) = adjusted.makeAttributed(text)
         let storage = NSTextStorage(attributedString: attributed)
         let layoutManager = NSLayoutManager()
@@ -387,23 +383,23 @@ enum CurlPaginator {
         var pageGlyphStart = 0
         var pageCharStart = 0
         var pageTop: CGFloat = 0
-        var rows = 0
+        var rows: CGFloat = 0
         var lastEndGlyph = 0
         var lastLineBottom: CGFloat = 0
 
         layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: glyphCount)) { rect, _, _, glyphRange, _ in
             let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
             let rawGap = lastLineBottom > 0 ? max(0, rect.minY - lastLineBottom) : 0
-            let gapRows = Int(round(rawGap / lineHeight))
+            let gapRows = max(0, rawGap / lineHeight)
             // 卡片附件可能占多行，按行高折算行数；普通文本行恒为 1 行。
             // 这里必须用 round 而不是 ceil：TextKit 的行高会向上取整到像素，
             // 普通行 rect.height / lineHeight 常常是 1.000x，ceil 会误判成 2 行，
             // 导致每页只排一半正文、底部空出一大块。
-            let lineRows = max(1, Int((rect.height / lineHeight).rounded()))
+            let lineRows = max(1, (rect.height / lineHeight).rounded())
             if !pageOpen {
                 pageOpen = true
                 // 页首如果承接段后间距，把这段空白也算进行格，避免下一页多出一行。
-                pageTop = rect.minY - CGFloat(gapRows) * lineHeight
+                pageTop = rect.minY - gapRows * lineHeight
                 pageGlyphStart = glyphRange.location
                 pageCharStart = charRange.location
                 rows = gapRows
@@ -412,7 +408,7 @@ enum CurlPaginator {
                 // 一页里塞进的行数会超过页高，底部就会空出一大块（甚至裁掉正文）。
                 rows += gapRows
             }
-            if rows + lineRows > maxRows, rows > 0 {
+            if rows + lineRows > CGFloat(maxRows), rows > 0 {
                 pages.append(makePage(
                     glyphStart: pageGlyphStart,
                     glyphEnd: lastEndGlyph,
@@ -421,7 +417,7 @@ enum CurlPaginator {
                     plainMap: plainMap,
                     paragraphMap: paragraphMap
                 ))
-                pageTop = rect.minY - CGFloat(gapRows) * lineHeight
+                pageTop = rect.minY - gapRows * lineHeight
                 pageGlyphStart = glyphRange.location
                 pageCharStart = charRange.location
                 rows = gapRows
@@ -429,7 +425,7 @@ enum CurlPaginator {
             rows += lineRows
             lastEndGlyph = NSMaxRange(glyphRange)
             lastLineBottom = rect.maxY
-            if rows >= maxRows {
+            if rows >= CGFloat(maxRows) {
                 pages.append(makePage(
                     glyphStart: pageGlyphStart,
                     glyphEnd: lastEndGlyph,
