@@ -2377,12 +2377,13 @@ struct ReaderView: View {
     private func prefetchDpWebPages(for markers: [DpMarker], provider: any ReaderDataProvider) {
         guard provider.kind == .local else { return }
         let themed = markers
-            .filter { !$0.url.isEmpty }
+            .filter { ($0.url ?? "").isEmpty == false }
             .sorted { $0.count > $1.count }
             .prefix(3)
-        let urls = themed.compactMap {
-            provider.dpPageURL(
-                panelURL: $0.url,
+        let urls = themed.compactMap { marker -> URL? in
+            guard let panelURL = marker.url else { return nil }
+            return provider.dpPageURL(
+                panelURL: panelURL,
                 theme: theme.isDark ? "dark" : "light",
                 background: theme.hex
             )
