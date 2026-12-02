@@ -517,8 +517,8 @@ struct ReaderScreenPanel: View {
                 }
 
                 Section {
-                    LabeledContent("网络小说", value: preloadCount == 0 ? "已关闭预加载" : "自动预加载后 \(preloadCount) 章")
-                    LabeledContent("本地小说", value: "自动预加载后 20 章")
+                    LabeledContent("网络小说", value: preloadCount == 0 ? "已关闭预加载" : "自动预加载后 \(preloadCount) 章 + 上一章")
+                    LabeledContent("本地小说", value: preloadCount == 0 ? "已关闭预加载" : "自动预加载后 \(preloadCount) 章 + 上一章")
                     LabeledContent("段评", value: "预加载标记与本章说")
                 } header: {
                     Text("预加载")

@@ -866,7 +866,7 @@ struct WebBookReaderView: View {
             Spacer()
             Button { showTOC = true } label: { Label("目录", systemImage: "list.bullet") }
             Spacer()
-            Button { showAppearance = true } label: { Label("外观", systemImage: "circle.lefthalf.filled") }
+            Button { showAppearance = true } label: { Label("外观", systemImage: "textformat.size") }
             Spacer()
             Button("下一章") { Task { await jump(index + 1) } }
                 .disabled(chapters.isEmpty || index + 1 >= chapters.count)

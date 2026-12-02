@@ -22,7 +22,7 @@ struct NetworkCacheSettingsView: View {
                     Spacer()
                     Stepper("\(preloadCount)", value: $preloadCount, in: 0...20)
                 }
-                Text(preloadCount == 0 ? "已关闭自动预加载" : "当前会向后预加载 \(preloadCount) 章")
+                Text(preloadCount == 0 ? "已关闭自动预加载" : "当前会向后预加载 \(preloadCount) 章，并额外预加载上一章")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Text(lastScan.map { "上次缓存扫描：\($0.formatted(date: .abbreviated, time: .shortened))" } ?? "尚未扫描")

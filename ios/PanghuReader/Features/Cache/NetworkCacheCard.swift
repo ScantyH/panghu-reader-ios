@@ -15,7 +15,7 @@ struct NetworkCacheCard: View {
                 Stepper("\(preloadCount)", value: $preloadCount, in: 0...20)
             }
 
-            Text(preloadCount == 0 ? "已关闭自动预加载" : "阅读时会向后预加载 \(preloadCount) 章")
+            Text(preloadCount == 0 ? "已关闭自动预加载" : "阅读时会向后预加载 \(preloadCount) 章，并预加载上一章")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 

@@ -67,6 +67,11 @@ struct MeView: View {
                     } label: {
                         Label("替换规则", systemImage: "wand.and.stars")
                     }
+                    NavigationLink {
+                        NetworkCacheSettingsView()
+                    } label: {
+                        Label("预加载与缓存", systemImage: "square.stack.3d.down.right")
+                    }
                 }
 
                 Section("数据") {

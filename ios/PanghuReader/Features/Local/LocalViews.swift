@@ -782,7 +782,7 @@ struct LocalReaderView: View {
             Button {
                 showSettings = true
             } label: {
-                Label("外观", systemImage: "circle.lefthalf.filled")
+                Label("外观", systemImage: "textformat.size")
             }
             Spacer()
             Button("下一章") { jump(to: index + 1) }

@@ -1404,11 +1404,11 @@ struct ReaderView: View {
                 }
                 Spacer()
                 Button { showAppearance = true } label: {
-                    Label("外观", systemImage: "circle.lefthalf.filled")
+                    Label("外观", systemImage: "textformat.size")
                 }
                 Spacer()
                 Button { showSettings = true } label: {
-                    Label("设置", systemImage: "textformat.size")
+                    Label("设置", systemImage: "gearshape")
                 }
                 Spacer()
                 Button { Task { await loadChapter(index + 1) } } label: {
@@ -2290,25 +2290,51 @@ struct ReaderView: View {
         let titles = chapters
         let providerBookUrl = provider.book.bookUrl
         preloadTask = Task {
-            for target in start..<end {
-                if Task.isCancelled { return }
-                if ReaderCache.loadChapter(bookUrl: currentBook.bookUrl, index: target) == nil {
-                    if let text = try? await provider.content(index: target, convert: nil),
-                       !Task.isCancelled,
-                       provider.book.bookUrl == providerBookUrl {
-                        let title = titles.indices.contains(target) ? titles[target].title : ""
-                        ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text)
-                        prewarmLayout(index: target, text: text, title: title)
-                    }
-                }
-                if Task.isCancelled { return }
-                if let dp = try? await provider.paragraphComments(index: target),
-                   !Task.isCancelled,
-                   provider.book.bookUrl == providerBookUrl,
-                   !dp.markers.isEmpty || !dp.cards.isEmpty {
-                    ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: target, markers: dp.markers, cards: dp.cards)
-                }
+            // 先预取上一章，用户往回翻时不用等。
+            if chapter > 0 {
+                await preloadChapter(
+                    chapter - 1,
+                    provider: provider,
+                    currentBook: currentBook,
+                    titles: titles,
+                    providerBookUrl: providerBookUrl
+                )
             }
+            for target in start..<end {
+                await preloadChapter(
+                    target,
+                    provider: provider,
+                    currentBook: currentBook,
+                    titles: titles,
+                    providerBookUrl: providerBookUrl
+                )
+            }
+        }
+    }
+
+    private func preloadChapter(
+        _ target: Int,
+        provider: any ReaderDataProvider,
+        currentBook: Book,
+        titles: [Chapter],
+        providerBookUrl: String
+    ) async {
+        if Task.isCancelled { return }
+        if ReaderCache.loadChapter(bookUrl: currentBook.bookUrl, index: target) == nil {
+            if let text = try? await provider.content(index: target, convert: nil),
+               !Task.isCancelled,
+               provider.book.bookUrl == providerBookUrl {
+                let title = titles.indices.contains(target) ? titles[target].title : ""
+                ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text)
+                prewarmLayout(index: target, text: text, title: title)
+            }
+        }
+        if Task.isCancelled { return }
+        if let dp = try? await provider.paragraphComments(index: target),
+           !Task.isCancelled,
+           provider.book.bookUrl == providerBookUrl,
+           !dp.markers.isEmpty || !dp.cards.isEmpty {
+            ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: target, markers: dp.markers, cards: dp.cards)
         }
     }
 
