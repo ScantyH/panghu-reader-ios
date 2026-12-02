@@ -82,6 +82,10 @@ enum ReaderCache {
         return (markers, cards)
     }
 
+    static func clearDP(bookUrl: String, index: Int) {
+        try? FileManager.default.removeItem(at: file([bookUrl, "dp", String(index)]))
+    }
+
     private struct DiscussionsPayload: Codable {
         let bookUrl: String
         let discussions: [ParagraphDiscussion]

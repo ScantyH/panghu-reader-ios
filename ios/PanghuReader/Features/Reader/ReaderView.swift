@@ -1357,6 +1357,8 @@ struct ReaderView: View {
         chapters = fresh
         ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: fresh)
         let target = min(max(0, index), max(0, fresh.count - 1))
+        // 旧线路的段评地址不能再用，清掉本章的段评缓存后随新正文重新解析。
+        ReaderCache.clearDP(bookUrl: book.bookUrl, index: target)
         await loadChapter(
             target,
             restorePosition: position,
