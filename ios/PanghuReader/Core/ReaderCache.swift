@@ -86,6 +86,22 @@ enum ReaderCache {
         try? FileManager.default.removeItem(at: file([bookUrl, "dp", String(index)]))
     }
 
+    /// 本地书源切线路后，整本书的段评网页地址都可能失效，统一清掉。
+    static func clearAllDP(bookUrl: String) {
+        guard let names = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for url in names {
+            guard let data = try? Data(contentsOf: url),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  object["bookUrl"] as? String == bookUrl,
+                  object["markers"] != nil else { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     private struct DiscussionsPayload: Codable {
         let bookUrl: String
         let discussions: [ParagraphDiscussion]

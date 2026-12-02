@@ -762,7 +762,7 @@ struct ReaderView: View {
                 .task(id: "\(index)-\(displayPages.count)") {
                     syncCurlPage(displayPages)
                 }
-                .id("curl-\(index)-\(displayPages.count)-\(discussions.count)-\(dpMarkers.count)-\(text.hashValue)")
+                .id("curl-\(index)-\(displayPages.count)-\(discussions.count)-\(dpMarkers.count)-\(text.hashValue)-\(theme.rawValue)-\(titleScale)-\(letterSpacing)-\(fontSize)-\(lineHeight)")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1359,8 +1359,8 @@ struct ReaderView: View {
         chapters = fresh
         ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: fresh)
         let target = min(max(0, index), max(0, fresh.count - 1))
-        // 旧线路的段评地址不能再用，清掉本章的段评缓存后随新正文重新解析。
-        ReaderCache.clearDP(bookUrl: book.bookUrl, index: target)
+        // 旧线路的段评地址不能再用，清掉整本书的段评缓存后随新正文重新解析。
+        ReaderCache.clearAllDP(bookUrl: book.bookUrl)
         await loadChapter(
             target,
             restorePosition: position,

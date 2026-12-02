@@ -3,6 +3,7 @@ import SwiftUI
 struct LocalAllBookmarksView: View {
     @ObservedObject private var store = LocalBookmarksStore.shared
     @ObservedObject private var library = LocalLibrary.shared
+    @ObservedObject private var shelf = LocalSourceShelf.shared
     @State private var opening: LocalBookmark?
 
     private var sorted: [LocalBookmark] {
@@ -53,6 +54,8 @@ struct LocalAllBookmarksView: View {
                     startIndex: bookmark.chapterIndex,
                     startParagraph: bookmark.paragraph
                 )
+            } else if let sourceBook = shelf.books.first(where: { $0.bookUrl == bookmark.bookID }) {
+                ReaderView(localBook: sourceBook.searchBook, startChapter: bookmark.chapterIndex)
             } else {
                 Text("这本书已不在本地书架")
             }
@@ -60,6 +63,8 @@ struct LocalAllBookmarksView: View {
     }
 
     private func bookTitle(_ id: String) -> String {
-        library.books.first(where: { $0.id == id })?.title ?? "已删除的书"
+        if let book = library.books.first(where: { $0.id == id }) { return book.title }
+        if let sourceBook = shelf.books.first(where: { $0.bookUrl == id }) { return sourceBook.name }
+        return "已删除的书"
     }
 }
