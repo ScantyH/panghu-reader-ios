@@ -80,9 +80,6 @@ struct BookshelfView: View {
                 guard session.localMode else { return }
                 Task { await load() }
             }
-            .onChange(of: books) { _, newBooks in
-                resetEmptyUngroupedSelection(newBooks)
-            }
             .onReceive(NotificationCenter.default.publisher(for: .phShelfChanged)) { _ in
                 Task { await load() }
             }
@@ -238,7 +235,7 @@ struct BookshelfView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     chip("全部", 0).id(0)
-                    if books.contains(where: { $0.group == 0 }) {
+                    if ungroupedCount > 0 {
                         chip("未分组", -1).id(-1)
                     }
                     ForEach(groups) { group in
@@ -575,8 +572,13 @@ struct BookshelfView: View {
         }
     }
 
-    private var visibleBooks: [Book] {
-        let key = shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var ungroupedCount: Int {
+        var count = 0
+        for book in books where book.group == 0 { count += 1 }
+        return count
+    }
+
+    private var visibleBooks: [Book] {        let key = shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let grouped: [Book]
         if activeGroup == 0 {
             grouped = books
@@ -622,6 +624,7 @@ struct BookshelfView: View {
             loading = books.isEmpty
             let snapshot = ShelfBridge.snapshot()
             books = snapshot.books
+            resetEmptyUngroupedSelection(books)
             groups = snapshot.groups
             if activeGroup != 0, activeGroup != -1,
                !groups.contains(where: { $0.groupId == activeGroup }) {
@@ -637,6 +640,7 @@ struct BookshelfView: View {
             async let shelfBooks = client.bookshelf()
             async let groupList = client.groups()
             books = try await shelfBooks
+            resetEmptyUngroupedSelection(books)
             let fetched = try await groupList
             groups = ShelfBridge.orderedGroups(
                 fetched.filter { $0.groupId != 0 },
