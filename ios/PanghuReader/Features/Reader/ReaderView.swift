@@ -1321,6 +1321,9 @@ struct ReaderView: View {
             try? await provider.setSourceLine(best.url)
             currentLineURL = best.url
             lineNotice = "已切到低延迟线路：\(best.name)（\(best.latency)ms）"
+            if provider.kind == .local {
+                await reloadAfterLocalLineChange()
+            }
             refreshParagraphComments()
         }
     }
@@ -1338,23 +1341,28 @@ struct ReaderView: View {
             currentLineURL = line.url
             lineNotice = "已切换线路：\(line.name)"
             if provider.kind == .local {
-                // 本地线路会影响目录/正文的地址解析，切完重新拉一次目录和当前章。
-                let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
-                let fresh = try await provider.chapters()
-                chapters = fresh
-                ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: fresh)
-                let target = min(max(0, index), max(0, fresh.count - 1))
-                await loadChapter(
-                    target,
-                    restorePosition: position,
-                    restoring: false,
-                    ignoringCache: true
-                )
+                await reloadAfterLocalLineChange()
             }
             refreshParagraphComments()
         } catch {
             lineNotice = error.localizedDescription
         }
+    }
+
+    /// 本地线路会影响目录/正文的地址解析，切完重新拉一次目录和当前章。
+    private func reloadAfterLocalLineChange() async {
+        guard let provider, provider.kind == .local else { return }
+        let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
+        guard let fresh = try? await provider.chapters() else { return }
+        chapters = fresh
+        ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: fresh)
+        let target = min(max(0, index), max(0, fresh.count - 1))
+        await loadChapter(
+            target,
+            restorePosition: position,
+            restoring: false,
+            ignoringCache: true
+        )
     }
 
     // MARK: - 行为
