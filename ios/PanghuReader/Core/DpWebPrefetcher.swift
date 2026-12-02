@@ -11,6 +11,7 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     static let shared = DpWebPrefetcher()
 
     private var webView: WKWebView!
+    private var hostWindow: UIWindow?
     private var queue: [URL] = []
     private var queued: Set<String> = []
     private var current: URL?
@@ -27,9 +28,22 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
             frame: CGRect(x: 0, y: 0, width: 390, height: 844),
             configuration: configuration
         )
-        webView.isHidden = true
-        webView.alpha = 0.01
+        webView.isHidden = false
+        webView.alpha = 1
         webView.navigationDelegate = self
+
+        // WKWebView 只有在窗口层级里才会稳定渲染，takeSnapshot 才不会拿到空白图。
+        // 用一个几乎透明、不可交互的窗口承载，不抢 key window，也不影响触摸。
+        let controller = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowLevel = .normal - 1
+        window.rootViewController = controller
+        window.isUserInteractionEnabled = false
+        window.alpha = 0.01
+        webView.frame = window.bounds
+        controller.view.addSubview(webView)
+        window.isHidden = false
+        hostWindow = window
     }
 
     func snapshot(for url: URL) -> UIImage? {
