@@ -691,6 +691,7 @@ struct ChapterCommentsPage: View {
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
     let onNextChapter: () -> Void
+    let onPreviousChapter: () -> Void
     let onZoneTap: (CGFloat, CGFloat) -> Void
 
     var body: some View {
@@ -724,6 +725,18 @@ struct ChapterCommentsPage: View {
             .gesture(
                 SpatialTapGesture().onEnded { value in
                     onZoneTap(value.location.x, max(1, geo.size.width))
+                }
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 40).onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
+                    if dx < 0 {
+                        if hasNext { onNextChapter() }
+                    } else {
+                        onPreviousChapter()
+                    }
                 }
             )
         }

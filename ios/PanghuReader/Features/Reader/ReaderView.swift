@@ -691,11 +691,6 @@ struct ReaderView: View {
             titlePrefix += "\n\n"
         }
         appendText(titlePrefix, paragraph: 0)
-        let topCards = dpCards.filter { $0.paragraph < 0 }
-        if let image = inlineDpCardImage(topCards, width: cardWidth) {
-            cardImages[-1] = image
-            appendText("\u{0003}CARD-1\u{0003}\n", paragraph: 0)
-        }
 
         for (offset, paragraph) in paragraphs.enumerated() {
             appendText(paragraph, paragraph: offset)
@@ -713,11 +708,6 @@ struct ReaderView: View {
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             }
             if offset + 1 < paragraphs.count { appendText("\n", paragraph: offset) }
-        }
-        let trailingCards = dpCards.filter { $0.paragraph >= paragraphs.count }
-        if let image = inlineDpCardImage(trailingCards, width: cardWidth) {
-            cardImages[paragraphs.count] = image
-            appendText("\n\u{0003}CARD\(paragraphs.count)\u{0003}", paragraph: max(0, paragraphs.count - 1))
         }
         config.inlineCardImages = cardImages
         config.inlineCardWidth = cardWidth
@@ -754,7 +744,7 @@ struct ReaderView: View {
                             guard index + 1 < chapters.count else { return }
                             Task { await loadChapter(index + 1) }
                         } else {
-                            Task { await goToPreviousChapterComments() }
+                            Task { await goToPreviousChapter() }
                         }
                     },
                     onCenterTap: {
@@ -784,6 +774,9 @@ struct ReaderView: View {
                             onOpenAll: { showDpSheet = true },
                             onNextChapter: {
                                 boundaryRequest = 1
+                            },
+                            onPreviousChapter: {
+                                boundaryRequest = -1
                             },
                             onZoneTap: { x, width in
                                 // 和卡片/按钮的点击错开：卡片会先设置 lastDPTap，这里就不再翻页
@@ -817,6 +810,20 @@ struct ReaderView: View {
                     }
                     syncCurlPage(displayPages)
                 }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 40).onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
+                        if dx < 0 {
+                            if curlPageIndex < 0 || curlPageIndex >= displayPages.count - 1 {
+                                boundaryRequest = 1
+                            }
+                        } else if curlPageIndex == 0 {
+                            boundaryRequest = -1
+                        }
+                    }
+                )
                 .id("curl-\(index)-\(displayPages.count)-\(discussions.count)-\(dpMarkers.count)-\(text.hashValue)-\(theme.rawValue)-\(titleScale)-\(letterSpacing)-\(fontSize)-\(lineHeight)-\(turnMode)-\(readerBackgroundKey)")
             }
         }
@@ -998,9 +1005,7 @@ struct ReaderView: View {
                         .id("title")
                     }
                     // 在正文第一行之前的神评论 / 本章说卡片，后端把段落序号标记成 -1
-                    ForEach(dpCards.filter { $0.paragraph < 0 }) { card in
-                        DpCardView(card: card, theme: theme, provider: provider, onRetry: { refreshParagraphComments() })
-                    }
+                    // 章节级“本章讨论”卡片不在这里铺，统一放到章末“本章说”。
                     ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(indented(paragraph))
@@ -1071,9 +1076,6 @@ struct ReaderView: View {
                                 Label("复制本段", systemImage: "doc.on.doc")
                             }
                         }
-                    }
-                    ForEach(dpCards.filter { $0.paragraph >= paragraphs.count }) { card in
-                        DpCardView(card: card, theme: theme, provider: provider, onRetry: { refreshParagraphComments() })
                     }
                     if !sortedMarkers.isEmpty {
                         ChapterCommentsSection(
@@ -1835,6 +1837,12 @@ struct ReaderView: View {
                 && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
                 ? LocalDpParser.parse(cached.text).text
                 : cached.text
+            if isSourceKeyPrompt(cachedText) {
+                loading = false
+                self.error = "这个书源需要密钥，请到书源管理填写后再阅读"
+                notice = self.error
+                return
+            }
             applyContent(cachedText)
             loadedBookUrl = book.bookUrl
             loadedIndex = next
@@ -1857,6 +1865,12 @@ struct ReaderView: View {
                   targetBookUrl == book.bookUrl,
                   provider.book.bookUrl == targetProviderBookUrl else {
                 loading = false
+                return
+            }
+            if isSourceKeyPrompt(text) {
+                loading = false
+                self.error = "这个书源需要密钥，请到书源管理填写后再阅读"
+                notice = self.error
                 return
             }
             let title = chapters.indices.contains(next) ? chapters[next].title : ""
@@ -1903,6 +1917,12 @@ struct ReaderView: View {
                     && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
                     ? LocalDpParser.parse(cached.text).text
                     : cached.text
+                if isSourceKeyPrompt(cachedText) {
+                    loading = false
+                    self.error = "这个书源需要密钥，请到书源管理填写后再阅读"
+                    notice = self.error
+                    return
+                }
                 applyContent(cachedText)
                 loadedBookUrl = book.bookUrl
                 loadedIndex = next
@@ -1920,6 +1940,15 @@ struct ReaderView: View {
             }
             loading = false
         }
+    }
+
+    private func isSourceKeyPrompt(_ text: String) -> Bool {
+        let compact = text
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+        if compact.contains("请先登录书源密钥") { return true }
+        if compact.contains("需要先填写书源密钥") { return true }
+        return compact.contains("登录") && compact.contains("书源密钥")
     }
 
     private func applyContent(_ text: String) {
@@ -2174,6 +2203,12 @@ struct ReaderView: View {
             Haptics.warning()
             notice = error.localizedDescription
         }
+    }
+
+    /// 从本章第一页往回翻：加载上一章正文第一页。
+    private func goToPreviousChapter() async {
+        guard index > 0 else { return }
+        await loadChapter(index - 1)
     }
 
     /// 从本章第一页往回翻：加载上一章，并直接落到上一章的最后一页（本章说）。
