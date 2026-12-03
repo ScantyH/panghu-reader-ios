@@ -2432,8 +2432,60 @@ struct ReaderView: View {
             }
         }
 
+        if provider.hasNativeComments, let dpResult, !dpResult.markers.isEmpty {
+            await preloadCommentPanels(
+                chapter: target,
+                markers: dpResult.markers,
+                provider: provider,
+                currentBook: currentBook
+            )
+        }
+
         if provider.kind == .local, let dpResult, !dpResult.markers.isEmpty {
             prefetchDpWebPages(for: dpResult.markers, provider: provider)
+        }
+    }
+
+    /// 预取段评详情第一页（10 条），打开面板时先显示缓存的引用原文和评论。
+    private func preloadCommentPanels(
+        chapter: Int,
+        markers: [DpMarker],
+        provider: any ReaderDataProvider,
+        currentBook: Book
+    ) async {
+        let targets = markers
+            .filter { $0.paragraph >= 0 }
+            .sorted { $0.count > $1.count }
+            .prefix(3)
+        for marker in targets {
+            if Task.isCancelled { return }
+            if ReaderCache.loadDpPanel(
+                bookUrl: currentBook.bookUrl,
+                index: chapter,
+                paragraph: marker.paragraph,
+                tab: "all",
+                sort: "default"
+            ) != nil { continue }
+            guard let panel = try? await provider.paragraphCommentPanel(
+                index: chapter,
+                paragraph: marker.paragraph,
+                offset: 0,
+                limit: 10,
+                tab: "all",
+                sort: "default",
+                panelURLHint: marker.url
+            ), !panel.comments.isEmpty else { continue }
+            ReaderCache.saveDpPanel(
+                bookUrl: currentBook.bookUrl,
+                index: chapter,
+                paragraph: marker.paragraph,
+                tab: "all",
+                sort: "default",
+                comments: panel.comments,
+                total: panel.total,
+                counts: panel.counts,
+                hasMore: panel.hasMore
+            )
         }
     }
 

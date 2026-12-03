@@ -45,10 +45,6 @@ struct DpPanelView: View {
             Group {
                 if !panelHTML.isEmpty || !panelURL.isEmpty {
                     webPanel
-                } else if loading, comments.isEmpty {
-                    // 预加载/快照还没到时保持安静，不再显示转圈。
-                    Rectangle().fill(theme.background)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let error, comments.isEmpty {
                     ErrorState(message: error) { Task { await load(reset: true) } }
                 } else {
@@ -116,9 +112,16 @@ struct DpPanelView: View {
                 if !quote.isEmpty {
                     QuoteOriginalCard(text: quote, theme: theme)
                 }
-                Text("共 \(total) 条 · 已显示 \(comments.count) 条")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                if loading, comments.isEmpty {
+                    Text("正在加载评论…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                if !loading || !comments.isEmpty {
+                    Text("共 \(total) 条 · 已显示 \(comments.count) 条")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
 
                 if comments.isEmpty, let error {
                     Text(error).font(.footnote).foregroundStyle(.secondary)
