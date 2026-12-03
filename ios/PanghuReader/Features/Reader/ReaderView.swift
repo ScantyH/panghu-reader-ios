@@ -2321,42 +2321,21 @@ struct ReaderView: View {
         let titles = chapters
         let providerBookUrl = provider.book.bookUrl
         var targets: [Int] = []
-        if chapter > 0 { targets.append(chapter - 1) }
+        // 下一章永远优先；章节按顺序一章一章预加载，不并发。
         if end > start { targets.append(contentsOf: start..<end) }
+        // 上一章放到队尾，不抢占下一章的首位。
+        if chapter > 0 { targets.append(chapter - 1) }
         guard !targets.isEmpty else { return }
-        // 后 5 章和上一章并发预取，而不是一章一章排队。
-        // 本地书源运行时不能安全并发，串行；后端网络书限 4 个。
-        let concurrency = provider.kind == .server ? 4 : 1
         preloadTask = Task {
-            await withTaskGroup(of: Void.self) { group in
-                let initial = min(concurrency, targets.count)
-                for target in targets.prefix(initial) {
-                    group.addTask {
-                        await preloadChapter(
-                            target,
-                            provider: provider,
-                            currentBook: currentBook,
-                            titles: titles,
-                            providerBookUrl: providerBookUrl
-                        )
-                    }
-                }
-                var next = initial
-                while await group.next() != nil {
-                    if next < targets.count {
-                        let target = targets[next]
-                        next += 1
-                        group.addTask {
-                            await preloadChapter(
-                                target,
-                                provider: provider,
-                                currentBook: currentBook,
-                                titles: titles,
-                                providerBookUrl: providerBookUrl
-                            )
-                        }
-                    }
-                }
+            for target in targets {
+                if Task.isCancelled { return }
+                await preloadChapter(
+                    target,
+                    provider: provider,
+                    currentBook: currentBook,
+                    titles: titles,
+                    providerBookUrl: providerBookUrl
+                )
             }
         }
     }
@@ -2369,35 +2348,87 @@ struct ReaderView: View {
         providerBookUrl: String
     ) async {
         if Task.isCancelled { return }
-        if ReaderCache.loadChapter(bookUrl: currentBook.bookUrl, index: target) == nil {
-            if let text = try? await provider.content(index: target, convert: nil),
-               !Task.isCancelled,
-               provider.book.bookUrl == providerBookUrl {
-                let title = titles.indices.contains(target) ? titles[target].title : ""
-                ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text)
-                prewarmLayout(index: target, text: text, title: title)
+
+        let cachedText = ReaderCache.loadChapter(bookUrl: currentBook.bookUrl, index: target)
+        let cachedDP = ReaderCache.loadDP(bookUrl: currentBook.bookUrl, index: target)
+        let cachedDiscussions = ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target)
+        let cachedMarkers = cachedDP?.markers ?? []
+        let needsDiscussions = provider.hasNativeComments && !cachedMarkers.isEmpty
+
+        // 正文、段评、讨论都齐了才整章跳过；否则只补缺的那一层。
+        if cachedText != nil, let cachedDP,
+           !needsDiscussions || cachedDiscussions != nil {
+            if provider.kind == .local, !cachedMarkers.isEmpty {
+                prefetchDpWebPages(for: cachedMarkers, provider: provider)
+            }
+            _ = cachedDP
+            return
+        }
+
+        if cachedText == nil {
+            guard let text = try? await provider.content(index: target, convert: nil),
+                  !Task.isCancelled,
+                  provider.book.bookUrl == providerBookUrl else { return }
+            let title = titles.indices.contains(target) ? titles[target].title : ""
+            ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text)
+            prewarmLayout(index: target, text: text, title: title)
+        }
+
+        var dpResult: DpCommentsResult? = cachedDP.map {
+            DpCommentsResult(markers: $0.markers, cards: $0.cards)
+        }
+        if dpResult == nil {
+            // 后端段评有异步生成的情况，预加载必须重试，不能第一次空就放弃；
+            // 否则正文缓存成功、段评/本章说永久缺失。
+            for attempt in 0..<3 {
+                if Task.isCancelled { return }
+                dpResult = try? await provider.paragraphComments(index: target)
+                if let dpResult,
+                   !dpResult.markers.isEmpty || !dpResult.cards.isEmpty,
+                   provider.book.bookUrl == providerBookUrl {
+                    break
+                }
+                if attempt < 2 {
+                    try? await Task.sleep(nanoseconds: UInt64(700_000_000 * (attempt + 1)))
+                }
             }
         }
         if Task.isCancelled { return }
-        let dp = try? await provider.paragraphComments(index: target)
-        if let dp, !Task.isCancelled, provider.book.bookUrl == providerBookUrl,
-           !dp.markers.isEmpty || !dp.cards.isEmpty {
-            ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: target, markers: dp.markers, cards: dp.cards)
+        guard provider.book.bookUrl == providerBookUrl else { return }
+
+        if let dpResult, !dpResult.markers.isEmpty || !dpResult.cards.isEmpty {
+            ReaderCache.saveDP(
+                bookUrl: currentBook.bookUrl,
+                index: target,
+                markers: dpResult.markers,
+                cards: dpResult.cards
+            )
         }
+
         if provider.hasNativeComments,
-           ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) == nil,
-           let dp, !dp.markers.isEmpty, provider.book.bookUrl == providerBookUrl {
-            let discussions = await loadDiscussions(
+           let dpResult, !dpResult.markers.isEmpty,
+           ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) == nil {
+            var discussions = await loadDiscussions(
                 for: target,
-                markers: dp.markers,
+                markers: dpResult.markers,
                 provider: provider
             )
+            if discussions.isEmpty, provider.kind == .server, !Task.isCancelled {
+                // 神评论接口偶尔也异步，补一次。
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                discussions = await loadDiscussions(
+                    for: target,
+                    markers: dpResult.markers,
+                    provider: provider
+                )
+            }
             if !discussions.isEmpty {
                 ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: target, discussions: discussions)
             }
         }
-        if provider.kind == .local, let dp, !dp.markers.isEmpty {
-            prefetchDpWebPages(for: dp.markers, provider: provider)
+
+        if provider.kind == .local, let dpResult, !dpResult.markers.isEmpty {
+            prefetchDpWebPages(for: dpResult.markers, provider: provider)
         }
     }
 
