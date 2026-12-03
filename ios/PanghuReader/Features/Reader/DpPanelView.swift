@@ -63,7 +63,7 @@ struct DpPanelView: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        Task { await load(reset: true) }
+                        Task { await load(reset: true, force: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -263,7 +263,7 @@ struct DpPanelView: View {
 
     // MARK: - 数据
 
-    private func load(reset: Bool) async {
+    private func load(reset: Bool, force: Bool = false) async {
         if reset {
             loading = true
             error = nil
@@ -276,6 +276,22 @@ struct DpPanelView: View {
             webLoaded = false
             panelReloadToken += 1
             replies = [:]
+            if !force,
+               let cached = ReaderCache.loadDpPanel(
+                   bookUrl: book.bookUrl,
+                   index: index,
+                   paragraph: marker.paragraph,
+                   tab: tab,
+                   sort: sort
+               ) {
+                comments = cached.comments
+                total = cached.total
+                counts = DpCounts(all: cached.all, img: cached.img, audio: cached.audio)
+                hasMore = cached.hasMore
+                loading = false
+                loadingMore = false
+                return
+            }
         } else {
             loadingMore = true
         }
@@ -296,6 +312,17 @@ struct DpPanelView: View {
                 hasMore = result.hasMore
                 panelHTML = ""
                 panelURL = ""
+                ReaderCache.saveDpPanel(
+                    bookUrl: book.bookUrl,
+                    index: index,
+                    paragraph: marker.paragraph,
+                    tab: tab,
+                    sort: sort,
+                    comments: comments,
+                    total: total,
+                    counts: counts,
+                    hasMore: hasMore
+                )
             } else if !result.html.isEmpty {
                 panelHTML = result.html
                 panelURL = result.panelURL

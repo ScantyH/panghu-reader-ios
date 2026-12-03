@@ -716,7 +716,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
             pendingBoundary = forward ? 1 : -1
             parent.onBoundary(forward)
             // 外层加载失败/没有相邻章节时，别把整个分页器卡死在等待状态。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            // 20 秒足够覆盖慢网络；预加载完成时通常 1 秒内就会重建。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
                 guard let self, self.pendingBoundary != nil else { return }
                 self.pendingBoundary = nil
                 self.boundaryTurning = false
@@ -971,30 +972,6 @@ private final class CurlTextPageController: UIViewController {
 }
 
 /// 跨章节翻页用的静态页：系统 pageCurl 翻到当前页快照，动画结束后外层再加载相邻章节。
-private final class CurlSnapshotController: UIViewController {
-    private let image: UIImage?
-    private let background: Color
-
-    init(image: UIImage?, background: Color) {
-        self.image = image
-        self.background = background
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = UIColor(background)
-        guard let image else { return }
-        let imageView = UIImageView(image: image)
-        imageView.contentMode = .scaleAspectFill
-        imageView.frame = view.bounds
-        imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(imageView)
-    }
-}
-
 /// 卷页模式最后一页：章末本章说，直接铺卡片。
 private final class CurlCommentsController: UIViewController {    let page: CurlPage
     private let content: AnyView

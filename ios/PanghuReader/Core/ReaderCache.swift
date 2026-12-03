@@ -132,8 +132,79 @@ enum ReaderCache {
         return payload.discussions
     }
 
-    /// 只清除这本书的本机缓存；没有 bookUrl 的旧缓存无法归属，会保留。
-    static func clear(bookUrl: String) {
+    struct CachedDpPanel: Codable {
+        let bookUrl: String
+        let comments: [DpComment]
+        let total: Int
+        let all: Int
+        let img: Int
+        let audio: Int
+        let hasMore: Bool
+    }
+
+    static func saveDpPanel(bookUrl: String, index: Int, paragraph: Int,
+                            tab: String, sort: String, comments: [DpComment],
+                            total: Int, counts: DpCounts, hasMore: Bool) {
+        guard !comments.isEmpty else { return }
+        ensureFolder()
+        let payload = CachedDpPanel(
+            bookUrl: bookUrl,
+            comments: comments,
+            total: total,
+            all: counts.all,
+            img: counts.img,
+            audio: counts.audio,
+            hasMore: hasMore
+        )
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        let target = file([bookUrl, "panel", String(index), String(paragraph), tab, sort])
+        try? data.write(to: target, options: .atomic)
+        AppCache.enforceLimitIfNeeded()
+    }
+
+    static func loadDpPanel(bookUrl: String, index: Int, paragraph: Int,
+                            tab: String, sort: String) -> CachedDpPanel? {
+        let target = file([bookUrl, "panel", String(index), String(paragraph), tab, sort])
+        guard let data = try? Data(contentsOf: target),
+              let payload = try? JSONDecoder().decode(CachedDpPanel.self, from: data),
+              payload.bookUrl == bookUrl,
+              !payload.comments.isEmpty else { return nil }
+        return payload
+    }
+
+    /// 这本书是否还有本机缓存（用于清理后校验）。
+    static func containsCache(bookUrl: String) -> Bool {
+        if FileManager.default.fileExists(atPath: file([bookUrl, "toc"]).path) {
+            return true
+        }
+        let tocTitles: Set<String> = {
+            guard let data = try? Data(contentsOf: file([bookUrl, "toc"])),
+                  let list = try? JSONDecoder().decode([Chapter].self, from: data) else { return [] }
+            return Set(list.map { $0.title })
+        }()
+        guard let names = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return false }
+        for url in names {
+            guard let data = try? Data(contentsOf: url),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            if let owner = object["bookUrl"] as? String, owner == bookUrl {
+                return true
+            }
+            if object["bookUrl"] == nil,
+               let title = object["title"] as? String,
+               tocTitles.contains(title) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 只清除这本书的本机缓存；返回删除后是否已不存在该书缓存。
+    @discardableResult
+    static func clear(bookUrl: String) -> Bool {
         // 先读出目录标题，再删 TOC；否则下面认领旧缓存的标题集合永远是空的。
         let tocTitles: Set<String> = {
             guard let data = try? Data(contentsOf: file([bookUrl, "toc"])),
@@ -145,7 +216,7 @@ enum ReaderCache {
             at: root,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ) else { return }
+        ) else { return false }
         // 旧版本缓存没有 bookUrl；用目录里的章节标题认领旧正文缓存。
         for url in names {
             guard let data = try? Data(contentsOf: url),
@@ -156,6 +227,7 @@ enum ReaderCache {
                 try? FileManager.default.removeItem(at: url)
             }
         }
+        return !containsCache(bookUrl: bookUrl)
     }
 
     static func clearTOC(bookUrl: String) {

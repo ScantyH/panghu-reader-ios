@@ -2261,25 +2261,7 @@ struct ReaderView: View {
         await loadChapter(index - 1, startAtEnd: true)
     }
 
-    /// 从本章第一页往回翻：加载上一章，并直接落到上一章的最后一页（本章说）。
-    private func goToPreviousChapterComments() async {
-        guard index > 0 else { return }
-        let target = index - 1
-        await loadChapter(target, startAtEnd: true)
-        guard index == target else { return }
-        // 等本章段评/神评论加载完，避免先看到占位列表、再闪回正文、再闪出卡片
-        for _ in 0..<40 {
-            if discussionsLoadedChapter == target { break }
-            if index != target { return }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-        guard index == target else { return }
-        // 阻止 syncCurlPage 把这页又复位到章节开头
-        lastCurlChapter = index
-        curlPageIndex = -1
-    }
-
-    /// 跨章节的翻页由分页器用系统 pageCurl 翻到一张当前页快照，再回调这里加载相邻章节。
+    /// 跨章节的翻页由分页器加载真实相邻页后，用系统分页器翻过去。
     /// 后台把下一章的纯文本排版先做好；切章时 layout 缓存可直接命中。
     @MainActor
     private func prewarmLayout(index target: Int, text: String, title: String) {
@@ -2339,25 +2321,42 @@ struct ReaderView: View {
         let currentBook = book
         let titles = chapters
         let providerBookUrl = provider.book.bookUrl
+        var targets: [Int] = []
+        if chapter > 0 { targets.append(chapter - 1) }
+        targets.append(contentsOf: start..<end)
+        // 后 5 章和上一章并发预取，而不是一章一章排队。
+        // 本地书源运行时的并发能力弱一些，限 2 个；后端/本地文件网络书限 4 个。
+        let concurrency = provider.kind == .server ? 4 : 2
         preloadTask = Task {
-            // 先预取上一章，用户往回翻时不用等。
-            if chapter > 0 {
-                await preloadChapter(
-                    chapter - 1,
-                    provider: provider,
-                    currentBook: currentBook,
-                    titles: titles,
-                    providerBookUrl: providerBookUrl
-                )
-            }
-            for target in start..<end {
-                await preloadChapter(
-                    target,
-                    provider: provider,
-                    currentBook: currentBook,
-                    titles: titles,
-                    providerBookUrl: providerBookUrl
-                )
+            await withTaskGroup(of: Void.self) { group in
+                let initial = min(concurrency, targets.count)
+                for target in targets.prefix(initial) {
+                    group.addTask {
+                        await preloadChapter(
+                            target,
+                            provider: provider,
+                            currentBook: currentBook,
+                            titles: titles,
+                            providerBookUrl: providerBookUrl
+                        )
+                    }
+                }
+                var next = initial
+                while await group.next() != nil {
+                    if next < targets.count {
+                        let target = targets[next]
+                        next += 1
+                        group.addTask {
+                            await preloadChapter(
+                                target,
+                                provider: provider,
+                                currentBook: currentBook,
+                                titles: titles,
+                                providerBookUrl: providerBookUrl
+                            )
+                        }
+                    }
+                }
             }
         }
     }

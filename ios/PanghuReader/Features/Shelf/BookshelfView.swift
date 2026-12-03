@@ -440,9 +440,29 @@ struct BookshelfView: View {
     }
 
     private func clearBookCache(_ book: Book) {
-        ReaderCache.clear(bookUrl: book.bookUrl)
+        // 导入本机的正文在 LocalLibrary 里，不在 ReaderCache；不要显示“已清除”造成误解。
+        if ShelfBridge.localBook(for: book.bookUrl) != nil {
+            Haptics.success()
+            updateMessage = "《\(book.name)》是本地文件，正文不在章节缓存中，无需清理"
+            return
+        }
+        let hadCache = ReaderCache.containsCache(bookUrl: book.bookUrl)
+        let cleared = ReaderCache.clear(bookUrl: book.bookUrl)
+        if !session.localMode, let client = session.client {
+            Task {
+                try? await client.deleteBookCache(bookUrl: book.bookUrl)
+            }
+        }
         Haptics.success()
-        updateMessage = "已清除《\(book.name)》的本机缓存"
+        if !hadCache {
+            updateMessage = "《\(book.name)》没有找到本机章节缓存"
+        } else if cleared {
+            updateMessage = session.localMode
+                ? "已清除《\(book.name)》的本机缓存"
+                : "已清除《\(book.name)》的本机缓存，并请求清理服务端缓存"
+        } else {
+            updateMessage = "《\(book.name)》缓存清理未完全成功，请稍后重试"
+        }
     }
 
     private func move(_ book: Book, to groupId: Int) async {        if session.localMode {

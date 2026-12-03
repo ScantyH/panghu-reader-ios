@@ -27,6 +27,21 @@ struct LocalStatsView: View {
         return min(1, readChapters / Double(totalChapters))
     }
 
+    private var totalReadingSeconds: Int {
+        books.reduce(0) { partial, book in
+            partial + UserDefaults.standard.integer(forKey: "local.file.readingSeconds.\(book.id)")
+        }
+    }
+
+    private var readingTimeText: String {
+        guard totalReadingSeconds > 0 else { return "0 分钟" }
+        let minutes = totalReadingSeconds / 60
+        if minutes < 60 { return "\(minutes) 分钟" }
+        let hours = minutes / 60
+        let rest = minutes % 60
+        return rest == 0 ? "\(hours) 小时" : "\(hours) 小时 \(rest) 分"
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -57,6 +72,11 @@ struct LocalStatsView: View {
             }
             ProgressView(value: overallProgress)
                 .tint(.blue)
+            HStack {
+                Text("阅读时长").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(readingTimeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
         }
         .padding(18)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))

@@ -761,6 +761,13 @@ struct DpCounts: Decodable, Hashable {
     }
 
     static let zero = DpCounts()
+
+    init(all: Int, img: Int, audio: Int) {
+        self.all = all
+        self.img = img
+        self.audio = audio
+    }
+
     private init() {
         all = 0
         img = 0
