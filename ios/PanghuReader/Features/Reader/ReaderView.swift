@@ -2359,10 +2359,24 @@ struct ReaderView: View {
         let cachedDiscussions = ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target)
         let cachedMarkers = cachedDP?.markers ?? []
         let needsDiscussions = provider.hasNativeComments && !cachedMarkers.isEmpty
+        let topMarkers = cachedMarkers
+            .filter { $0.paragraph >= 0 }
+            .sorted { $0.count > $1.count }
+            .prefix(3)
+        let panelsReady = !provider.hasNativeComments || topMarkers.allSatisfy {
+            ReaderCache.loadDpPanel(
+                bookUrl: currentBook.bookUrl,
+                index: target,
+                paragraph: $0.paragraph,
+                tab: "all",
+                sort: "default"
+            ) != nil
+        }
 
-        // 正文、段评、讨论都齐了才整章跳过；否则只补缺的那一层。
+        // 正文、段评、讨论、面板首页都齐了才整章跳过；否则只补缺的那一层。
         if cachedText != nil, let cachedDP,
-           !needsDiscussions || cachedDiscussions != nil {
+           !needsDiscussions || cachedDiscussions != nil,
+           panelsReady {
             if provider.kind == .local, !cachedMarkers.isEmpty {
                 prefetchDpWebPages(for: cachedMarkers, provider: provider)
             }
