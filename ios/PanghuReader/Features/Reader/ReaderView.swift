@@ -102,6 +102,7 @@ struct ReaderView: View {
     @State private var readSeconds = 0
     @State private var pendingChapters = 0
     @State private var boundaryLoadTarget: Int?
+    @State private var wantsLastPage = false
     @State private var offsetsBox = OffsetsBox()
     @State private var lastScrollY: CGFloat = 0
     @State private var scrollDownAccum: CGFloat = 0
@@ -748,10 +749,15 @@ struct ReaderView: View {
                     layout: layout,
                     pages: displayPages,
                     chapterKey: "\(book.bookUrl)#\(index)",
+                    canGoPrevious: index > 0,
+                    canGoNext: index + 1 < chapters.count,
                     turnMode: turnMode,
                     currentIndex: $curlPageIndex,
                     boundaryRequest: $boundaryRequest,
                     onPageChanged: { page, _ in
+                        if wantsLastPage, page < displayPages.count - 1 {
+                            wantsLastPage = false
+                        }
                         lastScrollAt = Date()
                         chapterPage = page + 1
                         chapterPageCount = displayPages.count
@@ -795,10 +801,10 @@ struct ReaderView: View {
                             onOpen: { marker in openDpPanel(marker) },
                             onOpenAll: { showDpSheet = true },
                             onNextChapter: {
-                                boundaryRequest = 1
+                                if index + 1 < chapters.count { boundaryRequest = 1 }
                             },
                             onPreviousChapter: {
-                                boundaryRequest = -1
+                                if index > 0 { boundaryRequest = -1 }
                             },
                             onZoneTap: { x, width in
                                 // 和卡片/按钮的点击错开：卡片会先设置 lastDPTap，这里就不再翻页
@@ -822,10 +828,14 @@ struct ReaderView: View {
                         }
                     }
                 )
-                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)") {
+                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)") {
                     // 搜索跳转和同章远程同步在卷页模式没有 ScrollViewReader，
                     // 需要先把段落号换算成字符偏移，再让 syncCurlPage 定位页码。
-                    if let target = restoreTarget {
+                    if wantsLastPage {
+                        // 上一章有本章说时，等页码列表把本章说页追加进来后仍要落到最后一页。
+                        curlTargetOffset = Int.max / 4
+                        lastCurlChapter = -1
+                    } else if let target = restoreTarget {
                         curlTargetOffset = characterOffset(of: max(0, target))
                         lastCurlChapter = -1
                         restoreTarget = nil
@@ -841,10 +851,11 @@ struct ReaderView: View {
                         guard displayPages.indices.contains(curlPageIndex),
                               displayPages[curlPageIndex].kind == .text else { return }
                         if dx < 0 {
-                            if curlPageIndex < 0 || curlPageIndex >= displayPages.count - 1 {
+                            if index + 1 < chapters.count,
+                               curlPageIndex < 0 || curlPageIndex >= displayPages.count - 1 {
                                 boundaryRequest = 1
                             }
-                        } else if curlPageIndex == 0 {
+                        } else if curlPageIndex == 0, index > 0 {
                             boundaryRequest = -1
                         }
                     }
@@ -1322,10 +1333,12 @@ struct ReaderView: View {
                 } label: {
                     Label("正文查找", systemImage: "magnifyingglass")
                 }
-                Button {
-                    showDpSheet = true
-                } label: {
-                    Label("段评", systemImage: "text.bubble")
+                if provider?.hasNativeComments == true || !dpMarkers.isEmpty || !dpCards.isEmpty {
+                    Button {
+                        showDpSheet = true
+                    } label: {
+                        Label("段评", systemImage: "text.bubble")
+                    }
                 }
                 if !dpMarkers.isEmpty || !dpCards.isEmpty {
                     Button {
@@ -1351,46 +1364,54 @@ struct ReaderView: View {
                         Label("朗读控制", systemImage: "slider.horizontal.3")
                     }
                 }
-                Button {
-                    Task { await cacheNextChapters(count: 20) }
-                } label: {
-                    Label("缓存后 20 章", systemImage: "arrow.down.circle")
+                if localFileBook == nil {
+                    Button {
+                        Task { await cacheNextChapters(count: 20) }
+                    } label: {
+                        Label("缓存后 20 章", systemImage: "arrow.down.circle")
+                    }
                 }
-                Button {
-                    Task { await findSources() }
-                } label: {
-                    Label("换源", systemImage: "arrow.left.arrow.right")
+                if provider?.supportsSourceLines == true {
+                    Button {
+                        Task { await findSources() }
+                    } label: {
+                        Label("换源", systemImage: "arrow.left.arrow.right")
+                    }
                 }
                 Button {
                     toggleConvert()
                 } label: {
                     Label(convertMode == "tw" ? "转回简体" : "繁体转换", systemImage: "character.book.closed")
                 }
-                Menu {
-                    if sourceLines.isEmpty {
-                        Button("检测书源线路") { Task { await refreshSourceLines(announce: true) } }
-                    } else {
-                        ForEach(sourceLines) { line in
-                            Button(lineTitle(line)) {
-                                Task { await switchLine(line) }
+                if provider?.supportsSourceLines == true {
+                    Menu {
+                        if sourceLines.isEmpty {
+                            Button("检测书源线路") { Task { await refreshSourceLines(announce: true) } }
+                        } else {
+                            ForEach(sourceLines) { line in
+                                Button(lineTitle(line)) {
+                                    Task { await switchLine(line) }
+                                }
                             }
+                            Divider()
+                            Button("重新检测延迟") { Task { await refreshSourceLines(announce: true) } }
                         }
-                        Divider()
-                        Button("重新检测延迟") { Task { await refreshSourceLines(announce: true) } }
+                    } label: {
+                        Label(
+                            sourceLines.isEmpty
+                                ? "检测书源线路"
+                                : "线路检测 · \(sourceLines.count) 条",
+                            systemImage: "antenna.radiowaves.left.and.right"
+                        )
                     }
-                } label: {
-                    Label(
-                        sourceLines.isEmpty
-                            ? "检测书源线路"
-                            : "线路检测 · \(sourceLines.count) 条",
-                        systemImage: "antenna.radiowaves.left.and.right"
-                    )
                 }
-                Divider()
-                Button {
-                    openWebReader()
-                } label: {
-                    Label("在浏览器打开（换源等高级功能）", systemImage: "safari")
+                if provider?.readerWebURL() != nil {
+                    Divider()
+                    Button {
+                        openWebReader()
+                    } label: {
+                        Label("在浏览器打开（换源等高级功能）", systemImage: "safari")
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -1858,6 +1879,7 @@ struct ReaderView: View {
                 return
             }
             index = next
+            wantsLastPage = startAtEnd && turnMode != "scroll"
             showingCache = false
             titleScrolledOut = false
             // 旧版本本地阅读器把书源原始 HTML 直接写进了章节缓存，命中时先清洗。
@@ -1907,6 +1929,7 @@ struct ReaderView: View {
                 ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text)
             }
             index = next
+            wantsLastPage = startAtEnd && turnMode != "scroll"
             showingCache = false
             titleScrolledOut = false
             applyContent(text)
@@ -1943,6 +1966,7 @@ struct ReaderView: View {
                 }
                 Diagnostics.shared.record("CACHE", "第 \(next + 1) 章使用本地缓存")
                 index = next
+                wantsLastPage = startAtEnd && turnMode != "scroll"
                 let cachedText = (provider.kind == .local
                     && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
                     ? LocalDpParser.parse(cached.text).text
