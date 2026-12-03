@@ -252,20 +252,20 @@ struct ReaderView: View {
             }
 
             if !showChrome {
-                if showChapterHUD && smallChapterTitleVisible {
+                if turnMode != "scroll", showChapterHUD, smallChapterTitleVisible {
                     chapterHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudAlignment(chapterHUDAlign))
                         .safeAreaPadding(.top, 2)
                         .zIndex(2)
                 }
-                if showPageHUD {
+                if turnMode != "scroll", showPageHUD {
                     pageHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(pageHUDAlign))
                         .safeAreaPadding(.bottom, 2)
                         .allowsHitTesting(false)
                         .zIndex(2)
                 }
-                if !showChrome {
+                if !showChrome, turnMode != "scroll" {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 11, weight: .semibold))
@@ -1143,7 +1143,7 @@ struct ReaderView: View {
                 .padding(.leading, leftPadding)
                 .padding(.trailing, rightPadding)
                 .padding(.top, CGFloat(topPadding) + windowSafeAreaInsets.top)
-                .padding(.bottom, CGFloat(bottomPadding) + windowSafeAreaInsets.bottom)
+                .padding(.bottom, CGFloat(bottomPadding) + windowSafeAreaInsets.bottom + scrollHUDReservedBottom)
             }
             .coordinateSpace(name: "reader")
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
@@ -1215,6 +1215,11 @@ struct ReaderView: View {
     private var smallChapterTitleVisible: Bool {
         if turnMode != "scroll" { return chapterPage > 1 }
         return titleScrolledOut
+    }
+
+    private var scrollHUDReservedBottom: CGFloat {
+        guard turnMode == "scroll", showPercentHUD, !showChrome else { return 0 }
+        return 24
     }
 
     private var chapterHUD: some View {

@@ -76,10 +76,20 @@ final class CurlChapterLayout {
     }
 
     /// 把屏幕坐标换算回 TextKit 容器坐标，供段评气泡/链接点击使用。
-    func containerPoint(for point: CGPoint, page: CurlPage, boundsHeight: CGFloat) -> CGPoint {
+    /// 分页宽度和页面实际宽度不一致时，把多出来的水平空间平均分到左右，
+    /// 避免左边固定、右边多出一截。
+    func horizontalOffset(for boundsWidth: CGFloat) -> CGFloat {
+        let available = max(1, boundsWidth - textInsets.left - textInsets.right)
+        let extra = available - textContainer.size.width
+        return textInsets.left + max(0, extra / 2)
+    }
+
+    func containerPoint(for point: CGPoint, page: CurlPage,
+                        boundsWidth: CGFloat, boundsHeight: CGFloat) -> CGPoint {
+        let left = horizontalOffset(for: boundsWidth)
         let lines = renderedLines(for: page)
         guard let first = lines.first else {
-            return CGPoint(x: point.x - textInsets.left, y: point.y - textInsets.top)
+            return CGPoint(x: point.x - left, y: point.y - textInsets.top)
         }
         let gap = lineGapExtra(for: page, boundsHeight: boundsHeight)
         let contentTop = first.rect.minY
@@ -88,12 +98,12 @@ final class CurlChapterLayout {
             let maxY = minY + line.rect.height
             if point.y >= minY, point.y <= maxY {
                 return CGPoint(
-                    x: point.x - textInsets.left,
+                    x: point.x - left,
                     y: line.rect.minY + (point.y - minY)
                 )
             }
         }
-        return CGPoint(x: point.x - textInsets.left, y: point.y - textInsets.top)
+        return CGPoint(x: point.x - left, y: point.y - textInsets.top)
     }
 
     init(
@@ -873,7 +883,7 @@ private final class CurlTextPageView: UIView {
         for (offset, line) in lines.enumerated() {
             context.saveGState()
             context.translateBy(
-                x: layout.textInsets.left,
+                x: layout.horizontalOffset(for: bounds.width),
                 y: layout.textInsets.top - contentTop + CGFloat(offset) * gap
             )
             layout.layoutManager.drawGlyphs(forGlyphRange: line.glyphRange, at: .zero)
@@ -916,6 +926,7 @@ private final class CurlTextPageController: UIViewController {
         let containerPoint = layout.containerPoint(
             for: point,
             page: page,
+            boundsWidth: view.bounds.width,
             boundsHeight: view.bounds.height
         )
 
