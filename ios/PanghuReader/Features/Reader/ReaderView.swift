@@ -1140,6 +1140,9 @@ struct ReaderView: View {
                 .id("chapter-\(index)")
                 .transition(.opacity)
                 .animation(.easeInOut(duration: 0.18), value: index)
+                // 先占满 ScrollView 可用宽度，再叠加左右 padding；
+                // 否则 LazyVStack 只按内容理想宽度收缩，右边会多出一截空白。
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, leftPadding)
                 .padding(.trailing, rightPadding)
                 .padding(.top, CGFloat(topPadding) + windowSafeAreaInsets.top)
