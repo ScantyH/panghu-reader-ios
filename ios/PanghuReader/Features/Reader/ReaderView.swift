@@ -2317,16 +2317,16 @@ struct ReaderView: View {
         let count = planned
         let start = chapter + 1
         let end = min(chapters.count, start + count)
-        guard end > start else { return }
         let currentBook = book
         let titles = chapters
         let providerBookUrl = provider.book.bookUrl
         var targets: [Int] = []
         if chapter > 0 { targets.append(chapter - 1) }
-        targets.append(contentsOf: start..<end)
+        if end > start { targets.append(contentsOf: start..<end) }
+        guard !targets.isEmpty else { return }
         // 后 5 章和上一章并发预取，而不是一章一章排队。
-        // 本地书源运行时的并发能力弱一些，限 2 个；后端/本地文件网络书限 4 个。
-        let concurrency = provider.kind == .server ? 4 : 2
+        // 本地书源运行时不能安全并发，串行；后端网络书限 4 个。
+        let concurrency = provider.kind == .server ? 4 : 1
         preloadTask = Task {
             await withTaskGroup(of: Void.self) { group in
                 let initial = min(concurrency, targets.count)

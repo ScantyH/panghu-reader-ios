@@ -625,7 +625,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         context.coordinator.sync(to: target, animated: false)
     }
 
-    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
         var parent: CurlPagerView
         weak var controller: UIPageViewController?
         private var pageList: [CurlPage] = []
@@ -691,22 +691,6 @@ struct CurlPagerView: UIViewControllerRepresentable {
             }
         }
 
-        @objc func handleBoundarySwipe(_ recognizer: UISwipeGestureRecognizer) {
-            guard !pageList.isEmpty else { return }
-            if recognizer.direction == .left {
-                if current >= pageList.count - 1 {
-                    performBoundaryTurn(forward: true)
-                }
-            } else if recognizer.direction == .right {
-                if current <= 0 {
-                    performBoundaryTurn(forward: false)
-                } else if current >= pageList.count - 1 {
-                    // 本章说已经是本章最后一页，向右滑也按“继续往下读”处理
-                    performBoundaryTurn(forward: true)
-                }
-            }
-        }
-
         /// 跨章节翻页：先让外层加载相邻章节，等真实页面准备好后由 `rebuild` 用系统分页动画翻过去。
         /// 旧实现先翻当前页快照、再加载章节，会在快照和真实页之间闪一下。
         func performBoundaryTurn(forward: Bool) {
@@ -722,13 +706,6 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 self.pendingBoundary = nil
                 self.boundaryTurning = false
             }
-        }
-
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool {
-            true
         }
 
         func sync(to index: Int, animated: Bool) {

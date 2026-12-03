@@ -448,20 +448,35 @@ struct BookshelfView: View {
         }
         let hadCache = ReaderCache.containsCache(bookUrl: book.bookUrl)
         let cleared = ReaderCache.clear(bookUrl: book.bookUrl)
-        if !session.localMode, let client = session.client {
-            Task {
-                try? await client.deleteBookCache(bookUrl: book.bookUrl)
-            }
-        }
         Haptics.success()
-        if !hadCache {
-            updateMessage = "《\(book.name)》没有找到本机章节缓存"
-        } else if cleared {
-            updateMessage = session.localMode
-                ? "已清除《\(book.name)》的本机缓存"
-                : "已清除《\(book.name)》的本机缓存，并请求清理服务端缓存"
-        } else {
-            updateMessage = "《\(book.name)》缓存清理未完全成功，请稍后重试"
+        if session.localMode {
+            if !hadCache {
+                updateMessage = "《\(book.name)》没有找到本机章节缓存"
+            } else if cleared {
+                updateMessage = "已清除《\(book.name)》的本机缓存"
+            } else {
+                updateMessage = "《\(book.name)》缓存清理未完全成功，请稍后重试"
+            }
+            return
+        }
+        guard let client = session.client else {
+            updateMessage = cleared
+                ? "已清除《\(book.name)》的本机缓存（后端未连接，未清理服务端）"
+                : "《\(book.name)》本机缓存清理未完全成功"
+            return
+        }
+        updateMessage = "已清除本机缓存，正在清理《\(book.name)》的服务端缓存…"
+        Task {
+            do {
+                try await client.deleteBookCache(bookUrl: book.bookUrl)
+                updateMessage = hadCache
+                    ? "已清除《\(book.name)》的本机和服务端缓存"
+                    : "本机没有缓存，服务端缓存已清理"
+            } catch {
+                updateMessage = cleared
+                    ? "本机缓存已清除，服务端缓存清理失败：\(error.localizedDescription)"
+                    : "本机缓存清理未完全成功，服务端缓存清理也失败：\(error.localizedDescription)"
+            }
         }
     }
 

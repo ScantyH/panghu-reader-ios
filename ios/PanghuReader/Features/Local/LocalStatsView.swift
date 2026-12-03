@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LocalStatsView: View {
     @ObservedObject private var library = LocalLibrary.shared
+    @ObservedObject private var sourceShelf = LocalSourceShelf.shared
 
     private var books: [LocalBook] { library.books }
 
@@ -28,9 +29,13 @@ struct LocalStatsView: View {
     }
 
     private var totalReadingSeconds: Int {
-        books.reduce(0) { partial, book in
+        let imported = books.reduce(0) { partial, book in
             partial + UserDefaults.standard.integer(forKey: "local.file.readingSeconds.\(book.id)")
         }
+        let network = sourceShelf.books.reduce(0) { partial, book in
+            partial + UserDefaults.standard.integer(forKey: "offline.readingSeconds.\(book.bookUrl)")
+        }
+        return imported + network
     }
 
     private var readingTimeText: String {
