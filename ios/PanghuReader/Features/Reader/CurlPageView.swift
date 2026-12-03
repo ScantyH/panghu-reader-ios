@@ -708,7 +708,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         /// 跨章节翻页：先让外层加载相邻章节，等真实页面准备好后由 `rebuild` 用系统分页动画翻过去。
         /// 旧实现先翻当前页快照、再加载章节，会在快照和真实页之间闪一下。
         func performBoundaryTurn(forward: Bool) {
-            guard !boundaryTurning, !isWaitingForBoundary, controller != nil else { return }
+            guard !boundaryTurning, !turning, !isWaitingForBoundary, controller != nil else { return }
             boundaryTurning = true
             pendingBoundary = forward ? 1 : -1
             parent.onBoundary(forward)
