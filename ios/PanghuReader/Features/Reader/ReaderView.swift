@@ -101,6 +101,7 @@ struct ReaderView: View {
     @State private var stream = ProgressStream()
     @State private var readSeconds = 0
     @State private var pendingChapters = 0
+    @State private var boundaryLoadTarget: Int?
     @State private var offsetsBox = OffsetsBox()
     @State private var lastScrollY: CGFloat = 0
     @State private var scrollDownAccum: CGFloat = 0
@@ -760,11 +761,12 @@ struct ReaderView: View {
                         scheduleSave()
                     },
                     onBoundary: { forward in
-                        if forward {
-                            guard index + 1 < chapters.count else { return }
-                            Task { await loadChapter(index + 1) }
-                        } else {
-                            Task { await goToPreviousChapter() }
+                        let target = forward ? index + 1 : index - 1
+                        guard chapters.indices.contains(target), boundaryLoadTarget == nil else { return }
+                        boundaryLoadTarget = target
+                        Task {
+                            await loadChapter(target, startAtEnd: !forward)
+                            boundaryLoadTarget = nil
                         }
                     },
                     onCenterTap: {
@@ -835,6 +837,9 @@ struct ReaderView: View {
                         let dx = value.translation.width
                         let dy = value.translation.height
                         guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
+                        // 本章说页面有自己的边界手势；这里只处理正文页，避免同一次滑动触发两次翻章。
+                        guard displayPages.indices.contains(curlPageIndex),
+                              displayPages[curlPageIndex].kind == .text else { return }
                         if dx < 0 {
                             if curlPageIndex < 0 || curlPageIndex >= displayPages.count - 1 {
                                 boundaryRequest = 1

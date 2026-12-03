@@ -57,6 +57,9 @@ final class CurlChapterLayout {
     }
 
     func lineGapExtra(for page: CurlPage, boundsHeight: CGFloat) -> CGFloat {
+        // 本章最后一页正文保持顶部自然排列，底部可以留白；
+        // 否则只有几行时会被拉成整页分散对齐。
+        if isLastTextPage(page) { return 0 }
         let lines = renderedLines(for: page)
         guard lines.count > 1,
               let first = lines.first,
@@ -64,6 +67,12 @@ final class CurlChapterLayout {
         let available = max(0, boundsHeight - textInsets.top - textInsets.bottom)
         let contentHeight = max(0, last.rect.maxY - first.rect.minY)
         return max(0, (available - contentHeight) / CGFloat(lines.count - 1))
+    }
+
+    private func isLastTextPage(_ page: CurlPage) -> Bool {
+        guard page.kind == .text,
+              let last = pages.last(where: { $0.kind == .text }) else { return false }
+        return page.start == last.start && page.glyphRange == last.glyphRange
     }
 
     /// 把屏幕坐标换算回 TextKit 容器坐标，供段评气泡/链接点击使用。
@@ -575,16 +584,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
         let coordinator = context.coordinator
         let callback = onSizeChange
 
-        // 页面翻到头/翻到首页时，系统分页控制器不会再动；这里单独补左右边界手势，
-        // 到边界就交给外层去加载上一章/下一章。
-        let swipeLeft = UISwipeGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleBoundarySwipe(_:)))
-        swipeLeft.direction = .left
-        swipeLeft.delegate = coordinator
-        let swipeRight = UISwipeGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleBoundarySwipe(_:)))
-        swipeRight.direction = .right
-        swipeRight.delegate = coordinator
-        controller.view.addGestureRecognizer(swipeLeft)
-        controller.view.addGestureRecognizer(swipeRight)
+        // 边界手势统一由外层正文页/本章说页处理，分页器内部不再额外挂 swipe，
+        // 避免一次滑动同时触发多次跨章加载。
 
         DispatchQueue.main.async {
             let size = controller.view.bounds.size
