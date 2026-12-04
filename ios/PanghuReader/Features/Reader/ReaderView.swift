@@ -2322,8 +2322,7 @@ struct ReaderView: View {
             backgroundDim: readerBackgroundDim,
             backgroundKey: readerBackgroundKey
         )
-        let paragraphs = text.components(separatedBy: "
-")
+        let paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         var body = ""
