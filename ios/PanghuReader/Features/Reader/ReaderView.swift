@@ -666,7 +666,10 @@ struct ReaderView: View {
         // 上下左右边距全部独立，并且都是相对屏幕物理边缘的绝对值：
         // 0 = 贴边，100 = 离边 100pt。
         let topInset = max(CGFloat(topPadding), windowSafeAreaInsets.top)
-        let bottomInset = max(CGFloat(bottomPadding), windowSafeAreaInsets.bottom)
+        // 页码/百分比 HUD 浮在底部安全区上方；分页时要把这块也预留出来，
+        // 再加 2pt 给字体 descender，避免最后一行被裁或跟 HUD 重叠。
+        let hudBottomReserve: CGFloat = (showPageHUD || showPercentHUD) ? 20 : 0
+        let bottomInset = max(CGFloat(bottomPadding), windowSafeAreaInsets.bottom) + hudBottomReserve + 2
         var config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
@@ -2278,7 +2281,8 @@ struct ReaderView: View {
     private func prewarmLayout(index target: Int, text: String, title: String) {
         guard curlViewSize.width > 1, curlViewSize.height > 1 else { return }
         let topInset = max(CGFloat(topPadding), windowSafeAreaInsets.top)
-        let bottomInset = max(CGFloat(bottomPadding), windowSafeAreaInsets.bottom)
+        let hudBottomReserve: CGFloat = (showPageHUD || showPercentHUD) ? 20 : 0
+        let bottomInset = max(CGFloat(bottomPadding), windowSafeAreaInsets.bottom) + hudBottomReserve + 2
         let size = CGSize(
             width: max(120, curlViewSize.width - leftPadding - rightPadding),
             height: max(160, curlViewSize.height - topInset - bottomInset)
