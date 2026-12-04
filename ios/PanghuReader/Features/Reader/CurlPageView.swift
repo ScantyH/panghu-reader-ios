@@ -723,6 +723,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         }
 
         func sync(to index: Int, animated: Bool) {
+            queuedTarget = nil
             guard !turning, !pageList.isEmpty, index != current else { return }
             guard let controller else { turning = false; return }
             let target = min(max(0, index), pageList.count - 1)
@@ -836,6 +837,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard completed,
                   let vc = pageViewController.viewControllers?.first,
                   let index = index(of: vc) else { return }
+            queuedTarget = nil
             current = index
             parent.currentIndex = index
             parent.onPageChanged(index, pageList[index].start)
