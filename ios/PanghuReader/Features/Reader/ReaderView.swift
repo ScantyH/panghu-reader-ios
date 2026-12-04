@@ -912,12 +912,19 @@ struct ReaderView: View {
                 data = nil
             }
             guard let data else { return nil }
-            return UIImage(data: data)?.removingNearWhiteBackground()
+            return await cleanedCardImage(data)
         }
         guard let provider, let url = provider.mediaURL(card.src) else { return nil }
         guard let (data, response) = try? await URLSession.shared.data(from: url),
               (((response as? HTTPURLResponse)?.statusCode) ?? 200) < 400 else { return nil }
-        return UIImage(data: data)?.removingNearWhiteBackground()
+        return await cleanedCardImage(data)
+    }
+
+    private func cleanedCardImage(_ data: Data) async -> UIImage? {
+        guard let raw = UIImage(data: data) else { return nil }
+        return await Task.detached(priority: .utility) {
+            raw.removingNearWhiteBackground()
+        }.value
     }
 
     private func inlineDpCardImage(_ cards: [DpCard], width: CGFloat, images: [String: UIImage]? = nil) -> UIImage? {
@@ -2158,6 +2165,11 @@ struct ReaderView: View {
             loadDpCardImages()
             prefetchDpWebPages(for: cached.markers, provider: provider)
             if !cached.markers.isEmpty { fetchChapterComments(sortedMarkers) }
+            // 段评已有缓存时先用缓存立即组版，不再在打开章节时同步等一次网络段评。
+            // 新段评由预加载/下次刷新补，避免缓存章节被网络回包二次重排。
+            if !cached.markers.isEmpty || !cached.cards.isEmpty {
+                return
+            }
         }
         Task {
             let result = (try? await provider.paragraphComments(index: chapter))
@@ -2434,16 +2446,6 @@ struct ReaderView: View {
             if provider.kind == .local, !cachedMarkers.isEmpty {
                 prefetchDpWebPages(for: cachedMarkers, provider: provider)
             }
-            let title = cachedText?.title ?? (titles.indices.contains(target) ? titles[target].title : "")
-            await prewarmPreparedChapter(
-                index: target,
-                text: cachedText?.text ?? "",
-                title: title,
-                markers: cachedDP.markers,
-                cards: cachedDP.cards,
-                discussions: cachedDiscussions ?? [],
-                provider: provider
-            )
             return
         }
 
@@ -2555,6 +2557,7 @@ struct ReaderView: View {
                 DpCardImageStore.shared.set(image, for: card.src)
                 sourceImages[card.src] = image
             }
+            await Task.yield()
         }
         if Task.isCancelled { return }
         prewarmLayout(
