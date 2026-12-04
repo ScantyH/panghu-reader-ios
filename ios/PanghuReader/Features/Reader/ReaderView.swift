@@ -2553,11 +2553,23 @@ struct ReaderView: View {
         for card in cards {
             if let cached = DpCardImageStore.shared.image(for: card.src) {
                 sourceImages[card.src] = cached
-            } else if let image = await loadDpCardImage(card) {
-                DpCardImageStore.shared.set(image, for: card.src)
-                sourceImages[card.src] = image
             }
-            await Task.yield()
+        }
+        let missing = cards.filter { sourceImages[$0.src] == nil }
+        if !missing.isEmpty {
+            await withTaskGroup(of: (String, UIImage?).self) { group in
+                for card in missing {
+                    group.addTask {
+                        let image = await self.loadDpCardImage(card)
+                        return (card.src, image)
+                    }
+                }
+                for await (src, image) in group {
+                    guard let image else { continue }
+                    DpCardImageStore.shared.set(image, for: src)
+                    sourceImages[src] = image
+                }
+            }
         }
         if Task.isCancelled { return }
         prewarmLayout(
