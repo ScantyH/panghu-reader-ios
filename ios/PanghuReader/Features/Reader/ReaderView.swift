@@ -894,12 +894,12 @@ struct ReaderView: View {
                 data = nil
             }
             guard let data else { return nil }
-            return UIImage(data: data)
+            return UIImage(data: data)?.removingNearWhiteBackground()
         }
         guard let provider, let url = provider.mediaURL(card.src) else { return nil }
         guard let (data, response) = try? await URLSession.shared.data(from: url),
               (((response as? HTTPURLResponse)?.statusCode) ?? 200) < 400 else { return nil }
-        return UIImage(data: data)
+        return UIImage(data: data)?.removingNearWhiteBackground()
     }
 
     private func inlineDpCardImage(_ cards: [DpCard], width: CGFloat) -> UIImage? {

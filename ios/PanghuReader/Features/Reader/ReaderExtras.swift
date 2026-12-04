@@ -224,7 +224,14 @@ struct InlineDpCardStack: View {
                 }
                 .padding(8)
                 .frame(width: width, alignment: .leading)
-                .background(theme.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(theme.text.opacity(0.06))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(theme.text.opacity(0.12))
+                )
             }
         }
         .frame(width: width, height: targetHeight, alignment: .leading)

@@ -37,6 +37,15 @@ struct DpCardView: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(theme.text.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(theme.text.opacity(0.12))
+        )
         .task(id: attempt) { await load() }
         .accessibilityLabel(card.alt.isEmpty ? "神评论 / 本章说" : card.alt)
     }
@@ -88,7 +97,7 @@ struct DpCardView: View {
 
     private func apply(_ data: Data) {
         if let image = UIImage(data: data) {
-            self.image = image
+            self.image = image.removingNearWhiteBackground()
             return
         }
         if let text = String(data: data, encoding: .utf8), text.contains("<svg") {
