@@ -227,7 +227,7 @@ struct InlineDpCardStack: View {
                 .background(theme.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
-        .frame(width: width, height: targetHeight, alignment: .topLeading)
+        .frame(width: width, height: targetHeight, alignment: .leading)
     }
 }
 
@@ -626,7 +626,7 @@ struct GodCommentArtCard: View {
         }
         .padding(14)
         .frame(width: width, alignment: .leading)
-        .frame(width: width, height: targetHeight, alignment: .topLeading)
+        .frame(width: width, height: targetHeight, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(theme.text.opacity(0.06))

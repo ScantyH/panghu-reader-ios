@@ -212,7 +212,7 @@ struct CurlPageConfig {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = max(0, fontSize * (lineHeight - 1))
         paragraph.paragraphSpacing = max(0, fontSize * paragraphSpacing)
-        paragraph.alignment = alignment == "center" ? .center : (alignment == "justify" ? .justified : .left)
+        paragraph.alignment = alignment == "center" ? .center : .justified
         paragraph.firstLineHeadIndent = max(0, firstLineIndent) * fontSize
         let baseAttributes: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -258,11 +258,13 @@ struct CurlPageConfig {
                 } else if match.range(at: 3).location != NSNotFound {
                     let paragraph = Int(nsText.substring(with: match.range(at: 3))) ?? 0
                     let cardParagraph = NSMutableParagraphStyle()
-                    // 卡片高度已经取整到行高倍数；卡片行不再额外加行距，避免多出半行。
+                    // 卡片高度已经取整到行高倍数；卡片行本身不加行距，
+                    // 但与前后正文保留相同的段距，让卡片上下留白一致。
                     cardParagraph.lineSpacing = 0
-                    cardParagraph.paragraphSpacing = 0
+                    cardParagraph.paragraphSpacing = max(0, fontSize * paragraphSpacing)
                     // 神评论卡片单独占满一行，不跟正文首行缩进
                     cardParagraph.firstLineHeadIndent = 0
+                    cardParagraph.alignment = .left
                     let cardAttributes: [NSAttributedString.Key: Any] = [
                         .font: font,
                         .foregroundColor: textColor,

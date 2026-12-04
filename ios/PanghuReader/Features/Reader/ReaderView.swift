@@ -1044,13 +1044,16 @@ struct ReaderView: View {
                     // 章节级“本章讨论”卡片不在这里铺，统一放到章末“本章说”。
                     ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(indented(paragraph))
-                                .font(bodyFont(size: fontSize))
-                                .lineSpacing(max(0, fontSize * (lineHeight - 1)))
-                                .multilineTextAlignment(textAlignment == "center" ? .center : .leading)
-                                .tracking(letterSpacing)
-                                .foregroundStyle(theme.text)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            JustifiedParagraphView(
+                                text: indented(paragraph),
+                                fontName: fontName,
+                                fontSize: CGFloat(fontSize),
+                                lineHeight: CGFloat(lineHeight),
+                                letterSpacing: CGFloat(letterSpacing),
+                                alignment: textAlignment == "center" ? .center : .justified,
+                                color: UIColor(theme.text)
+                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
                                 Button {
                                     lastDPTap = Date()
