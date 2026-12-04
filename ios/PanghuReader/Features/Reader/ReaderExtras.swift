@@ -248,6 +248,7 @@ struct ChapterCommentsSection: View {
     let provider: (any ReaderDataProvider)?
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
+    var suppressTap = false
 
     private struct Item: Identifiable {
         let marker: DpMarker
@@ -305,7 +306,9 @@ struct ChapterCommentsSection: View {
                     .font(.caption2)
                     .foregroundStyle(theme.text.opacity(0.5))
                 Spacer()
-                Button(action: onOpenAll) {
+                Button {
+                    if !suppressTap { onOpenAll() }
+                } label: {
                     HStack(spacing: 2) {
                         Text("全部段评")
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
@@ -319,7 +322,7 @@ struct ChapterCommentsSection: View {
             if items.isEmpty {
                 ForEach(fallbackMarkers) { marker in
                     Button {
-                        onOpen(marker)
+                        if !suppressTap { onOpen(marker) }
                     } label: {
                         HStack(spacing: 8) {
                             Text(marker.paragraph < 0 ? "章节标题" : "第 \(marker.paragraph + 1) 段")
@@ -341,7 +344,7 @@ struct ChapterCommentsSection: View {
             } else {
                 ForEach(items) { item in
                     Button {
-                        onOpen(item.marker)
+                        if !suppressTap { onOpen(item.marker) }
                     } label: {
                         chapterCommentCard(item)
                     }
@@ -660,6 +663,8 @@ struct ChapterCommentsPage: View {
     let onPreviousChapter: () -> Void
     let onZoneTap: (CGFloat, CGFloat) -> Void
 
+    @State private var suppressTap = false
+
     var body: some View {
         GeometryReader { geo in
             ScrollView {
@@ -671,9 +676,12 @@ struct ChapterCommentsPage: View {
                         theme: theme,
                         provider: provider,
                         onOpen: onOpen,
-                        onOpenAll: onOpenAll
+                        onOpenAll: onOpenAll,
+                        suppressTap: suppressTap
                     )
-                    Button(action: onNextChapter) {
+                    Button {
+                        if !suppressTap { onNextChapter() }
+                    } label: {
                         Text(hasNext ? "下一章 →" : "已是最后一章")
                             .font(.callout.weight(.medium))
                             .foregroundStyle(theme.text.opacity(0.7))
@@ -690,20 +698,33 @@ struct ChapterCommentsPage: View {
             .background(theme.background)
             .gesture(
                 SpatialTapGesture().onEnded { value in
+                    guard !suppressTap else { return }
                     onZoneTap(value.location.x, max(1, geo.size.width))
                 }
             )
             .simultaneousGesture(
-                DragGesture(minimumDistance: 40).onEnded { value in
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
-                    if dx < 0 {
-                        if hasNext { onNextChapter() }
-                    } else {
-                        onPreviousChapter()
+                DragGesture(minimumDistance: 8)
+                    .onChanged { value in
+                        let dx = abs(value.translation.width)
+                        let dy = abs(value.translation.height)
+                        if dx > 10 || dy > 10 {
+                            suppressTap = true
+                        }
                     }
-                }
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        if abs(dx) > 60, abs(dx) > abs(dy) * 1.5 {
+                            if dx < 0 {
+                                if hasNext { onNextChapter() }
+                            } else {
+                                onPreviousChapter()
+                            }
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            suppressTap = false
+                        }
+                    }
             )
         }
     }

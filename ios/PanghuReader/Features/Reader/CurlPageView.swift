@@ -777,7 +777,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         }
 
         private func go(to index: Int) {
-            guard !pageList.isEmpty else { return }
+            guard !turning, !isWaitingForBoundary, !pageList.isEmpty else { return }
             let target = min(max(0, index), pageList.count - 1)
             guard target != current else { return }
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
