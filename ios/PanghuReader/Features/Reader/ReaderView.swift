@@ -874,9 +874,21 @@ struct ReaderView: View {
     private func loadDpCardImages() {
         let cards = dpCards
         guard !cards.isEmpty else { return }
+        // 预加载阶段已经把图片放进共享存储，先同步填上，首帧组版就能带上卡片，
+        // 不会先排无卡片版再重排。
+        for card in cards where dpCardImages[card.src] == nil {
+            if let cached = DpCardImageStore.shared.image(for: card.src) {
+                dpCardImages[card.src] = cached
+            }
+        }
         Task {
             for card in cards where !card.src.isEmpty && dpCardImages[card.src] == nil {
+                if let cached = DpCardImageStore.shared.image(for: card.src) {
+                    dpCardImages[card.src] = cached
+                    continue
+                }
                 if let image = await loadDpCardImage(card) {
+                    DpCardImageStore.shared.set(image, for: card.src)
                     dpCardImages[card.src] = image
                 }
             }
@@ -905,15 +917,16 @@ struct ReaderView: View {
         return UIImage(data: data)?.removingNearWhiteBackground()
     }
 
-    private func inlineDpCardImage(_ cards: [DpCard], width: CGFloat) -> UIImage? {
+    private func inlineDpCardImage(_ cards: [DpCard], width: CGFloat, images: [String: UIImage]? = nil) -> UIImage? {
+        let sourceImages = images ?? dpCardImages
         guard width > 0,
               !cards.isEmpty,
-              cards.allSatisfy({ dpCardImages[$0.src] != nil }) else { return nil }
-        let key = "dpcard|\(cards.map(\.src).joined(separator: "|"))|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)" as NSString
+              cards.allSatisfy({ sourceImages[$0.src] != nil }) else { return nil }
+        let key = "dpcard|\(cards.map(\.src).joined(separator: "|"))|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)|glassv2" as NSString
         if let cached = GodCommentImageCache.shared.object(forKey: key) { return cached }
         let base = ImageRenderer(content: InlineDpCardStack(
             cards: cards,
-            images: dpCardImages,
+            images: sourceImages,
             theme: theme,
             width: width
         ))
@@ -928,7 +941,7 @@ struct ReaderView: View {
         let targetHeight = CGFloat(rows) * lineUnit
         let renderer = ImageRenderer(content: InlineDpCardStack(
             cards: cards,
-            images: dpCardImages,
+            images: sourceImages,
             theme: theme,
             width: width,
             targetHeight: targetHeight
@@ -2278,7 +2291,13 @@ struct ReaderView: View {
     /// 跨章节的翻页由分页器加载真实相邻页后，用系统分页器翻过去。
     /// 后台把下一章的纯文本排版先做好；切章时 layout 缓存可直接命中。
     @MainActor
-    private func prewarmLayout(index target: Int, text: String, title: String) {
+    /// 后台按真实正文 + 段评气泡 + 神评卡片预先完成分页。
+    /// 打开章节时 CurlPaginator 会命中同一份 layout cache，不再现场重新分页。
+    @MainActor
+    private func prewarmLayout(index target: Int, text: String, title: String,
+                               markers: [DpMarker], cards: [DpCard],
+                               discussions: [ParagraphDiscussion],
+                               sourceImages: [String: UIImage]) {
         guard curlViewSize.width > 1, curlViewSize.height > 1 else { return }
         let topInset = max(CGFloat(topPadding), windowSafeAreaInsets.top)
         let hudBottomReserve: CGFloat = (showPageHUD || showPercentHUD) ? 20 : 0
@@ -2287,7 +2306,7 @@ struct ReaderView: View {
             width: max(120, curlViewSize.width - leftPadding - rightPadding),
             height: max(160, curlViewSize.height - topInset - bottomInset)
         )
-        let config = CurlPageConfig(
+        var config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
             paragraphSpacing: paragraphSpacing,
@@ -2303,24 +2322,48 @@ struct ReaderView: View {
             backgroundDim: readerBackgroundDim,
             backgroundKey: readerBackgroundKey
         )
-        let paragraphs = text.components(separatedBy: "\n")
+        let paragraphs = text.components(separatedBy: "
+")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         var body = ""
         var map: [Int] = []
-        if !title.isEmpty {
-            let prefix = "　" + title + "\n\n"
-            body += prefix
-            map.append(contentsOf: Array(repeating: 0, count: (prefix as NSString).length))
-        }
-        for (offset, paragraph) in paragraphs.enumerated() {
-            body += paragraph
-            map.append(contentsOf: Array(repeating: offset, count: (paragraph as NSString).length))
-            if offset + 1 < paragraphs.count {
-                body += "\n"
-                map.append(offset)
+        func append(_ value: String, paragraph: Int) {
+            body += value
+            let length = (value as NSString).length
+            if length > 0 {
+                map.append(contentsOf: Array(repeating: paragraph, count: length))
             }
         }
+        if !title.isEmpty {
+            var prefix = "　" + title
+            if let marker = markers.first(where: { $0.paragraph == -1 }) {
+                prefix += " 💬\(marker.count)/-1"
+            }
+            prefix += "\n\n"
+            append(prefix, paragraph: 0)
+        }
+        let cardWidth = max(140, size.width)
+        var cardImages: [Int: UIImage] = [:]
+        for (offset, paragraph) in paragraphs.enumerated() {
+            append(paragraph, paragraph: offset)
+            if let marker = markers.first(where: { $0.paragraph == offset }) {
+                append(" 💬\(marker.count)/\(offset)", paragraph: offset)
+            }
+            let paragraphCards = cards.filter { $0.paragraph == offset }
+            if let image = inlineDpCardImage(paragraphCards, width: cardWidth, images: sourceImages) {
+                cardImages[offset] = image
+                append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
+            } else if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
+                      let hot = discussion.hot,
+                      let image = godCommentImage(hot, width: cardWidth) {
+                cardImages[offset] = image
+                append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
+            }
+            if offset + 1 < paragraphs.count { append("\n", paragraph: offset) }
+        }
+        config.inlineCardImages = cardImages
+        config.inlineCardWidth = cardWidth
         _ = CurlPaginator.layout(text: body, size: size, config: config, paragraphMap: map)
     }
 
@@ -2390,17 +2433,27 @@ struct ReaderView: View {
             if provider.kind == .local, !cachedMarkers.isEmpty {
                 prefetchDpWebPages(for: cachedMarkers, provider: provider)
             }
-            _ = cachedDP
+            let title = cachedText?.title ?? (titles.indices.contains(target) ? titles[target].title : "")
+            await prewarmPreparedChapter(
+                index: target,
+                text: cachedText?.text ?? "",
+                title: title,
+                markers: cachedDP.markers,
+                cards: cachedDP.cards,
+                discussions: cachedDiscussions ?? [],
+                provider: provider
+            )
             return
         }
 
-        if cachedText == nil {
+        var resolvedText = cachedText?.text
+        if resolvedText == nil {
             guard let text = try? await provider.content(index: target, convert: nil),
                   !Task.isCancelled,
                   provider.book.bookUrl == providerBookUrl else { return }
             let title = titles.indices.contains(target) ? titles[target].title : ""
             ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text)
-            prewarmLayout(index: target, text: text, title: title)
+            resolvedText = text
         }
 
         var dpResult: DpCommentsResult? = cachedDP.map {
@@ -2465,9 +2518,53 @@ struct ReaderView: View {
             )
         }
 
+        if let resolvedText {
+            let title = titles.indices.contains(target) ? titles[target].title : ""
+            await prewarmPreparedChapter(
+                index: target,
+                text: resolvedText,
+                title: title,
+                markers: dpResult?.markers ?? [],
+                cards: dpResult?.cards ?? [],
+                discussions: ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) ?? [],
+                provider: provider
+            )
+        }
+
         if provider.kind == .local, let dpResult, !dpResult.markers.isEmpty {
             prefetchDpWebPages(for: dpResult.markers, provider: provider)
         }
+    }
+
+    private func prewarmPreparedChapter(
+        index: Int,
+        text: String,
+        title: String,
+        markers: [DpMarker],
+        cards: [DpCard],
+        discussions: [ParagraphDiscussion],
+        provider: any ReaderDataProvider
+    ) async {
+        guard !text.isEmpty, !Task.isCancelled else { return }
+        var sourceImages: [String: UIImage] = [:]
+        for card in cards {
+            if let cached = DpCardImageStore.shared.image(for: card.src) {
+                sourceImages[card.src] = cached
+            } else if let image = await loadDpCardImage(card) {
+                DpCardImageStore.shared.set(image, for: card.src)
+                sourceImages[card.src] = image
+            }
+        }
+        if Task.isCancelled { return }
+        prewarmLayout(
+            index: index,
+            text: text,
+            title: title,
+            markers: markers,
+            cards: cards,
+            discussions: discussions,
+            sourceImages: sourceImages
+        )
     }
 
     /// 预取段评详情第一页（10 条），打开面板时先显示缓存的引用原文和评论。

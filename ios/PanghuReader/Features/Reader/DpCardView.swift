@@ -97,7 +97,9 @@ struct DpCardView: View {
 
     private func apply(_ data: Data) {
         if let image = UIImage(data: data) {
-            self.image = image.removingNearWhiteBackground()
+            let cleaned = image.removingNearWhiteBackground()
+            DpCardImageStore.shared.set(cleaned, for: card.src)
+            self.image = cleaned
             return
         }
         if let text = String(data: data, encoding: .utf8), text.contains("<svg") {

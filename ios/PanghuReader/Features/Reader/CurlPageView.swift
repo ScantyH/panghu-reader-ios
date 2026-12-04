@@ -646,6 +646,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private var turning = false
         private var boundaryTurning = false
         private var pendingBoundary: Int?
+        private var queuedTarget: Int?
         var chapterKey = ""
         var isWaitingForBoundary: Bool { pendingBoundary != nil }
         var lastSize: CGSize = .zero
@@ -660,6 +661,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             let incomingKey = chapterKey
             let pending = pendingBoundary
             pendingBoundary = nil
+            queuedTarget = nil
             boundaryTurning = false
             self.chapterKey = incomingKey
             pageList = pages
@@ -758,11 +760,12 @@ struct CurlPagerView: UIViewControllerRepresentable {
             vc.onTap = { [weak self] x in
                 guard let self else { return }
                 let width = self.controller?.view.bounds.width ?? 1
+                let logical = self.queuedTarget ?? self.current
                 if x < width * 0.3 {
-                    if self.current > 0 { self.go(to: self.current - 1) }
+                    if logical > 0 { self.go(to: logical - 1) }
                     else { self.performBoundaryTurn(forward: false) }
                 } else if x > width * 0.7 {
-                    if self.current + 1 < self.pageList.count { self.go(to: self.current + 1) }
+                    if logical + 1 < self.pageList.count { self.go(to: logical + 1) }
                     else { self.performBoundaryTurn(forward: true) }
                 } else {
                     self.parent.onCenterTap()
@@ -777,17 +780,34 @@ struct CurlPagerView: UIViewControllerRepresentable {
         }
 
         private func go(to index: Int) {
-            guard !turning, !isWaitingForBoundary, !pageList.isEmpty else { return }
+            guard !pageList.isEmpty else { return }
             let target = min(max(0, index), pageList.count - 1)
             guard target != current else { return }
+            // 翻页动画期间不丢弃快速输入，先记录最终目标；
+            // 当前动画结束后再逐次追过去，保证每次点击都算数且状态不乱。
+            if turning || isWaitingForBoundary {
+                queuedTarget = target
+                return
+            }
+            startGo(to: target)
+        }
+
+        private func startGo(to target: Int) {
+            guard let controller, !pageList.isEmpty else { return }
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
             turning = true
-            controller?.setViewControllers([pageController(for: target)], direction: direction, animated: parent.turnMode != "none") { [weak self] _ in
+            controller.setViewControllers([pageController(for: target)], direction: direction, animated: parent.turnMode != "none") { [weak self] _ in
                 guard let self else { return }
                 self.current = target
                 self.turning = false
                 self.parent.currentIndex = target
                 self.parent.onPageChanged(target, self.pageList[target].start)
+                if let next = self.queuedTarget {
+                    self.queuedTarget = nil
+                    if next != self.current {
+                        self.startGo(to: next)
+                    }
+                }
             }
         }
 
