@@ -661,6 +661,7 @@ struct ChapterCommentsPage: View {
     let onOpenAll: () -> Void
     let onNextChapter: () -> Void
     let onPreviousChapter: () -> Void
+    let onPreviousPage: () -> Void
     let onZoneTap: (CGFloat, CGFloat) -> Void
 
     @State private var suppressTap = false
@@ -718,7 +719,8 @@ struct ChapterCommentsPage: View {
                             if dx < 0 {
                                 if hasNext { onNextChapter() }
                             } else {
-                                onPreviousChapter()
+                                // 本章说页右滑先回本章正文最后一页，不能直接跨到上一章。
+                                onPreviousPage()
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {

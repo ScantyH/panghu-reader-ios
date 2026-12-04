@@ -809,6 +809,9 @@ struct ReaderView: View {
                             onPreviousChapter: {
                                 if index > 0 { boundaryRequest = -1 }
                             },
+                            onPreviousPage: {
+                                curlPageIndex = max(0, curlPageIndex - 1)
+                            },
                             onZoneTap: { x, width in
                                 // 和卡片/按钮的点击错开：卡片会先设置 lastDPTap，这里就不再翻页
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
