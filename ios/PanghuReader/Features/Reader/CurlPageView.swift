@@ -342,10 +342,16 @@ enum CurlPaginator {
         paragraphMap: [Int] = []
     ) -> CurlChapterLayout {
         let cardSignature = config.inlineCardImages.keys.sorted().map { String($0) }.joined(separator: ",")
-        let key = "\(text.hashValue)|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
+        let key = "\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
+        if let persisted = CurlLayoutDiskCache.pages(for: key) {
+            let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap, cachedPages: persisted)
+            CurlLayoutCache.shared.set(key, result)
+            return result
+        }
         let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
         CurlLayoutCache.shared.set(key, result)
+        CurlLayoutDiskCache.save(pages: result.pages, layoutKey: key)
         return result
     }
 
@@ -354,10 +360,11 @@ enum CurlPaginator {
         text: String,
         size: CGSize,
         config: CurlPageConfig,
-        paragraphMap: [Int]
+        paragraphMap: [Int],
+        cachedPages: [CurlPage]? = nil
     ) -> CurlChapterLayout {
         if config.fixedLineCount {
-            return fixedLineLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
+            return fixedLineLayout(text: text, size: size, config: config, paragraphMap: paragraphMap, cachedPages: cachedPages)
         }
         let (attributed, plainMap) = config.makeAttributed(text)
         let storage = NSTextStorage(attributedString: attributed)
@@ -368,6 +375,18 @@ enum CurlPaginator {
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
         layoutManager.ensureLayout(for: container)
+        if let cachedPages {
+            return CurlChapterLayout(
+                storage: storage,
+                layoutManager: layoutManager,
+                textContainer: container,
+                textInsets: config.textInsets,
+                theme: config.theme,
+                backgroundImage: config.backgroundImage,
+                backgroundDim: config.backgroundDim,
+                pages: cachedPages
+            )
+        }
 
         let glyphCount = layoutManager.numberOfGlyphs
         // 统一给底部留一行行高：分页与绘制使用同一块正文矩形，
@@ -432,7 +451,8 @@ enum CurlPaginator {
         text: String,
         size: CGSize,
         config: CurlPageConfig,
-        paragraphMap: [Int]
+        paragraphMap: [Int],
+        cachedPages: [CurlPage]? = nil
     ) -> CurlChapterLayout {
         // 字号吸附 0.5 磅、行距吸附 0.05；段距保留原始值，下面按实际占行计算。
         var adjusted = config
@@ -455,6 +475,19 @@ enum CurlPaginator {
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
         layoutManager.ensureLayout(for: container)
+
+        if let cachedPages {
+            return CurlChapterLayout(
+                storage: storage,
+                layoutManager: layoutManager,
+                textContainer: container,
+                textInsets: adjusted.textInsets,
+                theme: adjusted.theme,
+                backgroundImage: adjusted.backgroundImage,
+                backgroundDim: adjusted.backgroundDim,
+                pages: cachedPages
+            )
+        }
 
         let glyphCount = layoutManager.numberOfGlyphs
         var pages: [CurlPage] = []
