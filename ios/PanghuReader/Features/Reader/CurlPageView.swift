@@ -342,7 +342,7 @@ enum CurlPaginator {
         paragraphMap: [Int] = []
     ) -> CurlChapterLayout {
         let cardSignature = config.inlineCardImages.keys.sorted().map { String($0) }.joined(separator: ",")
-        let key = "\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
+        let key = "v2|\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
         if let persisted = CurlLayoutDiskCache.pages(for: key) {
             let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap, cachedPages: persisted)
@@ -505,10 +505,16 @@ enum CurlPaginator {
             let rawGap = lastLineBottom > 0 ? max(0, rect.minY - lastLineBottom) : 0
             let gapRows = max(0, rawGap / lineHeight)
             // 卡片附件可能占多行，按行高折算行数；普通文本行恒为 1 行。
-            // 这里必须用 round 而不是 ceil：TextKit 的行高会向上取整到像素，
-            // 普通行 rect.height / lineHeight 常常是 1.000x，ceil 会误判成 2 行，
-            // 导致每页只排一半正文、底部空出一大块。
-            let lineRows = max(1, (rect.height / lineHeight).rounded())
+            // 卡片用 ceil：卡片图实际高度只要比预留行多一点点，round 会少算一行，
+            // 绘制到底部时就会被 textRect 裁掉。文本仍用 round，避免像素误差多算一行。
+            let charIndex = layoutManager.characterIndexForGlyph(at: glyphRange.location)
+            let isAttachment = layoutManager.textStorage?.attribute(
+                .attachment,
+                at: min(charIndex, max(0, (layoutManager.textStorage?.length ?? 1) - 1)),
+                effectiveRange: nil
+            ) != nil
+            let rawRows = rect.height / lineHeight
+            let lineRows: CGFloat = isAttachment ? max(1, ceil(rawRows - 0.01)) : max(1, rawRows.rounded())
             if !pageOpen {
                 pageOpen = true
                 // 页首如果承接段后间距，把这段空白也算进行格，避免下一页多出一行。
