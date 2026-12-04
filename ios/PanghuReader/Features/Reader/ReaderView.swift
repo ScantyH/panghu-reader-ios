@@ -2293,7 +2293,6 @@ struct ReaderView: View {
     @MainActor
     /// 后台按真实正文 + 段评气泡 + 神评卡片预先完成分页。
     /// 打开章节时 CurlPaginator 会命中同一份 layout cache，不再现场重新分页。
-    @MainActor
     private func prewarmLayout(index target: Int, text: String, title: String,
                                markers: [DpMarker], cards: [DpCard],
                                discussions: [ParagraphDiscussion],
