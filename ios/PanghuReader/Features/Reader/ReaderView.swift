@@ -261,7 +261,15 @@ struct ReaderView: View {
             }
 
             if !showChrome {
-                if turnMode != "scroll", showChapterHUD, smallChapterTitleVisible {
+                // 大章节名浮层与小章节名 HUD 用同一套定位（frame 对齐 + safeAreaPadding(.top, 2)），
+                // 左上角同点；两者互斥：第一页/章首显示大标题，之后切小章节名。
+                if bigChapterTitleVisible {
+                    bigChapterTitle
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudAlignment(chapterHUDAlign))
+                        .safeAreaPadding(.top, 2)
+                        .zIndex(2)
+                }
+                if showChapterHUD, smallChapterTitleVisible {
                     chapterHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudAlignment(chapterHUDAlign))
                         .safeAreaPadding(.top, 2)
@@ -715,8 +723,11 @@ struct ReaderView: View {
             letterSpacing: letterSpacing,
             theme: theme,
             textInsets: UIEdgeInsets(top: topInset, left: leftPadding, bottom: bottomInset, right: rightPadding),
-            title: chapterTitle.isEmpty ? "" : "　" + chapterTitle,
+            // 大章节名已移出正文文本流，改由浮层在与小章节名 HUD 相同的左上坐标绘制（见 bigChapterTitle）；
+            // 正文不再拼标题前缀，页偏移全部是纯正文坐标。第一页靠 firstPageTitleReserve 让出标题高度。
+            title: "",
             titleFontSize: fontSize * titleScale,
+            firstPageTitleReserve: chapterTitle.isEmpty ? 0 : curlTitleReserve,
             backgroundImage: readerBackgroundImage,
             backgroundDim: readerBackgroundDim,
             backgroundKey: readerBackgroundKey
@@ -740,16 +751,6 @@ struct ReaderView: View {
                 paragraphMap.append(contentsOf: Array(repeating: paragraph, count: length))
             }
         }
-
-        var titlePrefix = ""
-        if !chapterTitle.isEmpty {
-            titlePrefix = "　" + chapterTitle
-            if let marker = sortedMarkers.first(where: { $0.paragraph == -1 }) {
-                titlePrefix += " 💬\(marker.count)/-1"
-            }
-            titlePrefix += "\n\n"
-        }
-        appendText(titlePrefix, paragraph: 0)
 
         for (offset, paragraph) in paragraphs.enumerated() {
             appendText(paragraph, paragraph: offset)
@@ -803,9 +804,10 @@ struct ReaderView: View {
                         let paragraph = displayPages.indices.contains(page) ? displayPages[page].paragraph : 0
                         topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
                         if displayPages.indices.contains(page), displayPages[page].kind == .text {
-                            // 记下本页真实页首（换算回正文坐标），外观/设置重排后按它恢复；
-                            // 不能用页首段的段首——页从段落中间开始时段首在上一页，会回翻一页。
-                            curlPageStartOffset = max(0, displayPages[page].start - curlTitlePrefixLength)
+                            // 记下本页真实页首（正文已无标题前缀，page.start 就是正文坐标），
+                            // 外观/设置重排后按它恢复；不能用页首段的段首——
+                            // 页从段落中间开始时段首在上一页，会回翻一页。
+                            curlPageStartOffset = displayPages[page].start
                         }
                         scheduleSave()
                     },
@@ -1030,22 +1032,11 @@ struct ReaderView: View {
         return result
     }
 
-    /// 排版文本中标题前缀的长度。page.start 是含前缀的排版坐标，
-    /// curlTargetOffset 是不含前缀的正文坐标，两边换算统一走这里，避免算法漂移。
-    private var curlTitlePrefixLength: Int {
-        guard !chapterTitle.isEmpty else { return 0 }
-        var length = 1 + chapterTitle.count + 2 // "　" + 标题 + "\n\n"
-        if let count = sortedMarkers.first(where: { $0.paragraph == -1 })?.count {
-            length += " 💬\(count)/-1".count
-        }
-        return length
-    }
-
     private func syncCurlPage(_ pages: [CurlPage]) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
-        let titlePrefix = curlTitlePrefixLength
-        let target = curlTargetOffset + titlePrefix
+        // 正文已无标题前缀，curlTargetOffset 与 page.start 同为正文坐标，直接比对。
+        let target = curlTargetOffset
         let textPages = pages.enumerated().filter { $0.element.kind == .text }
         guard let match = textPages.last(where: { $0.element.start <= target }) ?? textPages.first else { return }
         let page = match.offset
@@ -1055,7 +1046,7 @@ struct ReaderView: View {
         titleScrolledOut = page > 0
         topParagraph = min(max(0, pages[page].paragraph), max(0, paragraphs.count - 1))
         // 定位成功后把本页真实页首记下来（正文坐标），供外观/设置重排时精确恢复。
-        curlPageStartOffset = max(0, pages[page].start - titlePrefix)
+        curlPageStartOffset = pages[page].start
     }
 
     // MARK: - 正文
@@ -1075,42 +1066,13 @@ struct ReaderView: View {
                             }
                         )
                     if !chapterTitle.isEmpty {
-                        HStack(alignment: .center, spacing: 10) {
-                            Text(chapterTitle)
-                                .font(bodyFont(size: fontSize * titleScale).weight(.bold))
-                                .foregroundStyle(theme.text)
-                            if let titleMarker = dpMarkers.first(where: { $0.paragraph == -1 }) {
-                                Button {
-                                    lastDPTap = Date()
-                                    dpPanelQuote = chapterTitle
-                                    dpPanelTarget = titleMarker
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "text.bubble")
-                                        Text("\(titleMarker.count)")
-                                    }
-                                    .font(.caption2)
-                                    .foregroundStyle(theme.text.opacity(0.65))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(theme.text.opacity(0.08), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .background(
-                                    GeometryReader { geometry in
-                                        Color.clear.preference(
-                                            key: DPBubbleFrameKey.self,
-                                            value: [-1: geometry.frame(in: .named("reader"))]
-                                        )
-                                    }
-                                )
-                                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
-                            }
-                        }
-                        .padding(.leading, 30)
-                        .padding(.top, 2)
-                        .padding(.bottom, 4)
-                        .id("title")
+                        // 大章节名改由浮层绘制（bigChapterTitle，与小章节名 HUD 同一左上位置）；
+                        // 流里只留等高空白：旧标题块高 = 行高 + 上 2 + 下 4，
+                        // 占位同高，正文第一行起始位置与改动前一致、不与浮层重叠。
+                        // "title" id 挂在占位上，翻章/续读 scrollTo("title") 回顶部行为不变。
+                        Color.clear
+                            .frame(height: bigTitleLineHeight + 6)
+                            .id("title")
                     }
                     // 在正文第一行之前的神评论 / 本章说卡片，后端把段落序号标记成 -1
                     // 章节级“本章讨论”卡片不在这里铺，统一放到章末“本章说”。
@@ -1311,6 +1273,50 @@ struct ReaderView: View {
             .contentShape(Rectangle())
             .shadow(color: theme.background.opacity(0.6), radius: 2)
             .allowsHitTesting(false)
+    }
+
+    /// 大章节名浮层：与 chapterHUD 完全相同的定位与内边距
+    /// （外层 frame 对齐 + safeAreaPadding(.top, 2) 在 body 的浮层块里统一加，
+    /// 这里 leading 同样是 leftPadding + 30、vertical 同样是 2），只是字体保持大版。
+    /// 所以第一页大标题的左上角与后续页小章节名的左上角是同一个点。
+    /// 标题文字本身不拦截手势（翻页/呼出控制条照常），只有段评气泡按钮可点。
+    private var bigChapterTitle: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(chapterTitle)
+                .font(bodyFont(size: fontSize * titleScale).weight(.bold))
+                .lineLimit(1)
+                .foregroundStyle(theme.text)
+                .shadow(color: theme.background.opacity(0.6), radius: 2)
+                .allowsHitTesting(false)
+            if let titleMarker = sortedMarkers.first(where: { $0.paragraph == -1 }) {
+                Button {
+                    openDpPanel(titleMarker)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "text.bubble")
+                        Text("\(titleMarker.count)")
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(theme.text.opacity(0.65))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(theme.text.opacity(0.08), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .background(
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: DPBubbleFrameKey.self,
+                            value: [-1: geometry.frame(in: .named("reader"))]
+                        )
+                    }
+                )
+                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
+            }
+        }
+        .padding(.leading, leftPadding + 30)
+        .padding(.trailing, 10)
+        .padding(.vertical, 2)
     }
 
     private var pageHUD: some View {
@@ -1677,6 +1683,28 @@ struct ReaderView: View {
     /// 按页翻动：把视口下方最近的段落顶到顶部，约等于翻一页。
     private func bodyFont(size: Double) -> Font {
         fontName.isEmpty ? .system(size: size) : .custom(fontName, size: size)
+    }
+
+    /// 大章节名字体（fontSize × titleScale、粗体）的单行行高。
+    /// 浮层标题的留白统一按它算，保证分页预留、滚动占位与实际绘制的标题同高。
+    private var bigTitleLineHeight: CGFloat {
+        let size = CGFloat(fontSize * titleScale)
+        let font = fontName.isEmpty
+            ? UIFont.boldSystemFont(ofSize: size)
+            : (UIFont(name: fontName, size: size) ?? UIFont.boldSystemFont(ofSize: size))
+        return font.lineHeight
+    }
+
+    /// 分页模式第一页给浮层大标题让出的高度：标题行高 + 浮层上下内边距 4 + 与正文的间隔 6。
+    private var curlTitleReserve: CGFloat {
+        ceil(bigTitleLineHeight) + 10
+    }
+
+    /// 大标题浮层是否显示：分页第 1 页、滚动未滚出顶部时。
+    /// 与小章节名 HUD 互斥，两者在同一个左上位置做大小切换。
+    private var bigChapterTitleVisible: Bool {
+        guard !chapterTitle.isEmpty else { return false }
+        return turnMode == "scroll" ? !titleScrolledOut : chapterPage == 1
     }
 
     private func indented(_ paragraph: String) -> String {
@@ -2208,7 +2236,9 @@ struct ReaderView: View {
     private func handleScroll(_ y: CGFloat) {
         defer { lastScrollY = y }
         lastScrollAt = Date()
-        let out = y < -34
+        // 滚过标题占位高度（大标题行高 + 上下留白 6，与流内占位同高）就算标题滚出：
+        // 浮层大标题隐藏，切回同位置的小章节名 HUD。默认字号下约 34pt，与旧固定阈值一致。
+        let out = y < -(bigTitleLineHeight + 6)
         if out != titleScrolledOut { titleScrolledOut = out }
         guard lastScrollY != 0 else { return }
         let delta = y - lastScrollY
@@ -2411,8 +2441,10 @@ struct ReaderView: View {
             letterSpacing: letterSpacing,
             theme: theme,
             textInsets: UIEdgeInsets(top: topInset, left: leftPadding, bottom: bottomInset, right: rightPadding),
-            title: title.isEmpty ? "" : "　" + title,
+            // 与 curlPager 正式排版保持同一份 config：标题不进正文，第一页预留标题高度。
+            title: "",
             titleFontSize: fontSize * titleScale,
+            firstPageTitleReserve: title.isEmpty ? 0 : curlTitleReserve,
             backgroundImage: readerBackgroundImage,
             backgroundDim: readerBackgroundDim,
             backgroundKey: readerBackgroundKey
@@ -2428,14 +2460,6 @@ struct ReaderView: View {
             if length > 0 {
                 map.append(contentsOf: Array(repeating: paragraph, count: length))
             }
-        }
-        if !title.isEmpty {
-            var prefix = "　" + title
-            if let marker = markers.first(where: { $0.paragraph == -1 }) {
-                prefix += " 💬\(marker.count)/-1"
-            }
-            prefix += "\n\n"
-            append(prefix, paragraph: 0)
         }
         let cardWidth = max(140, size.width)
         var cardImages: [Int: UIImage] = [:]

@@ -38,6 +38,19 @@ final class CurlChapterLayout {
     let backgroundDim: Double
     let pages: [CurlPage]
     let textLength: Int
+    /// 第一页顶部给浮层大章节名留的高度；只有第一页正文的绘制/命中换算要多让出这一截。
+    let firstPageTitleReserve: CGFloat
+
+    private func isFirstTextPage(_ page: CurlPage) -> Bool {
+        guard page.kind == .text,
+              let first = pages.first(where: { $0.kind == .text }) else { return false }
+        return page.start == first.start && page.glyphRange == first.glyphRange
+    }
+
+    /// 这一页正文第一行的实际顶部：第一页在常规上边距之外再加标题预留。
+    func topInset(for page: CurlPage) -> CGFloat {
+        textInsets.top + (isFirstTextPage(page) ? firstPageTitleReserve : 0)
+    }
 
     /// 分页只决定“这一页装哪些行”；绘制时把这一页的剩余高度平均摊到行与行之间，
     /// 使第一行贴住上边距、最后一行贴住下边距。这样页首、页底基线都稳定，
@@ -64,7 +77,7 @@ final class CurlChapterLayout {
         guard lines.count > 1,
               let first = lines.first,
               let last = lines.last else { return 0 }
-        let available = max(0, boundsHeight - textInsets.top - textInsets.bottom)
+        let available = max(0, boundsHeight - topInset(for: page) - textInsets.bottom)
         let contentHeight = max(0, last.rect.maxY - first.rect.minY)
         return max(0, (available - contentHeight) / CGFloat(lines.count - 1))
     }
@@ -87,14 +100,15 @@ final class CurlChapterLayout {
     func containerPoint(for point: CGPoint, page: CurlPage,
                         boundsWidth: CGFloat, boundsHeight: CGFloat) -> CGPoint {
         let left = horizontalOffset(for: boundsWidth)
+        let top = topInset(for: page)
         let lines = renderedLines(for: page)
         guard let first = lines.first else {
-            return CGPoint(x: point.x - left, y: point.y - textInsets.top)
+            return CGPoint(x: point.x - left, y: point.y - top)
         }
         let gap = lineGapExtra(for: page, boundsHeight: boundsHeight)
         let contentTop = first.rect.minY
         for (offset, line) in lines.enumerated() {
-            let minY = textInsets.top + (line.rect.minY - contentTop) + CGFloat(offset) * gap
+            let minY = top + (line.rect.minY - contentTop) + CGFloat(offset) * gap
             let maxY = minY + line.rect.height
             if point.y >= minY, point.y <= maxY {
                 return CGPoint(
@@ -103,7 +117,7 @@ final class CurlChapterLayout {
                 )
             }
         }
-        return CGPoint(x: point.x - left, y: point.y - textInsets.top)
+        return CGPoint(x: point.x - left, y: point.y - top)
     }
 
     init(
@@ -114,7 +128,8 @@ final class CurlChapterLayout {
         theme: ReaderTheme,
         backgroundImage: UIImage?,
         backgroundDim: Double,
-        pages: [CurlPage]
+        pages: [CurlPage],
+        firstPageTitleReserve: CGFloat = 0
     ) {
         self.storage = storage
         self.layoutManager = layoutManager
@@ -125,6 +140,7 @@ final class CurlChapterLayout {
         self.backgroundDim = backgroundDim
         self.pages = pages
         self.textLength = storage.length
+        self.firstPageTitleReserve = firstPageTitleReserve
     }
 }
 
@@ -140,6 +156,12 @@ struct CurlPageConfig {
     var textInsets: UIEdgeInsets = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
     var title: String = ""
     var titleFontSize: Double = 24
+    /// 第一页顶部为浮层大章节名预留的高度（pt）。大标题已移出正文文本流，
+    /// 改由 ReaderView 的浮层在与小章节名 HUD 相同的左上坐标绘制；
+    /// 第一页正文整体下移这个高度、少排对应行数，避免与浮层标题重叠。
+    /// title 不再拼进正文（makeAttributed 的标题样式因此不会命中），
+    /// 字段保留只为兼容既有缓存 key 组成。
+    var firstPageTitleReserve: CGFloat = 0
     var backgroundImage: UIImage? = nil
     var backgroundDim: Double = 0
     var backgroundKey: String = ""
@@ -342,7 +364,7 @@ enum CurlPaginator {
         paragraphMap: [Int] = []
     ) -> CurlChapterLayout {
         let cardSignature = config.inlineCardImages.keys.sorted().map { String($0) }.joined(separator: ",")
-        let key = "v2|\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
+        let key = "v3|\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
         if let persisted = CurlLayoutDiskCache.pages(for: key) {
             let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap, cachedPages: persisted)
@@ -384,7 +406,8 @@ enum CurlPaginator {
                 theme: config.theme,
                 backgroundImage: config.backgroundImage,
                 backgroundDim: config.backgroundDim,
-                pages: cachedPages
+                pages: cachedPages,
+                firstPageTitleReserve: config.firstPageTitleReserve
             )
         }
 
@@ -392,6 +415,8 @@ enum CurlPaginator {
         // 统一给底部留一行行高：分页与绘制使用同一块正文矩形，
         // 避免上一页刚好切在段尾、下一页却多塞一行贴到底部。
         let limit = max(1, size.height - config.font.lineHeight - 0.5)
+        // 第一页顶部要给浮层大标题让出预留高度，本页容量相应减小；第二页起恢复常规容量。
+        var currentLimit = max(1, limit - config.firstPageTitleReserve)
         var pages: [CurlPage] = []
 
         if glyphCount > 0 {
@@ -406,7 +431,7 @@ enum CurlPaginator {
                     pageTop = rect.minY
                 }
                 let bottom = rect.maxY - pageTop
-                if bottom > limit, glyphRange.location > pageGlyphStart {
+                if bottom > currentLimit, glyphRange.location > pageGlyphStart {
                     let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
                     pages.append(makePage(
                         glyphStart: pageGlyphStart,
@@ -419,6 +444,7 @@ enum CurlPaginator {
                     pageGlyphStart = glyphRange.location
                     pageCharStart = charRange.location
                     pageTop = rect.minY
+                    currentLimit = limit
                 }
             }
             if pageGlyphStart < glyphCount {
@@ -441,7 +467,8 @@ enum CurlPaginator {
             theme: config.theme,
             backgroundImage: config.backgroundImage,
             backgroundDim: config.backgroundDim,
-            pages: pages
+            pages: pages,
+            firstPageTitleReserve: config.firstPageTitleReserve
         )
     }
 
@@ -465,6 +492,11 @@ enum CurlPaginator {
         )
         let maxRows = max(1, Int(floor((size.height + 0.5) / baseLineHeight)))
         let lineHeight = max(1, size.height / CGFloat(maxRows))
+        // 第一页顶部给浮层大标题留白：预留高度按网格行高折算成行数，只削减第一页的容量，
+        // 绘制端再按同样的点数把第一页正文下移（CurlChapterLayout.topInset），两边对齐不重叠。
+        let reserveRows = config.firstPageTitleReserve > 0
+            ? Int(ceil(config.firstPageTitleReserve / lineHeight)) : 0
+        var currentMaxRows = max(1, maxRows - reserveRows)
         adjusted.lineHeight = 1 + max(0, lineHeight - adjusted.font.lineHeight) / max(1, adjusted.fontSize)
         let (attributed, plainMap) = adjusted.makeAttributed(text)
         let storage = NSTextStorage(attributedString: attributed)
@@ -485,7 +517,8 @@ enum CurlPaginator {
                 theme: adjusted.theme,
                 backgroundImage: adjusted.backgroundImage,
                 backgroundDim: adjusted.backgroundDim,
-                pages: cachedPages
+                pages: cachedPages,
+                firstPageTitleReserve: config.firstPageTitleReserve
             )
         }
 
@@ -527,7 +560,7 @@ enum CurlPaginator {
                 // 一页里塞进的行数会超过页高，底部就会空出一大块（甚至裁掉正文）。
                 rows += gapRows
             }
-            if rows + lineRows > CGFloat(maxRows), rows > 0 {
+            if rows + lineRows > CGFloat(currentMaxRows), rows > 0 {
                 pages.append(makePage(
                     glyphStart: pageGlyphStart,
                     glyphEnd: lastEndGlyph,
@@ -540,11 +573,12 @@ enum CurlPaginator {
                 pageGlyphStart = glyphRange.location
                 pageCharStart = charRange.location
                 rows = gapRows
+                currentMaxRows = maxRows
             }
             rows += lineRows
             lastEndGlyph = NSMaxRange(glyphRange)
             lastLineBottom = rect.maxY
-            if rows >= CGFloat(maxRows) {
+            if rows >= CGFloat(currentMaxRows) {
                 pages.append(makePage(
                     glyphStart: pageGlyphStart,
                     glyphEnd: lastEndGlyph,
@@ -554,6 +588,7 @@ enum CurlPaginator {
                     paragraphMap: paragraphMap
                 ))
                 pageOpen = false
+                currentMaxRows = maxRows
             }
         }
         if pageOpen, pageGlyphStart < glyphCount {
@@ -575,7 +610,8 @@ enum CurlPaginator {
             theme: config.theme,
             backgroundImage: config.backgroundImage,
             backgroundDim: config.backgroundDim,
-            pages: pages
+            pages: pages,
+            firstPageTitleReserve: config.firstPageTitleReserve
         )
     }
 
@@ -929,11 +965,13 @@ private final class CurlTextPageView: UIView {
             UIColor(layout.theme.background).setFill()
             context.fill(bounds)
         }
+        // 第一页正文要让出浮层大标题的预留高度，顶部起点比其它页更低（topInset(for:) 已含预留）。
+        let pageTopInset = layout.topInset(for: page)
         let textRect = CGRect(
             x: 0,
-            y: layout.textInsets.top,
+            y: pageTopInset,
             width: bounds.width,
-            height: max(1, bounds.height - layout.textInsets.top - layout.textInsets.bottom)
+            height: max(1, bounds.height - pageTopInset - layout.textInsets.bottom)
         )
         context.clip(to: textRect)
         let lines = layout.renderedLines(for: page)
@@ -947,7 +985,7 @@ private final class CurlTextPageView: UIView {
             context.saveGState()
             context.translateBy(
                 x: layout.horizontalOffset(for: bounds.width),
-                y: layout.textInsets.top - contentTop + CGFloat(offset) * gap
+                y: pageTopInset - contentTop + CGFloat(offset) * gap
             )
             layout.layoutManager.drawGlyphs(forGlyphRange: line.glyphRange, at: .zero)
             context.restoreGState()
