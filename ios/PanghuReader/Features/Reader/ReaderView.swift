@@ -581,12 +581,15 @@ struct ReaderView: View {
             }
             .ignoresSafeArea()
         } else if let name = theme.backgroundImage {
-            GeometryReader { geometry in
-                Image(name)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .clipped()
+            // 背景图完整显示优先：整图等比缩放不裁切，空余区域用主题底色垫底。
+            ZStack {
+                theme.background
+                GeometryReader { geometry in
+                    Image(name)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
             }
             .ignoresSafeArea()
         } else {

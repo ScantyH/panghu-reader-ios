@@ -949,7 +949,10 @@ private final class CurlTextPageView: UIView {
         context.saveGState()
         if let image = layout.backgroundImage {
             let bounds = self.bounds
-            let scale = max(bounds.width / max(1, image.size.width), bounds.height / max(1, image.size.height))
+            // 背景图完整显示优先：整图等比缩放不裁切，先垫主题底色再居中绘图。
+            UIColor(layout.theme.background).setFill()
+            context.fill(bounds)
+            let scale = min(bounds.width / max(1, image.size.width), bounds.height / max(1, image.size.height))
             let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
             image.draw(in: CGRect(
                 x: (bounds.width - size.width) / 2,

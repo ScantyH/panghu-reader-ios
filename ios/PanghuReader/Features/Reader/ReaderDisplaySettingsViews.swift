@@ -191,7 +191,7 @@ struct ReaderDisplayPanel: View {
                                         if let imageName = theme.backgroundImage {
                                             Image(imageName)
                                                 .resizable()
-                                                .scaledToFill()
+                                                .scaledToFit()
                                         }
                                     }
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
