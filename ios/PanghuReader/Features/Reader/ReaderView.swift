@@ -120,6 +120,15 @@ struct ReaderView: View {
     @State private var boundaryRequest = 0
     @State private var curlTargetOffset = 0
     @State private var lastCurlChapter = -1
+    /// 当前页的真实页首偏移（正文坐标，不含标题前缀，与 curlTargetOffset 同一坐标系）。
+    /// 由 onPageChanged / syncCurlPage 在每次定位后刷新，外观/设置重排时按它精确恢复本页。
+    @State private var curlPageStartOffset = 0
+    /// 外观面板打开时的排版参数快照 key；关闭时与当前 key 比较，没变就不重排。
+    @State private var appearanceKeySnapshot: String?
+    /// 外观面板打开时所在的段落，滚动模式改完外观后按它恢复位置。
+    @State private var appearanceScrollAnchor = 0
+    /// 设置面板打开时「会影响排版几何的屏幕设置」快照 key（方向/状态栏）。
+    @State private var screenLayoutKeySnapshot: String?
     @State private var chapterPage = 1
     @State private var chapterPageCount = 1
     @State private var pageStarts: [Int] = []
@@ -343,6 +352,18 @@ struct ReaderView: View {
         .onChange(of: readerBrightness) { _ in applyScreenBrightness() }
         .onChange(of: followSystemBrightness) { _ in applyScreenBrightness() }
         .onChange(of: showBrightnessControl) { _ in applyScreenBrightness() }
+        .onChange(of: showAppearance) { presented in
+            // 外观面板打开瞬间存排版快照和滚动锚点，关闭时靠它判断有没有真改动。
+            if presented {
+                appearanceKeySnapshot = appearanceLayoutKey
+                appearanceScrollAnchor = topParagraph
+            }
+        }
+        .onChange(of: showSettings) { presented in
+            if presented {
+                screenLayoutKeySnapshot = screenLayoutKey
+            }
+        }
         .task {
             ensureProvider()
             guard provider != nil else {
@@ -391,8 +412,7 @@ struct ReaderView: View {
             TTSControlView(tts: tts)
         }
         .sheet(isPresented: $showSettings, onDismiss: {
-            applyScreenSettings()
-            resetCurlAnchorForReflow()
+            applyScreenSettingsFromPanel()
         }) {
             ReaderScreenPanel(
                 screenOrientation: $screenOrientation,
@@ -403,9 +423,7 @@ struct ReaderView: View {
                 followSystemBrightness: $followSystemBrightness,
                 brightness: $readerBrightness,
                 onApply: {
-                    styleRevision += 1
-                    refreshPageStats()
-                    resetCurlAnchorForReflow()
+                    applyScreenSettingsFromPanel()
                 }
             )
             .presentationDetents([.medium, .large])
@@ -414,9 +432,7 @@ struct ReaderView: View {
             .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showAppearance, onDismiss: {
-            styleRevision += 1
-            refreshPageStats()
-            resetCurlAnchorForReflow()
+            applyAppearanceIfChanged()
         }) {
             ReaderDisplayPanel(
                 fontSize: $fontSize,
@@ -441,9 +457,7 @@ struct ReaderView: View {
                 showPercentHUD: $showPercentHUD,
                 percentHUDAlign: $percentHUDAlign,
                 onApply: {
-                    styleRevision += 1
-                    refreshPageStats()
-                    resetCurlAnchorForReflow()
+                    applyAppearanceIfChanged()
                 }
             )
                 .presentationDetents([.medium, .large])
@@ -603,6 +617,27 @@ struct ReaderView: View {
         ReaderScreenController.shared.setHomeIndicator(hidden: hideReaderHomeIndicator)
         UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
         applyScreenBrightness()
+    }
+
+    /// 屏幕设置里真正会影响排版几何的只有两项：屏幕方向（窗口尺寸变）和
+    /// 状态栏显隐（状态栏占安全区顶部，分页的 topInset 取 max(上边距, 安全区顶部)）。
+    /// 常亮、小横条、亮度都不参与正文排版，不纳入这个 key。
+    private var screenLayoutKey: String {
+        "\(screenOrientation)|\(hideReaderStatusBar)"
+    }
+
+    /// 设置面板的生效入口：面板内点「完成」先走 onApply、下滑关闭只走 onDismiss，
+    /// 两处都调这里，靠快照 key 去重，同一组设置只重排一次。
+    /// 屏幕设置本身每次都应用（方向/小横条/亮度，幂等无副作用）；
+    /// 只有方向/状态栏变了才重建分页器并按页首锚点恢复，其余情况关面板位置不动。
+    private func applyScreenSettingsFromPanel() {
+        applyScreenSettings()
+        let key = screenLayoutKey
+        guard key != screenLayoutKeySnapshot else { return }
+        screenLayoutKeySnapshot = key
+        styleRevision += 1
+        refreshPageStats()
+        resetCurlAnchorForReflow()
     }
 
     private func applyScreenBrightness() {
@@ -767,6 +802,11 @@ struct ReaderView: View {
                         titleScrolledOut = page > 0
                         let paragraph = displayPages.indices.contains(page) ? displayPages[page].paragraph : 0
                         topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
+                        if displayPages.indices.contains(page), displayPages[page].kind == .text {
+                            // 记下本页真实页首（换算回正文坐标），外观/设置重排后按它恢复；
+                            // 不能用页首段的段首——页从段落中间开始时段首在上一页，会回翻一页。
+                            curlPageStartOffset = max(0, displayPages[page].start - curlTitlePrefixLength)
+                        }
                         scheduleSave()
                     },
                     onBoundary: { forward in
@@ -990,17 +1030,21 @@ struct ReaderView: View {
         return result
     }
 
+    /// 排版文本中标题前缀的长度。page.start 是含前缀的排版坐标，
+    /// curlTargetOffset 是不含前缀的正文坐标，两边换算统一走这里，避免算法漂移。
+    private var curlTitlePrefixLength: Int {
+        guard !chapterTitle.isEmpty else { return 0 }
+        var length = 1 + chapterTitle.count + 2 // "　" + 标题 + "\n\n"
+        if let count = sortedMarkers.first(where: { $0.paragraph == -1 })?.count {
+            length += " 💬\(count)/-1".count
+        }
+        return length
+    }
+
     private func syncCurlPage(_ pages: [CurlPage]) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
-        let titlePrefix: Int = {
-            guard !chapterTitle.isEmpty else { return 0 }
-            var length = 1 + chapterTitle.count + 2 // "　" + 标题 + "\n\n"
-            if let count = sortedMarkers.first(where: { $0.paragraph == -1 })?.count {
-                length += " 💬\(count)/-1".count
-            }
-            return length
-        }()
+        let titlePrefix = curlTitlePrefixLength
         let target = curlTargetOffset + titlePrefix
         let textPages = pages.enumerated().filter { $0.element.kind == .text }
         guard let match = textPages.last(where: { $0.element.start <= target }) ?? textPages.first else { return }
@@ -1010,6 +1054,8 @@ struct ReaderView: View {
         chapterPageCount = pages.count
         titleScrolledOut = page > 0
         topParagraph = min(max(0, pages[page].paragraph), max(0, paragraphs.count - 1))
+        // 定位成功后把本页真实页首记下来（正文坐标），供外观/设置重排时精确恢复。
+        curlPageStartOffset = max(0, pages[page].start - titlePrefix)
     }
 
     // MARK: - 正文
@@ -1775,11 +1821,46 @@ struct ReaderView: View {
         paragraphs.prefix(max(0, min(paragraph, paragraphs.count))).reduce(0) { $0 + $1.count }
     }
 
-    /// 外观/字号变化后重新分页时，按当前段落重新定位，而不是沿用旧的页码数字。
+    /// 外观/字号变化后重新分页时，按当前页的真实页首重新定位，而不是沿用旧的页码数字。
+    /// 锚点用 onPageChanged / syncCurlPage 记录的页首偏移：旧实现用「当前页首段的段首」
+    /// （characterOffset(of: topParagraph)），页从段落中间开始时段首在上一页，
+    /// 重排恢复必然回翻一页；characterOffset 还漏算段间换行，偏移会再往前漂。
     private func resetCurlAnchorForReflow() {
         guard turnMode != "scroll" else { return }
         lastCurlChapter = -1
-        curlTargetOffset = characterOffset(of: topParagraph)
+        curlTargetOffset = curlPageStartOffset
+    }
+
+    /// 外观面板里所有会影响排版的值拼成的 key：打开面板时存快照，
+    /// 关闭时比较，没变就说明这次开/关不该触发任何重排。
+    private var appearanceLayoutKey: String {
+        let numbers = [fontSize, lineHeight, paragraphSpacing, letterSpacing, firstLineIndent,
+                       leftPadding, rightPadding, topPadding, bottomPadding, titleScale]
+            .map { String(format: "%.3f", $0) }
+            .joined(separator: ",")
+        let strings = [textAlignment, themeRaw, turnMode, fontName, convertMode,
+                       chapterHUDAlign, pageHUDAlign, percentHUDAlign]
+            .joined(separator: "|")
+        return "\(numbers)|\(strings)|\(showChapterHUD)|\(showPageHUD)|\(showPercentHUD)"
+    }
+
+    /// 外观改动生效的唯一入口：面板内点「完成」先走 onApply、下滑关闭只走 onDismiss，
+    /// 两处都调这里，靠快照 key 去重——onApply 处理过的同一组设置，onDismiss 比较时
+    /// 显示无变化、直接跳过，不会重复重排；什么都没改时同样跳过，
+    /// 分页器不重建、滚动视图不刷新统计，关面板后位置自然不动。
+    private func applyAppearanceIfChanged() {
+        let key = appearanceLayoutKey
+        guard key != appearanceKeySnapshot else { return }
+        appearanceKeySnapshot = key
+        if turnMode == "scroll" {
+            refreshPageStats()
+            // 滚动模式没有分页器可重建：回到打开面板前停留的段落，别让重排把位置带走。
+            restoreTarget = appearanceScrollAnchor
+        } else {
+            styleRevision += 1
+            refreshPageStats()
+            resetCurlAnchorForReflow()
+        }
     }
 
     private func paragraphIndex(for offset: Int) -> Int {
