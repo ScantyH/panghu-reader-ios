@@ -261,41 +261,19 @@ struct ReaderView: View {
             }
 
             if !showChrome {
-                // 大章节名浮层与小章节名 HUD 用同一套定位（frame 对齐 + safeAreaPadding(.top, 2)），
-                // 左上角同点；两者互斥：第一页/章首显示大标题，之后切小章节名。
-                if bigChapterTitleVisible {
-                    bigChapterTitle
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudAlignment(chapterHUDAlign))
-                        .safeAreaPadding(.top, 2)
-                        .zIndex(2)
-                }
-                if showChapterHUD, smallChapterTitleVisible {
-                    chapterHUD
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudAlignment(chapterHUDAlign))
-                        .safeAreaPadding(.top, 2)
-                        .zIndex(2)
-                }
+                // 左上角标题行：无框返回箭头 + 章节名（大标题/小章节名二选一，互斥）
+                // 合并在同一个容器里定位，两种模式共用；定位方式与此前标题浮层一致
+                // （frame 对齐 + safeAreaPadding(.top, 2)），大小标题左上角仍是同一点。
+                chapterTitleRow
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chapterTitleRowAlignment)
+                    .safeAreaPadding(.top, 2)
+                    .zIndex(3)
                 if turnMode != "scroll", showPageHUD {
                     pageHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(pageHUDAlign))
                         .safeAreaPadding(.bottom, 2)
                         .allowsHitTesting(false)
                         .zIndex(2)
-                }
-                if !showChrome, turnMode != "scroll" {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(theme.text.opacity(0.8))
-                            .frame(width: 22, height: 22)
-                            .background(theme.text.opacity(0.06), in: Circle())
-                            .overlay(Circle().strokeBorder(theme.text.opacity(0.12)))
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .safeAreaPadding(.top, 2)
-                    .padding(.leading, leftPadding)
-                    .zIndex(3)
                 }
                 if showPercentHUD {
                     percentHUD
@@ -1262,12 +1240,56 @@ struct ReaderView: View {
         return 24
     }
 
+    /// 左上角标题行当前是否有标题可显示：大标题优先，其次小章节名 HUD；
+    /// 两者都没有时标题行只剩返回箭头。
+    private var chapterTitleRowHasTitle: Bool {
+        bigChapterTitleVisible || (showChapterHUD && smallChapterTitleVisible)
+    }
+
+    /// 标题行在 body 浮层块里的对齐：有标题时跟随 chapterHUDAlign（与此前标题浮层一致）；
+    /// 只有箭头时固定左上（与旧返回按钮一致）。
+    private var chapterTitleRowAlignment: Alignment {
+        chapterTitleRowHasTitle ? hudAlignment(chapterHUDAlign) : .topLeading
+    }
+
+    /// 左上角标题行：无框返回箭头 + 章节名（大标题/小章节名二选一）同一行。
+    /// - 箭头只保留 chevron 本体（无圆形底、无描边，参考起点读书），30×30 既是占位也是点击热区；
+    ///   标题文字左边缘因此仍在 leftPadding + 30，与此前大小标题单独浮层时完全一致。
+    /// - 箭头字号 13pt semibold，视觉高度与小章节名（caption）一致；大标题状态下不随大标题放大，
+    ///   仍与标题行居中对齐。箭头用 overlay 挂在标题左侧，不撑高容器，
+    ///   所以大小标题的顶部位置与此前各自浮层时不变，切换时左上角仍是同一点。
+    /// - 两种模式共用（滚动模式此前没有这个箭头，本次补齐）；菜单打开时整行隐藏，走 topBar。
+    private var chapterTitleRow: some View {
+        HStack(alignment: .center, spacing: 0) {
+            // 箭头占位：30 宽；无标题时撑到 30 高，让单独的箭头仍落在左上槽位里。
+            Color.clear
+                .frame(width: 30, height: chapterTitleRowHasTitle ? 1 : 30)
+                .allowsHitTesting(false)
+            if bigChapterTitleVisible {
+                bigChapterTitle
+            } else if showChapterHUD, smallChapterTitleVisible {
+                chapterHUD
+            }
+        }
+        .overlay(alignment: .leading) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.text.opacity(0.8))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, leftPadding)
+    }
+
     private var chapterHUD: some View {
         Text(chapterTitle)
             .font(.caption.weight(.medium))
             .lineLimit(1)
             .foregroundStyle(theme.text.opacity(0.62))
-            .padding(.leading, leftPadding + 30)
+            // 左侧的 +30（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
             .padding(.trailing, 10)
             .padding(.vertical, 2)
             .contentShape(Rectangle())
@@ -1275,9 +1297,9 @@ struct ReaderView: View {
             .allowsHitTesting(false)
     }
 
-    /// 大章节名浮层：与 chapterHUD 完全相同的定位与内边距
-    /// （外层 frame 对齐 + safeAreaPadding(.top, 2) 在 body 的浮层块里统一加，
-    /// 这里 leading 同样是 leftPadding + 30、vertical 同样是 2），只是字体保持大版。
+    /// 大章节名：与 chapterHUD 完全相同的定位（外层 frame 对齐 + safeAreaPadding(.top, 2)
+    /// 在 body 的浮层块里统一加，vertical 同样是 2），只是字体保持大版。
+    /// 左侧的 +30（返回箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加；
     /// 所以第一页大标题的左上角与后续页小章节名的左上角是同一个点。
     /// 标题文字本身不拦截手势（翻页/呼出控制条照常），只有段评气泡按钮可点。
     private var bigChapterTitle: some View {
@@ -1314,7 +1336,6 @@ struct ReaderView: View {
                 .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
             }
         }
-        .padding(.leading, leftPadding + 30)
         .padding(.trailing, 10)
         .padding(.vertical, 2)
     }
