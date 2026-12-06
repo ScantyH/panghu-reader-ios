@@ -581,15 +581,11 @@ struct ReaderView: View {
             }
             .ignoresSafeArea()
         } else if let name = theme.backgroundImage {
-            // 背景图完整显示优先：整图等比缩放不裁切，空余区域用主题底色垫底。
-            ZStack {
-                theme.background
-                GeometryReader { geometry in
-                    Image(name)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                }
+            // 背景图拉伸满铺：整图铺满全屏，不裁切、不留白（纹理图拉伸无感）。
+            GeometryReader { geometry in
+                Image(name)
+                    .resizable()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
             }
             .ignoresSafeArea()
         } else {

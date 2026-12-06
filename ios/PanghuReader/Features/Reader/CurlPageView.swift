@@ -949,17 +949,8 @@ private final class CurlTextPageView: UIView {
         context.saveGState()
         if let image = layout.backgroundImage {
             let bounds = self.bounds
-            // 背景图完整显示优先：整图等比缩放不裁切，先垫主题底色再居中绘图。
-            UIColor(layout.theme.background).setFill()
-            context.fill(bounds)
-            let scale = min(bounds.width / max(1, image.size.width), bounds.height / max(1, image.size.height))
-            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            image.draw(in: CGRect(
-                x: (bounds.width - size.width) / 2,
-                y: (bounds.height - size.height) / 2,
-                width: size.width,
-                height: size.height
-            ))
+            // 背景图拉伸满铺：整图铺满整页，不裁切、不留白（纹理图拉伸无感）。
+            image.draw(in: bounds)
             if layout.backgroundDim > 0 {
                 UIColor.black.withAlphaComponent(layout.backgroundDim).setFill()
                 context.fill(bounds)
