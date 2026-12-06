@@ -32,7 +32,7 @@ struct ReaderDisplayPanel: View {
     @AppStorage("reader.customBackground") private var customBackground = false
     @State private var photoItem: PhotosPickerItem?
 
-    private let backgrounds: [ReaderTheme] = [.paper1, .paper2, .mist, .leaf, .preset1, .preset2, .preset3, .preset4, .lilac, .dark]
+    private let backgrounds: [ReaderTheme] = [.paper1, .paper2, .mist, .leaf, .preset1, .preset2, .preset3, .preset4, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
     private let turnModes: [(id: String, title: String, icon: String)] = [
         ("cover", "覆盖", "rectangle.on.rectangle"),
         ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),
@@ -187,6 +187,14 @@ struct ReaderDisplayPanel: View {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .fill(theme.background)
                                     .frame(height: 68)
+                                    .overlay {
+                                        if let imageName = theme.backgroundImage {
+                                            Image(imageName)
+                                                .resizable()
+                                                .scaledToFill()
+                                        }
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.10)))
                                 if themeRaw == theme.rawValue {
                                     Image(systemName: "checkmark")
@@ -194,10 +202,10 @@ struct ReaderDisplayPanel: View {
                                         .foregroundStyle(theme.text)
                                         .padding(6)
                                 }
-                                Text("文字")
+                                Text(theme.name)
                                     .font(.caption2)
                                     .foregroundStyle(theme.text)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                                     .padding(8)
                             }
                         }

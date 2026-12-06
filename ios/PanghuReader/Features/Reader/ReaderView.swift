@@ -2945,7 +2945,7 @@ private struct DPBubbleFrameKey: PreferenceKey {
 }
 
 enum ReaderTheme: String, CaseIterable, Identifiable {
-    case paper, paper1, paper2, mist, leaf, preset1, preset2, preset3, preset4, white, green, gray, lilac, dark
+    case paper, paper1, paper2, mist, leaf, preset1, preset2, preset3, preset4, white, green, gray, lilac, dark, parchment, flax, landscape, inkwash, blackboard, kraft, jade, linen, plum
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -2963,6 +2963,15 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .gray: return "灰调"
         case .lilac: return "淡紫"
         case .dark: return "夜间"
+        case .parchment: return "羊皮纸"
+        case .flax: return "亚麻"
+        case .landscape: return "山水"
+        case .inkwash: return "水墨"
+        case .blackboard: return "黑板报"
+        case .kraft: return "牛皮纸"
+        case .jade: return "玉色"
+        case .linen: return "亚麻色"
+        case .plum: return "梅红"
         }
     }
     var background: Color {
@@ -2981,6 +2990,15 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .gray: return Color(red: 0.925, green: 0.925, blue: 0.925)
         case .lilac: return Color(red: 0.93, green: 0.88, blue: 0.95)
         case .dark: return Color(red: 0.055, green: 0.055, blue: 0.062)
+        case .parchment: return Color(red: 0.875, green: 0.769, blue: 0.592)
+        case .flax: return Color(red: 0.835, green: 0.792, blue: 0.725)
+        case .landscape: return Color(red: 0.969, green: 0.965, blue: 0.969)
+        case .inkwash: return Color(red: 0.871, green: 0.855, blue: 0.827)
+        case .blackboard: return Color(red: 0.102, green: 0.102, blue: 0.102)
+        case .kraft: return Color(red: 0.788, green: 0.698, blue: 0.510)
+        case .jade: return Color(red: 0.824, green: 0.894, blue: 0.824)
+        case .linen: return Color(red: 0.980, green: 0.941, blue: 0.902)
+        case .plum: return Color(red: 1.0, green: 0.894, blue: 0.882)
         }
     }
     var backgroundImage: String? {
@@ -2993,11 +3011,17 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .preset2: return "ReaderPreset2"
         case .preset3: return "ReaderPreset3"
         case .preset4: return "ReaderPreset4"
+        case .parchment: return "ReaderParchment"
+        case .flax: return "ReaderFlax"
+        case .landscape: return "ReaderLandscape"
+        case .inkwash: return "ReaderInkwash"
+        case .blackboard: return "ReaderBlackboard"
+        case .kraft: return "ReaderKraft"
         default: return nil
         }
     }
 
-    var isDark: Bool { self == .dark }
+    var isDark: Bool { self == .dark || self == .blackboard }
 
     var hex: String {
         switch self {
@@ -3015,6 +3039,15 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .gray: return "#ECECEC"
         case .lilac: return "#EDE0F2"
         case .dark: return "#0E0E10"
+        case .parchment: return "#DFC497"
+        case .flax: return "#D5CAB9"
+        case .landscape: return "#F7F6F7"
+        case .inkwash: return "#DEDAD3"
+        case .blackboard: return "#1A1A1A"
+        case .kraft: return "#C9B282"
+        case .jade: return "#D2E4D2"
+        case .linen: return "#FAF0E6"
+        case .plum: return "#FFE4E1"
         }
     }
     var text: Color {
@@ -3033,6 +3066,15 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .gray: return Color(red: 0.17, green: 0.17, blue: 0.17)
         case .lilac: return Color(red: 0.24, green: 0.17, blue: 0.25)
         case .dark: return Color(red: 0.85, green: 0.83, blue: 0.79)
+        case .parchment: return Color(red: 0.188, green: 0.137, blue: 0.012)
+        case .flax: return Color(red: 0.188, green: 0.137, blue: 0.012)
+        case .landscape: return Color(red: 0.184, green: 0.231, blue: 0.231)
+        case .inkwash: return Color(red: 0.169, green: 0.169, blue: 0.169)
+        case .blackboard: return Color(red: 0.929, green: 0.922, blue: 0.890)
+        case .kraft: return Color(red: 0.188, green: 0.137, blue: 0.012)
+        case .jade: return Color(red: 0.075, green: 0.125, blue: 0.075)
+        case .linen: return Color(red: 0.188, green: 0.137, blue: 0.012)
+        case .plum: return Color(red: 0.2, green: 0.02, blue: 0.0)
         }
     }
 }
