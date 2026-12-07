@@ -105,15 +105,22 @@ struct BookmarksView: View {
     private func load() async {
         guard let client = session.client else { return }
         loading = true
+        async let bookmarkList = client.bookmarks()
+        async let shelf = client.bookshelf()
+        // 两路请求各自容错：任一失败只提示该路，另一路拿到的数据照常展示。
+        var messages: [String] = []
         do {
-            async let bookmarkList = client.bookmarks()
-            async let shelf = client.bookshelf()
             bookmarks = try await bookmarkList
+        } catch {
+            messages.append("书签加载失败：\(error.localizedDescription)")
+        }
+        do {
             let shelfBooks = try await shelf
             books = Dictionary(uniqueKeysWithValues: shelfBooks.map { ($0.bookUrl, $0) })
         } catch {
-            self.error = error.localizedDescription
+            messages.append("书架加载失败：\(error.localizedDescription)")
         }
+        self.error = messages.isEmpty ? nil : messages.joined(separator: "\n")
         loading = false
     }
 
