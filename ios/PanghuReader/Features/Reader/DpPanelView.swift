@@ -385,12 +385,14 @@ struct DpPanelView: View {
 
 // MARK: - 评论卡片
 
+/// 单条评论卡片：DpPanelView 与 AllChapterCommentsSheet 共用（需求 3 抽出，
+/// 不要各写一套）。onReplies 为 nil 时只显示回复数，不可点开楼中楼。
 @MainActor
-private struct DpCommentCard: View {
+struct DpCommentCard: View {
     let comment: DpComment
     let theme: ReaderTheme
     let mediaURL: (String) -> URL?
-    let onReplies: () -> Void
+    var onReplies: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -450,10 +452,14 @@ private struct DpCommentCard: View {
                 Label("\(comment.agree)", systemImage: "hand.thumbsup")
                 Label("\(comment.disagree)", systemImage: "hand.thumbsdown")
                 if comment.replyCount > 0 {
-                    Button(action: onReplies) {
+                    if let onReplies {
+                        Button(action: onReplies) {
+                            Label("\(comment.replyCount)", systemImage: "text.bubble")
+                        }
+                        .buttonStyle(.plain)
+                    } else {
                         Label("\(comment.replyCount)", systemImage: "text.bubble")
                     }
-                    .buttonStyle(.plain)
                 }
                 Spacer()
             }

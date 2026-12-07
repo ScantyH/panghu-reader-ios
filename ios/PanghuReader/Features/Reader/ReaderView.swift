@@ -98,6 +98,7 @@ struct ReaderView: View {
     @State private var sourceCandidates: [SwitchCandidate] = []
     @State private var sourceLoading = false
     @State private var showDpSheet = false
+    @State private var showAllCommentsSheet = false
     @State private var showDiscussSheet = false
     @State private var showNotes = false
     @State private var showQuickNote = false
@@ -688,9 +689,11 @@ struct ReaderView: View {
                     theme: theme,
                     provider: provider,
                     onShowAll: {
+                        // 需求 3：从「神评论 · 本章说」里点“查看全部”，先关当前
+                        // sheet、0.35s 后再开全章扁平列表（嵌套 sheet 不能同时弹）。
                         showDiscussSheet = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            showDpSheet = true
+                            showAllCommentsSheet = true
                         }
                     }
                 )
@@ -710,6 +713,20 @@ struct ReaderView: View {
                     focus: dpFocus,
                     theme: theme,
                     provider: provider
+                )
+                .presentationDetents([.medium, .large])
+                .preferredColorScheme(theme.isDark ? .dark : .light)
+            }
+        }
+        .sheet(isPresented: $showAllCommentsSheet) {
+            // 需求 3：本章说「查看全部」进全章扁平列表（AllChapterCommentsSheet），
+            // 不再是段落列表 DpSheet；菜单“段评”仍走 DpSheet。
+            if let provider {
+                AllChapterCommentsSheet(
+                    provider: provider,
+                    index: index,
+                    markers: sortedMarkers,
+                    theme: theme
                 )
                 .presentationDetents([.medium, .large])
                 .preferredColorScheme(theme.isDark ? .dark : .light)
@@ -1156,7 +1173,7 @@ struct ReaderView: View {
                             provider: provider,
                             hasNext: index + 1 < chapters.count,
                             onOpen: { marker in openDpPanel(marker) },
-                            onOpenAll: { showDpSheet = true },
+                            onOpenAll: { showAllCommentsSheet = true },
                             onNextChapter: {
                                 if index + 1 < chapters.count { boundaryRequest = 1 }
                             },
@@ -1540,7 +1557,7 @@ struct ReaderView: View {
                             theme: theme,
                             provider: provider,
                             onOpen: { marker in openDpPanel(marker) },
-                            onOpenAll: { showDpSheet = true },
+                            onOpenAll: { showAllCommentsSheet = true },
                             tint: glassTint
                         )
                         .padding(.top, 10)
@@ -3117,8 +3134,68 @@ struct ReaderView: View {
         provider.hasNativeComments || (provider.kind == .local && localFileBook == nil)
     }
 
-    /// 取本章评论最多的 3 段，分别拉热门评论：
-    /// 点赞最高的一条作为「神评论」贴在对应段落后面，其余汇总到章末「本章说」。
+    /// 需求 3 精确版 Top-3 的取数：对全部有评论的段各拉一次 sort:"hot" 的
+    /// 首屏（limit 条，一般为 1），各段第 1 名再由调用方全局取 agree 前三。
+    /// 缓存结构不变（仍是整章一个 [ParagraphDiscussion]，现在是 N 段 ×limit 条），
+    /// 旧缓存 24h 内仍是旧形状，接受过渡期，不强行清缓存。
+    /// 并发上限 4 路分批拉取（PF-04），避免 N 段同时打后端；单段失败跳过。
+    /// 本地书源书走面板 HTML 解析链路（需求 1），hot 是首屏内最热、
+    /// 不是全段最热；绝不调后端接口。
+    private func fetchHotFirsts(
+        markers: [DpMarker],
+        chapter: Int,
+        provider: any ReaderDataProvider,
+        limit: Int,
+        stopWhenChapterChanges: Bool
+    ) async -> [ParagraphDiscussion] {
+        var collected: [ParagraphDiscussion] = []
+        var start = 0
+        while start < markers.count {
+            if Task.isCancelled { break }
+            if stopWhenChapterChanges {
+                let current = await MainActor.run { self.index }
+                guard chapter == current else { break }
+            }
+            let end = min(start + 4, markers.count)
+            let chunk = Array(markers[start..<end])
+            start = end
+            let part: [ParagraphDiscussion] = await withTaskGroup(of: ParagraphDiscussion?.self) { group in
+                for marker in chunk {
+                    group.addTask {
+                        if stopWhenChapterChanges {
+                            let current = await MainActor.run { self.index }
+                            guard chapter == current else { return nil }
+                        } else {
+                            guard !Task.isCancelled else { return nil }
+                        }
+                        guard let panel = try? await provider.paragraphCommentPanel(
+                            index: chapter,
+                            paragraph: marker.paragraph,
+                            offset: 0,
+                            limit: limit,
+                            tab: "all",
+                            sort: "hot",
+                            panelURLHint: nil
+                        ) else { return nil }
+                        let comments = panel.comments.filter { !$0.content.isEmpty }
+                        guard !comments.isEmpty else { return nil }
+                        return ParagraphDiscussion(marker: marker, comments: comments)
+                    }
+                }
+                var out: [ParagraphDiscussion] = []
+                for await item in group { if let item { out.append(item) } }
+                return out
+            }
+            collected.append(contentsOf: part)
+        }
+        return collected.sorted { $0.marker.paragraph < $1.marker.paragraph }
+    }
+
+    /// 需求 3 精确版：全部有评论的段各拉一次 sort:"hot", limit:1；
+    /// 各段点赞最高的一条作为「神评论」贴在对应段落后面，章末「本章说」
+    /// 再由 ChapterCommentsSection.items 全局取 agree 前三。
+    /// 注意：discussions 从 3 段扩到全部段后，正文内联神评卡也会出现在
+    /// 更多段落后（与本章说共用同一份 discussions），分页随之重算一次。
     private func fetchChapterComments(_ markers: [DpMarker], force: Bool = false) {
         // PF-19：先读本机缓存。缓存新鲜且非空 → 直接显示，不发网络；
         // 过期 → 先显示旧缓存，再走下面的网络静默刷新；刷新后只有内容
@@ -3149,10 +3226,10 @@ struct ReaderView: View {
         // 重试也失败后不再自动拉取，等下次进章（applyContent 会清掉这些标记）。
         let isRetry = discussionsFetchFailedChapter == index
         if !force, isRetry, discussionsFetchRetriedChapter == index { return }
+        // 需求 3 精确版：全部有评论的段各拉一次 sort:"hot", limit:1，
+        // 不再只取评论数 Top-3 段 × limit:6（后者拿不到全章点赞前三）。
         let targets = markers
             .filter { $0.paragraph >= 0 }
-            .sorted { $0.count > $1.count }
-            .prefix(3)
             .sorted { $0.paragraph < $1.paragraph }
         guard !targets.isEmpty else {
             discussionsLoadedChapter = index
@@ -3165,37 +3242,19 @@ struct ReaderView: View {
         let list = Array(targets)
         Task {
             defer { if discussionsFetchingChapter == chapter { discussionsFetchingChapter = -1 } }
-            // PF-04/PF-22：3 段 hot 面板并行拉取（withTaskGroup），汇总后一次性赋值，
+            // PF-04/PF-22：N 段 hot 面板分批并行拉取（每批 4 路），汇总后一次性赋值，
             // 只触发一次重排；单段失败跳过该段、不阻塞其他段。
             // PF-22 复用说明：hot 与 default 是两种上游排序（后端把 sort 透传给
             // 书源 qddp API：hot→sort=1，default→默认排序），返回的评论集合
             // 不保证一致，hot 第 1 名未必在 default 前 10 条里，且后端没有
             // “一次返回两种排序”的接口，故不做跨排序复用，只做并行化。
-            let results: [ParagraphDiscussion] = await withTaskGroup(of: ParagraphDiscussion?.self) { group in
-                for marker in list {
-                    group.addTask {
-                        let current = await MainActor.run { self.index }
-                        guard chapter == current else { return nil }
-                        guard let panel = try? await provider.paragraphCommentPanel(
-                            index: chapter,
-                            paragraph: marker.paragraph,
-                            offset: 0,
-                            limit: 6,
-                            tab: "all",
-                            sort: "hot",
-                            panelURLHint: nil
-                        ) else { return nil }
-                        let comments = panel.comments.filter { !$0.content.isEmpty }
-                        guard !comments.isEmpty else { return nil }
-                        return ParagraphDiscussion(marker: marker, comments: comments)
-                    }
-                }
-                var collected: [ParagraphDiscussion] = []
-                for await item in group {
-                    if let item { collected.append(item) }
-                }
-                return collected
-            }
+            let results = await fetchHotFirsts(
+                markers: list,
+                chapter: chapter,
+                provider: provider,
+                limit: 1,
+                stopWhenChapterChanges: true
+            )
             if chapter == index {
                 let newDiscussions = results.sorted { $0.marker.paragraph < $1.marker.paragraph }
                 if !results.isEmpty {
@@ -4049,38 +4108,19 @@ struct ReaderView: View {
         provider: any ReaderDataProvider
     ) async -> [ParagraphDiscussion] {
         guard supportsChapterDiscussions(provider) else { return [] }
+        // 需求 3 精确版：与 fetchChapterComments 同款——全部段各拉 limit:1，
+        // 不再只取评论数 Top-3 段 × limit:6。
         let targets = markers
             .filter { $0.paragraph >= 0 }
-            .sorted { $0.count > $1.count }
-            .prefix(3)
             .sorted { $0.paragraph < $1.paragraph }
         guard !targets.isEmpty else { return [] }
-        // PF-04：3 段 hot 面板并行拉取，汇总后一次返回；单段失败跳过该段、不阻塞其他段。
-        let results: [ParagraphDiscussion] = await withTaskGroup(of: ParagraphDiscussion?.self) { group in
-            for marker in targets {
-                group.addTask {
-                    guard !Task.isCancelled else { return nil }
-                    guard let panel = try? await provider.paragraphCommentPanel(
-                        index: chapter,
-                        paragraph: marker.paragraph,
-                        offset: 0,
-                        limit: 6,
-                        tab: "all",
-                        sort: "hot",
-                        panelURLHint: nil
-                    ) else { return nil }
-                    let comments = panel.comments.filter { !$0.content.isEmpty }
-                    guard !comments.isEmpty else { return nil }
-                    return ParagraphDiscussion(marker: marker, comments: comments)
-                }
-            }
-            var collected: [ParagraphDiscussion] = []
-            for await item in group {
-                if let item { collected.append(item) }
-            }
-            return collected
-        }
-        return results.sorted { $0.marker.paragraph < $1.marker.paragraph }
+        return await fetchHotFirsts(
+            markers: targets,
+            chapter: chapter,
+            provider: provider,
+            limit: 1,
+            stopWhenChapterChanges: false
+        )
     }
 
     /// 三点菜单里的「缓存后 20 章」：只把正文下载到本机，不碰后端缓存。
@@ -4369,6 +4409,12 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     var glassTint: Color? {
         guard !isDark else { return nil }
         return tintBaseColor.opacity(0.35)
+    }
+
+    /// 标题/徽标用的紫色（需求 3「本章说 96」标题、需求 4「热评」徽标共用）：
+    /// 截图里的紫色文字，不是玻璃 tint，不走 glassTint 管线；深色主题提亮一档。
+    var accentPurple: Color {
+        isDark ? Color(red: 0.72, green: 0.55, blue: 0.95) : Color(red: 0.55, green: 0.35, blue: 0.85)
     }
 
     /// 卷页位图卡片的近似底色（不是真玻璃）：取样色/主题底色朝文字色

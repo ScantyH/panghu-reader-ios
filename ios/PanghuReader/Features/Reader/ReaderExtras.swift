@@ -287,6 +287,8 @@ struct ChapterCommentsSection: View {
 
     private var total: Int { markers.reduce(0) { $0 + $1.count } }
 
+    /// 需求 3：默认只显示本章点赞最高的 3 条——拍平全部 discussions，
+    /// 按 agree 倒序（并列按 time 倒序），与段落顺序无关。
     private var items: [Item] {
         var list: [Item] = []
         for discussion in discussions {
@@ -297,12 +299,10 @@ struct ChapterCommentsSection: View {
         }
         return list
             .sorted {
-                if $0.marker.paragraph != $1.marker.paragraph {
-                    return $0.marker.paragraph < $1.marker.paragraph
-                }
-                return $0.comment.agree > $1.comment.agree
+                if $0.comment.agree != $1.comment.agree { return $0.comment.agree > $1.comment.agree }
+                return $0.comment.time > $1.comment.time
             }
-            .prefix(6)
+            .prefix(3)
             .map { $0 }
     }
 
@@ -320,25 +320,19 @@ struct ChapterCommentsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text("本章说")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(
-                        Color(red: 0.31, green: 0.53, blue: 0.36),
-                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    )
-                Text("\(total) 条")
-                    .font(.caption2)
-                    .foregroundStyle(theme.text.opacity(0.5))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.accentPurple)
+                Text("\(total)")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.accentPurple)
                 Spacer()
                 Button {
                     if !suppressTap { onOpenAll() }
                 } label: {
                     HStack(spacing: 2) {
-                        Text("全部段评")
+                        Text("查看全部")
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                     }
                     .font(.caption2)
@@ -370,19 +364,22 @@ struct ChapterCommentsSection: View {
                     .buttonStyle(.plain)
                 }
             } else {
-                // 需求 2：相邻多条玻璃卡片包一层 GlassEffectContainer 合并采样，
-                // 控制滚动 GPU 负担；只加 tint、不重排结构（重排是需求 3 的事）。
+                // 需求 3（定案 5）：一大玻璃卡内含三行，不再每条一张小卡；
+                // 相邻玻璃合并采样仍走 GlassEffectContainer（需求 2 管线）。
                 GlassEffectContainer {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 12) {
                         ForEach(items) { item in
                             Button {
                                 if !suppressTap { onOpen(item.marker) }
                             } label: {
-                                chapterCommentCard(item)
+                                chapterCommentRow(item)
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .panghuGlass(cornerRadius: 18, tint: resolvedTint)
                 }
             }
         }
@@ -410,40 +407,217 @@ struct ChapterCommentsSection: View {
         }
     }
 
-    private func chapterCommentCard(_ item: Item) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Text(item.marker.paragraph < 0 ? "章节标题" : "第 \(item.marker.paragraph + 1) 段")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(theme.text.opacity(0.55))
-                Spacer()
+    /// 需求 3（定案 5）：大卡内的一行——头像 + 用户名 + 正文，点赞放右上；
+    /// 去掉“第 x 段”顶行、引用原文块与“查看段评”。
+    private func chapterCommentRow(_ item: Item) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            avatar(for: item.comment)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.comment.user)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(theme.text.opacity(0.7))
+                Text(item.comment.content)
+                    .font(.footnote)
+                    .foregroundStyle(theme.text.opacity(0.88))
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 3) {
                 Image(systemName: "hand.thumbsup.fill").font(.system(size: 8))
                 Text("\(item.comment.agree)").font(.system(size: 10))
             }
             .foregroundStyle(theme.text.opacity(0.5))
-
-            QuoteOriginalCard(text: item.quote, theme: theme, lineLimit: 2)
-
-            HStack(spacing: 6) {
-                avatar(for: item.comment)
-                Text(item.comment.user)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(theme.text.opacity(0.7))
-                Spacer()
-                Text("查看段评")
-                    .font(.caption2)
-                    .foregroundStyle(theme.text.opacity(0.45))
-            }
-            Text(item.comment.content)
-                .font(.footnote)
-                .foregroundStyle(theme.text.opacity(0.88))
-                .lineLimit(3)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .panghuGlass(cornerRadius: 16, tint: resolvedTint)
+    }
+}
+
+/// 需求 3：本章说「查看全部」——全章评论扁平列表（不是 DpSheet 的段落列表）。
+/// 进 sheet 时对全部 markers 并行拉 sort:"hot" 首屏（每段 10 条），底部
+/// “加载更多”按段 offset 续拉（每段 6 条）；合并后按 agree 倒序（并列按
+/// time 倒序）。打开后快照一份列表：只用自己的 @State，不跟随后台刷新变序。
+/// 本地书源书走面板 HTML 解析链路（首屏内数据），解析不出的段跳过——
+/// 扁平列表里放不下 WebView 面板，想看那段仍走菜单“段评”→ DpSheet。
+@MainActor
+struct AllChapterCommentsSheet: View {
+    let provider: any ReaderDataProvider
+    let index: Int
+    let markers: [DpMarker]
+    let theme: ReaderTheme
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var comments: [DpComment] = []
+    @State private var total = 0
+    @State private var loading = true
+    @State private var loadingMore = false
+    @State private var error: String?
+    /// 打开时快照的段列表：后台刷新改了 markers 也不跟随变序。
+    @State private var frozenMarkers: [DpMarker] = []
+    /// 每段已拉取条数（下一页的 offset）与是否还有余量。
+    @State private var fetchedCount: [Int: Int] = [:]
+    @State private var segmentHasMore: [Int: Bool] = [:]
+
+    private var segments: [DpMarker] {
+        markers.filter { $0.paragraph >= 0 }.sorted { $0.paragraph < $1.paragraph }
+    }
+    private var activeMarkers: [DpMarker] {
+        frozenMarkers.isEmpty ? segments : frozenMarkers
+    }
+    private var hasMore: Bool { segmentHasMore.values.contains(true) }
+
+    private static func sortComments(_ list: [DpComment]) -> [DpComment] {
+        list.sorted {
+            if $0.agree != $1.agree { return $0.agree > $1.agree }
+            return $0.time > $1.time
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if loading, comments.isEmpty, error == nil {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("正在加载评论…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let error, comments.isEmpty {
+                    ErrorState(message: error) { Task { await load(reset: true) } }
+                } else if comments.isEmpty {
+                    EmptyStateView(icon: "text.bubble", title: "本章还没有讨论", message: "这个书源没有返回段评或本章说。")
+                } else {
+                    nativeList
+                }
+            }
+            .navigationTitle("本章说")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .task {
+                if frozenMarkers.isEmpty { frozenMarkers = segments }
+                await load(reset: true)
+            }
+        }
+        .preferredColorScheme(theme.isDark ? .dark : .light)
+    }
+
+    private var nativeList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                Text("共 \(total) 条 · 已显示 \(comments.count) 条")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                ForEach(comments) { comment in
+                    DpCommentCard(
+                        comment: comment,
+                        theme: theme,
+                        mediaURL: { provider.mediaURL($0) }
+                    )
+                }
+                if loadingMore {
+                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8)
+                } else if hasMore {
+                    Button {
+                        Task { await load(reset: false) }
+                    } label: {
+                        Text("加载更多")
+                            .font(.footnote.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(theme.background)
+    }
+
+    /// 首屏：全部段各拉 sort:"hot" 10 条；续拉：只拉还有余量的段，各拉 6 条，
+    /// offset=该段已显示数。sort 一律用 hot，不混用 DpPanelView 默认的 default。
+    private func load(reset: Bool) async {
+        let provider = provider
+        let chapter = index
+        if reset {
+            loading = true
+            error = nil
+            comments = []
+            fetchedCount = [:]
+            segmentHasMore = [:]
+            total = activeMarkers.reduce(0) { $0 + $1.count }
+        } else {
+            guard hasMore, !loadingMore else { return }
+            loadingMore = true
+        }
+        let targets: [(marker: DpMarker, offset: Int, limit: Int)] = reset
+            ? activeMarkers.map { ($0, 0, 10) }
+            : activeMarkers
+                .filter { segmentHasMore[$0.paragraph] == true }
+                .map { ($0, fetchedCount[$0.paragraph] ?? 0, 6) }
+        var failures: [String] = []
+        // 分批并行（每批 4 路），避免 N 段同时打后端（PF-04）；
+        // 单段失败跳过该段、不阻塞其他段；取消时直接停。
+        var start = 0
+        while start < targets.count {
+            if Task.isCancelled { break }
+            let end = min(start + 4, targets.count)
+            let chunk = Array(targets[start..<end])
+            start = end
+            let part = await withTaskGroup(of: (DpMarker, DpPanelResult?, String?).self) { group in
+                for target in chunk {
+                    group.addTask {
+                        guard !Task.isCancelled else { return (target.marker, nil, nil) }
+                        do {
+                            let panel = try await provider.paragraphCommentPanel(
+                                index: chapter,
+                                paragraph: target.marker.paragraph,
+                                offset: target.offset,
+                                limit: target.limit,
+                                tab: "all",
+                                sort: "hot",
+                                panelURLHint: target.marker.url
+                            )
+                            return (target.marker, panel, nil)
+                        } catch {
+                            return (target.marker, nil, error.localizedDescription)
+                        }
+                    }
+                }
+                var out: [(DpMarker, DpPanelResult?, String?)] = []
+                for await item in group { out.append(item) }
+                return out
+            }
+            var merged = comments
+            var seen = Set(merged.map(\.id))
+            for (marker, panel, failure) in part {
+                if let failure {
+                    failures.append(failure)
+                    continue
+                }
+                guard let panel else { continue }
+                let valid = panel.comments.filter { !$0.content.isEmpty }
+                for comment in valid where seen.insert(comment.id).inserted {
+                    merged.append(comment)
+                }
+                let base = reset ? 0 : (fetchedCount[marker.paragraph] ?? 0)
+                fetchedCount[marker.paragraph] = base + valid.count
+                segmentHasMore[marker.paragraph] = panel.hasMore
+            }
+            comments = Self.sortComments(merged)
+        }
+        if reset, comments.isEmpty, !failures.isEmpty {
+            error = failures.first ?? provider.commentsUnavailableMessage
+        }
+        loading = false
+        loadingMore = false
     }
 }
 
