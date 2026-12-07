@@ -26,6 +26,8 @@ struct SourcesView: View {
     @State private var editMode: EditMode = .inactive
     @State private var selection = Set<String>()
     @State private var showBatchDelete = false
+    /// 待确认删除的单个书源（左滑 / 长按菜单）：与批量删除一样先弹确认框。
+    @State private var deleteTarget: BookSourceRow?
     @State private var editingSource: BookSourceRow?
     @State private var debuggingSource: BookSourceRow?
     @State private var showNewGroup = false
@@ -314,7 +316,7 @@ struct SourcesView: View {
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(role: .destructive) {
-                                        Task { await delete(source) }
+                                        deleteTarget = source
                                     } label: {
                                         Label("删除", systemImage: "trash")
                                     }
@@ -353,6 +355,18 @@ struct SourcesView: View {
                 Task { await batchDelete() }
             }
             Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除后需要重新导入才能恢复。")
+        }
+        .confirmationDialog("删除书源「\(deleteTarget?.bookSourceName ?? "")」？", isPresented: Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let target = deleteTarget { Task { await delete(target) } }
+                deleteTarget = nil
+            }
+            Button("取消", role: .cancel) { deleteTarget = nil }
         } message: {
             Text("删除后需要重新导入才能恢复。")
         }
@@ -450,7 +464,7 @@ struct SourcesView: View {
                 Label("复制书源地址", systemImage: "doc.on.doc")
             }
             Button(role: .destructive) {
-                Task { await delete(source) }
+                deleteTarget = source
             } label: {
                 Label("删除书源", systemImage: "trash")
             }
@@ -605,7 +619,11 @@ struct SourcesView: View {
     // MARK: - 行为
 
     private func load() async {
-        guard let client = session.client else { return }
+        guard let client = session.client else {
+            loading = false
+            error = "未连接后端"
+            return
+        }
         loading = true
         error = nil
         do {
@@ -763,14 +781,29 @@ struct SourcesView: View {
         let targets = sources.filter { selection.contains($0.bookSourceUrl) }
         guard !targets.isEmpty else { return }
         busy = true
+        var succeeded = 0
+        var failed = 0
         for source in targets {
-            try? await client.setSourceEnabled(url: source.bookSourceUrl, enabled: enabled)
+            do {
+                try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: enabled)
+                succeeded += 1
+            } catch {
+                failed += 1
+            }
         }
         await load()
-        selection.removeAll()
-        editMode = .inactive
+        if failed == 0 {
+            selection.removeAll()
+            editMode = .inactive
+        }
         busy = false
-        message = enabled ? "已启用 \(targets.count) 个书源" : "已停用 \(targets.count) 个书源"
+        if failed == 0 {
+            message = enabled ? "已启用 \(targets.count) 个书源" : "已停用 \(targets.count) 个书源"
+        } else {
+            message = enabled
+                ? "已启用 \(succeeded) 个、\(failed) 个失败，未成功的仍保留在选择里"
+                : "已停用 \(succeeded) 个、\(failed) 个失败，未成功的仍保留在选择里"
+        }
     }
 
     private func batchMove(to group: String) async {
@@ -778,17 +811,32 @@ struct SourcesView: View {
         let targets = sources.filter { selection.contains($0.bookSourceUrl) }
         guard !targets.isEmpty else { return }
         busy = true
+        var succeeded = 0
+        var failed = 0
         for source in targets {
-            guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl),
-                  var dict = raw as? [String: Any] else { continue }
-            dict["bookSourceGroup"] = group
-            try? await client.saveBookSourceRaw(json: dict)
+            do {
+                let raw = try await client.bookSourceRaw(url: source.bookSourceUrl)
+                guard var dict = raw as? [String: Any] else { failed += 1; continue }
+                dict["bookSourceGroup"] = group
+                try await client.saveBookSourceRaw(json: dict)
+                succeeded += 1
+            } catch {
+                failed += 1
+            }
         }
         await load()
-        selection.removeAll()
-        editMode = .inactive
+        if failed == 0 {
+            selection.removeAll()
+            editMode = .inactive
+        }
         busy = false
-        message = group.isEmpty ? "已移出分组" : "已移动到「\(group)」"
+        if failed == 0 {
+            message = group.isEmpty ? "已移出分组" : "已移动到「\(group)」"
+        } else if group.isEmpty {
+            message = "已移出分组 \(succeeded) 个、\(failed) 个失败，未成功的仍保留在选择里"
+        } else {
+            message = "已移动 \(succeeded) 个到「\(group)」、\(failed) 个失败，未成功的仍保留在选择里"
+        }
     }
 
     private func checkKeys() async {
@@ -856,14 +904,25 @@ struct SourcesView: View {
         let targets = sources.filter { selection.contains($0.bookSourceUrl) }
         guard !targets.isEmpty else { return }
         busy = true
+        var succeeded = 0
+        var failed = 0
         for source in targets {
-            try? await client.deleteSource(url: source.bookSourceUrl)
+            do {
+                try await client.deleteSource(url: source.bookSourceUrl)
+                succeeded += 1
+            } catch {
+                failed += 1
+            }
         }
         await load()
-        selection.removeAll()
-        editMode = .inactive
+        if failed == 0 {
+            selection.removeAll()
+            editMode = .inactive
+        }
         busy = false
-        message = "已删除 \(targets.count) 个书源"
+        message = failed == 0
+            ? "已删除 \(targets.count) 个书源"
+            : "已删除 \(succeeded) 个、\(failed) 个失败，未删除的仍保留在选择里"
     }
 
     /// 和后端一致：数组、{sources:[…]}、单个书源对象都接受。
@@ -897,9 +956,7 @@ struct SourcesView: View {
         busy = true
         do {
             let data = try await client.exportBookSourcesData()
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyyMMdd-HHmm"
-            let name = "胖虎阅读书源-\(formatter.string(from: Date())).json"
+            let name = "胖虎阅读书源-\(SharedDateFormatters.exportTimestamp()).json"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             try data.write(to: url, options: .atomic)
             exportURL = url
@@ -912,8 +969,16 @@ struct SourcesView: View {
     private func importFromURL() async {
         guard let client = session.client else { return }
         let text = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, URL(string: text) != nil else {
-            message = "链接不合法"
+        // 只要绝对 URL：URL(string: "abc") 是相对 URL 也不为 nil，不能只判非空。
+        // 与 Session.baseURL 的校验一致（scheme 为 http/https 且 host 非空）；
+        // 注意不像 APIClient.normalizeBase 那样自动补 https://，导入要求
+        // 用户给的就是完整地址，裸文本必须在这里拦掉。
+        guard !text.isEmpty,
+              let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            message = "链接不合法，请输入 http(s) 开头的完整地址"
             return
         }
         busy = true

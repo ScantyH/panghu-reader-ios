@@ -196,10 +196,7 @@ struct StatsView: View {
     }
 
     private func todayKey() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        return formatter.string(from: Date())
+        SharedDateFormatters.dayKeyUTC()
     }
 
     private func todaySeconds(_ stats: ReadingStats) -> Int {

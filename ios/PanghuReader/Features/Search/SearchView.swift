@@ -21,7 +21,6 @@ struct SearchView: View {
     @State private var searched = false
     @State private var currentKey = ""
     @State private var stream = SearchStream()
-    @State private var timeoutTask: Task<Void, Never>?
 
     private let columns = [
         GridItem(.flexible(), spacing: 14, alignment: .top),
@@ -69,7 +68,10 @@ struct SearchView: View {
                     Task { await loadBundles() }
                 }
             }
-            .onDisappear { stream.stop() }
+            .onDisappear {
+                stream.stop()
+                searching = false
+            }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
             .sheet(isPresented: $showSourcePicker) {
                 BackendSearchSourcePicker(

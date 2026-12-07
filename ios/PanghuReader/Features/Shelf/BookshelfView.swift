@@ -581,9 +581,12 @@ struct BookshelfView: View {
             do {
                 try await client.deleteBooks(targets)
             } catch {
-                // 批量删除失败：书还留在书架上（随后 load() 会刷新确认），用横幅提示。
+                // 批量删除失败：书还留在书架上（随后 load() 会刷新确认），用横幅提示，
+                // 并且不清空选择、不退出选择模式，方便用户重试。
                 self.error = "删除失败：\(error.localizedDescription)"
                 errorFromLoad = false
+                await load()
+                return
             }
         }
         selected.removeAll()

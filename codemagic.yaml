@@ -4,15 +4,22 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 45
     environment:
+      # Xcode 未钉版本：Codemagic 构建 API 只记录了 "latest"，查不到 1.9.81
+      # 那次成功构建实际解析到的 Xcode 版本，待下次构建时从日志确认后钉死。
       xcode: latest
       vars:
         LANG: en_US.UTF-8
     scripts:
       - name: 安装 XcodeGen
         script: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
+          # 钉死 XcodeGen 版本，保证多次构建生成一致的工程文件。
+          # 2.49.0 是 2026-11-25 发布的最新版，即 2026-12-06 那次成功构建
+          # 时 brew 能装到的版本；下次构建成功即视为验证通过。
+          XCODEGEN_VERSION=2.49.0
+          curl -L -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          ditto -xk /tmp/xcodegen.zip /tmp/xcodegen
+          sudo mkdir -p /usr/local/bin
+          sudo cp /tmp/xcodegen/xcodegen /usr/local/bin/xcodegen
           xcodegen --version
 
       - name: 生成 Xcode 工程

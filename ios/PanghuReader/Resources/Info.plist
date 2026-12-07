@@ -61,6 +61,13 @@
 			<key>CFBundleTypeExtensions</key>
 			<array>
 				<string>json</string>
+				<string>txt</string>
+				<string>epub</string>
+				<string>pdf</string>
+				<string>docx</string>
+				<string>mobi</string>
+				<string>azw3</string>
+				<string>azw</string>
 			</array>
 		</dict>
 	</array>
@@ -79,10 +86,6 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描书源二维码</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>用于导入本地书籍与更换封面</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>用于保存图片</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

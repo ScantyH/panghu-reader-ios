@@ -230,8 +230,12 @@ struct SourceDetailView: View {
 
     private func delete() async {
         guard let client = session.client else { return }
-        try? await client.deleteSource(url: source.bookSourceUrl)
-        dismiss()
+        do {
+            try await client.deleteSource(url: source.bookSourceUrl)
+            dismiss()
+        } catch {
+            message = error.localizedDescription
+        }
     }
 }
 
