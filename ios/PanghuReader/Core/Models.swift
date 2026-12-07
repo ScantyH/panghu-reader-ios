@@ -26,6 +26,40 @@ extension KeyedDecodingContainer {
         if let value = try? decodeIfPresent(Double.self, forKey: key) { return String(value) }
         return nil
     }
+
+    /// CT-B08：后端段评 time 是 Number(CreateTime)。CreateTime 为数字字符串时
+    /// flexInt 已能读；为 ISO 日期或 /Date(毫秒)/ 字符串时 Number() 得 NaN，
+    /// iOS 会读到 0、评论时间显示空白。这里把字符串时间也解析成毫秒时间戳
+    ///（展示层 timeText 对毫秒/秒自适应）。CreateTime 的真实形态未抓包确认，
+    /// 若后端实际返回的是数字时间戳，本函数不会改变任何行为。
+    func flexTime(_ key: Key) -> Int? {
+        if let value = flexInt(key) { return value }
+        guard let text = try? decodeIfPresent(String.self, forKey: key) else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        // /Date(1700000000000)/：取括号里的数字（毫秒或秒都行，展示层自适应）。
+        if trimmed.hasPrefix("/Date("),
+           let start = trimmed.firstIndex(of: "("),
+           let end = trimmed.firstIndex(of: ")") {
+            let digits = trimmed[trimmed.index(after: start)..<end]
+                .filter { $0.isNumber || $0 == "-" }
+            if let value = Int(digits) { return value }
+        }
+        // ISO 8601（如 2024-01-02T03:04:05Z 或带时区偏移）。
+        if let date = ISO8601DateFormatter().date(from: trimmed) {
+            return Int(date.timeIntervalSince1970 * 1000)
+        }
+        // 常见日期字符串：yyyy-MM-dd HH:mm:ss / yyyy-MM-dd。
+        for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"] {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = format
+            if let date = formatter.date(from: trimmed) {
+                return Int(date.timeIntervalSince1970 * 1000)
+            }
+        }
+        return nil
+    }
 }
 
 struct Book: Identifiable, Hashable, Codable {
@@ -759,7 +793,7 @@ struct DpComment: Identifiable, Codable, Hashable {
         agree = container.flexInt(.agree) ?? 0
         disagree = container.flexInt(.disagree) ?? 0
         ip = container.flexString(.ip) ?? ""
-        time = container.flexInt(.time) ?? 0
+        time = container.flexTime(.time) ?? 0
         images = (try? container.decodeIfPresent([String].self, forKey: .images)) ?? []
         audio = container.flexString(.audio) ?? ""
         audioTime = container.flexInt(.audioTime) ?? 0
@@ -858,7 +892,7 @@ struct DpReply: Identifiable, Decodable, Hashable {
         content = container.flexString(.content) ?? ""
         quote = container.flexString(.quote) ?? ""
         agree = container.flexInt(.agree) ?? 0
-        time = container.flexInt(.time) ?? 0
+        time = container.flexTime(.time) ?? 0
         floor = container.flexInt(.floor) ?? 0
         titles = (try? container.decodeIfPresent([String].self, forKey: .titles)) ?? []
     }
