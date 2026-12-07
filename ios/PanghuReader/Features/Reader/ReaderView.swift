@@ -164,6 +164,15 @@ struct ReaderView: View {
     @State private var appearanceScrollAnchor = 0
     /// 滚动模式 ScrollView 的精确滚动位置（内容坐标），随滚动实时更新（TH-M8）。
     @State private var scrollPosition = ScrollPosition()
+    /// 旋转恢复锚点（PF-37）：旋转前顶段 + 段内 UTF-16 偏移；布局就绪后一次
+    /// ScrollPosition 替换恢复，不再定时器盲等。锚点过期（2s）则丢弃。
+    @State private var rotationAnchorParagraph: Int?
+    @State private var rotationAnchorUTF16Offset = 0
+    @State private var rotationAnchorArmedAt = Date.distantPast
+    /// 待恢复的段落目标（PF-37）：目标段未布局时不盲等定时器，等
+    /// onPreferenceChange 收到该段偏移后再一次定位；2s 过期兜底。
+    @State private var pendingRestoreTarget: Int?
+    @State private var pendingRestoreTargetArmedAt = Date.distantPast
     /// 外观面板打开时的滚动位置快照；为 nil（从未滚动过）时退回段锚点恢复。
     @State private var appearanceScrollPoint: CGPoint?
     /// 设置面板打开时「会影响排版几何的屏幕设置」快照 key（方向/状态栏）。
@@ -1427,22 +1436,30 @@ struct ReaderView: View {
             )
             .onChange(of: restoreTarget) { target in
                 guard let target else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    if target < 0 {
-                        proxy.scrollTo("title", anchor: .top)
-                    } else {
-                        proxy.scrollTo(target, anchor: .top)
-                        // LazyVStack 懒加载下目标段未布局时 scrollTo 会静默失败（TH-M8）：
-                        // 0.3 秒后核对一次，目标段仍未布局就再滚一次（仅一次）。
-                        // 已布局但位置有偏差时不重试，避免与用户手动滚动抢位置。
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            if offsetsBox.values[target] == nil {
-                                proxy.scrollTo(target, anchor: .top)
-                            }
-                        }
-                    }
-                    restoreTarget = nil
+                // PF-37：滚动恢复统一为单次 ScrollPosition 替换，不再 0.12s + 0.3s
+                // 两段定时器盲等。目标段已布局时直接按内容坐标一次定位；
+                // 未布局时 scrollTo 一次触发布局，布局就绪后由 updateTopParagraph
+                // 的待恢复分支一次定位（带 2s 过期兜底，不一直挂起）。
+                // 旋转恢复走待恢复分支：它要按段内 UTF-16 偏移定位，不能先按
+                // 段首贴顶，这里只 scrollTo 让锚点段布局。
+                restoreTarget = nil
+                if target < 0 {
+                    pendingRestoreTarget = nil
+                    proxy.scrollTo("title", anchor: .top)
+                    return
                 }
+                if rotationAnchorParagraph == target {
+                    proxy.scrollTo(target, anchor: .top)
+                    return
+                }
+                if let minY = offsetsBox.values[target], let point = scrollPosition.point {
+                    // 段落内容坐标 = 当前滚动偏移 + 视口相对位置（minY）。
+                    scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + minY))
+                    return
+                }
+                pendingRestoreTarget = target
+                pendingRestoreTargetArmedAt = Date()
+                proxy.scrollTo(target, anchor: .top)
             }
         }
     }
@@ -2079,6 +2096,20 @@ struct ReaderView: View {
     private func updateTopParagraph(_ values: [Int: CGFloat]) {
         // 段落位置只存进不参与渲染的盒子：每次滚动都写 @State 会让整个正文重新求值
         offsetsBox.values = values
+        // PF-37：待恢复分支——布局就绪后一次定位。放在顶段守卫之前：
+        // 恢复定位时顶段往往没变，走不到后面的守卫后逻辑。
+        if let pending = pendingRestoreTarget {
+            if Date().timeIntervalSince(pendingRestoreTargetArmedAt) > 2 {
+                pendingRestoreTarget = nil
+                rotationAnchorParagraph = nil
+            } else if rotationAnchorParagraph == pending {
+                if applyRotationAnchor() { pendingRestoreTarget = nil }
+            } else if let minY = values[pending], let point = scrollPosition.point {
+                scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + minY))
+                pendingRestoreTarget = nil
+            }
+            // 目标段仍未布局：等下一次偏好更新，不盲等定时器。
+        }
         let visible = values.filter { $0.value <= 140 && $0.value > -500 }
         let candidate = visible.max { $0.value < $1.value }?.key ?? values.min { $0.value < $1.value }?.key
         guard let candidate, candidate != topParagraph else { return }
@@ -2089,6 +2120,29 @@ struct ReaderView: View {
             curlPageStartOffset = plainOffset(ofParagraph: candidate)
         }
         scheduleSave()
+    }
+
+    /// 旋转恢复：把锚点段按段内 UTF-16 偏移一次定位（PF-37）。
+    /// 段内点数 =（段内偏移 / 段长）× 新布局下的段高；目标内容坐标 =
+    /// 锚点段顶（当前滚动偏移 + 视口相对位置）+ 段内点数。
+    /// 锚点段未布局、段高算不出或锚点过期时返回 false，调用方等下一次
+    /// 偏好更新再试；过期时清掉锚点，待恢复分支退回段首定位。
+    private func applyRotationAnchor() -> Bool {
+        guard let anchor = rotationAnchorParagraph else { return false }
+        guard Date().timeIntervalSince(rotationAnchorArmedAt) <= 2 else {
+            rotationAnchorParagraph = nil
+            return false
+        }
+        guard let anchorTop = offsetsBox.values[anchor],
+              let nextTop = offsetsBox.values.filter({ $0.key > anchor }).values.min(),
+              nextTop > anchorTop,
+              paragraphs.indices.contains(anchor),
+              let point = scrollPosition.point else { return false }
+        let paragraphLength = max(1, (paragraphs[anchor] as NSString).length)
+        let yInto = CGFloat(rotationAnchorUTF16Offset) / CGFloat(paragraphLength) * (nextTop - anchorTop)
+        scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + anchorTop + yInto))
+        rotationAnchorParagraph = nil
+        return true
     }
 
     private func scheduleSave() {
@@ -2246,7 +2300,28 @@ struct ReaderView: View {
         guard turnMode == "scroll",
               oldSize != .zero, newSize != .zero,
               abs(newSize.width - oldSize.width) > 1 || abs(newSize.height - oldSize.height) > 1 else { return }
-        restoreTarget = topParagraph
+        // PF-37：旋转前先记段内偏移——顶段在视口内的已滚过点数占段高的比例，
+        // 换算成段内 UTF-16 偏移存起来；只存段号会丢段内位置（旧行为）。
+        // 段高取下一段顶减本段顶（offsetsBox 里都是视口相对坐标，差值即段高）；
+        // 下一段未布局时退回 0（按段首恢复，与旧行为一致）。
+        // 待恢复目标在这里直接立起来：restoreTarget 可能与旧值相同而不触发
+        // onChange，恢复不能只依赖 onChange。
+        let anchor = topParagraph
+        var utf16Offset = 0
+        if let anchorTop = offsetsBox.values[anchor],
+           let nextTop = offsetsBox.values.filter({ $0.key > anchor }).values.min(),
+           nextTop > anchorTop,
+           paragraphs.indices.contains(anchor) {
+            let yInto = max(0, -anchorTop)
+            let fraction = min(1, yInto / (nextTop - anchorTop))
+            utf16Offset = Int(fraction * Double((paragraphs[anchor] as NSString).length))
+        }
+        rotationAnchorParagraph = anchor
+        rotationAnchorUTF16Offset = utf16Offset
+        rotationAnchorArmedAt = Date()
+        pendingRestoreTarget = anchor
+        pendingRestoreTargetArmedAt = Date()
+        restoreTarget = anchor
         // 旋转/分屏后页码统计也要按新尺寸重算，否则底栏数字继续沿用旧尺寸。
         refreshPageStats()
     }
@@ -2656,6 +2731,9 @@ struct ReaderView: View {
         paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        // PF-37：换章后旧章的待恢复目标与旋转锚点失效，不能带到新章。
+        pendingRestoreTarget = nil
+        rotationAnchorParagraph = nil
         // PF-06：正文内容哈希与总字数只在这里算一次（正文只在这里变），
         // 供分页正文缓存指纹与进度条复用；不放在每次 body 求值里重算。
         layoutBodyParagraphsHash = CurlLayoutDiskCache.sha256Hex(text)
