@@ -8,6 +8,10 @@ struct BookshelfView: View {
     @State private var groups: [BookGroup] = []
     @AppStorage("shelf.activeGroup") private var activeGroup = 0
     @State private var loading = false
+    /// load() 并发守卫：新加载取消旧加载，只采纳最新一次的结果；
+    /// loading 也只由最新任务复位，避免慢请求覆盖新数据、提前关掉加载态。
+    @State private var loadGeneration = 0
+    @State private var loadTask: Task<Void, Never>?
     @State private var displayLimit = 60
     @State private var shelfQuery = ""
     @State private var showShelfSearch = false
@@ -673,8 +677,20 @@ struct BookshelfView: View {
     }
 
     private func load() async {
+        loadTask?.cancel()
+        loadGeneration += 1
+        let generation = loadGeneration
+        let task = Task {
+            await performLoad(generation: generation)
+        }
+        loadTask = task
+        await task.value
+    }
+
+    private func performLoad(generation: Int) async {
+        guard !Task.isCancelled else { return }
         if session.localMode {
-            loading = books.isEmpty
+            if generation == loadGeneration { loading = books.isEmpty }
             let snapshot = ShelfBridge.snapshot()
             books = snapshot.books
             resetEmptyUngroupedSelection(books)
@@ -683,20 +699,24 @@ struct BookshelfView: View {
                !groups.contains(where: { $0.groupId == activeGroup }) {
                 activeGroup = 0
             }
-            loading = false
+            if generation == loadGeneration { loading = false }
             return
         }
         guard let client = session.client else { return }
-        loading = true
-        error = nil
+        if generation == loadGeneration {
+            loading = true
+            error = nil
+        }
         do {
             async let shelfBooks = client.bookshelf()
             async let groupList = client.groups()
-            books = try await shelfBooks
+            let fetchedBooks = try await shelfBooks
+            let fetchedGroups = try await groupList
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            books = fetchedBooks
             resetEmptyUngroupedSelection(books)
-            let fetched = try await groupList
             groups = ShelfBridge.orderedGroups(
-                fetched.filter { $0.groupId != 0 },
+                fetchedGroups.filter { $0.groupId != 0 },
                 scope: ShelfBridge.orderScope(session: session),
                 local: false
             )
@@ -705,10 +725,12 @@ struct BookshelfView: View {
                !groups.contains(where: { $0.groupId == activeGroup }) {
                 activeGroup = 0
             }
+            loading = false
         } catch {
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             self.error = error.localizedDescription
+            loading = false
         }
-        loading = false
     }
 }
 
