@@ -117,7 +117,7 @@ struct BookDetailView: View {
             // 目录结构变了，按 index 保存的正文/段评缓存必须一起清掉，避免串章。
             ReaderCache.clear(bookUrl: detail.bookUrl)
             infoMessage = "识别完成：\(result.oldCount) 章 → \(result.newCount) 章；下次打开会从后端重新拉取目录。"
-            await load()
+            await load(useCache: false)
         } catch {
             infoMessage = error.localizedDescription
         }
@@ -252,11 +252,25 @@ struct BookDetailView: View {
 
     // MARK: - 数据
 
-    private func load() async {
+    /// PF-16：groups() 与 bookshelf() 并行；命中书架快照时零请求打开。
+    /// 快照就是书架页每次 load() 后写的同一份（ShelfSnapshotCache，
+    /// key 与 BookshelfView 一致）；reparseTOC 后数据变了，强制走网络。
+    /// 失效策略：快照无时间戳，时效以书架页上次 load() 为准；详情页
+    /// 内的编辑/分组/加书架都直接更新本地 detail，不依赖快照刷新。
+    private func load(useCache: Bool = true) async {
         guard let client = session.client else { return }
-        groups = (try? await client.groups()) ?? []
-        if let shelf = try? await client.bookshelf() {
-            if let existing = shelf.first(where: { $0.bookUrl == detail.bookUrl }) {
+        if useCache, !session.localMode, let snapshot = shelfSnapshot() {
+            groups = snapshot.groups
+            if let existing = snapshot.books.first(where: { $0.bookUrl == detail.bookUrl }) {
+                detail = existing
+                inShelf = true
+            }
+        } else {
+            async let groupList = client.groups()
+            async let shelf = client.bookshelf()
+            groups = (try? await groupList) ?? []
+            if let shelfBooks = try? await shelf,
+               let existing = shelfBooks.first(where: { $0.bookUrl == detail.bookUrl }) {
                 detail = existing
                 inShelf = true
             }
@@ -269,6 +283,11 @@ struct BookDetailView: View {
                 detail = merged
             }
         }
+    }
+
+    private func shelfSnapshot() -> (books: [Book], groups: [BookGroup])? {
+        let key = (session.client?.baseURL.absoluteString ?? "local") + "|" + session.username
+        return ShelfSnapshotCache.load(key: key)
     }
 
     private func addToShelf() async {
