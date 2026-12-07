@@ -1810,6 +1810,11 @@ struct ReaderView: View {
         let candidate = visible.max { $0.value < $1.value }?.key ?? values.min { $0.value < $1.value }?.key
         guard let candidate, candidate != topParagraph else { return }
         topParagraph = candidate
+        // 滚动模式下同步维护分页锚点：切回分页时按当前段首（plain 系）定位，
+        // 而不是用上次分页时留下的陈旧页首偏移。
+        if turnMode == "scroll" {
+            curlPageStartOffset = plainOffset(ofParagraph: candidate)
+        }
         scheduleSave()
     }
 
@@ -1889,7 +1894,12 @@ struct ReaderView: View {
     private func resetCurlAnchorForReflow() {
         guard turnMode != "scroll" else { return }
         lastCurlChapter = -1
-        curlTargetOffset = curlPageStartOffset
+        // 锚点可能来自上一章而过期：超过本章 plain 总长时改用滚动顶段定位，
+        // 避免跳到章尾或越界。
+        let total = plainOffset(ofParagraph: paragraphs.count)
+        curlTargetOffset = curlPageStartOffset <= total
+            ? curlPageStartOffset
+            : plainOffset(ofParagraph: topParagraph)
     }
 
     /// 外观面板里所有会影响排版的值拼成的 key：打开面板时存快照，
