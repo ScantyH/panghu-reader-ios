@@ -258,9 +258,10 @@ struct ReaderDisplayPanel: View {
             guard let item else { return }
             Task {
                 if let data = try? await item.loadTransferable(type: Data.self) {
+                    // 上传/移除只改 customBackground，不改 themeRaw（TH-M2）：
+                    // 原主题是夜间/黑板报等时，上传前是什么主题、移除后就回到什么主题。
                     customBackgrounds.save(data)
                     customBackground = true
-                    themeRaw = "paper"
                 }
                 photoItem = nil
             }
