@@ -366,6 +366,7 @@ struct BookshelfView: View {
             ShelfGroupManagerView(
                 groups: $groups,
                 count: { group in books.filter { $0.group == group.groupId }.count },
+                books: books,
                 onChanged: { await load() }
             )
         }

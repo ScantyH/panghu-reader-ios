@@ -494,6 +494,21 @@ struct APIClient {
         try await postIgnoringResult("reader3/deleteBookGroup", body: ["groupId": groupId])
     }
 
+    /// 删分组后把组内书移回未分组：后端 deleteGroup 只删分组行、不改书的 group，
+    /// 不补这一步组内书会成孤儿（在“全部”里可见，在“未分组”里看不到）。
+    /// 返回移组失败的本数（0 表示全部成功）。
+    func moveBooksToUngrouped(_ books: [Book]) async -> Int {
+        var failed = 0
+        for book in books {
+            do {
+                try await saveBookGroupId(bookUrl: book.bookUrl, groupId: 0)
+            } catch {
+                failed += 1
+            }
+        }
+        return failed
+    }
+
     // MARK: - RSS
 
     func rssSources() async throws -> [RssSource] {

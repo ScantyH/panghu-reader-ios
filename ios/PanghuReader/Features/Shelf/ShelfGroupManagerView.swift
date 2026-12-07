@@ -6,6 +6,8 @@ struct ShelfGroupManagerView: View {
 
     @Binding var groups: [BookGroup]
     let count: (BookGroup) -> Int
+    /// 当前书架上的书：删分组后用它找出组内书、移回未分组（后端不做这步清理）。
+    let books: [Book]
     let onChanged: () async -> Void
 
     private enum EditorMode: Identifiable {
@@ -136,8 +138,11 @@ struct ShelfGroupManagerView: View {
         guard let client = session.client else { return }
         do {
             try await client.deleteBookGroup(groupId: group.groupId)
+            let failed = await client.moveBooksToUngrouped(books.filter { $0.group == group.groupId })
             await onChanged()
-            message = nil
+            message = failed == 0
+                ? nil
+                : "分组已删，但 \(failed) 本书没能移回未分组，请稍后重试"
         } catch {
             message = error.localizedDescription
         }
