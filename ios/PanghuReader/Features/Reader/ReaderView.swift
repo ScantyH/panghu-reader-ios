@@ -3483,10 +3483,25 @@ private struct ChapterListView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var jump: Double = 0
+    /// PF-34：目录搜索索引。filteredChapters 是按 query 缓存的结果，
+    /// 只在 query/章节变化时重算，不再每次 body 求值全量过滤；
+    /// titleCharIndex 是标题字符倒排索引（每章标题的不同字符 →
+    /// 含该字符的章），搜索时取查询串里最稀有字符的桶做候选集再过滤，
+    /// 与全量 contains 语义完全一致（命中必然含查询串的每个字符）。
+    @State private var filteredChapters: [Chapter]?
+    @State private var titleCharIndex: [Character: [Chapter]] = [:]
 
-    private var filtered: [Chapter] {
-        guard !query.isEmpty else { return chapters }
-        return chapters.filter { $0.title.localizedCaseInsensitiveContains(query) }
+    private var filtered: [Chapter] { filteredChapters ?? chapters }
+
+    private func filterChapters(_ query: String, index: [Character: [Chapter]]) -> [Chapter] {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return chapters }
+        var candidates: [Chapter]?
+        for ch in Set(key) {
+            guard let bucket = index[ch] else { return [] }
+            if candidates == nil || bucket.count < candidates!.count { candidates = bucket }
+        }
+        return (candidates ?? chapters).filter { $0.title.lowercased().contains(key) }
     }
 
     private var targetIndex: Int {
@@ -3536,6 +3551,22 @@ private struct ChapterListView: View {
                         .ignoresSafeArea()
                 }
                 .searchable(text: $query, prompt: "搜索章节")
+                .task(id: chapters) {
+                    var index: [Character: [Chapter]] = [:]
+                    for chapter in chapters {
+                        for ch in Set(chapter.title.lowercased()) {
+                            index[ch, default: []].append(chapter)
+                        }
+                    }
+                    titleCharIndex = index
+                    filteredChapters = filterChapters(query, index: index)
+                }
+                .task(id: query) {
+                    // 150ms 防抖：打字快时不每击键都重算。
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    guard !Task.isCancelled else { return }
+                    filteredChapters = filterChapters(query, index: titleCharIndex)
+                }
             }
             .navigationTitle("目录 · \(chapters.count) 章")
             .navigationBarTitleDisplayMode(.inline)
@@ -3590,6 +3621,11 @@ private struct ReaderSearchSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    /// PF-34：章内搜索增量索引。lowercasedParagraphs 是段落小写副本，
+    /// 只在 paragraphs 变化时重建一次，不再每击键逐段做大小写不敏感
+    /// 匹配；matches 按 query 缓存并 150ms 防抖重算。
+    @State private var matches: [Match] = []
+    @State private var lowercasedParagraphs: [String] = []
 
     private struct Match: Identifiable {
         let index: Int
@@ -3597,16 +3633,13 @@ private struct ReaderSearchSheet: View {
         var id: Int { index }
     }
 
-    private var matches: [Match] {
-        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return [] }
-        return paragraphs.enumerated()
-            .compactMap { index, paragraph -> Match? in
-                guard paragraph.localizedCaseInsensitiveContains(key) else { return nil }
-                return Match(index: index, text: paragraph)
-            }
-            .prefix(100)
-            .map { $0 }
+    private func refreshMatches(query: String) {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { matches = []; return }
+        matches = Array(lowercasedParagraphs.enumerated().compactMap { index, text -> Match? in
+            guard text.contains(key) else { return nil }
+            return Match(index: index, text: paragraphs[index])
+        }.prefix(100))
     }
 
     var body: some View {
@@ -3638,6 +3671,15 @@ private struct ReaderSearchSheet: View {
             .navigationTitle("正文查找")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索本章内容")
+            .task(id: paragraphs) {
+                lowercasedParagraphs = paragraphs.map { $0.lowercased() }
+                refreshMatches(query: query)
+            }
+            .task(id: query) {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled else { return }
+                refreshMatches(query: query)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }

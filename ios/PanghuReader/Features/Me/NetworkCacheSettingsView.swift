@@ -35,7 +35,7 @@ struct NetworkCacheSettingsView: View {
             }
 
             Section {
-                Stepper("搜索并发数 \(searchConcurrency)", value: $searchConcurrency, in: 1...12)
+                Stepper("搜索并发数 \(searchConcurrency)", value: $searchConcurrency, in: 1...10)
                 Text("同时搜索的书源数量，越大越快但更耗性能。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
