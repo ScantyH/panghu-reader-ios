@@ -821,8 +821,7 @@ struct ReaderView: View {
             titleFontSize: fontSize * titleScale,
             firstPageTitleReserve: chapterTitle.isEmpty ? 0 : bigTitleReserve,
             backgroundImage: readerBackgroundImage,
-            backgroundDim: readerBackgroundDim,
-            backgroundKey: readerBackgroundKey
+            backgroundDim: readerBackgroundDim
         )
     }
 
@@ -2937,8 +2936,7 @@ struct ReaderView: View {
             titleFontSize: fontSize * titleScale,
             firstPageTitleReserve: title.isEmpty ? 0 : bigTitleReserve,
             backgroundImage: readerBackgroundImage,
-            backgroundDim: readerBackgroundDim,
-            backgroundKey: readerBackgroundKey
+            backgroundDim: readerBackgroundDim
         )
         let paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

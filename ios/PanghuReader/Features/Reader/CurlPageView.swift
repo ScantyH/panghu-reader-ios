@@ -120,6 +120,22 @@ final class CurlChapterLayout {
         return CGPoint(x: point.x - left, y: point.y - top)
     }
 
+    /// 背景只影响绘制、不影响分页（PF-09）：同一份排版换背景时，
+    /// 复用同一份 storage/layoutManager/textContainer/pages，只换背景字段，不重新分页。
+    func withBackground(image: UIImage?, dim: Double) -> CurlChapterLayout {
+        CurlChapterLayout(
+            storage: storage,
+            layoutManager: layoutManager,
+            textContainer: textContainer,
+            textInsets: textInsets,
+            theme: theme,
+            backgroundImage: image,
+            backgroundDim: dim,
+            pages: pages,
+            firstPageTitleReserve: firstPageTitleReserve
+        )
+    }
+
     init(
         storage: NSTextStorage,
         layoutManager: NSLayoutManager,
@@ -164,7 +180,6 @@ struct CurlPageConfig {
     var firstPageTitleReserve: CGFloat = 0
     var backgroundImage: UIImage? = nil
     var backgroundDim: Double = 0
-    var backgroundKey: String = ""
     /// 段落序号 → 神评论卡片图（卷页模式把卡片渲染成附件插在正文里）
     var inlineCardImages: [Int: UIImage] = [:]
     /// 单张卡片附件的高度上限（pt）：超过就按页高切成多片（RC-L2）。
@@ -435,8 +450,24 @@ enum CurlPaginator {
         // v5：超高卡片按页高切片（RC-L2），CARD 标记在富文本里由 1 字符变成多字符，
         //     旧缓存的 glyphRange 对不上新富文本，必须失效。
         // v6：正文哈希由 64 位 FNV-1a 改为 SHA-256（RC-L3），旧 key 整体失效。
-        let key = "v6|\(CurlLayoutDiskCache.sha256Hex(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
-        if let cached = CurlLayoutCache.shared.get(key) { return cached }
+        // v7：背景移出分页 key（PF-09）——背景只影响绘制，不影响断行/行高/页数；
+        // 换背景不再整章重分页、重写磁盘缓存，只重绘。theme.rawValue 保留，
+        // 字色等主题属性确实影响排版。背景字段仍经 withBackground 换进布局对象。
+        // 注意：磁盘快照只存页范围（CurlLayoutDiskCache.PageRecord），不存位图，
+        // key 里去掉背景不会让旧背景 baked 进缓存页；旧 v6 快照因 key 全量
+        // 比对不上直接失效，不会串背景。
+        let key = "v7|\(CurlLayoutDiskCache.sha256Hex(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)"
+        if let cached = CurlLayoutCache.shared.get(key) {
+            // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
+            // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。
+            if !Self.sameBackgroundImage(cached.backgroundImage, config.backgroundImage)
+                || cached.backgroundDim != config.backgroundDim {
+                let updated = cached.withBackground(image: config.backgroundImage, dim: config.backgroundDim)
+                CurlLayoutCache.shared.set(key, updated)
+                return updated
+            }
+            return cached
+        }
         // 切片上限：单片必须连第一页（容量最小、要扣标题预留）都放得下，
         // 再留两行余量给段距与取整误差；超过就按此高度切片。
         var effectiveConfig = config
@@ -457,6 +488,16 @@ enum CurlPaginator {
             CurlLayoutDiskCache.save(pages: result.pages, layoutKey: key)
         }
         return result
+    }
+
+    /// 两张背景图是否同一份：UIImage(named:) 与位图缓存返回的都是同一实例，
+    /// 用实例同一性比较；自定义图换了会是新实例。
+    private static func sameBackgroundImage(_ a: UIImage?, _ b: UIImage?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (x?, y?): return x === y
+        default: return false
+        }
     }
 
     /// 落盘快照的页边界校验：每页 glyphRange 必须在当前排版内、从 0 起连续、
