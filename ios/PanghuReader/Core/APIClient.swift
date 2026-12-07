@@ -312,11 +312,13 @@ struct APIClient {
         try await get("reader3/getBookmarks")
     }
 
-    func saveBookmark(book: Book, index: Int, title: String) async throws {
+    func saveBookmark(book: Book, index: Int, title: String, paragraph: Int = 0, excerpt: String = "") async throws {
         try await postIgnoringResult("reader3/saveBookmark", body: [
             "bookUrl": book.bookUrl,
             "chapterIndex": index,
             "chapterTitle": title,
+            "paragraph": paragraph,
+            "excerpt": excerpt,
         ])
     }
 
@@ -955,11 +957,15 @@ struct Bookmark: Identifiable, Decodable, Hashable {
     let bookUrl: String
     let chapterIndex: Int
     let chapterTitle: String
+    /// 段落位置（章内段落下标，本地模式早已存；后端原样存 body JSON，见 PG-A21）。
+    let paragraph: Int
+    /// 当时段落的前 48 字摘录，供书签页展示。
+    let excerpt: String
     var id: String { bookmarkId.map(String.init) ?? "\(bookUrl)#\(chapterIndex)" }
 
     enum CodingKeys: String, CodingKey {
         case bookmarkId = "id"
-        case bookUrl, chapterIndex, chapterTitle
+        case bookUrl, chapterIndex, chapterTitle, paragraph, excerpt
     }
 
     init(from decoder: Decoder) throws {
@@ -968,5 +974,8 @@ struct Bookmark: Identifiable, Decodable, Hashable {
         bookUrl = container.flexString(.bookUrl) ?? ""
         chapterIndex = container.flexInt(.chapterIndex) ?? 0
         chapterTitle = container.flexString(.chapterTitle) ?? ""
+        // 老书签没有这两个字段，缺省为章首、无摘录。
+        paragraph = container.flexInt(.paragraph) ?? 0
+        excerpt = container.flexString(.excerpt) ?? ""
     }
 }

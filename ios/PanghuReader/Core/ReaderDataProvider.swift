@@ -161,7 +161,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     func saveBookmark(index: Int, title: String, paragraph: Int, excerpt: String) async throws {
-        try await client.saveBookmark(book: book, index: index, title: title)
+        try await client.saveBookmark(book: book, index: index, title: title, paragraph: paragraph, excerpt: excerpt)
     }
 
     func chapterNotes() async throws -> [ChapterNote] {
