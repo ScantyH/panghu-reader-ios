@@ -195,6 +195,9 @@ struct ReaderView: View {
     @State private var discussionsLoadedChapter = -1
     @State private var boundaryRequest = 0
     @State private var cancelBoundaryRequest = 0
+    /// 本章说页返回上一页的带动画翻页请求（单调递增计数）：点左区／右滑时 +1，
+    /// CurlPagerView 在 updateUIViewController 里消费，走 go/startGo。
+    @State private var animatedTurnRequest = 0
     @State private var curlTargetOffset = 0
     @State private var lastCurlChapter = -1
     /// 当前页的真实页首偏移（正文坐标，不含标题前缀，与 curlTargetOffset 同一坐标系）。
@@ -1047,6 +1050,7 @@ struct ReaderView: View {
                     currentIndex: $curlPageIndex,
                     boundaryRequest: $boundaryRequest,
                     cancelBoundaryRequest: $cancelBoundaryRequest,
+                    animatedTurnRequest: $animatedTurnRequest,
                     onPageChanged: { page, _ in
                         if wantsLastPage, page < displayPages.count - 1 {
                             wantsLastPage = false
@@ -1124,7 +1128,9 @@ struct ReaderView: View {
                                 if index > 0 { boundaryRequest = -1 }
                             },
                             onPreviousPage: {
-                                curlPageIndex = max(0, curlPageIndex - 1)
+                                // 本章说页返回上一页：走带动画翻页请求（go/startGo），
+                                // 不再直接改 curlPageIndex（那会经 sync(animated: false) 瞬切）。
+                                animatedTurnRequest += 1
                             },
                             onZoneTap: { x, width in
                                 // 和卡片/按钮的点击错开：卡片会先设置 lastDPTap，这里就不再翻页
@@ -1133,7 +1139,8 @@ struct ReaderView: View {
                                     if x > width * 0.7 {
                                         if index + 1 < chapters.count { boundaryRequest = 1 }
                                     } else if x < width * 0.3 {
-                                        curlPageIndex = max(0, curlPageIndex - 1)
+                                        // 与 onPreviousPage 同一入口：带动画翻回上一页。
+                                        animatedTurnRequest += 1
                                     } else {
                                         withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
                                     }
