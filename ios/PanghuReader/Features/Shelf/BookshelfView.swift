@@ -211,6 +211,14 @@ struct BookshelfView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 80)
+                } else if visibleBooks.isEmpty, !shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.secondary)
+                        Text("没有找到相关书籍").font(.headline)
+                        Text("试试其他书名或作者").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 80)
                 } else if viewMode == 1 {
                     LazyVStack(spacing: 0) {
                         ForEach(pagedBooks) { book in
