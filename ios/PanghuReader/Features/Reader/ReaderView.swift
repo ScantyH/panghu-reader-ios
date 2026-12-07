@@ -861,7 +861,7 @@ struct ReaderView: View {
                         curlTargetOffset = Int.max / 4
                         lastCurlChapter = -1
                     } else if let target = restoreTarget {
-                        curlTargetOffset = characterOffset(of: max(0, target))
+                        curlTargetOffset = plainOffset(ofParagraph: max(0, target))
                         lastCurlChapter = -1
                         restoreTarget = nil
                     }
@@ -1865,14 +1865,27 @@ struct ReaderView: View {
         return "color-\(theme.rawValue)"
     }
 
-    private func characterOffset(of paragraph: Int) -> Int {
-        paragraphs.prefix(max(0, min(paragraph, paragraphs.count))).reduce(0) { $0 + $1.count }
+    /// 把 A 系段号换算成分页用的 plain 系偏移（段长和 + 段间换行 + 标记）。
+    /// plain 坐标是 CurlPaginator.makeAttributed 的 plainMap 坐标：
+    /// 每段之间一个 "\n"（1 字符）；每处段评气泡占 2 字符（前导空格 + 附件）；
+    /// 每处神评论卡片占 2 字符（前导换行 + 附件）。卡片按“有图”计：
+    /// 图未加载时实际少 1 字符，误差在页内可忽略。只做恢复/保存的换算，不参与排版。
+    private func plainOffset(ofParagraph paragraph: Int) -> Int {
+        let p = max(0, min(paragraph, paragraphs.count))
+        var offset = paragraphs.prefix(p).reduce(0) { $0 + $1.count }
+        offset += p // 每段之间一个 "\n" 换行
+        for i in 0..<p {
+            if sortedMarkers.contains(where: { $0.paragraph == i }) { offset += 2 }
+            let hasCard = dpCards.contains(where: { $0.paragraph == i })
+                || discussions.contains(where: { $0.marker.paragraph == i && $0.hot != nil })
+            if hasCard { offset += 2 }
+        }
+        return offset
     }
 
     /// 外观/字号变化后重新分页时，按当前页的真实页首重新定位，而不是沿用旧的页码数字。
-    /// 锚点用 onPageChanged / syncCurlPage 记录的页首偏移：旧实现用「当前页首段的段首」
-    /// （characterOffset(of: topParagraph)），页从段落中间开始时段首在上一页，
-    /// 重排恢复必然回翻一页；characterOffset 还漏算段间换行，偏移会再往前漂。
+    /// 锚点用 onPageChanged / syncCurlPage 记录的页首偏移：旧实现用「当前页首段的段首」，
+    /// 页从段落中间开始时段首在上一页，重排恢复必然回翻一页。
     private func resetCurlAnchorForReflow() {
         guard turnMode != "scroll" else { return }
         lastCurlChapter = -1
@@ -1912,10 +1925,12 @@ struct ReaderView: View {
     }
 
     private func paragraphIndex(for offset: Int) -> Int {
+        guard offset > 0 else { return 0 }
         var accumulated = 0
         for (i, paragraph) in paragraphs.enumerated() {
             accumulated += paragraph.count
-            if accumulated >= offset { return i }
+            // 严格大于：偏移量正好落在段首时归属本段，而不是上一段。
+            if accumulated > offset { return i }
         }
         return max(0, paragraphs.count - 1)
     }
@@ -2064,7 +2079,9 @@ struct ReaderView: View {
                 loading = false
                 let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
                 if turnMode != "scroll" {
-                    curlTargetOffset = offset
+                    // 分页比较的是 plain 系页首：A 系偏移要先换算（段间换行 + 标记），
+                    // 否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
+                    curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
                     lastCurlChapter = -1
                     curlPageIndex = 0
                 }
@@ -2105,7 +2122,9 @@ struct ReaderView: View {
             topParagraph = 0
             loading = false
             if turnMode != "scroll" {
-                curlTargetOffset = offset
+                // 分页比较的是 plain 系页首：A 系偏移要先换算（段间换行 + 标记），
+                // 否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
+                curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
                 lastCurlChapter = -1
                 curlPageIndex = 0
             }
