@@ -158,6 +158,12 @@ struct ReaderView: View {
     @State private var titleScrolledOut = false
     @State private var discussions: [ParagraphDiscussion] = []
     @State private var discussionsFetchedChapter = -1
+    /// 神评拉取进行中的章节：旧实现启动前就置 discussionsFetchedChapter，
+    /// 它同时当“进行中”与“已成功”用，失败后本章内不再重试。拆开后，
+    /// 成功拿到非空结果才置 fetched，失败记 failed，下次触发只重试一次（RC-L5）。
+    @State private var discussionsFetchingChapter = -1
+    @State private var discussionsFetchFailedChapter = -1
+    @State private var discussionsFetchRetriedChapter = -1
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -767,7 +773,7 @@ struct ReaderView: View {
             // 正文不再拼标题前缀，页偏移全部是纯正文坐标。第一页靠 firstPageTitleReserve 让出标题高度。
             title: "",
             titleFontSize: fontSize * titleScale,
-            firstPageTitleReserve: chapterTitle.isEmpty ? 0 : curlTitleReserve,
+            firstPageTitleReserve: chapterTitle.isEmpty ? 0 : bigTitleReserve,
             backgroundImage: readerBackgroundImage,
             backgroundDim: readerBackgroundDim,
             backgroundKey: readerBackgroundKey
@@ -1158,11 +1164,11 @@ struct ReaderView: View {
                         )
                     if !chapterTitle.isEmpty {
                         // 大章节名改由浮层绘制（bigChapterTitle，与小章节名 HUD 同一左上位置）；
-                        // 流里只留等高空白：旧标题块高 = 行高 + 上 2 + 下 4，
-                        // 占位同高，正文第一行起始位置与改动前一致、不与浮层重叠。
+                        // 流里只留等高空白：占位与分页预留、滚动收起阈值共用 bigTitleReserve，
+                        // 正文第一行起始位置两模式一致、不与浮层重叠。
                         // "title" id 挂在占位上，翻章/续读 scrollTo("title") 回顶部行为不变。
                         Color.clear
-                            .frame(height: bigTitleLineHeight + 6)
+                            .frame(height: bigTitleReserve)
                             .id("title")
                     }
                     // 在正文第一行之前的神评论 / 本章说卡片，后端把段落序号标记成 -1
@@ -1535,7 +1541,10 @@ struct ReaderView: View {
             text: body.text,
             size: size,
             config: config,
-            paragraphMap: body.paragraphMap
+            paragraphMap: body.paragraphMap,
+            // 只取页首列表：不写入共享内存缓存，避免统计布局挤占预热布局（RC-L1）。
+            // 命中缓存时仍直接复用；未命中时磁盘快照可兜底，只是不常驻内存。
+            storeInMemoryCache: false
         )
         pageStarts = layout.pages.map(\.start)
         chapterPageCount = max(1, layout.pages.count)
@@ -1845,8 +1854,10 @@ struct ReaderView: View {
         return font.lineHeight
     }
 
-    /// 分页模式第一页给浮层大标题让出的高度：标题行高 + 浮层上下内边距 4 + 与正文的间隔 6。
-    private var curlTitleReserve: CGFloat {
+    /// 大标题预留高度（单点定义）：标题行高 + 浮层上下内边距 4 + 与正文的间隔 6。
+    /// 分页预留、滚动占位、滚动收起阈值三处共用，改一处即三处一致；
+    /// 以前滚动用行高 + 6、分页用 ceil(行高) + 10，两端差约 4pt（RC-L6）。
+    private var bigTitleReserve: CGFloat {
         ceil(bigTitleLineHeight) + 10
     }
 
@@ -2389,7 +2400,23 @@ struct ReaderView: View {
                     topParagraph = 0
                     loading = false
                     showingCache = true
-                    restoreTarget = restoreTarget ?? -1
+                    // 缓存回退也要按本次 restorePosition 重算定位（与网络成功路径一致），
+                    // 不能 `??` 沿用旧 restoreTarget：它可能残留着上次搜索跳转的段落号，
+                    // 会被当作新章的段落定位（RC-L6）。
+                    let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
+                    if turnMode != "scroll" {
+                        curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
+                        lastCurlChapter = -1
+                        curlPageIndex = 0
+                    }
+                    if startAtEnd {
+                        restoreTarget = turnMode == "scroll" ? max(0, paragraphs.count - 1) : nil
+                    } else if offset > 0 {
+                        let paragraph = paragraphIndex(for: offset)
+                        restoreTarget = paragraph > 0 ? paragraph : -1
+                    } else {
+                        restoreTarget = -1
+                    }
                     notice = "网络不可用，已显示本地缓存的本章"
                     return
                 }
@@ -2411,6 +2438,9 @@ struct ReaderView: View {
         dpCards = []
         discussions = []
         discussionsFetchedChapter = -1
+        discussionsFetchingChapter = -1
+        discussionsFetchFailedChapter = -1
+        discussionsFetchRetriedChapter = -1
         discussionsLoadedChapter = -1
         // 先清掉上一章的段评再算页码统计：统计用的正文含气泡/卡片，
         // 用旧章的段评数据会算错本章页数。
@@ -2456,6 +2486,13 @@ struct ReaderView: View {
             return
         }
         if !force, discussionsFetchedChapter == index { return }
+        // 进行中的一次拉取还没回包：不等它也别重复拉，等它结束（成功置 fetched、
+        // 失败置 failed）后再由下次触发决定是否重试。
+        if !force, discussionsFetchingChapter == index { return }
+        // 失败后只重试一次：第一次失败记 failed，下一次触发是重试；
+        // 重试也失败后不再自动拉取，等下次进章（applyContent 会清掉这些标记）。
+        let isRetry = discussionsFetchFailedChapter == index
+        if !force, isRetry, discussionsFetchRetriedChapter == index { return }
         let targets = markers
             .filter { $0.paragraph >= 0 }
             .sorted { $0.count > $1.count }
@@ -2465,11 +2502,13 @@ struct ReaderView: View {
             discussionsLoadedChapter = index
             return
         }
-        discussionsFetchedChapter = index
+        if isRetry { discussionsFetchRetriedChapter = index }
+        discussionsFetchingChapter = index
         let chapter = index
         let currentBook = book
         let list = Array(targets)
         Task {
+            defer { if discussionsFetchingChapter == chapter { discussionsFetchingChapter = -1 } }
             var results: [ParagraphDiscussion] = []
             for marker in list {
                 guard chapter == index else { return }
@@ -2491,7 +2530,12 @@ struct ReaderView: View {
             if chapter == index {
                 discussionsLoadedChapter = chapter
                 if !results.isEmpty {
+                    // 只在成功拿到非空结果后才算取到：开章瞬间网络抖动失败，
+                    // 不再像以前那样直接锁死本章，下次触发重试一次（RC-L5）。
+                    discussionsFetchedChapter = chapter
                     ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: chapter, discussions: discussions)
+                } else {
+                    discussionsFetchFailedChapter = chapter
                 }
             }
         }
@@ -2501,9 +2545,9 @@ struct ReaderView: View {
     private func handleScroll(_ y: CGFloat) {
         defer { lastScrollY = y }
         lastScrollAt = Date()
-        // 滚过标题占位高度（大标题行高 + 上下留白 6，与流内占位同高）就算标题滚出：
-        // 浮层大标题隐藏，切回同位置的小章节名 HUD。默认字号下约 34pt，与旧固定阈值一致。
-        let out = y < -(bigTitleLineHeight + 6)
+        // 滚过标题占位高度（与流内占位、分页预留共用 bigTitleReserve）就算标题滚出：
+        // 浮层大标题隐藏，切回同位置的小章节名 HUD。默认字号下约 40pt。
+        let out = y < -bigTitleReserve
         if out != titleScrolledOut { titleScrolledOut = out }
         guard lastScrollY != 0 else { return }
         let delta = y - lastScrollY
@@ -2731,7 +2775,7 @@ struct ReaderView: View {
             // 与 curlPager 正式排版保持同一份 config：标题不进正文，第一页预留标题高度。
             title: "",
             titleFontSize: fontSize * titleScale,
-            firstPageTitleReserve: title.isEmpty ? 0 : curlTitleReserve,
+            firstPageTitleReserve: title.isEmpty ? 0 : bigTitleReserve,
             backgroundImage: readerBackgroundImage,
             backgroundDim: readerBackgroundDim,
             backgroundKey: readerBackgroundKey
