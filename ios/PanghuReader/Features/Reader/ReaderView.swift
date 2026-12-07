@@ -3125,14 +3125,24 @@ struct ReaderView: View {
         }
     }
 
+    /// 滚动标题收起/展开的双阈值回滞（问题 2-4）：向下越过
+    /// -bigTitleReserve - 6 才收起，向上回到 -bigTitleReserve + 6 才展开，
+    /// 阈值附近来回晃不再反复横跳。2-5 的恢复期结算也复用它。
+    private func applyTitleScrollHysteresis(y: CGFloat) {
+        if titleScrolledOut {
+            if y > -bigTitleReserve + 6 { titleScrolledOut = false }
+        } else if y < -bigTitleReserve - 6 {
+            titleScrolledOut = true
+        }
+    }
+
     /// 向下滚动累积到一定距离就收起控制条，往上滑再出现；点屏幕中间也能手动切换。
     private func handleScroll(_ y: CGFloat) {
         defer { lastScrollY = y }
         lastScrollAt = Date()
         // 滚过标题占位高度（与流内占位、分页预留共用 bigTitleReserve）就算标题滚出：
         // 浮层大标题隐藏，切回同位置的小章节名 HUD。默认字号下约 40pt。
-        let out = y < -bigTitleReserve
-        if out != titleScrolledOut { titleScrolledOut = out }
+        applyTitleScrollHysteresis(y: y)
         guard lastScrollY != 0 else { return }
         let delta = y - lastScrollY
         if delta < -6 {
