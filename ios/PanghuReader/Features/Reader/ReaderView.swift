@@ -2721,11 +2721,6 @@ struct ReaderView: View {
     }
 
     /// 从本章第一页往回翻：加载上一章正文第一页。
-    private func goToPreviousChapter() async {
-        guard index > 0 else { return }
-        await loadChapter(index - 1, startAtEnd: true)
-    }
-
     /// 跨章节的翻页由分页器加载真实相邻页后，用系统分页器翻过去。
     /// 后台把下一章的纯文本排版先做好；切章时 layout 缓存可直接命中。
     @MainActor

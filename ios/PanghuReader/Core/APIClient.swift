@@ -302,13 +302,8 @@ struct APIClient {
         try await get("reader3/getSourceBundles")
     }
 
-    func search(key: String) async throws -> [SearchHit] {
-        try await post("reader3/searchBookMulti", body: ["key": key])
-    }
-
-    func search(key: String, bundle: String) async throws -> [SearchHit] {
-        try await post("reader3/searchBookMulti", body: ["key": key, "bookSourceBundle": bundle])
-    }
+    // DEAD 已删：search(key:)/search(key:bundle:) 两个 POST 搜索包装全仓零调用，
+    // 搜索实际走 SSE（SearchStream）；删于 P2 契约/清理组。
 
     func stats() async throws -> ReadingStats {
         try await get("reader3/getReadingStats")
