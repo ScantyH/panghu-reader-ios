@@ -22,6 +22,9 @@ struct BookshelfView: View {
     @State private var selected = Set<String>()
     @State private var updateChecking = false
     @State private var updateMessage: String?
+    /// CT-B11：检查进行中的进度文案（updateMessage 是弹窗，轮询时不能用它报进度，
+    /// 否则每 2 秒弹一次窗）。显示为书架顶部的常驻横幅。
+    @State private var updateProgress: String?
     @State private var showGroupManager = false
     @AppStorage("shelf.viewMode") private var viewMode = 0
 
@@ -162,6 +165,17 @@ struct BookshelfView: View {
                     }
                     .padding(10)
                     .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                if let updateProgress {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text(updateProgress)
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                    }
+                    .padding(10)
+                    .background(Color.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 if showShelfSearch {
                     HStack(spacing: 8) {
@@ -630,10 +644,12 @@ struct BookshelfView: View {
         guard !updateChecking else { return }
         updateChecking = true
         updateMessage = nil
+        updateProgress = "正在检查更新…"
         do {
             let started = try await client.startChapterUpdateCheck()
             guard started.started else {
                 updateChecking = false
+                updateProgress = nil
                 updateMessage = started.reason == "already-running"
                     ? "已经在检查了，稍等一下"
                     : "书架里没有可检查更新的连载书"
@@ -644,8 +660,16 @@ struct BookshelfView: View {
                 // 否则最长空跑 4 分钟，还往已消失的视图写状态。
                 try await Task.sleep(nanoseconds: 2_000_000_000)
                 let status = try await client.chapterUpdateStatus()
-                if status.running { continue }
+                // CT-B11：轮询时用 checked/total 显示“已检查 X/Y 本”，
+                // 30 本书的检查不用只干等一句“更新中…”。
+                if status.running {
+                    updateProgress = status.total > 0
+                        ? "正在检查更新：已检查 \(status.checked)/\(status.total) 本"
+                        : "正在检查更新…"
+                    continue
+                }
                 updateChecking = false
+                updateProgress = nil
                 var lines: [String] = []
                 if status.updatedBooks.isEmpty {
                     lines.append("没有发现新章节")
@@ -663,12 +687,15 @@ struct BookshelfView: View {
                 return
             }
             updateChecking = false
+            updateProgress = nil
             updateMessage = "检查超时，稍后下拉刷新书架看结果"
         } catch is CancellationError {
             updateChecking = false
+            updateProgress = nil
             return
         } catch {
             updateChecking = false
+            updateProgress = nil
             updateMessage = error.localizedDescription
         }
     }
