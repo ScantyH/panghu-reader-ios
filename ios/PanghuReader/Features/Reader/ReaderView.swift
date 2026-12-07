@@ -2034,6 +2034,10 @@ struct ReaderView: View {
         return nil
     }
 
+    /// 主题图不加遮罩（TH-L3 实测结论，2026-12-07）：6 张新主题图平均亮度
+    /// 0.78–0.97，最暗局部块山水 0.89、水墨 0.86、羊皮纸 0.70，无暗区；
+    /// 正文是深色字，黑色遮罩只会压低底色亮度、拉近字色距离，反而降对比度，
+    /// 所以不加 dim、不描边。自定义图内容未知，保留 0.16 轻遮罩兜底。
     private var readerBackgroundDim: Double {
         customBackground && customBackgrounds.image != nil ? 0.16 : 0
     }
