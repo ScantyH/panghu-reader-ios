@@ -129,6 +129,9 @@ struct ReaderView: View {
     /// 当前页的真实页首偏移（正文坐标，不含标题前缀，与 curlTargetOffset 同一坐标系）。
     /// 由 onPageChanged / syncCurlPage 在每次定位后刷新，外观/设置重排时按它精确恢复本页。
     @State private var curlPageStartOffset = 0
+    /// 当前页是不是章末本章说页（TH-L2）：本章说页的 start 是正文总长，
+    /// 不能按正文页那样比对恢复，靠这个标志让重排直接定位到最后一页。
+    @State private var curlAnchorIsComments = false
     /// 尺寸变化/段评回填等重排计数：.task 靠它重新按页首锚点定位。
     @State private var curlReflowRevision = 0
     /// 段评/卡片数据指纹：异步回填改变排版时，.task 靠它重新按页首锚点定位。
@@ -882,11 +885,14 @@ struct ReaderView: View {
                         titleScrolledOut = page > 0
                         let paragraph = displayPages.indices.contains(page) ? displayPages[page].paragraph : 0
                         topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
-                        if displayPages.indices.contains(page), displayPages[page].kind == .text {
+                        if displayPages.indices.contains(page) {
                             // 记下本页真实页首（正文已无标题前缀，page.start 就是正文坐标），
                             // 外观/设置重排后按它恢复；不能用页首段的段首——
                             // 页从段落中间开始时段首在上一页，会回翻一页。
+                            // TH-L2：本章说页也记锚点（start 为正文总长），并记下页类型，
+                            // 否则停在本章说页改排版后恢复会跳回正文末页。
                             curlPageStartOffset = displayPages[page].start
+                            curlAnchorIsComments = displayPages[page].kind == .comments
                         }
                         scheduleSave()
                     },
@@ -986,7 +992,7 @@ struct ReaderView: View {
                         // 而不是沿用旧页码；初次定位时 lastCurlChapter == -1，不走这支。
                         resetCurlAnchorForReflow()
                     }
-                    syncCurlPage(displayPages, includeComments: wantsLastPage)
+                    syncCurlPage(displayPages, includeComments: wantsLastPage || curlAnchorIsComments)
                 }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 40).onEnded { value in
@@ -1148,6 +1154,8 @@ struct ReaderView: View {
         topParagraph = min(max(0, pages[page].paragraph), max(0, paragraphs.count - 1))
         // 定位成功后把本页真实页首记下来（正文坐标），供外观/设置重排时精确恢复。
         curlPageStartOffset = pages[page].start
+        // TH-L2：定位到本章说页时同样记下页类型，重排恢复才能回到本章说页。
+        curlAnchorIsComments = pages[page].kind == .comments
     }
 
     // MARK: - 正文
@@ -2075,6 +2083,12 @@ struct ReaderView: View {
     private func resetCurlAnchorForReflow() {
         guard turnMode != "scroll" else { return }
         lastCurlChapter = -1
+        // TH-L2：锚点在本章说页时直接定位到最后一页（与 wantsLastPage 同一路）；
+        // 本章说页的 start 是正文总长，走下面的正文比对会越界回落到段锚点、跳回正文末页。
+        if curlAnchorIsComments {
+            curlTargetOffset = Int.max / 4
+            return
+        }
         // 锚点可能来自上一章而过期：超过本章 plain 总长时改用滚动顶段定位，
         // 避免跳到章尾或越界。
         let total = plainOffset(ofParagraph: paragraphs.count)
@@ -2326,6 +2340,7 @@ struct ReaderView: View {
                     // 否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
                     curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
                     lastCurlChapter = -1
+                    curlAnchorIsComments = false
                     curlPageIndex = 0
                 }
                 restoreTarget = startAtEnd
@@ -2369,6 +2384,7 @@ struct ReaderView: View {
                 // 否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
                 curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
                 lastCurlChapter = -1
+                curlAnchorIsComments = false
                 curlPageIndex = 0
             }
             if startAtEnd {
