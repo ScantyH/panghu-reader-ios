@@ -888,7 +888,10 @@ struct ReaderView: View {
                         }
                     }
                 )
-                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)") {
+                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)-\(styleRevision)") {
+                    // task id 显式加入 styleRevision（TH-M1）：外观/设置改动触发重排时，
+                    // 本 task 必然重跑并按页首锚点（resetCurlAnchorForReflow + syncCurlPage）
+                    // 重新定位，不再只依赖 .id 换 identity 的隐式重跑。
                     // 搜索跳转和同章远程同步在卷页模式没有 ScrollViewReader，
                     // 需要先把段落号换算成字符偏移，再让 syncCurlPage 定位页码。
                     if wantsLastPage {
