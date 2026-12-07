@@ -63,7 +63,12 @@ final class LocalSourceShelf: ObservableObject {
 
     static let progressKeyPrefix = "offline.progress."
 
-    @Published private(set) var books: [LocalSourceBook] = []
+    @Published private(set) var books: [LocalSourceBook] = [] {
+        didSet { byUrlCache = nil }
+    }
+
+    /// PF-41：bookUrl -> 书源书的懒建字典，随 books 变化失效。
+    private var byUrlCache: [String: LocalSourceBook]?
 
     private let folderName = "LocalSourceShelf"
 
@@ -113,7 +118,10 @@ final class LocalSourceShelf: ObservableObject {
     // MARK: - 查询
 
     func book(byUrl bookUrl: String) -> LocalSourceBook? {
-        books.first { $0.bookUrl == bookUrl }
+        if byUrlCache == nil {
+            byUrlCache = Dictionary(uniqueKeysWithValues: books.map { ($0.bookUrl, $0) })
+        }
+        return byUrlCache?[bookUrl]
     }
 
     func contains(_ bookUrl: String) -> Bool {

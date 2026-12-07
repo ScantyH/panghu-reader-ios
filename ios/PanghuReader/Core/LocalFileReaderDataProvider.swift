@@ -24,7 +24,7 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
 
     init(localBook: LocalBook) {
         self.bookID = localBook.id
-        self.cachedBook = LocalLibrary.shared.books.first(where: { $0.id == localBook.id }) ?? localBook
+        self.cachedBook = LocalLibrary.shared.book(byID: localBook.id) ?? localBook
         self.bookmarkStore = LocalBookmarksStore.shared
         self.book = Self.makeBook(for: localBook)
         syncBookProgress()
@@ -33,7 +33,7 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
     // MARK: - 目录 / 正文
 
     func chapters() async throws -> [Chapter] {
-        let latest = LocalLibrary.shared.books.first(where: { $0.id == bookID }) ?? cachedBook
+        let latest = LocalLibrary.shared.book(byID: bookID) ?? cachedBook
         cachedBook = latest
         let list = latest.chapters.enumerated().map { offset, chapter in
             Chapter(index: offset, title: chapter.title, url: "")
@@ -44,20 +44,21 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
     }
 
     func content(index: Int, convert: String?) async throws -> String {
-        let latest = LocalLibrary.shared.books.first(where: { $0.id == bookID }) ?? cachedBook
-        cachedBook = latest
-        guard latest.chapters.indices.contains(index) else {
+        // PF-10：目录里的书只有标题，正文按书从章节文件懒加载。
+        let chapters = LocalLibrary.shared.fullChapters(for: bookID)
+        guard chapters.indices.contains(index) else {
             throw LocalFileReaderError.missingChapter
         }
-        return convertText(latest.chapters[index].content, mode: convert)
+        return convertText(chapters[index].content, mode: convert)
     }
 
     // MARK: - 进度
 
     func progress() async -> Progress? {
-        let latest = LocalLibrary.shared.books.first(where: { $0.id == bookID }) ?? cachedBook
+        let latest = LocalLibrary.shared.book(byID: bookID) ?? cachedBook
         let index = min(max(0, latest.progressIndex), max(0, latest.chapters.count - 1))
-        let text = latest.chapters.indices.contains(index) ? latest.chapters[index].content : ""
+        let chapters = LocalLibrary.shared.fullChapters(for: bookID)
+        let text = chapters.indices.contains(index) ? chapters[index].content : ""
         let position: Int
         if latest.progressChars > 0 {
             position = latest.progressChars
@@ -79,8 +80,9 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
     }
 
     func saveProgress(index: Int, position: Int, chapterTitle: String) async {
-        let latest = LocalLibrary.shared.books.first(where: { $0.id == bookID }) ?? cachedBook
-        let text = latest.chapters.indices.contains(index) ? latest.chapters[index].content : ""
+        let latest = LocalLibrary.shared.book(byID: bookID) ?? cachedBook
+        let chapters = LocalLibrary.shared.fullChapters(for: bookID)
+        let text = chapters.indices.contains(index) ? chapters[index].content : ""
         let paragraph = Self.paragraphIndex(for: position, in: text)
         LocalLibrary.shared.saveProgress(
             bookID,
@@ -116,9 +118,14 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
 
     // MARK: - 笔记
 
+    /// PF-41：笔记内存缓存，读盘只做一次，增删后随 saveNotes 更新。
+    private var notesCache: [ChapterNote]?
+
     func chapterNotes() async throws -> [ChapterNote] {
+        if let cached = notesCache { return cached }
         if let data = UserDefaults.standard.data(forKey: notesKey),
            let list = try? JSONDecoder().decode([ChapterNote].self, from: data) {
+            notesCache = list
             return list
         }
         return []
@@ -139,6 +146,7 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
     }
 
     private func saveNotes(_ list: [ChapterNote]) {
+        notesCache = list
         guard let data = try? JSONEncoder().encode(list) else { return }
         UserDefaults.standard.set(data, forKey: notesKey)
     }
@@ -187,7 +195,7 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
     // MARK: - 辅助
 
     private func syncBookProgress() {
-        let latest = LocalLibrary.shared.books.first(where: { $0.id == bookID }) ?? cachedBook
+        let latest = LocalLibrary.shared.book(byID: bookID) ?? cachedBook
         book.durChapterIndex = max(0, latest.progressIndex)
         book.durChapterPos = max(0, latest.progressChars)
         book.totalChapterNum = latest.chapters.count

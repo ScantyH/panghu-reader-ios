@@ -14,8 +14,13 @@ struct BookmarksView: View {
         var id: String { url }
     }
 
-    private var grouped: [BookmarkSection] {
-        Dictionary(grouping: bookmarks, by: { $0.bookUrl })
+    /// PF-41：分组结果缓存，只在 bookmarks/books 变化时重算。
+    @State private var cachedGrouped: [BookmarkSection] = []
+
+    private var grouped: [BookmarkSection] { cachedGrouped }
+
+    private func recomputeGrouped() {
+        cachedGrouped = Dictionary(grouping: bookmarks, by: { $0.bookUrl })
             .map { url, items in
                 BookmarkSection(
                     url: url,
@@ -49,6 +54,8 @@ struct BookmarksView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+        .onChange(of: bookmarks) { _, _ in recomputeGrouped() }
+        .onChange(of: books) { _, _ in recomputeGrouped() }
         .alert("提示", isPresented: Binding(
             get: { error != nil },
             set: { if !$0 { error = nil } }
@@ -111,12 +118,14 @@ struct BookmarksView: View {
         var messages: [String] = []
         do {
             bookmarks = try await bookmarkList
+            recomputeGrouped()
         } catch {
             messages.append("书签加载失败：\(error.localizedDescription)")
         }
         do {
             let shelfBooks = try await shelf
             books = Dictionary(uniqueKeysWithValues: shelfBooks.map { ($0.bookUrl, $0) })
+            recomputeGrouped()
         } catch {
             messages.append("书架加载失败：\(error.localizedDescription)")
         }
@@ -133,6 +142,7 @@ struct BookmarksView: View {
                 try await client.deleteBookmark(bookUrl: bookmark.bookUrl, chapterIndex: bookmark.chapterIndex)
             }
             bookmarks.removeAll { $0.id == bookmark.id }
+            recomputeGrouped()
         } catch {
             self.error = error.localizedDescription
         }

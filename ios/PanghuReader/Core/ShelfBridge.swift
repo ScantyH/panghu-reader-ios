@@ -100,7 +100,8 @@ enum ShelfBridge {
     static func localBook(for bookUrl: String) -> LocalBook? {
         guard bookUrl.hasPrefix(prefix) else { return nil }
         let id = String(bookUrl.dropFirst(prefix.count))
-        return LocalLibrary.shared.books.first { $0.id == id }
+        // PF-41：LocalLibrary 的 book(byID:) 是懒建字典，不再线性扫全库。
+        return LocalLibrary.shared.book(byID: id)
     }
 
     static func sourceBook(for bookUrl: String) -> LocalSourceBook? {

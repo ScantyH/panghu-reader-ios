@@ -20,6 +20,29 @@ enum Keychain {
         return text
     }
 
+    /// PF-42：一次 SecItemCopyMatching 读出本服务下全部条目。
+    /// 启动时 Session 只调一次，不再为 token/安装标识/旧凭据各发一次 IPC。
+    static func readAll() -> [String: String] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let items = result as? [[String: Any]] else { return [:] }
+        var values: [String: String] = [:]
+        for item in items {
+            guard let key = item[kSecAttrAccount as String] as? String,
+                  let data = item[kSecValueData as String] as? Data,
+                  let text = String(data: data, encoding: .utf8) else { continue }
+            values[key] = text
+        }
+        return values
+    }
+
     /// 保存成功返回 true；值为空时只做删除，也返回 true。
     @discardableResult
     static func save(_ value: String, for key: String) -> Bool {

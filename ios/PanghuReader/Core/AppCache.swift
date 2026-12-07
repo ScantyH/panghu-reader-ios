@@ -39,6 +39,49 @@ enum AppCache {
         }
     }
 
+    // MARK: - PF-26/42 总量增量维护
+    //
+    // 以前 enforceLimitIfNeeded 每次都要列目录算总量。改为：首次扫描一次
+    // 缓存总量，之后 ReaderCache 每次写/删文件后报字节增量（见
+    // noteReaderBytesChanged），enforceLimit 只读缓存值，不再列目录。
+
+    private final class BytesStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cached: Int64?
+        func get() -> Int64? {
+            lock.lock(); defer { lock.unlock() }
+            return cached
+        }
+        func set(_ value: Int64?) {
+            lock.lock(); defer { lock.unlock() }
+            cached = value
+        }
+        func add(_ delta: Int64) {
+            lock.lock(); defer { lock.unlock() }
+            guard let current = cached else { return }
+            cached = max(0, current + delta)
+        }
+    }
+    private static let readerBytesStore = BytesStore()
+
+    /// ReaderCache 的缓存总量（缓存值）：首次扫描一次，之后增量维护。
+    static func readerBytesCached() -> Int64 {
+        if let value = readerBytesStore.get() { return value }
+        let value = ReaderCache.readerBytes()
+        readerBytesStore.set(value)
+        return value
+    }
+
+    /// ReaderCache 写/删文件后调用（delta 可正可负）；缓存不存在时不记，
+    /// 下次读取时全量扫描一次重建。
+    static func noteReaderBytesChanged(by delta: Int64) {
+        readerBytesStore.add(delta)
+    }
+
+    static func resetReaderBytesCache() {
+        readerBytesStore.set(nil)
+    }
+
     static var lastScanAt: Date? {
         let timestamp = UserDefaults.standard.double(forKey: scanTimestampKey)
         guard timestamp > 0 else { return nil }
@@ -64,6 +107,7 @@ enum AppCache {
     static func clearAll() -> Int64 {
         let before = usage().totalBytes
         ReaderCache.clear()
+        readerBytesStore.set(0)
         URLCache.shared.removeAllCachedResponses()
         WKWebsiteDataStore.default().removeData(
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
@@ -84,17 +128,19 @@ enum AppCache {
     }
 
     /// 超过上限时：先按修改时间删最旧的阅读缓存，再清图片/网络缓存，最后继续删阅读缓存。
+    /// 总量用增量维护的缓存值，不再每次列目录（PF-26）；逐出量由 evictOldest
+    /// 内部报回增量，缓存值始终与磁盘一致。
     static func enforceLimit() {
         let limit = Int64(limitMB) * 1024 * 1024
         guard limit > 0 else { return }
-        var total = ReaderCache.readerBytes() + Int64(URLCache.shared.currentDiskUsage)
+        var total = readerBytesCached() + Int64(URLCache.shared.currentDiskUsage)
         guard total > limit else { return }
 
         total -= ReaderCache.evictOldest(bytes: total - limit)
 
         if total > limit {
             URLCache.shared.removeAllCachedResponses()
-            total = ReaderCache.readerBytes()
+            total = readerBytesCached()
         }
 
         if total > limit {

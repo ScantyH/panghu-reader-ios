@@ -49,6 +49,11 @@ struct PanghuReaderApp: App {
                 }
             }
             .onChange(of: scenePhase) { phase in
+                // PF-10：切后台时把本地书库待写入的进度/分组立即落盘，
+                // 兜底 save() 的 0.4 秒合并窗口，避免杀进程丢数据。
+                if phase == .background {
+                    LocalLibrary.shared.flushPendingSave()
+                }
                 // 回到前台时确认会话还在；后端重启后旧 token 会返回 NEED_LOGIN，自动回登录页
                 if phase == .active {
                     Task { await session.refreshUserInfo() }

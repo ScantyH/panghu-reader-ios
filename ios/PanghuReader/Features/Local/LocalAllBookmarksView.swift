@@ -48,9 +48,11 @@ struct LocalAllBookmarksView: View {
         .navigationTitle("书签")
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(item: $opening) { bookmark in
-            if let book = library.books.first(where: { $0.id == bookmark.bookID }) {
-                let chapter = book.chapters.indices.contains(bookmark.chapterIndex)
-                    ? book.chapters[bookmark.chapterIndex]
+            if let book = library.book(byID: bookmark.bookID) {
+                // PF-10：目录里的章节只有标题，段落定位用的正文按书懒加载。
+                let chapters = library.fullChapters(for: book.id)
+                let chapter = chapters.indices.contains(bookmark.chapterIndex)
+                    ? chapters[bookmark.chapterIndex]
                     : nil
                 ReaderView(
                     localFileBook: book,
@@ -69,8 +71,8 @@ struct LocalAllBookmarksView: View {
     }
 
     private func bookTitle(_ id: String) -> String {
-        if let book = library.books.first(where: { $0.id == id }) { return book.title }
-        if let sourceBook = shelf.books.first(where: { $0.bookUrl == id }) { return sourceBook.name }
+        if let book = library.book(byID: id) { return book.title }
+        if let sourceBook = shelf.book(byUrl: id) { return sourceBook.name }
         return "已删除的书"
     }
 }

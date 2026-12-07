@@ -85,7 +85,8 @@ struct LocalBookDetailView: View {
     }
 
     private func exportTXT() {
-        let text = book.chapters
+        // PF-10：详情页的书只有标题，导出前按书读回完整正文。
+        let text = library.fullChapters(for: book.id)
             .map { "\($0.title)\n\n\($0.content)" }
             .joined(separator: "\n\n")
         guard !text.isEmpty else {
