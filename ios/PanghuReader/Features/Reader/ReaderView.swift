@@ -406,9 +406,11 @@ struct ReaderView: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .presentationBackground(.clear)
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showTTS) {
             TTSControlView(tts: tts)
+                .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSettings, onDismiss: {
             applyScreenSettingsFromPanel()
@@ -470,6 +472,7 @@ struct ReaderView: View {
                 restoreTarget = index
             }
             .presentationDetents([.medium, .large])
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSourceSwitch) {
             SourceSwitchSheet(
@@ -480,6 +483,7 @@ struct ReaderView: View {
                 }
             )
             .presentationDetents([.medium, .large])
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showDiscussSheet) {
             if let provider {
@@ -502,6 +506,7 @@ struct ReaderView: View {
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .preferredColorScheme(theme.isDark ? .dark : .light)
             }
         }
         .sheet(isPresented: $showDpSheet) {
@@ -544,6 +549,7 @@ struct ReaderView: View {
                     currentQuote: paragraphs.indices.contains(topParagraph) ? paragraphs[topParagraph] : ""
                 )
                 .presentationDetents([.medium, .large])
+                .preferredColorScheme(theme.isDark ? .dark : .light)
             }
         }
         .sheet(isPresented: $showQuickNote) {
@@ -552,6 +558,7 @@ struct ReaderView: View {
                     AddNoteView(provider: provider, book: book, chapterIndex: index, quote: quickQuote) {}
                 }
                 .presentationDetents([.medium, .large])
+                .preferredColorScheme(theme.isDark ? .dark : .light)
             }
         }
         .alert("提示", isPresented: Binding(
