@@ -520,10 +520,15 @@ enum CurlPaginator {
         // v10：段评卡片优先级改为原生热评优先、图卡兜底——有热评的段从图卡
         // 换成本地渲染卡，CARD 标记的身份（dp:→god:）与高度都变了，旧分页
         // 的 glyphRange 对不上新富文本，必须失效。
+        // v11：本章说 Top-3 段引 fallback 删除，改加载中/真空态/部分失败+重试——
+        // 章末卡片内容与高度都变了，旧分页的 glyphRange 对不上新富文本；
+        // 预热 Top-3 身份补 complete/failed，key 口径与正式排版对齐，必须失效。
+        // v12：章节级「本章讨论」图卡去掉、只留原生 Top-3——末页少一张卡片，
+        // 正文总长与末页断行都变了，旧分页的 glyphRange 对不上新富文本，必须失效。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v10|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
+        let key = "v12|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
             // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。

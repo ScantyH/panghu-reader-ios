@@ -301,12 +301,46 @@ struct InlineDpCardStack: View {
     }
 }
 
+/// 本章说 Top-3 的空态（段引 fallback 已删）：items 为空时按它显示。
+/// loading——讨论还在拉；empty——拉完了确实 0 条评论；partial——部分段拉失败。
+enum Top3EmptyState {
+    case loading
+    case empty
+    case partial
+}
+
+/// Top-3 讨论的完成度：滚动/卷页/预热共用同一口径，由调用方按讨论
+/// 拉取状态传入，不得由卡片自己猜（预热用的目标章讨论与当前章 state 不同）。
+struct Top3DiscussionState {
+    var complete: Bool = false
+    var failedParagraphs: [Int] = []
+    /// 标题行「部分段未加载」指示：未完成且有失败段。
+    var incomplete: Bool { !complete && !failedParagraphs.isEmpty }
+    /// items 为空时显示哪种空态。
+    var emptyState: Top3EmptyState {
+        if complete { return .empty }
+        if !failedParagraphs.isEmpty { return .partial }
+        return .loading
+    }
+    /// Top-3 是否已定稿（可写入分页缓存）：只有拉完了才定稿；
+    /// 加载中/部分失败时不定稿，排版只作临时显示，不写磁盘缓存。
+    var isFinal: Bool { complete }
+    /// 分页 key / 卡片图 key 里的状态份：定稿、加载中、部分失败各不相同，
+    /// 讨论到了换 key 重排，旧的空态版布局不会被复用。
+    var keyPart: String {
+        if complete { return "complete" }
+        if !failedParagraphs.isEmpty {
+            return "partial:" + failedParagraphs.map(String.init).joined(separator: ",")
+        }
+        return "loading"
+    }
+}
+
 /// 章末「本章说」：直接铺玻璃气泡卡片，点某一条进入该段的全部段评。
 @MainActor
 struct ChapterCommentsSection: View {
     let discussions: [ParagraphDiscussion]
     let markers: [DpMarker]
-    let paragraphs: [String]
     let theme: ReaderTheme
     let provider: (any ReaderDataProvider)?
     let onOpen: (DpMarker) -> Void
@@ -314,8 +348,9 @@ struct ChapterCommentsSection: View {
     var suppressTap = false
     var tint: Color? = nil
     var palette: ReaderPalette? = nil
-    var chapterTitle: String = ""
     var incomplete: Bool = false
+    /// 本章讨论是否已拉完：items 为空时靠它区分加载中与真空态。
+    var discussionsComplete: Bool = false
     var onRetry: (() -> Void)? = nil
 
     private var resolvedPalette: ReaderPalette {
@@ -325,6 +360,14 @@ struct ChapterCommentsSection: View {
         )
     }
     private var resolvedTint: Color { tint ?? resolvedPalette.glassTint }
+
+    /// items 为空时的空态：拉完了且 0 条是真空态；未完成且有失败段是部分失败；
+    /// 其余（未完成、无失败）是加载中。段引 fallback 已删，不再画段引行。
+    private var emptyState: Top3EmptyState {
+        if discussionsComplete { return .empty }
+        if incomplete { return .partial }
+        return .loading
+    }
 
     private struct Item: Identifiable {
         let marker: DpMarker
@@ -358,15 +401,6 @@ struct ChapterCommentsSection: View {
             .map { $0 }
     }
 
-    private var fallbackMarkers: [DpMarker] {
-        Array(normalizedMarkers.prefix(3))
-    }
-
-    private func quote(for paragraph: Int) -> String {
-        if paragraph < 0 { return chapterTitle }
-        return paragraphs.indices.contains(paragraph) ? paragraphs[paragraph] : ""
-    }
-
     var body: some View {
         GlassEffectContainer {
             VStack(alignment: .leading, spacing: 12) {
@@ -377,7 +411,9 @@ struct ChapterCommentsSection: View {
                     Text("\(total)")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(resolvedPalette.secondaryText)
-                    if incomplete {
+                    // 「部分段未加载」指示只在有 Top-3 行时挂标题行；
+                    // items 为空的部分失败由下面的空态正文显示，不重复挂两处。
+                    if incomplete && !items.isEmpty {
                         Text("部分段未加载")
                             .font(.caption2)
                             .foregroundStyle(resolvedPalette.secondaryText)
@@ -401,27 +437,7 @@ struct ChapterCommentsSection: View {
                     .buttonStyle(.plain)
                 }
                 if items.isEmpty {
-                    ForEach(fallbackMarkers) { marker in
-                        Button {
-                            if !suppressTap { onOpen(marker) }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(marker.paragraph < 0 ? "章节标题" : "第 \(marker.paragraph + 1) 段")
-                                    .font(.caption2)
-                                    .foregroundStyle(resolvedPalette.secondaryText)
-                                Text(quote(for: marker.paragraph))
-                                    .font(.caption)
-                                    .lineLimit(1)
-                                    .foregroundStyle(resolvedPalette.text.opacity(0.85))
-                                Spacer(minLength: 6)
-                                Text("\(marker.count) 条")
-                                    .font(.caption2)
-                                    .foregroundStyle(resolvedPalette.secondaryText)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    top3EmptyBody
                 } else {
                     ForEach(items) { item in
                         Button {
@@ -438,6 +454,47 @@ struct ChapterCommentsSection: View {
             .panghuGlass(cornerRadius: 18, tint: resolvedTint)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 空态正文：加载中只显示进度；真空态与部分失败显示说明 + 重试。
+    /// 部分失败的重试按钮放在这里（标题行只在有 Top-3 行时才挂重试）。
+    @ViewBuilder
+    private var top3EmptyBody: some View {
+        switch emptyState {
+        case .loading:
+            HStack(spacing: 8) {
+                ProgressView()
+                    .tint(resolvedPalette.secondaryText)
+                Text("段评加载中…")
+                    .font(.caption)
+                    .foregroundStyle(resolvedPalette.secondaryText)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        case .empty:
+            VStack(alignment: .leading, spacing: 8) {
+                Text("本章还没有段评")
+                    .font(.caption)
+                    .foregroundStyle(resolvedPalette.secondaryText)
+                if let onRetry {
+                    Button("重试") { if !suppressTap { onRetry() } }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(resolvedPalette.accent)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        case .partial:
+            VStack(alignment: .leading, spacing: 8) {
+                Text("部分段的段评没能加载")
+                    .font(.caption)
+                    .foregroundStyle(resolvedPalette.secondaryText)
+                if let onRetry {
+                    Button("重试") { if !suppressTap { onRetry() } }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(resolvedPalette.accent)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     @ViewBuilder
@@ -800,6 +857,7 @@ struct ChapterDiscussSheet: View {
     let onShowAll: () -> Void
     var palette: ReaderPalette? = nil
     var incomplete: Bool = false
+    var discussionsComplete: Bool = false
     var onRetry: (() -> Void)? = nil
 
     @State private var panelMarker: DpMarker?
@@ -831,14 +889,13 @@ struct ChapterDiscussSheet: View {
                         ChapterCommentsSection(
                             discussions: discussions,
                             markers: markers,
-                            paragraphs: paragraphs,
                             theme: theme,
                             provider: provider,
                             onOpen: { marker in open(marker) },
                             onOpenAll: onShowAll,
                             palette: resolvedPalette,
-                            chapterTitle: chapterTitle,
                             incomplete: incomplete,
+                            discussionsComplete: discussionsComplete,
                             onRetry: onRetry
                         )
                     }
@@ -1105,12 +1162,14 @@ struct GodCommentArtCard: View {
 /// 卷页模式把章末 Top-3 本章说卡片渲染成图片插进正文末尾，这里是不带按钮/
 /// 玻璃材质的画图版本（与 GodCommentArtCard 同款近似：不透明取样底色）。
 /// 点按走整卡一个动作 panghu-top3:// → 全章扁平列表；行级进段面板不保留。
-/// items 为空时画三条段引静态行（与 ChapterCommentsSection 的 fallback 一致），
-/// 不挂空卡片——此时只有标题行 + 三条静态行，没有玻璃卡底。
+/// rows 为空时按 emptyState 画空态（加载中 / 真空态 / 部分失败），段引
+/// fallback 已删，不再画「章节标题/第 N 段 + 段引 + N 条」。空态/部分失败
+/// 的「重试」只是文案提示，真正的重试由整卡点按触发（ReaderView.onTop3Tap
+/// 在空态/部分失败时先调 fetchChapterComments 再打开扁平列表）。
 struct Top3CommentsArtCard: View {
     let total: Int
     let rows: [(comment: DpComment, avatarImage: UIImage?)]
-    let fallbackRows: [(title: String, quote: String, countText: String)]
+    var emptyState: Top3EmptyState = .loading
     let theme: ReaderTheme
     let width: CGFloat
     var targetHeight: CGFloat? = nil
@@ -1134,7 +1193,9 @@ struct Top3CommentsArtCard: View {
                 Text("\(total)")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(resolvedPalette.secondaryText)
-                if incomplete {
+                // 「部分段未加载」指示只在有 Top-3 行时挂标题行；
+                // rows 为空的部分失败由下面的空态正文显示，不重复挂两处。
+                if incomplete && !rows.isEmpty {
                     Text("部分段未加载")
                         .font(.caption2)
                         .foregroundStyle(resolvedPalette.secondaryText)
@@ -1148,19 +1209,34 @@ struct Top3CommentsArtCard: View {
                 .foregroundStyle(resolvedPalette.secondaryText)
             }
             if rows.isEmpty {
-                ForEach(Array(fallbackRows.enumerated()), id: \.offset) { _, row in
+                switch emptyState {
+                case .loading:
                     HStack(spacing: 8) {
-                        Text(row.title)
-                            .font(.caption2)
-                            .foregroundStyle(resolvedPalette.secondaryText)
-                        Text(row.quote)
+                        ProgressView()
+                            .tint(resolvedPalette.secondaryText)
+                        Text("段评加载中…")
                             .font(.caption)
-                            .lineLimit(1)
-                            .foregroundStyle(resolvedPalette.text.opacity(0.85))
-                        Spacer(minLength: 6)
-                        Text(row.countText)
-                            .font(.caption2)
                             .foregroundStyle(resolvedPalette.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                case .empty:
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("本章还没有段评")
+                            .font(.caption)
+                            .foregroundStyle(resolvedPalette.secondaryText)
+                        Text("重试")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(resolvedPalette.accent)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                case .partial:
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("部分段的段评没能加载")
+                            .font(.caption)
+                            .foregroundStyle(resolvedPalette.secondaryText)
+                        Text("重试")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(resolvedPalette.accent)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

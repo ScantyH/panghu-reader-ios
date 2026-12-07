@@ -19,6 +19,7 @@ private struct PendingPrewarm {
     let markers: [DpMarker]
     let cards: [DpCard]
     let discussions: [ParagraphDiscussion]
+    let discussionState: Top3DiscussionState
     let sourceImages: [String: UIImage]
 }
 
@@ -215,6 +216,9 @@ struct ReaderView: View {
             palette.signature,
             String(avatarRevision),
             String(glassTintRevision),
+            // Top-3 空态变化（加载中→真空态/部分失败→有 Top-3）会改变章末卡片高度，
+            // 必须进指纹，否则 .task 不重跑、卷页不按新页首锚点重定位。
+            currentTop3State.keyPart,
         ])
     }
     /// 外观面板打开时的排版参数快照 key；关闭时与当前 key 比较，没变就不重排。
@@ -745,6 +749,7 @@ struct ReaderView: View {
                     },
                     palette: palette,
                     incomplete: discussionsCompleteChapter != index && !discussionsFailedParagraphs.isEmpty,
+                    discussionsComplete: discussionsCompleteChapter == index,
                     onRetry: { fetchChapterComments(sortedMarkers, force: true) }
                 )
                 .presentationDetents([.medium, .large])
@@ -1103,6 +1108,27 @@ struct ReaderView: View {
         }
     }
 
+    /// 章节级「本章讨论」图卡：后端把整章讨论渲染成一张图挂在末段（首行之前
+    /// 的则段号 -1）；章末已有原生 Top-3 本章说卡，这张图卡是重复的，必须去掉，
+    /// 只留 Top-3。识别两条，任一命中即章节卡：alt 带「本章讨论」；或原图含
+    /// 绿徽标（DpCardImageStore 的分类，load 时对原图算好、重映射前）。
+    /// -1 的卡本来就不进版（滚动/卷页/prewarm/plainOffset 四处循环都只走
+    /// 0..<段数），这里防的是挂在真实段号（末段）上的那张。
+    /// 插图/段级神评图卡不受影响：插图没有绿徽标，神评是红徽标。
+    private func isChapterDiscussionCard(_ card: DpCard) -> Bool {
+        if card.alt.localizedCaseInsensitiveContains("本章讨论") { return true }
+        let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
+        return DpCardImageStore.shared.isChapterDiscussionCard(namespace: namespace) ?? false
+    }
+
+    /// 去掉章节级讨论图卡后的段卡片：滚动/卷页/prewarm/plainOffset 共用同一口径，
+    /// 否则 CARD 标记与正文偏移对不上；shouldShowHot 也必须传过滤后的卡片，
+    /// 否则只剩章节卡的段会被当成“有图卡兜底”，本地热评卡出不来。
+    private func visibleCards(for paragraph: Int, from cards: [DpCard]? = nil) -> [DpCard] {
+        let all = cards ?? (cardsByParagraph[paragraph] ?? [])
+        return all.filter { !isChapterDiscussionCard($0) }
+    }
+
     private func layoutBodyFingerprint(size: CGSize) -> String {
         let markers = sortedMarkers.map { "\($0.paragraph)|\($0.count)|\($0.url ?? "")" }
         let cards = DpCard.normalized(dpCards).map {
@@ -1140,6 +1166,14 @@ struct ReaderView: View {
         return ReaderArtIdentity.hash(parts)
     }
 
+    /// 当前章 Top-3 的讨论完成度：滚动/卷页/空态共用同一口径。
+    private var currentTop3State: Top3DiscussionState {
+        Top3DiscussionState(
+            complete: discussionsCompleteChapter == index,
+            failedParagraphs: discussionsFailedParagraphs
+        )
+    }
+
     /// 本章说 Top-3：拍平全部 discussions（含标题段、纯图片/纯音频/空正文），
     /// 按 agree 倒序取前 3——与 ChapterCommentsSection.items 同一口径。
     private func top3Items(discussions: [ParagraphDiscussion]) -> [(marker: DpMarker, comment: DpComment)] {
@@ -1175,22 +1209,6 @@ struct ReaderView: View {
         })
     }
 
-    /// Top-3 空态的段引静态行：与 ChapterCommentsSection.fallbackMarkers
-    /// 同一口径（段号升序、前 3 段）；items 为空时 ArtCard 画这三行。
-    private func top3FallbackRows(markers: [DpMarker], paragraphs: [String]) -> [(title: String, quote: String, countText: String)] {
-        DpMarker.normalized(markers)
-            .prefix(3)
-            .map { marker in
-                if marker.paragraph < 0 {
-                    return (title: "章节标题", quote: chapterTitle,
-                            countText: "\(marker.count) 条")
-                }
-                return (title: "第 \(marker.paragraph + 1) 段",
-                        quote: paragraphs.indices.contains(marker.paragraph) ? paragraphs[marker.paragraph] : "",
-                        countText: "\(marker.count) 条")
-            }
-    }
-
     private func buildCurlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool) {
         var bodyText = ""
         var paragraphMap: [Int] = []
@@ -1219,7 +1237,7 @@ struct ReaderView: View {
             if let marker = markers[offset] {
                 appendText(" 💬\(marker.count)/\(offset)", paragraph: offset)
             }
-            let paragraphCards = cards[offset] ?? []
+            let paragraphCards = visibleCards(for: offset, from: cards[offset] ?? [])
             let paragraphDiscussion = discussionsByParagraph[offset]
             if shouldShowHot(paragraph: offset, cards: paragraphCards, hot: paragraphDiscussion?.hot),
                let hot = paragraphDiscussion?.hot,
@@ -1249,15 +1267,18 @@ struct ReaderView: View {
         // 下方，放不下由 TextKit 整行推到下一页；整页 .comments 已删除。
         // 段号用 paragraphs.count（恒越界，不与真实段落冲突）；点按走 panghu-top3://。
         if !sortedMarkers.isEmpty,
-           let image = top3CommentsImage(discussions: discussions, markers: sortedMarkers, paragraphs: paragraphs, width: cardWidth) {
+           let image = top3CommentsImage(discussions: discussions, markers: sortedMarkers, width: cardWidth, state: currentTop3State) {
             let top3Paragraph = paragraphs.count
             cardImages[top3Paragraph] = image
             cardIdentities[top3Paragraph] = "top3:" + ReaderArtIdentity.hash([
                 book.bookUrl, String(index), top3Signature(discussions: discussions),
                 palette.signature,
-                discussionsCompleteChapter == index ? "complete" : "incomplete",
+                currentTop3State.keyPart,
             ])
             appendText("\n\u{0003}CARD\(top3Paragraph)\u{0003}", paragraph: top3Paragraph)
+            // Top-3 未定稿（加载中/部分失败）时，这次排的是临时空态版，别写入磁盘缓存；
+            // 讨论到了指纹变化（top3Signature / keyPart）会换 key 重排。
+            if !currentTop3State.isFinal { cardsPending = true }
         } else if !sortedMarkers.isEmpty {
             // Top-3 卡片图没出来：这次排的是无卡片版，别写入磁盘缓存。
             cardsPending = true
@@ -1358,6 +1379,14 @@ struct ReaderView: View {
                     },
                     onTop3Tap: {
                         // 章末 Top-3 卡片整卡一个动作：点任意处进全章扁平列表。
+                        // 空态（拉完 0 条）或部分失败时点按卡片先重试拉讨论——
+                        // 位图里没有能单独点的按钮，整卡点按就是重试入口；
+                        // 重试在后台跑，卡片随后按新状态重渲，同时照常打开列表。
+                        // 加载中不重试（已在拉），已有 Top-3 时只打开列表。
+                        if currentTop3State.emptyState != .loading,
+                           top3Items(discussions: discussions).isEmpty {
+                            fetchChapterComments(sortedMarkers, force: true)
+                        }
                         showAllCommentsSheet = true
                     },
                     onSizeChange: { size in
@@ -1559,26 +1588,26 @@ struct ReaderView: View {
         ))
     }
 
-    private func top3CommentsImage(discussions: [ParagraphDiscussion], markers: [DpMarker], paragraphs: [String], width: CGFloat, chapter: Int? = nil, incomplete: Bool? = nil) -> UIImage? {
+    /// 章末 Top-3 位图：state 必须由调用方按该章讨论的拉取状态传入——
+    /// 当前章用 currentTop3State，预热用缓存条目的 complete/failed，
+    /// 不得用本章 state 猜目标章。items 为空时画空态，不再画段引 fallback；
+    /// 空态进 artKey，状态变了位图必重渲，不会复用旧的空态图。
+    private func top3CommentsImage(discussions: [ParagraphDiscussion], markers: [DpMarker], width: CGFloat, chapter: Int? = nil, state: Top3DiscussionState) -> UIImage? {
         guard width > 0, !markers.isEmpty else { return nil }
         let items = top3Items(discussions: discussions)
         let total = DpMarker.normalized(markers).reduce(0) { $0 + $1.count }
-        let fallbackRows = items.isEmpty ? top3FallbackRows(markers: markers, paragraphs: paragraphs) : []
         let rows: [(comment: DpComment, avatarImage: UIImage?)] = items.map {
             ($0.comment, cachedAvatarImage(for: $0.comment))
         }
         let key = artKey([
             book.bookUrl, String(chapter ?? index), top3Signature(discussions: discussions),
-            fallbackRows.map { "\($0.title)|\($0.quote)|\($0.countText)" }.joined(separator: ";"),
+            state.keyPart,
             String(total),
-            (incomplete ?? (discussionsCompleteChapter != index
-                && !discussionsFailedParagraphs.isEmpty)) ? "incomplete" : "complete",
         ], width: width)
         return renderArtImage(key: key, content: Top3CommentsArtCard(
-            total: total, rows: rows, fallbackRows: fallbackRows,
+            total: total, rows: rows, emptyState: state.emptyState,
             theme: theme, width: width, fill: cardArtFill, palette: palette,
-            incomplete: incomplete ?? (discussionsCompleteChapter != index
-                && !discussionsFailedParagraphs.isEmpty)
+            incomplete: state.incomplete
         ))
     }
 
@@ -1718,12 +1747,13 @@ struct ReaderView: View {
                             }
                             // 有原生热评的段不显示图卡，本地热评卡取而代之；
                             // 无热评的段仍显示图卡兜底（插图段没有讨论，不受影响）。
+                            // 章节级「本章讨论」图卡不在这里铺——章末已有原生 Top-3。
                             if discussionMap[offset]?.hot == nil {
-                                ForEach(cardMap[offset] ?? []) { card in
+                                ForEach(visibleCards(for: offset, from: cardMap[offset] ?? [])) { card in
                                     DpCardView(card: card, theme: theme, provider: provider, tint: glassTint, palette: palette, onRetry: { refreshParagraphComments() })
                                 }
                             }
-                            if shouldShowHot(paragraph: offset, cards: cardMap[offset] ?? [], hot: discussionMap[offset]?.hot),
+                            if shouldShowHot(paragraph: offset, cards: visibleCards(for: offset, from: cardMap[offset] ?? []), hot: discussionMap[offset]?.hot),
                                let discussion = discussionMap[offset],
                                let hot = discussion.hot {
                                 GodCommentCard(comment: hot, theme: theme, tint: glassTint, palette: palette, provider: provider) {
@@ -1759,16 +1789,15 @@ struct ReaderView: View {
                         ChapterCommentsSection(
                             discussions: discussions,
                             markers: sortedMarkers,
-                            paragraphs: paragraphs,
                             theme: theme,
                             provider: provider,
                             onOpen: { marker in openDpPanel(marker) },
                             onOpenAll: { showAllCommentsSheet = true },
                             tint: glassTint,
                             palette: palette,
-                            chapterTitle: chapterTitle,
                             incomplete: discussionsCompleteChapter != index
                                 && !discussionsFailedParagraphs.isEmpty,
+                            discussionsComplete: discussionsCompleteChapter == index,
                             onRetry: { fetchChapterComments(sortedMarkers, force: true) }
                         )
                         .padding(.top, 10)
@@ -2807,10 +2836,14 @@ struct ReaderView: View {
         var cardParagraphs = Set<Int>()
         let discussionsByParagraph = discussionByParagraph
         for (paragraph, cards) in cardsByParagraph where !cards.isEmpty {
+            // 章节级「本章讨论」图卡不进版（章末已有原生 Top-3），CARD 标记
+            // 也不计——与 buildCurlLayoutBody 同一口径，否则偏移对不上。
+            let visible = visibleCards(for: paragraph, from: cards)
             // 有原生热评的段不走图卡分支——图卡让位给本地热评卡（下面
             // hot 分支计入），避免同一段被两处重复计入 CARD 标记。
             if discussionsByParagraph[paragraph]?.hot == nil,
-               cards.allSatisfy({ dpCardImages[$0.src] != nil }) {
+               !visible.isEmpty,
+               visible.allSatisfy({ dpCardImages[$0.src] != nil }) {
                 cardParagraphs.insert(paragraph)
             }
         }
@@ -2818,7 +2851,7 @@ struct ReaderView: View {
         where discussion.hot != nil
             && shouldShowHot(
                 paragraph: discussion.marker.paragraph,
-                cards: cardsByParagraph[discussion.marker.paragraph] ?? [],
+                cards: visibleCards(for: discussion.marker.paragraph),
                 hot: discussion.hot
             ) {
             cardParagraphs.insert(discussion.marker.paragraph)
@@ -3945,6 +3978,7 @@ struct ReaderView: View {
     private func prewarmLayout(index target: Int, text: String, title: String,
                                markers: [DpMarker], cards: [DpCard],
                                discussions: [ParagraphDiscussion],
+                               discussionState: Top3DiscussionState,
                                sourceImages: [String: UIImage]) {
         guard curlViewSize.width > 1, curlViewSize.height > 1 else { return }
         let topInset = max(CGFloat(topPadding), windowSafeAreaInsets.top)
@@ -3997,7 +4031,9 @@ struct ReaderView: View {
             if let marker = normalizedMarkers.first(where: { $0.paragraph == offset }) {
                 append(" 💬\(marker.count)/\(offset)", paragraph: offset)
             }
-            let paragraphCards = normalizedCards.filter { $0.paragraph == offset }
+            // 章节级「本章讨论」图卡不在这里铺——章末已有原生 Top-3；
+            // 与正式排版同一口径，否则预热页与正式页断行对不上。
+            let paragraphCards = visibleCards(for: offset, from: normalizedCards.filter { $0.paragraph == offset })
             let paragraphDiscussion = normalizedDiscussions.first(where: { $0.marker.paragraph == offset })
             if shouldShowHot(paragraph: offset, cards: paragraphCards, hot: paragraphDiscussion?.hot),
                let hot = paragraphDiscussion?.hot,
@@ -4025,16 +4061,22 @@ struct ReaderView: View {
         }
         // 章末 Top-3 本章说卡片：与 buildCurlLayoutBody 同款，跟在正文流末尾；
         // 这里用传入的本章 markers/discussions/paragraphs 预排，不能用当前章的 self 数据。
-        if !normalizedMarkers.isEmpty, let image = top3CommentsImage(discussions: normalizedDiscussions, markers: normalizedMarkers, paragraphs: paragraphs, width: cardWidth, chapter: target, incomplete: false) {
+        // 完成度用缓存条目的 complete/failed（discussionState），以前这里写死
+        // incomplete: false，会把「缓存里没有讨论」画成真空态。
+        // 身份里补 keyPart，与正式排版同一口径，缓存完好的预热布局才能被复用；
+        // 未定稿时不写磁盘，讨论到了换 key 重排，空态版不会留下来。
+        if !normalizedMarkers.isEmpty, let image = top3CommentsImage(discussions: normalizedDiscussions, markers: normalizedMarkers, width: cardWidth, chapter: target, state: discussionState) {
             let top3Paragraph = paragraphs.count
             cardImages[top3Paragraph] = image
             cardIdentities[top3Paragraph] = "top3:" + ReaderArtIdentity.hash([
                 book.bookUrl, String(target),
                 top3Signature(discussions: normalizedDiscussions), palette.signature,
+                discussionState.keyPart,
             ])
             append("\n\u{0003}CARD\(top3Paragraph)\u{0003}", paragraph: top3Paragraph)
+            if !discussionState.isFinal { cardsPending = true }
         } else if !normalizedMarkers.isEmpty {
-            // Top-3 卡片图没出来：这次预排的是无卡片版，别写入磁盘缓存。
+            // Top-3 卡片图没出来：这次排的是无卡片版，别写入磁盘缓存。
             cardsPending = true
         }
         config.inlineCardImages = cardImages
@@ -4282,16 +4324,18 @@ struct ReaderView: View {
         }
 
         let title = titles.indices.contains(target) ? titles[target].title : ""
+        let prewarmDiscussions = await cachedDiscussionsForPrewarm(
+            bookUrl: currentBook.bookUrl, index: target, identity: identity,
+            markers: dpResult?.markers ?? []
+        )
         await prewarmPreparedChapter(
             index: target,
             text: resolvedText,
             title: title,
             markers: dpResult?.markers ?? [],
             cards: dpResult?.cards ?? [],
-            discussions: await cachedDiscussionsForPrewarm(
-                bookUrl: currentBook.bookUrl, index: target, identity: identity,
-                markers: dpResult?.markers ?? []
-            ),
+            discussions: prewarmDiscussions.discussions,
+            discussionState: prewarmDiscussions.state,
             provider: provider
         )
         if let localHashKey, let localHash, !Task.isCancelled {
@@ -4307,15 +4351,21 @@ struct ReaderView: View {
     /// 只在正文 lane 跑完后执行（正文永远优先）；非紧邻章节不调用本函数，
     /// 只预热正文+段评。神评重试的 1.2s sleep 已去掉：空结果不写缓存，
     /// 进章时 fetchChapterComments 仍会拉一次（含 RC-L5 重试一次）。
+    /// 预热用的讨论快照：讨论列表 + 该章缓存的完成度。以前只返回讨论列表，
+    /// 预热只能把「缓存里没有」当成「拉完了 0 条」，会把真空态画进位图；
+    /// 现在把 complete/failed 一起带上，空态才画得对。
     private func cachedDiscussionsForPrewarm(
         bookUrl: String, index: Int, identity: String, markers: [DpMarker]
-    ) async -> [ParagraphDiscussion] {
+    ) async -> (discussions: [ParagraphDiscussion], state: Top3DiscussionState) {
         guard let cached = await ReaderCache.loadDiscussionsAsync(
             bookUrl: bookUrl, index: index, identity: identity
         ), cached.markerFingerprint == ReaderCache.markerFingerprint(markers) else {
-            return []
+            return ([], Top3DiscussionState())
         }
-        return cached.discussions
+        return (
+            cached.discussions,
+            Top3DiscussionState(complete: cached.complete, failedParagraphs: cached.failedParagraphs)
+        )
     }
 
     private func preloadChapterComments(
@@ -4366,7 +4416,11 @@ struct ReaderView: View {
                     index: target, text: text, title: title,
                     markers: markers,
                     cards: provider.kind == .server ? dp.cards : [],
-                    discussions: merged, provider: provider
+                    discussions: merged,
+                    discussionState: Top3DiscussionState(
+                        complete: result.complete, failedParagraphs: result.failedParagraphs
+                    ),
+                    provider: provider
                 )
             }
         }
@@ -4384,6 +4438,7 @@ struct ReaderView: View {
         markers: [DpMarker],
         cards: [DpCard],
         discussions: [ParagraphDiscussion],
+        discussionState: Top3DiscussionState,
         provider: any ReaderDataProvider
     ) async {
         guard !text.isEmpty, !Task.isCancelled else { return }
@@ -4430,6 +4485,7 @@ struct ReaderView: View {
                 markers: markers,
                 cards: cards,
                 discussions: discussions,
+                discussionState: discussionState,
                 sourceImages: sourceImages
             )
             return
@@ -4441,6 +4497,7 @@ struct ReaderView: View {
             markers: markers,
             cards: cards,
             discussions: discussions,
+            discussionState: discussionState,
             sourceImages: sourceImages
         )
     }
@@ -4463,6 +4520,7 @@ struct ReaderView: View {
                 markers: payload.markers,
                 cards: payload.cards,
                 discussions: payload.discussions,
+                discussionState: payload.discussionState,
                 sourceImages: payload.sourceImages
             )
         }

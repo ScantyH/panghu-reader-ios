@@ -89,6 +89,30 @@ final class DpCardImageStore {
         set(image, forKey: Self.cleanedKey(namespace: namespace, reference: reference, accent: accent))
     }
 
+    /// 章节级「本章讨论」卡片图分类（只取决于原图，与主题无关）：由
+    /// DpCardImageLoader.load 在拿到原图时算一次，1 字节落盘 sidecar；
+    /// cleaned 命中时直接读，不再扫像素。key 与 cleaned key 分开，不随主题变；
+    /// v5 清盘时 sidecar 与卡片图一并清掉（同 cardimg- 前缀），下次加载重算。
+    /// nil = 从未分类（图片未走过新版 load，或原图不可用），调用方按“不是
+    /// 章节卡”放行，不静默藏卡。
+    private var chapterCardFlags: [String: Bool] = [:]
+
+    static func chapterCardKey(namespace: String) -> String { "v1|chapter-card|\(namespace)" }
+
+    func isChapterDiscussionCard(namespace: String) -> Bool? {
+        if let cached = chapterCardFlags[namespace] { return cached }
+        guard let data = ReaderCache.loadCardImageData(key: Self.chapterCardKey(namespace: namespace)),
+              let byte = data.first else { return nil }
+        let value = byte != 0
+        chapterCardFlags[namespace] = value
+        return value
+    }
+
+    func setChapterDiscussionCard(_ value: Bool, namespace: String) {
+        chapterCardFlags[namespace] = value
+        ReaderCache.saveCardImageData(key: Self.chapterCardKey(namespace: namespace), data: Data([value ? UInt8(1) : UInt8(0)]))
+    }
+
     private func image(forKey key: String) -> UIImage? {
         if let cached = cache.object(forKey: key as NSString) { return cached }
         guard let data = ReaderCache.loadCardImageData(key: key),

@@ -28,9 +28,13 @@ enum DpCardImageLoader {
         if let cleaned = DpCardImageStore.shared.cleanedImage(
             namespace: namespace, reference: reference, accent: accent
         ) {
+            // cleaned 命中：原图已在 raw 层，分类本应在首次 load 时写好；
+            // 缺失时（旧缓存）当场补算再返回，否则布局永远拿不到分类。
+            await ensureChapterClassification(namespace: namespace)
             return cleaned
         }
         if let raw = DpCardImageStore.shared.rawImage(namespace: namespace) {
+            await ensureChapterClassification(namespace: namespace, raw: raw)
             let cleaned = await clean(raw, reference: reference, accent: accent)
             DpCardImageStore.shared.setCleaned(cleaned, namespace: namespace, reference: reference, accent: accent)
             return cleaned
@@ -38,6 +42,7 @@ enum DpCardImageLoader {
         guard let data = await fetchData(card: card, provider: provider) else { return nil }
         if let raw = UIImage(data: data) {
             DpCardImageStore.shared.setRaw(raw, namespace: namespace)
+            await ensureChapterClassification(namespace: namespace, raw: raw)
             let cleaned = await clean(raw, reference: reference, accent: accent)
             DpCardImageStore.shared.setCleaned(cleaned, namespace: namespace, reference: reference, accent: accent)
             return cleaned
@@ -47,11 +52,26 @@ enum DpCardImageLoader {
                 svg: svg, targetWidth: targetWidth
             ) else { return nil }
             DpCardImageStore.shared.setRaw(raster, namespace: namespace)
+            await ensureChapterClassification(namespace: namespace, raw: raster)
             let cleaned = await clean(raster, reference: reference, accent: accent)
             DpCardImageStore.shared.setCleaned(cleaned, namespace: namespace, reference: reference, accent: accent)
             return cleaned
         }
         return nil
+    }
+
+    /// 章节级「本章讨论」卡分类：只对原图算一次（重映射会抹掉红/绿徽标色相，
+    /// 必须在清洗前），结果随 namespace 落盘。load 返回前一定写好，布局读到
+    /// 的分类与图片就绪状态同步，不会出现“图已进版、分类还没到”的窗口。
+    /// raw 不可用（图片加载失败）时不写分类，调用方按“不是章节卡”放行。
+    private static func ensureChapterClassification(namespace: String, raw: UIImage? = nil) async {
+        guard DpCardImageStore.shared.isChapterDiscussionCard(namespace: namespace) == nil else { return }
+        let source = raw ?? DpCardImageStore.shared.rawImage(namespace: namespace)
+        guard let source else { return }
+        let value = await Task.detached(priority: .utility) {
+            source.isChapterDiscussionCardImage()
+        }.value
+        DpCardImageStore.shared.setChapterDiscussionCard(value, namespace: namespace)
     }
 
     private static func clean(_ image: UIImage, reference: UIColor, accent: UIColor? = nil) async -> UIImage {
