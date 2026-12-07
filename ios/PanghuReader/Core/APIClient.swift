@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// /reader3 契约的薄客户端：所有响应都是 {isSuccess,errorMsg,data}。
@@ -13,6 +14,11 @@ struct APIClient {
         configuration.httpCookieStorage = nil
         configuration.timeoutIntervalForRequest = 40
         configuration.timeoutIntervalForResource = 180
+        // PF-23：并发上限，避免并行化后的调用方无节制地挤占连接；
+        // waitsForConnectivity 让短暂断网时等网络恢复而不是立刻报错。
+        // 注意：这里改的是 APIClient 自建的 session，不是 URLSession.shared。
+        configuration.httpMaximumConnectionsPerHost = 6
+        configuration.waitsForConnectivity = true
         return URLSession(configuration: configuration)
     }()
 
@@ -24,8 +30,66 @@ struct APIClient {
         configuration.httpCookieStorage = nil
         configuration.timeoutIntervalForRequest = 600
         configuration.timeoutIntervalForResource = 900
+        configuration.httpMaximumConnectionsPerHost = 6
+        configuration.waitsForConnectivity = true
         return URLSession(configuration: configuration)
     }()
+
+    /// PF-23：幂等读请求的 in-flight 去重表。key = 方法 + URL + body 哈希 + token
+    /// 哈希（同一设备换账号登录后不能串用旧账号的在途结果）。
+    /// 只去重幂等读请求；写请求永不进表。NSLock 保证“查表-建任务”原子完成。
+    private final class InflightBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tasks: [String: Task<(Data, Int), Error>] = [:]
+
+        func existingOrCreate(key: String, create: () -> Task<(Data, Int), Error>)
+            -> (task: Task<(Data, Int), Error>, isCreator: Bool)
+        {
+            lock.lock()
+            defer { lock.unlock() }
+            if let existing = tasks[key] { return (existing, false) }
+            let task = create()
+            tasks[key] = task
+            return (task, true)
+        }
+
+        func remove(key: String, task: Task<(Data, Int), Error>) {
+            lock.lock()
+            defer { lock.unlock() }
+            if tasks[key] === task { tasks[key] = nil }
+        }
+    }
+
+    private static let inflight = InflightBox()
+
+    /// PF-25：加书签去重用的书签列表内存缓存（见 saveBookmark）。
+    /// 只存“bookUrl#chapterIndex”集合，不存整条书签；5 分钟 TTL。
+    private actor BookmarkIndexCache {
+        private var keys: Set<String>?
+        private var fetchedAt: Date?
+
+        func lookup(bookUrl: String, chapterIndex: Int) async -> Bool? {
+            guard let keys, let fetchedAt,
+                  Date().timeIntervalSince(fetchedAt) < 300 else { return nil }
+            return keys.contains("\(bookUrl)#\(chapterIndex)")
+        }
+
+        func store(_ bookmarks: [Bookmark]) {
+            keys = Set(bookmarks.map { "\($0.bookUrl)#\($0.chapterIndex)" })
+            fetchedAt = Date()
+        }
+
+        func insert(bookUrl: String, chapterIndex: Int) {
+            keys?.insert("\(bookUrl)#\(chapterIndex)")
+        }
+
+        func invalidate() {
+            keys = nil
+            fetchedAt = nil
+        }
+    }
+
+    private static let bookmarkCache = BookmarkIndexCache()
 
     init(baseURL: URL, token: String) {
         self.baseURL = baseURL
@@ -85,12 +149,11 @@ struct APIClient {
         return request
     }
 
-    private func perform<T: Decodable>(_ request: URLRequest) async throws -> T {
+    /// PF-23：幂等读请求（GET 与标记为 idempotent 的 POST）走去重 + 重试；
+    /// 写请求（idempotent == false）只发一次，永不重试、永不去重。
+    private func perform<T: Decodable>(_ request: URLRequest, idempotent: Bool = false) async throws -> T {
         do {
-            let (data, response) = try await APIClient.session.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw APIError(message: "没有收到 HTTP 响应")
-            }
+            let (data, statusCode) = try await performData(request, idempotent: idempotent)
             if let envelope = try? JSONDecoder().decode(APIEnvelope<T>.self, from: data) {
                 if envelope.isSuccess == false {
                     if envelope.errorMsg == "NEED_LOGIN" {
@@ -99,12 +162,12 @@ struct APIClient {
                     throw APIError(message: envelope.errorMsg ?? "请求失败")
                 }
                 guard let value = envelope.data else {
-                    throw APIError(message: "服务端返回空数据（HTTP \(http.statusCode)）")
+                    throw APIError(message: "服务端返回空数据（HTTP \(statusCode)）")
                 }
                 return value
             }
             let text = String(data: data, encoding: .utf8) ?? ""
-            throw APIError(message: "响应格式不对（HTTP \(http.statusCode)）\(text.prefix(80))")
+            throw APIError(message: "响应格式不对（HTTP \(statusCode)）\(text.prefix(80))")
         } catch let error as APIError {
             logFailure(request, error.message)
             throw error
@@ -117,17 +180,92 @@ struct APIClient {
         }
     }
 
+    /// PF-23：去重后的原始数据获取。幂等读请求共享同一在途 Task；
+    /// 等待方被取消时只取消自己的等待，不取消共享任务（await task.value
+    /// 的取消不会传导到被等待的 Task）。
+    private func performData(_ request: URLRequest, idempotent: Bool) async throws -> (Data, Int) {
+        guard idempotent, let key = dedupKey(for: request) else {
+            return try await fetchDataWithRetry(request, attempts: 1)
+        }
+        let (task, isCreator) = APIClient.inflight.existingOrCreate(key: key) {
+            Task<(Data, Int), Error> { try await self.fetchDataWithRetry(request, attempts: 3) }
+        }
+        do {
+            let result = try await task.value
+            if isCreator { APIClient.inflight.remove(key: key, task: task) }
+            return result
+        } catch {
+            if isCreator { APIClient.inflight.remove(key: key, task: task) }
+            throw error
+        }
+    }
+
+    private func dedupKey(for request: URLRequest) -> String? {
+        guard let url = request.url?.absoluteString else { return nil }
+        let method = request.httpMethod ?? "GET"
+        let bodyHash: String
+        if let body = request.httpBody {
+            bodyHash = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        } else {
+            bodyHash = "-"
+        }
+        let tokenHash = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "\(method) \(url) \(bodyHash) \(tokenHash)"
+    }
+
+    /// PF-23：只重试幂等读请求。attempts == 1 时就是单次发送。
+    /// 重试条件：网络层抖动（超时/断连/连不上）或服务端 5xx；4xx、业务
+    /// isSuccess=false、取消一律不重试。退避 0.5s、1s。
+    private func fetchDataWithRetry(_ request: URLRequest, attempts: Int) async throws -> (Data, Int) {
+        var lastError: Error?
+        for attempt in 0..<max(1, attempts) {
+            if attempt > 0 {
+                let delay: UInt64 = attempt == 1 ? 500_000_000 : 1_000_000_000
+                try await Task.sleep(nanoseconds: delay)
+            }
+            do {
+                let (data, response) = try await APIClient.session.data(for: request)
+                let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if (500...599).contains(statusCode) {
+                    lastError = APIError(message: "服务端错误（HTTP \(statusCode)）")
+                    continue
+                }
+                return (data, statusCode)
+            } catch {
+                if Task.isCancelled { throw error }
+                if error is CancellationError { throw error }
+                if (error as? URLError)?.code == .cancelled { throw error }
+                lastError = error
+                guard isRetryableTransportError(error), attempt + 1 < max(1, attempts) else { throw error }
+            }
+        }
+        throw lastError ?? APIError(message: "请求失败")
+    }
+
+    private func isRetryableTransportError(_ error: Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return false }
+        switch code {
+        case .timedOut, .networkConnectionLost, .notConnectedToInternet,
+             .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+            return true
+        default:
+            return false
+        }
+    }
+
     private func logFailure(_ request: URLRequest, _ message: String) {
         let path = request.url?.path ?? "?"
         Diagnostics.shared.record("API", "\(request.httpMethod ?? "GET") \(path) → \(message)")
     }
 
-    func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
-        try await perform(try makeRequest(path: path, method: "GET", query: query, body: nil))
+    /// PF-24：GET 默认 15 秒（首屏读请求档）。慢速局域网 NAS 上 15 秒仍
+    /// 不够时，幂等重试会再给一次机会；仍失败则报错，不再白等 40 秒。
+    func get<T: Decodable>(_ path: String, query: [String: String] = [:], timeout: TimeInterval? = nil) async throws -> T {
+        try await perform(try makeRequest(path: path, method: "GET", query: query, body: nil, timeout: timeout ?? 15), idempotent: true)
     }
 
-    func post<T: Decodable>(_ path: String, body: [String: Any] = [:]) async throws -> T {
-        try await perform(try makeRequest(path: path, method: "POST", query: [:], body: body))
+    func post<T: Decodable>(_ path: String, body: [String: Any] = [:], timeout: TimeInterval? = nil, idempotent: Bool = false) async throws -> T {
+        try await perform(try makeRequest(path: path, method: "POST", query: [:], body: body, timeout: timeout ?? 15), idempotent: idempotent)
     }
 
     @discardableResult
@@ -168,12 +306,12 @@ struct APIClient {
         return object["data"] ?? NSNull()
     }
 
-    func rawGet(_ path: String, query: [String: String] = [:]) async throws -> Any {
-        try await performRaw(try makeRequest(path: path, method: "GET", query: query, body: nil))
+    func rawGet(_ path: String, query: [String: String] = [:], timeout: TimeInterval? = nil) async throws -> Any {
+        try await performRaw(try makeRequest(path: path, method: "GET", query: query, body: nil, timeout: timeout))
     }
 
-    func rawPost(_ path: String, json: Any) async throws -> Any {
-        try await performRaw(try makeRequest(path: path, method: "POST", query: [:], body: json))
+    func rawPost(_ path: String, json: Any, timeout: TimeInterval? = nil) async throws -> Any {
+        try await performRaw(try makeRequest(path: path, method: "POST", query: [:], body: json, timeout: timeout))
     }
 
     // MARK: - 认证
@@ -217,7 +355,7 @@ struct APIClient {
         if !book.tocUrl.isEmpty { body["tocUrl"] = book.tocUrl }
         if !book.origin.isEmpty { body["bookSourceUrl"] = book.origin }
         if refresh { body["refresh"] = true }
-        return try await post("reader3/getChapterList", body: body)
+        return try await post("reader3/getChapterList", body: body, idempotent: true)
     }
 
     /// 让后端重新识别一本本地上传书的目录，返回新旧章节数。
@@ -237,7 +375,7 @@ struct APIClient {
         var body: [String: Any] = ["bookUrl": book.bookUrl, "index": index]
         if let convert, !convert.isEmpty { body["convert"] = convert }
         if refresh { body["refresh"] = true }
-        return try await post("reader3/getBookContent", body: body)
+        return try await post("reader3/getBookContent", body: body, idempotent: true)
     }
 
     func availableSources(name: String, author: String, origin: String, limit: Int = 10) async throws -> [SwitchCandidate] {
@@ -247,7 +385,7 @@ struct APIClient {
             "author": author,
             "origin": origin,
             "resultLimit": limit,
-        ])
+        ], idempotent: true)
         return wrapper.books
     }
 
@@ -291,7 +429,7 @@ struct APIClient {
     }
 
     func bookInfo(url: String, origin: String) async throws -> Book {
-        try await post("reader3/getBookInfo", body: ["url": url, "bookSourceUrl": origin])
+        try await post("reader3/getBookInfo", body: ["url": url, "bookSourceUrl": origin], idempotent: true)
     }
 
     func saveBookGroupId(bookUrl: String, groupId: Int) async throws {
@@ -572,12 +710,12 @@ struct APIClient {
         let feed: RssFeed = try await post("reader3/getRssArticles", body: [
             "sourceUrl": sourceUrl,
             "refresh": refresh,
-        ])
+        ], idempotent: true)
         return feed.first
     }
 
     func rssContent(link: String) async throws -> String {
-        try await post("reader3/getRssContent", body: ["link": link])
+        try await post("reader3/getRssContent", body: ["link": link], idempotent: true)
     }
 
     func saveRssSource(sourceUrl: String, name: String, group: String) async throws {
@@ -674,7 +812,7 @@ struct APIClient {
     }
 
     func exploreKinds(bookSourceUrl: String) async throws -> [ExploreKind] {
-        try await post("reader3/getExploreKinds", body: ["bookSourceUrl": bookSourceUrl])
+        try await post("reader3/getExploreKinds", body: ["bookSourceUrl": bookSourceUrl], idempotent: true)
     }
 
     func exploreBooks(bookSourceUrl: String, categoryUrl: String, page: Int = 1) async throws -> [ExploreBook] {
@@ -682,14 +820,14 @@ struct APIClient {
             "bookSourceUrl": bookSourceUrl,
             "url": categoryUrl,
             "page": page,
-        ])
+        ], idempotent: true)
     }
 
     func paragraphComments(book: Book, index: Int) async throws -> DpCommentsResult {
         try await post("reader3/getParagraphComments", body: [
             "bookUrl": book.bookUrl,
             "index": index,
-        ])
+        ], idempotent: true)
     }
 
     func paragraphCommentPanel(
@@ -709,7 +847,7 @@ struct APIClient {
             "limit": limit,
             "tab": tab,
             "sort": sort,
-        ])
+        ], idempotent: true)
     }
 
     func commentReplies(
@@ -727,7 +865,7 @@ struct APIClient {
             "rootReviewId": rootReviewId,
             "page": page,
             "limit": limit,
-        ])
+        ], idempotent: true)
     }
 
     /// 段评网页代理：后端把书源页面放同源 HTTPS 下，保留点赞、回复等全部交互。
