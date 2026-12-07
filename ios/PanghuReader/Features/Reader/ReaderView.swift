@@ -119,6 +119,11 @@ struct ReaderView: View {
     @State private var scrollDownAccum: CGFloat = 0
     @State private var scrollUpAccum: CGFloat = 0
     @State private var lastScrollAt = Date.distantPast
+    /// 滚动顶段更新的节流窗口（PF-36）：onPreferenceChange 在滚动中高频触发，
+    /// 顶段 @State 写入 100ms 合批一次；段落位置盒子（不参与渲染）仍每次都写。
+    @State private var topParagraphThrottleDeadline = Date.distantPast
+    @State private var pendingTopParagraphValues: [Int: CGFloat]?
+    @State private var topParagraphFlushTask: Task<Void, Never>?
     /// 本地最后一次保存进度的时间戳（毫秒，与 Progress.updatedAt 同单位）：
     /// 跨设备同步只跟随比它新的进度，旧进度不能把正在读的人拉走。
     @State private var lastLocalSaveAtMs = 0
@@ -464,6 +469,7 @@ struct ReaderView: View {
             stream.stop()
             pollTask?.cancel()
             preloadTask?.cancel()
+            topParagraphFlushTask?.cancel()
             tts.stop()
             restoreScreenSettings()
         }
@@ -1240,7 +1246,12 @@ struct ReaderView: View {
     // MARK: - 正文
 
     private var content: some View {
-        ScrollViewReader { proxy in
+        // PF-36：段评查表每轮只建一次（复用 PF-07 的字典），滚动行里不再每段
+        // first(where:)/filter 线性扫。
+        let markerMap = markerByParagraph
+        let cardMap = cardsByParagraph
+        let discussionMap = discussionByParagraph
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: max(0, fontSize * paragraphSpacing)) {
                     Color.clear
@@ -1276,7 +1287,7 @@ struct ReaderView: View {
                                 color: UIColor(theme.text)
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
+                            if let marker = markerMap[offset] {
                                 Button {
                                     lastDPTap = Date()
                                     dpPanelQuote = paragraph
@@ -1304,10 +1315,10 @@ struct ReaderView: View {
                                 )
                                 .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                             }
-                            ForEach(dpCards.filter { $0.paragraph == offset }) { card in
+                            ForEach(cardMap[offset] ?? []) { card in
                                 DpCardView(card: card, theme: theme, provider: provider, onRetry: { refreshParagraphComments() })
                             }
-                            if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
+                            if let discussion = discussionMap[offset],
                                let hot = discussion.hot {
                                 GodCommentCard(comment: hot, theme: theme) {
                                     openDpPanel(discussion.marker)
@@ -1378,7 +1389,7 @@ struct ReaderView: View {
             // 并供重试核对；平时它只是跟随实际位置，不干预滚动。
             .scrollPosition($scrollPosition)
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
-                updateTopParagraph(values)
+                updateTopParagraphThrottled(values)
             }
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
@@ -2040,6 +2051,29 @@ struct ReaderView: View {
             Task { await loadChapter(index - 1) }
         }
         if let snapshot { playTurn(snapshot, forward: false) }
+    }
+
+    /// 滚动时段落位置偏好的节流入口（PF-36）：offsetsBox 立即写（不参与渲染，
+    /// 无 body 求值）；顶段计算与 @State 写入 100ms 合批——窗口内只记最新值，
+    /// 窗口结束时补处理一次，避免滚动每帧都触发 body 求值与全章扫描。
+    private func updateTopParagraphThrottled(_ values: [Int: CGFloat]) {
+        offsetsBox.values = values
+        let now = Date()
+        guard now < topParagraphThrottleDeadline else {
+            topParagraphThrottleDeadline = now.addingTimeInterval(0.1)
+            updateTopParagraph(values)
+            return
+        }
+        pendingTopParagraphValues = values
+        guard topParagraphFlushTask == nil else { return }
+        topParagraphFlushTask = Task {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            topParagraphFlushTask = nil
+            if let pending = pendingTopParagraphValues {
+                pendingTopParagraphValues = nil
+                updateTopParagraph(pending)
+            }
+        }
     }
 
     private func updateTopParagraph(_ values: [Int: CGFloat]) {
