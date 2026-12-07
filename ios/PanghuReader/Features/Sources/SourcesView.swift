@@ -48,6 +48,10 @@ struct SourcesView: View {
     @State private var loadGeneration = 0
     /// PF-31：每个批次上未完成的整批开关请求，新拨动先取消旧请求。
     @State private var bundleTasks: [String: Task<Void, Never>] = [:]
+    /// PF-29：密钥检测任务句柄（取消用）与进度：带密钥书源总数、开始时间。
+    @State private var checkKeysTask: Task<Void, Never>?
+    @State private var keyCheckTotal = 0
+    @State private var keyCheckStartedAt: Date?
 
     private var groups: [String] {
         Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
@@ -389,6 +393,19 @@ struct SourcesView: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                     }
+                    if let startedAt = keyCheckStartedAt {
+                        TimelineView(.periodic(from: startedAt, by: 1.0)) { context in
+                            Text("已用 \(Int(context.date.timeIntervalSince(startedAt))) 秒")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    if checkKeysTask != nil {
+                        Button("取消检测", role: .destructive) {
+                            checkKeysTask?.cancel()
+                        }
+                        .font(.footnote)
+                    }
                 }
                 .padding(20)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -525,7 +542,7 @@ struct SourcesView: View {
                     Label("测试书源", systemImage: "checkmark.seal")
                 }
                 Button {
-                    Task { await checkKeys() }
+                    checkKeysTask = Task { await checkKeys() }
                 } label: {
                     Label("检测书源密钥", systemImage: "key.viewfinder")
                 }
@@ -948,22 +965,37 @@ struct SourcesView: View {
         }
     }
 
+    /// PF-29：密钥检测加取消与进度。取消会传导到 URLSessionTask
+    /// （Task 取消 → data(for:) 取消），半成品状态随 defer 清理；
+    /// 服务端已开始的检测仍会继续跑（客户端拦不住），文案会说明。
+    /// 分片说明：后端 checkSourceKeys 不接受书源子集参数（核对
+    /// reader-panghu reader3.js：每次全量检测带密钥的源），iOS 侧
+    /// 无法真分片；只能给总数 + 用时 + 取消。真分片需后端支持
+    /// bookSourceUrls 参数（见汇报）。
     private func checkKeys() async {
         guard let client = session.client else { return }
         guard !busy else { return }
         busy = true
+        keyCheckTotal = sources.filter(\.hasKey).count
+        keyCheckStartedAt = Date()
         // 文案与实际行为一致：这是同步等结果的检测，不是“提交后稍后看”。
-        busyMessage = "正在逐个检测书源密钥，请稍候（书源多时可能需要几分钟，不要离开本页）"
+        busyMessage = "正在逐个检测书源密钥（共 \(keyCheckTotal) 个带密钥书源），请稍候"
         defer {
             busy = false
             busyMessage = nil
+            keyCheckStartedAt = nil
+            checkKeysTask = nil
         }
         do {
             try await client.checkSourceKeys()
             await load(force: true)
             message = "密钥检测完成，书源状态已刷新"
         } catch {
-            message = error.localizedDescription
+            if Task.isCancelled {
+                message = "已取消密钥检测，服务端已开始的检测仍会继续跑，下次刷新可见结果"
+            } else {
+                message = error.localizedDescription
+            }
         }
     }
 
