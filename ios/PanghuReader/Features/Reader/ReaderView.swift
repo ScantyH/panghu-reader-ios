@@ -125,6 +125,10 @@ struct ReaderView: View {
     @State private var curlPageStartOffset = 0
     /// 尺寸变化/段评回填等重排计数：.task 靠它重新按页首锚点定位。
     @State private var curlReflowRevision = 0
+    /// 段评/卡片数据指纹：异步回填改变排版时，.task 靠它重新按页首锚点定位。
+    private var dpLayoutFingerprint: String {
+        "\(dpMarkers.count)-\(dpCards.count)-\(discussions.count)-\(dpCardImages.count)"
+    }
     /// 外观面板打开时的排版参数快照 key；关闭时与当前 key 比较，没变就不重排。
     @State private var appearanceKeySnapshot: String?
     /// 外观面板打开时所在的段落，滚动模式改完外观后按它恢复位置。
@@ -862,7 +866,7 @@ struct ReaderView: View {
                         }
                     }
                 )
-                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)") {
+                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)") {
                     // 搜索跳转和同章远程同步在卷页模式没有 ScrollViewReader，
                     // 需要先把段落号换算成字符偏移，再让 syncCurlPage 定位页码。
                     if wantsLastPage {
