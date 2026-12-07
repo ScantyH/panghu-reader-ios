@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import AVFoundation
 import UIKit
+import os
 
 private struct ChapterLoadRequest {
     let target: Int
@@ -54,7 +55,6 @@ struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
-    @Environment(\.colorScheme) private var colorScheme
 
     @State private var chapters: [Chapter] = []
     @State private var index = 0
@@ -129,6 +129,9 @@ struct ReaderView: View {
     /// 当前页的真实页首偏移（正文坐标，不含标题前缀，与 curlTargetOffset 同一坐标系）。
     /// 由 onPageChanged / syncCurlPage 在每次定位后刷新，外观/设置重排时按它精确恢复本页。
     @State private var curlPageStartOffset = 0
+    /// 当前页是不是章末本章说页（TH-L2）：本章说页的 start 是正文总长，
+    /// 不能按正文页那样比对恢复，靠这个标志让重排直接定位到最后一页。
+    @State private var curlAnchorIsComments = false
     /// 尺寸变化/段评回填等重排计数：.task 靠它重新按页首锚点定位。
     @State private var curlReflowRevision = 0
     /// 段评/卡片数据指纹：异步回填改变排版时，.task 靠它重新按页首锚点定位。
@@ -137,6 +140,10 @@ struct ReaderView: View {
     }
     /// 外观面板打开时的排版参数快照 key；关闭时与当前 key 比较，没变就不重排。
     @State private var appearanceKeySnapshot: String?
+    /// 外观面板打开时的背景快照 key（TH-L1）：背景变化不影响排版几何，
+    /// 单独记、单独比，避免“只换背景”被当成排版变化触发无谓重排，
+    /// 也避免只换背景时被当成“没变化”漏记快照。
+    @State private var appearanceBackgroundSnapshot: String?
     /// 外观面板打开时所在的段落，滚动模式改完外观后按它恢复位置。
     @State private var appearanceScrollAnchor = 0
     /// 滚动模式 ScrollView 的精确滚动位置（内容坐标），随滚动实时更新（TH-M8）。
@@ -179,7 +186,6 @@ struct ReaderView: View {
     @AppStorage("reader.convert") private var convertMode = ""
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
     @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
-    @AppStorage("reader.horizontalPadding") private var horizontalPadding = 8.0
     @AppStorage("reader.leftPadding") private var leftPadding = 8.0
     @AppStorage("reader.rightPadding") private var rightPadding = 8.0
     @AppStorage("reader.topPadding") private var topPadding = 0.0
@@ -200,10 +206,20 @@ struct ReaderView: View {
         // 自定义背景图偏暗时，正文自动用黑板报的浅色字（isDark 也随之变真，
         // 各面板跟随深色）；背景图本身仍是自定义图，不被替换。
         if customBackground, customBackgrounds.isDark { return .blackboard }
-        if themeRaw == "auto" {
-            return colorScheme == .dark ? .dark : .paper
-        }
-        return ReaderTheme(rawValue: themeRaw) ?? .paper
+        if let stored = ReaderTheme(rawValue: themeRaw) { return stored }
+        // TH-L7："auto" 分支已删——全工程无任何处写 "auto"，跟随系统无入口，
+        // 留着只是死代码；非法 themeRaw 回落米黄时记一次日志，不再静默回落。
+        Self.logInvalidThemeRaw(themeRaw)
+        return .paper
+    }
+
+    /// 已记过日志的非法 themeRaw：theme 是高频计算属性，同一非法值只记一次。
+    private static var loggedInvalidThemeRaws: Set<String> = []
+
+    private static func logInvalidThemeRaw(_ raw: String) {
+        guard !loggedInvalidThemeRaws.contains(raw) else { return }
+        loggedInvalidThemeRaws.insert(raw)
+        os_log("非法的 reader.theme 值 %{public}@，已回落到米黄", log: .default, type: .error, raw)
     }
     private var chapterTitle: String {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
@@ -361,7 +377,15 @@ struct ReaderView: View {
                 turnMode = "curl"
                 turnModeVersion = 2
             }
+            // TH-L16：先记下进入前的方向掩码，再应用阅读器方向；
+            // 退出时 restoreOrientation 恢复它，而不是强制回竖屏。
+            ReaderScreenController.shared.recordEntryMask()
             applyScreenSettings()
+            // TH-L6：自定义背景文件丢失/损坏时标志仍为 true，会显示纸面主题、
+            // 面板里却亮着“自定义”选中态——文件不在了就把标志复位回主题背景。
+            if customBackground, customBackgrounds.image == nil {
+                customBackground = false
+            }
         }
         .onChange(of: readerBrightness) { _ in applyScreenBrightness() }
         .onChange(of: followSystemBrightness) { _ in applyScreenBrightness() }
@@ -370,6 +394,7 @@ struct ReaderView: View {
             // 外观面板打开瞬间存排版快照和滚动锚点，关闭时靠它判断有没有真改动。
             if presented {
                 appearanceKeySnapshot = appearanceLayoutKey
+                appearanceBackgroundSnapshot = readerBackgroundKey
                 appearanceScrollAnchor = topParagraph
                 appearanceScrollPoint = scrollPositionPoint
             }
@@ -659,7 +684,7 @@ struct ReaderView: View {
             theme.background.ignoresSafeArea()
         }
         }
-        .id("\(themeRaw)-\(customBackground)-\(customBackgrounds.image?.hashValue ?? 0)")
+        .id("\(themeRaw)-\(customBackground)-\(customBackgrounds.stableKey)")
     }
 
     // MARK: - 屏幕设置
@@ -878,11 +903,14 @@ struct ReaderView: View {
                         titleScrolledOut = page > 0
                         let paragraph = displayPages.indices.contains(page) ? displayPages[page].paragraph : 0
                         topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
-                        if displayPages.indices.contains(page), displayPages[page].kind == .text {
+                        if displayPages.indices.contains(page) {
                             // 记下本页真实页首（正文已无标题前缀，page.start 就是正文坐标），
                             // 外观/设置重排后按它恢复；不能用页首段的段首——
                             // 页从段落中间开始时段首在上一页，会回翻一页。
+                            // TH-L2：本章说页也记锚点（start 为正文总长），并记下页类型，
+                            // 否则停在本章说页改排版后恢复会跳回正文末页。
                             curlPageStartOffset = displayPages[page].start
+                            curlAnchorIsComments = displayPages[page].kind == .comments
                         }
                         scheduleSave()
                     },
@@ -982,7 +1010,7 @@ struct ReaderView: View {
                         // 而不是沿用旧页码；初次定位时 lastCurlChapter == -1，不走这支。
                         resetCurlAnchorForReflow()
                     }
-                    syncCurlPage(displayPages, includeComments: wantsLastPage)
+                    syncCurlPage(displayPages, includeComments: wantsLastPage || curlAnchorIsComments)
                 }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 40).onEnded { value in
@@ -1144,6 +1172,8 @@ struct ReaderView: View {
         topParagraph = min(max(0, pages[page].paragraph), max(0, paragraphs.count - 1))
         // 定位成功后把本页真实页首记下来（正文坐标），供外观/设置重排时精确恢复。
         curlPageStartOffset = pages[page].start
+        // TH-L2：定位到本章说页时同样记下页类型，重排恢复才能回到本章说页。
+        curlAnchorIsComments = pages[page].kind == .comments
     }
 
     // MARK: - 正文
@@ -2027,13 +2057,19 @@ struct ReaderView: View {
         return nil
     }
 
+    /// 主题图不加遮罩（TH-L3 实测结论，2026-12-07）：6 张新主题图平均亮度
+    /// 0.78–0.97，最暗局部块山水 0.89、水墨 0.86、羊皮纸 0.70，无暗区；
+    /// 正文是深色字，黑色遮罩只会压低底色亮度、拉近字色距离，反而降对比度，
+    /// 所以不加 dim、不描边。自定义图内容未知，保留 0.16 轻遮罩兜底。
     private var readerBackgroundDim: Double {
         customBackground && customBackgrounds.image != nil ? 0.16 : 0
     }
 
     private var readerBackgroundKey: String {
-        if customBackground, let image = customBackgrounds.image {
-            return "custom-\(image.hashValue)"
+        // TH-L5：自定义图用文件内容哈希作 key（ReaderBackgroundStore.stableKey），
+        // 不用 UIImage.hashValue——后者是对象标识，重启后变化、必致磁盘分页缓存失效。
+        if customBackground, customBackgrounds.image != nil {
+            return customBackgrounds.stableKey
         }
         if let name = theme.backgroundImage { return "theme-\(name)" }
         return "color-\(theme.rawValue)"
@@ -2074,6 +2110,12 @@ struct ReaderView: View {
     private func resetCurlAnchorForReflow() {
         guard turnMode != "scroll" else { return }
         lastCurlChapter = -1
+        // TH-L2：锚点在本章说页时直接定位到最后一页（与 wantsLastPage 同一路）；
+        // 本章说页的 start 是正文总长，走下面的正文比对会越界回落到段锚点、跳回正文末页。
+        if curlAnchorIsComments {
+            curlTargetOffset = Int.max / 4
+            return
+        }
         // 锚点可能来自上一章而过期：超过本章 plain 总长时改用滚动顶段定位，
         // 避免跳到章尾或越界。
         let total = plainOffset(ofParagraph: paragraphs.count)
@@ -2099,10 +2141,17 @@ struct ReaderView: View {
     /// 两处都调这里，靠快照 key 去重——onApply 处理过的同一组设置，onDismiss 比较时
     /// 显示无变化、直接跳过，不会重复重排；什么都没改时同样跳过，
     /// 分页器不重建、滚动视图不刷新统计，关面板后位置自然不动。
+    /// TH-L1：背景（customBackground / 背景图）不影响排版几何，单独比对：
+    /// 只有背景变了时只更新快照就返回，不重排——背景视图靠 .id（themeBackground、
+    /// curl 分页器）自己换新；排版值变了才走下面的重排。
     private func applyAppearanceIfChanged() {
         let key = appearanceLayoutKey
-        guard key != appearanceKeySnapshot else { return }
+        let backgroundKey = readerBackgroundKey
+        let layoutChanged = key != appearanceKeySnapshot
+        guard layoutChanged || backgroundKey != appearanceBackgroundSnapshot else { return }
         appearanceKeySnapshot = key
+        appearanceBackgroundSnapshot = backgroundKey
+        guard layoutChanged else { return }
         if turnMode == "scroll" {
             refreshPageStats()
             // 滚动模式没有分页器可重建：按打开面板时的精确滚动偏移恢复（TH-M8）。
@@ -2318,6 +2367,7 @@ struct ReaderView: View {
                     // 否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
                     curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
                     lastCurlChapter = -1
+                    curlAnchorIsComments = false
                     curlPageIndex = 0
                 }
                 restoreTarget = startAtEnd
@@ -2361,6 +2411,7 @@ struct ReaderView: View {
                 // 否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
                 curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
                 lastCurlChapter = -1
+                curlAnchorIsComments = false
                 curlPageIndex = 0
             }
             if startAtEnd {

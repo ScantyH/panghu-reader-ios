@@ -968,7 +968,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
                     content: parent.commentsContent ?? AnyView(EmptyView()),
                     background: parent.layout.theme.background,
                     backgroundImage: parent.layout.backgroundImage,
-                    backgroundDim: parent.layout.backgroundDim
+                    backgroundDim: parent.layout.backgroundDim,
+                    theme: parent.layout.theme
                 )
                 pageControllers[index] = vc
                 return vc
@@ -1231,33 +1232,67 @@ private final class CurlCommentsController: UIViewController {    let page: Curl
     private let background: Color
     private let backgroundImage: UIImage?
     private let backgroundDim: Double
+    private let theme: ReaderTheme
+    private var imageView: UIImageView?
 
-    init(page: CurlPage, content: AnyView, background: Color, backgroundImage: UIImage?, backgroundDim: Double) {
+    init(page: CurlPage, content: AnyView, background: Color, backgroundImage: UIImage?, backgroundDim: Double, theme: ReaderTheme) {
         self.page = page
         self.content = content
         self.background = background
         self.backgroundImage = backgroundImage
         self.backgroundDim = backgroundDim
+        self.theme = theme
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// 与正文页（CurlTextPageView.draw）同一背景策略（TH-L9）：
+    /// 自定义图与横屏用 aspectFill 裁切，山水主题始终 aspectFill，
+    /// 其余竖屏主题图拉伸满铺。
+    private var resolvedContentMode: UIView.ContentMode {
+        if theme.backgroundImage == nil || theme == .landscape || view.bounds.width > view.bounds.height {
+            return .scaleAspectFill
+        }
+        return .scaleToFill
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // 旋转后重算：竖屏拉伸、横屏裁切，与正文页一致。
+        if let imageView { imageView.contentMode = resolvedContentMode }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(background)
         if let image = backgroundImage {
-            let imageView = UIImageView(image: image)
-            imageView.contentMode = .scaleAspectFill
-            imageView.clipsToBounds = true
-            imageView.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(imageView)
-            NSLayoutConstraint.activate([
-                imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                imageView.topAnchor.constraint(equalTo: view.topAnchor),
-                imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            ])
+            if theme == .kraft {
+                // 牛皮纸与正文页一样原图平铺，不拉伸（TH-M7）。
+                let tile = UIView()
+                tile.backgroundColor = UIColor(patternImage: image)
+                tile.translatesAutoresizingMaskIntoConstraints = false
+                view.addSubview(tile)
+                NSLayoutConstraint.activate([
+                    tile.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                    tile.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                    tile.topAnchor.constraint(equalTo: view.topAnchor),
+                    tile.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                ])
+            } else {
+                let imageView = UIImageView(image: image)
+                imageView.contentMode = resolvedContentMode
+                imageView.clipsToBounds = true
+                imageView.translatesAutoresizingMaskIntoConstraints = false
+                view.addSubview(imageView)
+                NSLayoutConstraint.activate([
+                    imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                    imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                    imageView.topAnchor.constraint(equalTo: view.topAnchor),
+                    imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                ])
+                self.imageView = imageView
+            }
             if backgroundDim > 0 {
                 let dim = UIView()
                 dim.backgroundColor = UIColor.black.withAlphaComponent(backgroundDim)

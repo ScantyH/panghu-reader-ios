@@ -190,11 +190,23 @@ struct ReaderDisplayPanel: View {
                             ZStack(alignment: .topTrailing) {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .fill(theme.background)
-                                    .frame(height: 68)
+                                    // TH-L8：缩略图定宽 52×68，不再由布局推导；
+                                    // 与正文同一拉伸策略：竖屏主题图拉伸满铺，
+                                    // 山水与正文一样用 aspectFill 裁切（TH-H4/TH-H5 定策）。
+                                    .frame(width: 52, height: 68)
                                     .overlay {
                                         if let imageName = theme.backgroundImage {
-                                            Image(imageName)
-                                                .resizable()
+                                            if theme == .landscape {
+                                                Image(imageName)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .frame(width: 52, height: 68)
+                                                    .clipped()
+                                            } else {
+                                                Image(imageName)
+                                                    .resizable()
+                                                    .frame(width: 52, height: 68)
+                                            }
                                         }
                                     }
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -207,9 +219,11 @@ struct ReaderDisplayPanel: View {
                                 }
                                 Text(theme.name)
                                     .font(.caption2)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                                     .foregroundStyle(theme.text)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                                    .padding(8)
+                                    .padding(6)
                             }
                         }
                         .buttonStyle(.plain)
@@ -449,7 +463,9 @@ struct ReaderDisplayPanel: View {
                 firstLineIndent = 2
                 letterSpacing = 0.2
             }
-            Button("恢复默认阅读样式", role: .destructive) {
+            // TH-L14：只重置外观类值，不动屏幕设置（方向/亮度/常亮在「设置」里），
+            // 所以文案改为“恢复默认外观”，不再让人以为恢复全部；执行后关闭面板。
+            Button("恢复默认外观", role: .destructive) {
                 fontSize = 19
                 lineHeight = 1.9
                 paragraphSpacing = 0.85
@@ -473,6 +489,7 @@ struct ReaderDisplayPanel: View {
                 percentHUDAlign = "trailing"
                 customBackground = false
                 onApply()
+                dismiss()
             }
             .font(.subheadline)
             .padding(.top, 4)
@@ -543,8 +560,14 @@ struct ReaderScreenPanel: View {
                 }
 
                 Section {
-                    LabeledContent("网络小说", value: preloadCount == 0 ? "已关闭预加载" : "自动预加载后 \(preloadCount) 章 + 上一章")
-                    LabeledContent("本地小说", value: preloadCount == 0 ? "已关闭预加载" : "自动预加载后 \(preloadCount) 章 + 上一章")
+                    // TH-L13：预加载数在这里可直接调，与“我的—网络缓存”
+                    // 用同一设置项（reader.preloadCount，0...20）。
+                    Stepper(value: $preloadCount, in: 0...20) {
+                        Text("自动预加载后 \(preloadCount) 章")
+                    }
+                    Text(preloadCount == 0 ? "已关闭自动预加载" : "网络与本地小说都会向后预加载 \(preloadCount) 章，并额外预加载上一章")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     LabeledContent("段评", value: "预加载标记与本章说")
                 } header: {
                     Text("预加载")
