@@ -625,6 +625,8 @@ struct BookshelfView: View {
 
     private func checkUpdates() async {
         guard let client = session.client else { return }
+        // 重复点击只跑一条轮询：入口处直接返回，菜单按钮本身也已禁用。
+        guard !updateChecking else { return }
         updateChecking = true
         updateMessage = nil
         do {
@@ -637,7 +639,9 @@ struct BookshelfView: View {
                 return
             }
             for _ in 0..<120 {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                // 不用 try? 吞取消：页面消失/任务取消时 sleep 抛错，直接退出，
+                // 否则最长空跑 4 分钟，还往已消失的视图写状态。
+                try await Task.sleep(nanoseconds: 2_000_000_000)
                 let status = try await client.chapterUpdateStatus()
                 if status.running { continue }
                 updateChecking = false
@@ -659,6 +663,9 @@ struct BookshelfView: View {
             }
             updateChecking = false
             updateMessage = "检查超时，稍后下拉刷新书架看结果"
+        } catch is CancellationError {
+            updateChecking = false
+            return
         } catch {
             updateChecking = false
             updateMessage = error.localizedDescription
