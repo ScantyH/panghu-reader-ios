@@ -964,8 +964,20 @@ private final class CurlTextPageView: UIView {
         context.saveGState()
         if let image = layout.backgroundImage {
             let bounds = self.bounds
-            // 背景图拉伸满铺：整图铺满整页，不裁切、不留白（纹理图拉伸无感）。
-            image.draw(in: bounds)
+            // 横屏下 9:16 竖图拉伸约 285% 会严重变形，改 aspectFill 裁切；
+            // 自定义图在滚动模式已是 aspectFill，这里保持一致；
+            // 竖屏主题图仍拉伸满铺（TH-H5 只对山水单独处理）。
+            let isThemeImage = layout.theme.backgroundImage != nil
+            if (bounds.width > bounds.height || !isThemeImage)
+                && image.size.width > 0 && image.size.height > 0 {
+                let scale = max(bounds.width / image.size.width, bounds.height / image.size.height)
+                let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+                let origin = CGPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2)
+                image.draw(in: CGRect(origin: origin, size: size))
+            } else {
+                // 背景图拉伸满铺：整图铺满整页，不裁切、不留白（纹理图拉伸无感）。
+                image.draw(in: bounds)
+            }
             if layout.backgroundDim > 0 {
                 UIColor.black.withAlphaComponent(layout.backgroundDim).setFill()
                 context.fill(bounds)

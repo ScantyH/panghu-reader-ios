@@ -595,10 +595,19 @@ struct ReaderView: View {
             .ignoresSafeArea()
         } else if let name = theme.backgroundImage {
             // 背景图拉伸满铺：整图铺满全屏，不裁切、不留白（纹理图拉伸无感）。
+            // 横屏时 9:16 竖图横向拉伸约 285% 会严重变形，改 aspectFill 裁切。
             GeometryReader { geometry in
-                Image(name)
-                    .resizable()
-                    .frame(width: geometry.size.width, height: geometry.size.height)
+                if geometry.size.width > geometry.size.height {
+                    Image(name)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                } else {
+                    Image(name)
+                        .resizable()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
             }
             .ignoresSafeArea()
         } else {
