@@ -12,6 +12,16 @@ private struct ChapterLoadRequest {
     let ignoringCache: Bool
 }
 
+/// PF-01：尺寸未到时暂存的预热材料，尺寸到达后直接调 prewarmLayout 重放。
+private struct PendingPrewarm {
+    let text: String
+    let title: String
+    let markers: [DpMarker]
+    let cards: [DpCard]
+    let discussions: [ParagraphDiscussion]
+    let sourceImages: [String: UIImage]
+}
+
 /// PF-05：进度竞速的防重入守卫——进度任务与 300ms 超时任务竞速 resume
 /// continuation，只允许先到的一个成功；两个任务都在 @MainActor 上串行，
 /// claim 的检查与置位之间没有挂起点，不会竞态。
@@ -107,6 +117,21 @@ struct ReaderView: View {
     @State private var restoreTarget: Int?
     @State private var saveTask: Task<Void, Never>?
     @State private var preloadTask: Task<Void, Never>?
+    /// PF-01：评论 lane（神评讨论/面板首页）任务句柄，等正文 lane 跑完再补；
+    /// 切章时与正文 lane 一起取消。
+    @State private var preloadCommentsTask: Task<Void, Never>?
+    /// PF-01：预加载代次——正文 lane 完成时只有代次仍是最新才清句柄，
+    /// 避免清掉后一次 startPreload 新建的任务句柄（PF-40 靠句柄是否为空
+    /// 判断正文 lane 是否空闲）。
+    @State private var preloadGeneration = 0
+    /// PF-01：尺寸还没到就已备好的排版材料，尺寸到达后补预热；
+    /// prewarmLayout 是 @MainActor、尺寸未知时直接跳过，首批预热常只预了
+    /// 文本、没预排版，暂存后在 onSizeChange 里重放。
+    @State private var pendingPrewarms: [Int: PendingPrewarm] = [:]
+    /// PF-01：本地文件书已预热过排版的章节文本哈希（key 为“书地址#章”）。
+    /// 本地书正文在内存里、不走磁盘缓存，靠哈希判断内容是否变过：
+    /// 哈希不变跳过重复预热，变了重新预热，不怕本地文件改动后读旧文。
+    @State private var localPrewarmedTextHash: [String: String] = [:]
     /// PF-03：loadChapter 发起正文的同时并行发出的段评请求句柄；
     /// refreshParagraphComments 优先消费它，不再等正文回来才发段评。
     @State private var dpFetchTask: Task<DpCommentsResult?, Never>?
@@ -1016,6 +1041,8 @@ struct ReaderView: View {
                             curlTargetOffset = curlPageStartOffset
                             lastCurlChapter = -1
                             curlReflowRevision += 1
+                            // PF-01：尺寸到达后补预热之前因尺寸未知而暂存的章节。
+                            replayPendingPrewarms()
                         }
                     },
                     contentRevision: dpLayoutFingerprint
@@ -2489,8 +2516,8 @@ struct ReaderView: View {
         // 是本地解析、依赖缓存正文，不并行）。
         startDpPrefetch(for: next)
         let expectedTitle = chapters.indices.contains(next) ? chapters[next].title : ""
-        if !ignoringCache, localFileBook == nil, convertMode.isEmpty,
-           let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next),
+        if !ignoringCache, localFileBook == nil,
+           let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next, convert: convertMode),
            cached.title.isEmpty || cached.title == expectedTitle {
             guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
                 loading = false
@@ -2546,9 +2573,8 @@ struct ReaderView: View {
                 return
             }
             let title = chapters.indices.contains(next) ? chapters[next].title : ""
-            if convertMode.isEmpty {
-                ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text)
-            }
+            // PF-01：转换后文本按转换 key 单独缓存，简体与繁体互不串味。
+            ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text, convert: convertMode)
             index = next
             wantsLastPage = startAtEnd && turnMode != "scroll"
             showingCache = false
@@ -2582,7 +2608,7 @@ struct ReaderView: View {
             startPreload(after: next)
         } catch {
             if localFileBook == nil,
-               let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next),
+               let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next, convert: convertMode),
                cached.title.isEmpty || cached.title == expectedTitle {
                 guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
                     loading = false
@@ -3076,103 +3102,171 @@ struct ReaderView: View {
         _ = CurlPaginator.layout(text: body, size: size, config: config, paragraphMap: map)
     }
 
-    private func startPreload(after chapter: Int) {
-        guard localFileBook == nil, let provider, !chapters.isEmpty else { return }
-        preloadTask?.cancel()
+    /// PF-01：预加载目标章——下一章永远首位，上一章放队尾。
+    private func preloadTargets(after chapter: Int) -> [Int] {
         let planned = preloadCount
-        guard planned > 0 else { return }
-        let count = planned
-        let start = chapter + 1
-        let end = min(chapters.count, start + count)
-        let currentBook = book
-        let titles = chapters
-        let providerBookUrl = provider.book.bookUrl
+        guard planned > 0, !chapters.isEmpty else { return [] }
         var targets: [Int] = []
-        // 下一章永远优先；章节按顺序一章一章预加载，不并发。
+        let start = chapter + 1
+        let end = min(chapters.count, start + planned)
         if end > start { targets.append(contentsOf: start..<end) }
-        // 上一章放到队尾，不抢占下一章的首位。
         if chapter > 0 { targets.append(chapter - 1) }
-        guard !targets.isEmpty else { return }
-        preloadTask = Task {
-            for target in targets {
+        return targets
+    }
+
+    private func startPreload(after chapter: Int) {
+        guard let provider, !chapters.isEmpty else { return }
+        // PF-27：评论 lane 与正文 lane 一起取消。
+        preloadCommentsTask?.cancel()
+        let targets = preloadTargets(after: chapter)
+        guard !targets.isEmpty else {
+            preloadTask?.cancel()
+            return
+        }
+        // 超出本轮预加载范围的暂存预热直接丢弃（PF-01），避免滚动模式下
+        // 尺寸一直不到、暂存越积越多。
+        pendingPrewarms = pendingPrewarms.filter { targets.contains($0.key) }
+        // PF-01：本地文件书也开预加载（正文在内存里，预热排版是主要收益）；
+        // 只有 preloadCount == 0 才不预加载（targets 为空时已提前返回）。
+        startPreloadContent(
+            targets: targets,
+            provider: provider,
+            currentBook: book,
+            titles: chapters,
+            providerBookUrl: provider.book.bookUrl,
+            convert: convertMode
+        )
+        // PF-01：评论 lane 等正文 lane 跑完再补，正文永远优先；
+        // 只给紧邻章节（下一章/上一章）全量，更远的章节只预热正文+段评。
+        let contentTask = preloadTask
+        let currentBook = book
+        let fullCommentTargets = targets.filter { $0 == chapter + 1 || $0 == chapter - 1 }
+        preloadCommentsTask = Task {
+            if let contentTask { await contentTask.value }
+            if Task.isCancelled { return }
+            for target in fullCommentTargets {
                 if Task.isCancelled { return }
-                await preloadChapter(
-                    target,
-                    provider: provider,
-                    currentBook: currentBook,
-                    titles: titles,
-                    providerBookUrl: providerBookUrl
-                )
+                await preloadChapterComments(target, provider: provider, currentBook: currentBook)
             }
         }
     }
 
-    private func preloadChapter(
+    /// PF-01：正文 lane——所有目标章的 content + 段评先拉完、排版预热，
+    /// 最多 2 章并行，按优先级顺序启动（下一章永远首位）。
+    /// prewarmLayout 仍留在 @MainActor：TextKit 整条链路（makeAttributed →
+    /// ensureLayout → 页枚举）须在同一线程完成，且排好的 layout 对象会被
+    /// 主线程的分页器直接使用，后台排版的线程安全未经真机验证，不擅自搬走；
+    /// 保守方案是分 lane + 尺寸到达后补预热（见 pendingPrewarms）。
+    private func startPreloadContent(
+        targets: [Int],
+        provider: any ReaderDataProvider,
+        currentBook: Book,
+        titles: [Chapter],
+        providerBookUrl: String,
+        convert: String
+    ) {
+        preloadTask?.cancel()
+        preloadGeneration += 1
+        let generation = preloadGeneration
+        preloadTask = Task {
+            await withTaskGroup(of: Void.self) { group in
+                var iterator = targets.makeIterator()
+                for _ in 0..<min(2, targets.count) {
+                    if let target = iterator.next() {
+                        group.addTask {
+                            await self.preloadChapterContent(
+                                target,
+                                provider: provider,
+                                currentBook: currentBook,
+                                titles: titles,
+                                providerBookUrl: providerBookUrl,
+                                convert: convert
+                            )
+                        }
+                    }
+                }
+                while await group.next() != nil {
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        break
+                    }
+                    if let target = iterator.next() {
+                        group.addTask {
+                            await self.preloadChapterContent(
+                                target,
+                                provider: provider,
+                                currentBook: currentBook,
+                                titles: titles,
+                                providerBookUrl: providerBookUrl,
+                                convert: convert
+                            )
+                        }
+                    }
+                }
+            }
+            // PF-40 靠句柄是否为空判断正文 lane 是否空闲：只有最新一代才清句柄。
+            if generation == preloadGeneration {
+                preloadTask = nil
+            }
+        }
+    }
+
+    /// PF-01：正文 lane 的单章处理——正文 + 段评 + 排版预热。
+    /// 段评重试从 3 次减到 1 次、去掉 sleep：空结果不写缓存，进章时
+    /// refreshParagraphComments 仍会拉一次（含 1.2s 后重试），段评不会
+    /// 永久缺失；预加载不再为一章的段评拖住整条队列。
+    private func preloadChapterContent(
         _ target: Int,
         provider: any ReaderDataProvider,
         currentBook: Book,
         titles: [Chapter],
-        providerBookUrl: String
+        providerBookUrl: String,
+        convert: String
     ) async {
         if Task.isCancelled { return }
+        let isLocalFile = localFileBook != nil
 
-        let cachedText = ReaderCache.loadChapter(bookUrl: currentBook.bookUrl, index: target)
+        // 本地文件书不走磁盘缓存：正文在 LocalLibrary 内存里，读缓存反而
+        // 可能读到旧文；段评恒为空（hasNativeComments == false）。
+        let cachedText = isLocalFile
+            ? nil
+            : ReaderCache.loadChapter(bookUrl: currentBook.bookUrl, index: target, convert: convert)
         let cachedDP = ReaderCache.loadDP(bookUrl: currentBook.bookUrl, index: target)
-        let cachedDiscussions = ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target)
-        let cachedMarkers = cachedDP?.markers ?? []
-        let needsDiscussions = provider.hasNativeComments && !cachedMarkers.isEmpty
-        let topMarkers = cachedMarkers
-            .filter { $0.paragraph >= 0 }
-            .sorted { $0.count > $1.count }
-            .prefix(3)
-        let panelsReady = !provider.hasNativeComments || topMarkers.allSatisfy {
-            ReaderCache.loadDpPanel(
-                bookUrl: currentBook.bookUrl,
-                index: target,
-                paragraph: $0.paragraph,
-                tab: "all",
-                sort: "default"
-            ) != nil
-        }
-
-        // 正文、段评、讨论、面板首页都齐了才整章跳过；否则只补缺的那一层。
-        if cachedText != nil, let cachedDP,
-           !needsDiscussions || cachedDiscussions != nil,
-           panelsReady {
-            if provider.kind == .local, !cachedMarkers.isEmpty {
-                prefetchDpWebPages(for: cachedMarkers, provider: provider)
-            }
-            return
-        }
 
         var resolvedText = cachedText?.text
         if resolvedText == nil {
-            guard let text = try? await provider.content(index: target, convert: nil),
+            guard let text = try? await provider.content(index: target, convert: convert.isEmpty ? nil : convert),
                   !Task.isCancelled,
                   provider.book.bookUrl == providerBookUrl else { return }
             let title = titles.indices.contains(target) ? titles[target].title : ""
-            ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text)
+            if !isLocalFile {
+                ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text, convert: convert)
+            }
             resolvedText = text
+        }
+        guard let resolvedText else { return }
+
+        // 本地文件书：文本哈希未变且已预热过，就跳过重复排版预热；
+        // 哈希在预热完成后才记，取消导致预热没做完时下次重做。
+        let localHashKey: String?
+        let localHash: String?
+        if isLocalFile {
+            let hash = CurlLayoutDiskCache.sha256Hex(resolvedText)
+            let key = "\(currentBook.bookUrl)#\(target)"
+            if localPrewarmedTextHash[key] == hash { return }
+            localHash = hash
+            localHashKey = key
+        } else {
+            localHash = nil
+            localHashKey = nil
         }
 
         var dpResult: DpCommentsResult? = cachedDP.map {
             DpCommentsResult(markers: $0.markers, cards: $0.cards)
         }
         if dpResult == nil {
-            // 后端段评有异步生成的情况，预加载必须重试，不能第一次空就放弃；
-            // 否则正文缓存成功、段评/本章说永久缺失。
-            for attempt in 0..<3 {
-                if Task.isCancelled { return }
-                dpResult = try? await provider.paragraphComments(index: target)
-                if let dpResult,
-                   !dpResult.markers.isEmpty || !dpResult.cards.isEmpty,
-                   provider.book.bookUrl == providerBookUrl {
-                    break
-                }
-                if attempt < 2 {
-                    try? await Task.sleep(nanoseconds: UInt64(700_000_000 * (attempt + 1)))
-                }
-            }
+            if Task.isCancelled { return }
+            dpResult = try? await provider.paragraphComments(index: target)
         }
         if Task.isCancelled { return }
         guard provider.book.bookUrl == providerBookUrl else { return }
@@ -3186,53 +3280,56 @@ struct ReaderView: View {
             )
         }
 
-        if provider.hasNativeComments,
-           let dpResult, !dpResult.markers.isEmpty,
-           ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) == nil {
-            var discussions = await loadDiscussions(
-                for: target,
-                markers: dpResult.markers,
-                provider: provider
-            )
-            if discussions.isEmpty, provider.kind == .server, !Task.isCancelled {
-                // 神评论接口偶尔也异步，补一次。
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                discussions = await loadDiscussions(
-                    for: target,
-                    markers: dpResult.markers,
-                    provider: provider
-                )
-            }
-            if !discussions.isEmpty {
-                ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: target, discussions: discussions)
-            }
-        }
-
-        if provider.hasNativeComments, let dpResult, !dpResult.markers.isEmpty {
-            await preloadCommentPanels(
-                chapter: target,
-                markers: dpResult.markers,
-                provider: provider,
-                currentBook: currentBook
-            )
-        }
-
-        if let resolvedText {
-            let title = titles.indices.contains(target) ? titles[target].title : ""
-            await prewarmPreparedChapter(
-                index: target,
-                text: resolvedText,
-                title: title,
-                markers: dpResult?.markers ?? [],
-                cards: dpResult?.cards ?? [],
-                discussions: ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) ?? [],
-                provider: provider
-            )
+        let title = titles.indices.contains(target) ? titles[target].title : ""
+        await prewarmPreparedChapter(
+            index: target,
+            text: resolvedText,
+            title: title,
+            markers: dpResult?.markers ?? [],
+            cards: dpResult?.cards ?? [],
+            discussions: ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) ?? [],
+            provider: provider
+        )
+        if let localHashKey, let localHash, !Task.isCancelled {
+            localPrewarmedTextHash[localHashKey] = localHash
         }
 
         if provider.kind == .local, let dpResult, !dpResult.markers.isEmpty {
             prefetchDpWebPages(for: dpResult.markers, provider: provider)
         }
+    }
+
+    /// PF-01：评论 lane 的单章处理——神评/本章说讨论 + 面板首页。
+    /// 只在正文 lane 跑完后执行（正文永远优先）；非紧邻章节不调用本函数，
+    /// 只预热正文+段评。神评重试的 1.2s sleep 已去掉：空结果不写缓存，
+    /// 进章时 fetchChapterComments 仍会拉一次（含 RC-L5 重试一次）。
+    private func preloadChapterComments(
+        _ target: Int,
+        provider: any ReaderDataProvider,
+        currentBook: Book
+    ) async {
+        if Task.isCancelled { return }
+        guard provider.hasNativeComments else { return }
+        guard let dp = ReaderCache.loadDP(bookUrl: currentBook.bookUrl, index: target),
+              !dp.markers.isEmpty else { return }
+        if ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) == nil {
+            let discussions = await loadDiscussions(
+                for: target,
+                markers: dp.markers,
+                provider: provider
+            )
+            if Task.isCancelled { return }
+            if !discussions.isEmpty {
+                ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: target, discussions: discussions)
+            }
+        }
+        if Task.isCancelled { return }
+        await preloadCommentPanels(
+            chapter: target,
+            markers: dp.markers,
+            provider: provider,
+            currentBook: currentBook
+        )
     }
 
     private func prewarmPreparedChapter(
@@ -3275,6 +3372,19 @@ struct ReaderView: View {
             }
         }
         if Task.isCancelled { return }
+        if curlViewSize.width <= 1 || curlViewSize.height <= 1 {
+            // PF-01：尺寸还没到，先把已备好的排版材料暂存，尺寸到达后补预热；
+            // 不丢弃，避免首批预热只预了文本、没预排版。
+            pendingPrewarms[index] = PendingPrewarm(
+                text: text,
+                title: title,
+                markers: markers,
+                cards: cards,
+                discussions: discussions,
+                sourceImages: sourceImages
+            )
+            return
+        }
         prewarmLayout(
             index: index,
             text: text,
@@ -3284,6 +3394,29 @@ struct ReaderView: View {
             discussions: discussions,
             sourceImages: sourceImages
         )
+    }
+
+    /// PF-01：尺寸到达后补预热暂存的章节。只重放仍在预加载范围内的章；
+    /// 布局缓存按内容 key，旧章的布局不会被当成新章的，取消后的半成品
+    /// 不污染新章；超出范围的暂存直接丢弃。
+    private func replayPendingPrewarms() {
+        guard !pendingPrewarms.isEmpty,
+              curlViewSize.width > 1, curlViewSize.height > 1 else { return }
+        let pending = pendingPrewarms
+        pendingPrewarms.removeAll()
+        let low = max(0, index - 1)
+        let high = min(chapters.count - 1, index + preloadCount)
+        for (chapter, payload) in pending where chapter >= low && chapter <= high {
+            prewarmLayout(
+                index: chapter,
+                text: payload.text,
+                title: payload.title,
+                markers: payload.markers,
+                cards: payload.cards,
+                discussions: payload.discussions,
+                sourceImages: payload.sourceImages
+            )
+        }
     }
 
     /// 预取段评详情第一页（10 条），打开面板时先显示缓存的引用原文和评论。
@@ -3430,10 +3563,12 @@ struct ReaderView: View {
         var done = 0
         for chapterIndex in start..<end {
             do {
-                let text = try await provider.content(index: chapterIndex, convert: nil)
+                // PF-01：离线缓存按当前转换模式取文、按转换 key 存，
+                // 与 loadChapter 的读缓存 key 一致，繁体模式断网也能读。
+                let text = try await provider.content(index: chapterIndex, convert: convertMode.isEmpty ? nil : convertMode)
                 guard book.bookUrl == targetBookUrl, provider.book.bookUrl == providerBookUrl else { return }
                 let title = chapters.indices.contains(chapterIndex) ? chapters[chapterIndex].title : ""
-                ReaderCache.saveChapter(bookUrl: book.bookUrl, index: chapterIndex, title: title, text: text)
+                ReaderCache.saveChapter(bookUrl: book.bookUrl, index: chapterIndex, title: title, text: text, convert: convertMode)
                 done += 1
                 showSyncBanner("离线缓存 \(done)/\(end - start) 章")
             } catch {
