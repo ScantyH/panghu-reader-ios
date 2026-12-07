@@ -368,6 +368,11 @@ struct ReaderView: View {
                 screenLayoutKeySnapshot = screenLayoutKey
             }
         }
+        .onChange(of: dpLayoutFingerprint) { _ in
+            // 段评/卡片回填改变了排版：滚动模式没有分页器替它重算页码，
+            // 这里按新正文重算一次；翻页模式由分页器/syncCurlPage 负责，不重复算。
+            if turnMode == "scroll" { refreshPageStats() }
+        }
         .task {
             ensureProvider()
             guard provider != nil else {
@@ -709,8 +714,10 @@ struct ReaderView: View {
     }
 
     // MARK: - 仿真卷页
-    private var curlPager: some View {
-        let screen = UIScreen.main.bounds.size
+
+    /// 与 curlPager 完全相同的分页配置（边距、标题预留、背景、字号行距……）：
+    /// 滚动模式的页码统计必须用同一份配置，否则页码是按假想几何算的。
+    private func curlLayoutConfig() -> CurlPageConfig {
         // 上下左右边距全部独立，并且都是相对屏幕物理边缘的绝对值：
         // 0 = 贴边，100 = 离边 100pt。
         let topInset = max(CGFloat(topPadding), windowSafeAreaInsets.top)
@@ -718,7 +725,7 @@ struct ReaderView: View {
         // 再加 2pt 给字体 descender，避免最后一行被裁或跟 HUD 重叠。
         let hudBottomReserve: CGFloat = (showPageHUD || showPercentHUD) ? 20 : 0
         let bottomInset = max(CGFloat(bottomPadding), windowSafeAreaInsets.bottom) + hudBottomReserve + 2
-        var config = CurlPageConfig(
+        return CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
             paragraphSpacing: paragraphSpacing,
@@ -737,12 +744,22 @@ struct ReaderView: View {
             backgroundDim: readerBackgroundDim,
             backgroundKey: readerBackgroundKey
         )
-        let size = CGSize(
+    }
+
+    /// 与 curlPager 完全相同的分页尺寸：用分页控制器实际量到的页高，
+    /// 还没量到时退回屏幕尺寸。
+    private func curlLayoutSize(config: CurlPageConfig) -> CGSize {
+        let screen = UIScreen.main.bounds.size
+        return CGSize(
             width: max(120, (curlViewSize.width > 1 ? curlViewSize.width : screen.width) - config.textInsets.left - config.textInsets.right),
             // 用分页控制器实际量到的页高来分页。
             height: max(160, (curlViewSize.height > 1 ? curlViewSize.height : screen.height) - config.textInsets.top - config.textInsets.bottom)
         )
+    }
 
+    /// 与 curlPager 完全相同的分页正文（含段评气泡、神评卡片）：
+    /// 滚动模式的页码统计也要按这份正文分页，否则页数与翻页模式对不上。
+    private func curlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat) {
         var bodyText = ""
         var paragraphMap: [Int] = []
         var cardImages: [Int: UIImage] = [:]
@@ -774,11 +791,18 @@ struct ReaderView: View {
             }
             if offset + 1 < paragraphs.count { appendText("\n", paragraph: offset) }
         }
-        config.inlineCardImages = cardImages
-        config.inlineCardWidth = cardWidth
-        let text = bodyText
+        return (bodyText, paragraphMap, cardImages, cardWidth)
+    }
+
+    private var curlPager: some View {
+        var config = curlLayoutConfig()
+        let size = curlLayoutSize(config: config)
+        let body = curlLayoutBody(size: size)
+        config.inlineCardImages = body.cardImages
+        config.inlineCardWidth = body.cardWidth
+        let text = body.text
         let textLength = (text as NSString).length
-        let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: paragraphMap)
+        let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap)
         var pages = layout.pages
         if !sortedMarkers.isEmpty, !pages.isEmpty {
             pages.append(.comments(start: textLength, paragraph: max(0, paragraphs.count - 1)))
@@ -1422,14 +1446,11 @@ struct ReaderView: View {
     private var displayedPage: Int {
         if turnMode != "scroll" { return min(max(1, chapterPage), max(1, chapterPageCount)) }
         guard !pageStarts.isEmpty else { return 1 }
-        let offset = joinedOffset(ofParagraph: topParagraph)
+        // pageStarts 是 plain 系页首（与 curlPager 同一份布局），用 plainOffset 换算才对得上；
+        // 旧的 joinedOffset 不含气泡/卡片字符，页码会系统性偏小。
+        let offset = plainOffset(ofParagraph: topParagraph)
         let page = pageStarts.lastIndex(where: { $0 <= offset }) ?? 0
         return min(pageStarts.count, page + 1)
-    }
-
-    private func joinedOffset(ofParagraph paragraph: Int) -> Int {
-        let count = max(0, min(paragraph, paragraphs.count))
-        return paragraphs.prefix(count).reduce(0) { $0 + $1.count } + max(0, count - 1)
     }
 
     private func refreshPageStats() {
@@ -1438,22 +1459,19 @@ struct ReaderView: View {
             chapterPageCount = 1
             return
         }
-        let config = CurlPageConfig(
-            fontSize: fontSize,
-            lineHeight: lineHeight,
-            paragraphSpacing: paragraphSpacing,
-            firstLineIndent: firstLineIndent,
-            alignment: textAlignment,
-            fontName: fontName,
-            letterSpacing: letterSpacing,
-            theme: theme
-        )
-        let width = max(160, UIScreen.main.bounds.width - leftPadding - rightPadding - 8)
-        let height = max(200, UIScreen.main.bounds.height - 250)
+        // 与 curlPager 同一份尺寸、配置与正文（含气泡/卡片）：滚动模式底栏的
+        // x/y 与百分比按真实分页算，不再按“屏幕高 − 250、默认边距、无标题预留、
+        // 无气泡卡片”的假想分页算。同 key 会命中分页内存缓存，不重复排版。
+        var config = curlLayoutConfig()
+        let size = curlLayoutSize(config: config)
+        let body = curlLayoutBody(size: size)
+        config.inlineCardImages = body.cardImages
+        config.inlineCardWidth = body.cardWidth
         let layout = CurlPaginator.layout(
-            text: paragraphs.joined(separator: "\n"),
-            size: CGSize(width: width, height: height),
-            config: config
+            text: body.text,
+            size: size,
+            config: config,
+            paragraphMap: body.paragraphMap
         )
         pageStarts = layout.pages.map(\.start)
         chapterPageCount = max(1, layout.pages.count)
@@ -1954,6 +1972,8 @@ struct ReaderView: View {
               oldSize != .zero, newSize != .zero,
               abs(newSize.width - oldSize.width) > 1 || abs(newSize.height - oldSize.height) > 1 else { return }
         restoreTarget = topParagraph
+        // 旋转/分屏后页码统计也要按新尺寸重算，否则底栏数字继续沿用旧尺寸。
+        refreshPageStats()
     }
 
     /// 外观/字号变化后重新分页时，按当前页的真实页首重新定位，而不是沿用旧的页码数字。
@@ -2293,12 +2313,14 @@ struct ReaderView: View {
         paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        refreshPageStats()
         dpMarkers = []
         dpCards = []
         discussions = []
         discussionsFetchedChapter = -1
         discussionsLoadedChapter = -1
+        // 先清掉上一章的段评再算页码统计：统计用的正文含气泡/卡片，
+        // 用旧章的段评数据会算错本章页数。
+        refreshPageStats()
         refreshParagraphComments()
         if paragraphs.isEmpty {
             notice = "本章内容为空，可能是书源没有返回正文"
