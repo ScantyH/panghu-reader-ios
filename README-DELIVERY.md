@@ -79,8 +79,11 @@ docs/acceptance-checklist.md    60 项验收清单
 
 ## 版本策略
 
-- 展示版本从 `0.9.x` 逐稿递增（0.9.10 → 0.9.11 ……），构建号 `CFBundleVersion` 同步 +1。
-- 用户确认后才改为 `1.0.0`。
+- 版本号单点维护在 `ios/project.yml`：`MARKETING_VERSION`（展示版本，如 1.9.81）
+  与 `CURRENT_PROJECT_VERSION`（构建号，如 226），XcodeGen 生成工程时带入
+  `CFBundleShortVersionString` / `CFBundleVersion`。
+- 发版时两处一起改（展示版本按实际功能递增，构建号 +1），不要在文档或其他
+  文件里另写版本号；验收清单标题的版本号只作快照参考，以当前 HEAD 为准。
 
 ## 离线书源（1.1.3）
 
