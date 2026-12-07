@@ -1684,22 +1684,24 @@ struct ReaderView: View {
     }
 
     /// 左上角标题行：无框返回箭头 + 章节名（大标题/小章节名二选一）同一行。
-    /// - 箭头只保留 chevron 本体（无圆形底、无描边，参考起点读书），22 宽 × 30 高既是占位也是点击热区；
-    ///   标题文字左边缘因此在 leftPadding + 22；13pt chevron 字形约 8pt 宽，居中后箭头与标题的视觉空档约 7pt。
+    /// - 箭头只保留 chevron 本体（无圆形底、无描边，参考起点读书）；视觉槽位 18 宽，
+    ///   13pt chevron 字形约 8pt 宽，居中后箭头与标题的视觉空档约 5pt，标题文字左边缘
+    ///   因此在 leftPadding + 18；点按热区仍是 22×30（视觉宽度与热区分离，见 overlay 箭头）。
     /// - 箭头字号 13pt semibold，视觉高度与小章节名（caption）一致；大标题状态下不随大标题放大，
     ///   仍与标题行居中对齐。箭头用 overlay 挂在标题左侧，不撑高容器，
-    ///   所以大小标题的顶部位置与此前各自浮层时不变，切换时左上角仍是同一点。
+    ///   所以大小标题的顶部位置与此前各自浮层时不变，切换时左上角仍是同一点；
+    ///   箭头同时参与标题的两套动画（跨章淡入淡出、大小切换交叉淡化），与标题同步。
     /// - 两种模式共用（滚动模式此前没有这个箭头，本次补齐）；菜单打开时整行隐藏，走 topBar。
     private var chapterTitleRow: some View {
         HStack(alignment: .center, spacing: 0) {
-            // 箭头占位：22 宽；无标题时撑到 30 高，让单独的箭头仍落在左上槽位里。
+            // 箭头占位：18 宽（视觉槽位）；无标题时撑到 30 高，让单独的箭头仍落在左上槽位里。
             Color.clear
-                .frame(width: 22, height: chapterTitleRowHasTitle ? 1 : 30)
+                .frame(width: 18, height: chapterTitleRowHasTitle ? 1 : 30)
                 .allowsHitTesting(false)
             if bigChapterTitleVisible {
                 bigChapterTitle
                     // 问题 2-3：跨章卷页时标题先淡出、落点后再淡入；只作用在标题文字上，
-                    // 返回箭头（overlay）不受影响，控制条动画（showChrome）也互不叠乘。
+                    // 控制条动画（showChrome）也互不叠乘；返回箭头走同一套淡入淡出（见 overlay）。
                     .opacity(displayedTitleOpacity)
                     // 问题 2-2：大→小不再只换字体，旧标题淡出、新标题淡入（交叉淡化）。
                     .id("title-big")
@@ -1715,14 +1717,23 @@ struct ReaderView: View {
         // bigChapterTitleVisible 在滚动模式下即 !titleScrolledOut）。
         .animation(.easeInOut(duration: 0.2), value: bigChapterTitleVisible)
         .overlay(alignment: .leading) {
+            // 箭头与标题走同一套动画：跨章时随 displayedTitleOpacity 一起淡出淡入，
+            // 大小切换时随 .id 变化一起交叉淡化（与标题同一套 .transition）。
+            // 视觉槽位 18（chevron 居中，左右各留约 5pt），热区仍是 22×30：
+            // Image 先框 18 宽，再框 22 宽左对齐，视觉宽度与热区分离。
+            // 透明度只挂在 chevron 的 Image 上，不挂在 Button 上，22×30 热区全程可点。
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(theme.text.opacity(0.8))
-                    .frame(width: 22, height: 30)
+                    .opacity(displayedTitleOpacity)
+                    .frame(width: 18, height: 30)
+                    .frame(width: 22, height: 30, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .id(bigChapterTitleVisible ? "arrow-big" : "arrow-small")
+            .transition(.opacity.combined(with: .scale(scale: 0.98)))
         }
         .padding(.leading, leftPadding)
     }
@@ -1732,7 +1743,7 @@ struct ReaderView: View {
             .font(.caption.weight(.medium))
             .lineLimit(1)
             .foregroundStyle(theme.text.opacity(0.62))
-            // 左侧的 +22（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
+            // 左侧的 +18（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
             .padding(.trailing, 10)
             .padding(.vertical, 2)
             .contentShape(Rectangle())
@@ -1742,7 +1753,7 @@ struct ReaderView: View {
 
     /// 大章节名：与 chapterHUD 完全相同的定位（外层 frame 对齐 + safeAreaPadding(.top, 2)
     /// 在 body 的浮层块里统一加，vertical 同样是 2），只是字体保持大版。
-    /// 左侧的 +22（返回箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加；
+    /// 左侧的 +18（返回箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加；
     /// 所以第一页大标题的左上角与后续页小章节名的左上角是同一个点。
     /// 标题文字本身不拦截手势（翻页/呼出控制条照常），只有段评气泡按钮可点。
     private var bigChapterTitle: some View {
