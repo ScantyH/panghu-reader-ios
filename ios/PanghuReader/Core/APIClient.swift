@@ -796,12 +796,16 @@ struct APIClient {
         try await get("reader3/getChapterNotes", query: ["bookUrl": bookUrl])
     }
 
+    /// CT-B06：后端 saveChapterNote 静默截断 quote 到 400 字、note 到 1000 字
+    ///（text-convert.js），iOS 不预校验会让用户以为全文存下了。
+    /// 这里先按同一上限截断再发，并由输入界面（AddNoteView）提前提示；
+    /// 后端返回截断标志才是彻底修法。
     func saveChapterNote(bookUrl: String, chapterIndex: Int, quote: String, note: String) async throws -> ChapterNote {
         try await post("reader3/saveChapterNote", body: [
             "bookUrl": bookUrl,
             "chapterIndex": chapterIndex,
-            "quote": quote,
-            "note": note,
+            "quote": String(quote.prefix(400)),
+            "note": String(note.prefix(1000)),
         ])
     }
 

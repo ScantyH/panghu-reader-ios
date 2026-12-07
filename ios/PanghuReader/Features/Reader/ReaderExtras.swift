@@ -170,6 +170,27 @@ struct AddNoteView: View {
             Section("笔记") {
                 TextEditor(text: $noteText)
                     .frame(minHeight: 140)
+                // CT-B06：后端只存前 1000 字（超长静默截断），输入时就告诉用户。
+                // 只有后端模式有这个上限，本地模式不截断，所以提示只在后端模式显示。
+                if provider.kind == .server {
+                    HStack {
+                        Text("已输入 \(noteText.count) 字")
+                        Spacer()
+                        if noteText.count > 1000 {
+                            Text("超过 1000 字，保存时只保留前 1000 字")
+                                .foregroundStyle(.red)
+                        } else {
+                            Text("最多 1000 字")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    if quote.count > 400 {
+                        Text("原文引用超过 400 字，保存时只保留前 400 字")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
             }
         }
         .navigationTitle("记笔记")
