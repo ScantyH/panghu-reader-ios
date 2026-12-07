@@ -9,6 +9,7 @@ struct LoginView: View {
     @State private var error = ""
     @State private var showPassword = false
     @State private var showAddress = false
+    @State private var addressError = ""
     @FocusState private var focus: Field?
 
     private enum Field { case instance, username, password }
@@ -74,21 +75,44 @@ struct LoginView: View {
                     } footer: {
                         Text("填你的 reader-panghu 服务地址，例如 服务器地址:端口。也可以留空使用本地模式。")
                     }
+                    if !addressError.isEmpty {
+                        Section {
+                            Text(addressError)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+                    }
                 }
                 .navigationTitle("更改地址")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("完成") {
+                            let trimmed = instance.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.isEmpty {
+                                // 留空使用本地模式：清空地址后关闭弹窗。
+                                session.instance = ""
+                                instance = ""
+                                addressError = ""
+                                showAddress = false
+                                return
+                            }
+                            session.instance = instance
                             if session.normalizeInstance() {
                                 instance = session.instance
+                                addressError = ""
+                                showAddress = false
+                            } else {
+                                addressError = "地址不合法，请填写完整的服务器地址"
                             }
-                            showAddress = false
                         }
                     }
                 }
             }
             .presentationDetents([.medium])
+        }
+        .onChange(of: showAddress) { _, newValue in
+            if newValue { addressError = "" }
         }
     }
 
