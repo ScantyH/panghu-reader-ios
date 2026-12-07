@@ -12,6 +12,18 @@ private struct ChapterLoadRequest {
     let ignoringCache: Bool
 }
 
+/// PF-05：进度竞速的防重入守卫——进度任务与 300ms 超时任务竞速 resume
+/// continuation，只允许先到的一个成功；两个任务都在 @MainActor 上串行，
+/// claim 的检查与置位之间没有挂起点，不会竞态。
+private final class ProgressRaceGate: @unchecked Sendable {
+    private var done = false
+    func claim() -> Bool {
+        guard !done else { return false }
+        done = true
+        return true
+    }
+}
+
 @MainActor
 struct ReaderView: View {
     @State private var book: Book
@@ -108,6 +120,8 @@ struct ReaderView: View {
     /// 反复请求；只约束预加载，当前章打开时 loadDpCardImages 仍会重试一次，
     /// 避免一次偶发失败让卡片永久缺席；换书时清空。
     @State private var failedDpCardImages: Set<String> = []
+    /// PF-05：开书时后台等待远端进度的纠偏任务句柄，退出阅读器时取消。
+    @State private var openProgressTask: Task<Void, Never>?
     @State private var pollTask: Task<Void, Never>?
     @StateObject private var tts = TTSController()
     @State private var showTTS = false
@@ -2251,6 +2265,22 @@ struct ReaderView: View {
         return max(0, paragraphs.count - 1)
     }
 
+    /// PF-05：等进度回包最多 300ms；超时返回 nil，但进度任务继续在后台跑，
+    /// 调用方随后用它的回包做静默纠偏。
+    private func raceProgress(_ task: Task<Progress?, Never>) async -> Progress? {
+        await withCheckedContinuation { continuation in
+            let gate = ProgressRaceGate()
+            Task {
+                let value = await task.value
+                if gate.claim() { continuation.resume(returning: value) }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                if gate.claim() { continuation.resume(returning: nil) }
+            }
+        }
+    }
+
     private func loadChapters() async {
         guard let provider else { return }
         loading = true
@@ -2274,17 +2304,50 @@ struct ReaderView: View {
             var target = min(max(0, startChapter ?? book.durChapterIndex), max(0, chapters.count - 1))
             if startChapter != nil {
                 await loadChapter(target, restorePosition: startPosition ?? 0, restoring: false)
-            } else if let latest = await provider.progress(),
-                      latest.index != target || latest.position != book.durChapterPos {
-                // 打开时先以最新进度为准（另一台设备可能刚读过）
-                lastAcceptedAtMs = latest.updatedAt
-                target = lowestPaced(latest.index, chapters.count)
-                await loadChapter(target, restorePosition: latest.position, restoring: true)
-                if latest.index != book.durChapterIndex {
-                    showSyncBanner("已跟随最新进度：第 \(target + 1) 章")
-                }
             } else {
-                await loadChapter(target, restorePosition: book.durChapterPos, restoring: true)
+                // PF-05：进度与正文并行竞速——进度 300ms 内回包仍按远端进度定位；
+                // 超时则先按本地进度开章，远端进度随后在后台静默纠偏。
+                let localTarget = target
+                let localPosition = book.durChapterPos
+                let localBookUrl = book.bookUrl
+                let progressTask = Task { await provider.progress() }
+                let latest = await raceProgress(progressTask)
+                if let latest, latest.index != localTarget || latest.position != localPosition {
+                    // 打开时先以最新进度为准（另一台设备可能刚读过）
+                    lastAcceptedAtMs = latest.updatedAt
+                    target = lowestPaced(latest.index, chapters.count)
+                    await loadChapter(target, restorePosition: latest.position, restoring: true)
+                    if latest.index != book.durChapterIndex {
+                        showSyncBanner("已跟随最新进度：第 \(target + 1) 章")
+                    }
+                } else {
+                    await loadChapter(localTarget, restorePosition: localPosition, restoring: true)
+                    // 进度随后回包：只在位置确实不同、且用户停手 3 秒以上时才静默纠偏。
+                    // 跨章用 loadChapter 跳变，同章只改 restoreTarget、不重载正文；
+                    // 还要过远程进度水位，避免一份比本地还旧的进度把人拉回去。
+                    openProgressTask?.cancel()
+                    openProgressTask = Task {
+                        guard let latest = await progressTask.value else { return }
+                        guard !Task.isCancelled else { return }
+                        guard book.bookUrl == localBookUrl, !chapters.isEmpty else { return }
+                        // 用户已翻到别的章：不再纠偏，跨设备同步交给轮询/SSE。
+                        guard index == localTarget else { return }
+                        guard latest.index != localTarget || latest.position != localPosition else { return }
+                        guard latest.updatedAt > remoteProgressWatermarkMs else { return }
+                        guard Date().timeIntervalSince(lastScrollAt) > 3 else { return }
+                        lastAcceptedAtMs = latest.updatedAt
+                        if latest.index != index {
+                            let newTarget = lowestPaced(latest.index, chapters.count)
+                            showSyncBanner("已跟随最新进度：第 \(newTarget + 1) 章")
+                            await loadChapter(newTarget, restorePosition: latest.position, restoring: true)
+                        } else {
+                            let paragraph = paragraphIndex(for: latest.position)
+                            guard paragraph != topParagraph else { return }
+                            showSyncBanner("已同步最新阅读位置")
+                            restoreTarget = paragraph
+                        }
+                    }
+                }
             }
             startPolling()
             if usedCachedTOC {
