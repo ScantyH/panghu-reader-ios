@@ -1,33 +1,8 @@
 import SwiftUI
 import WebKit
 
-/// 复杂管理页（书源调试、备份、WebDAV 等）暂时复用服务端网页，
-/// 外层仍是原生导航栏；这些页面会逐批转成原生 SwiftUI。
-struct WebPageView: View {
-    let title: String
-    let path: String
-
-    @EnvironmentObject private var session: Session
-    @State private var loading = true
-    @State private var error: String?
-
-    var body: some View {
-        Group {
-            if let url = session.client?.webURL(path: path) {
-                WebView(url: url, loading: $loading, error: $error)
-                    .ignoresSafeArea(edges: .bottom)
-            } else {
-                EmptyStateView(icon: "link.badge.plus", title: "实例地址无效", message: "回到「我的」检查连接设置。")
-            }
-        }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .overlay {
-            if loading { ProgressView() }
-        }
-    }
-}
-
+/// 通用的 WKWebView 包装（LocalRss 等处在用）。注意：同文件原来的 WebPageView
+///（原生导航栏 + 服务端网页）已删——全仓零引用，复杂管理页不再走这条路。
 struct WebView: UIViewRepresentable {
     let url: URL
     @Binding var loading: Bool

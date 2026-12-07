@@ -153,18 +153,3 @@ struct MeView: View {
     }
 }
 
-/// 本地模式没有服务端缓存，但保留同一个入口，说明缓存都在本机。
-private struct LocalServerCacheHintView: View {
-    var body: some View {
-        List {
-            Section {
-                Label("本地模式没有服务端缓存", systemImage: "externaldrive.badge.icloud")
-                Text("所有正文缓存都保存在这台设备上：在「章节缓存」里按书清理，或在「存储用量」里一次清空。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .navigationTitle("服务端缓存")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
