@@ -928,7 +928,11 @@ struct APIClient {
     }
 
     private func bookDraft(_ book: Book) -> [String: Any] {
-        [
+        // CT-B09：以前漏发 originName/hasUpdate/newChapterCount，新书入库后来源名
+        // 为空、更新标记丢失。后端 saveBook 是全字段合并存储，有值就补上。
+        // Book 模型里没有 wordCount/type/charset，不编造值；后端如需默认值，
+        // 应由 saveBook/toBook 侧补（见汇报“需后端配合”）。
+        var draft: [String: Any] = [
             "bookUrl": book.bookUrl,
             "name": book.name,
             "author": book.author,
@@ -945,7 +949,11 @@ struct APIClient {
             "durChapterTime": book.durChapterTime,
             "durChapterTitle": book.durChapterTitle,
             "latestChapterTitle": book.latestChapterTitle,
+            "hasUpdate": book.hasUpdate,
+            "newChapterCount": book.newChapterCount,
         ]
+        if !book.originName.isEmpty { draft["originName"] = book.originName }
+        return draft
     }
 }
 

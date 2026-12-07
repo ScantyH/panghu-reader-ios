@@ -657,8 +657,10 @@ struct ExploreBook: Identifiable, Decodable, Hashable {
         intro = container.flexString(.intro) ?? ""
     }
 
-    func asBook(origin: String) -> Book {
-        Book(bookUrl: bookUrl, name: name, author: author, intro: intro, coverUrl: coverUrl, origin: origin)
+    /// CT-B09：探索结果入书架时也带上来源名，否则 saveBook 的新书缺 originName。
+    func asBook(origin: String, originName: String = "") -> Book {
+        Book(bookUrl: bookUrl, name: name, author: author, intro: intro, coverUrl: coverUrl,
+             origin: origin, originName: originName)
     }
 }
 
