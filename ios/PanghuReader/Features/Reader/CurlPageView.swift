@@ -437,7 +437,10 @@ enum CurlPaginator {
         size: CGSize,
         config: CurlPageConfig,
         paragraphMap: [Int] = [],
-        storeInMemoryCache: Bool = true
+        storeInMemoryCache: Bool = true,
+        /// 正文哈希（PF-39）：调用方在正文缓存里已算好时传进来，不再每次全文 SHA-256；
+        /// 传 nil 时这里现算（预热等一次性路径）。
+        textHash: String? = nil
     ) -> CurlChapterLayout {
         // 卡片签名 = 段号 + 卡片身份 + 图片尺寸：只拼段号时，同一段的神评内容变化、
         // 卡片图重新生成高度变化（或图片缓存淘汰后重建尺寸不同），只要段号与文本不变
@@ -457,7 +460,7 @@ enum CurlPaginator {
         // 注意：磁盘快照只存页范围（CurlLayoutDiskCache.PageRecord），不存位图，
         // key 里去掉背景不会让旧背景 baked 进缓存页；旧 v6 快照因 key 全量
         // 比对不上直接失效，不会串背景。
-        let key = "v7|\(CurlLayoutDiskCache.sha256Hex(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)"
+        let key = "v7|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
             // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。
@@ -542,7 +545,12 @@ enum CurlPaginator {
         container.widthTracksTextView = false
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
-        layoutManager.ensureLayout(for: container)
+        // PF-39：磁盘缓存命中时跳过全章 ensureLayout——页范围直接取自快照；
+        // 绘制时 TextKit 对可见页按需布局（drawGlyphs / enumerateLineFragments
+        // 会对所取字形范围做懒布局），不需要事先排完整章。快照无效或未命中
+        // 时仍全章排版。numberOfGlyphs 只触发字形生成，不做行布局。
+        // 须真机验证：首帧与各页必须正常出字（懒布局是 TextKit 的标准行为，
+        // 但本工程首次依赖它，见 PF-39 汇报）。
         let glyphCount = layoutManager.numberOfGlyphs
         if let cachedPages, validCachedPages(cachedPages, glyphCount: glyphCount) {
             return CurlChapterLayout(
@@ -557,6 +565,7 @@ enum CurlPaginator {
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
         }
+        layoutManager.ensureLayout(for: container)
 
         // 统一给底部留一行行高：分页与绘制使用同一块正文矩形，
         // 避免上一页刚好切在段尾、下一页却多塞一行贴到底部。
@@ -652,8 +661,8 @@ enum CurlPaginator {
         container.widthTracksTextView = false
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
-        layoutManager.ensureLayout(for: container)
-
+        // PF-39：与 buildLayout 同理，磁盘缓存命中时跳过全章 ensureLayout，
+        // 页范围直接取自快照，绘制时按需布局；快照无效或未命中时仍全章排版。
         let glyphCount = layoutManager.numberOfGlyphs
         if let cachedPages, validCachedPages(cachedPages, glyphCount: glyphCount) {
             return CurlChapterLayout(
@@ -668,6 +677,7 @@ enum CurlPaginator {
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
         }
+        layoutManager.ensureLayout(for: container)
 
         var pages: [CurlPage] = []
 

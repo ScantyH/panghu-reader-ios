@@ -948,7 +948,7 @@ struct ReaderView: View {
         config.cardsPending = body.cardsPending
         let text = body.text
         let textLength = (text as NSString).length
-        let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap)
+        let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap, textHash: body.textHash)
         var pages = layout.pages
         if !sortedMarkers.isEmpty, !pages.isEmpty {
             pages.append(.comments(start: textLength, paragraph: max(0, paragraphs.count - 1)))
@@ -1670,7 +1670,9 @@ struct ReaderView: View {
             // 同步更新，无闪变。卷页模式下写缓存不额外占槽——curlPager 本来
             // 就要把同一 key 存进来。滚动模式没有分页器会复用它，且段评回填
             // 的每次统计 key 都不同，仍保持不写入（RC-L1），避免挤占预热布局。
-            storeInMemoryCache: turnMode != "scroll"
+            storeInMemoryCache: turnMode != "scroll",
+            // PF-39：正文哈希随正文缓存只算一次，不再每次全文 SHA-256。
+            textHash: body.textHash
         )
         pageStarts = layout.pages.map(\.start)
         chapterPageCount = max(1, layout.pages.count)
