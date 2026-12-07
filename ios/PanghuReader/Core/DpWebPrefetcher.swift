@@ -6,6 +6,14 @@ import WebKit
 /// 用一个不显示的 WKWebView 在后台打开段评页，暖 WKWebView 的网络缓存，
 /// 并截一张页面快照。用户打开段评面板时先显示快照，网页加载完成后再替换，
 /// 这样不会先看到白屏/转圈。
+///
+/// PF-44：预热延迟到首帧后——进章时正文首帧正在主线程排版/渲染，完整
+/// 网页加载（含 JS 执行与截图）与首帧抢主线程；prefetch 先把 URL 排队，
+/// 0.8s 后再启动 pump，首帧大概率已呈现。保守方案：不移到后台线程
+/// （WKWebView 必须在主线程创建/使用，后台创建未经验证），不并行多个
+/// webView（每个 WKWebView 一个独立 web content 进程，内存与进程开销大；
+/// 而预热只影响“点开面板时快照是否已备好”，未备好时面板仍显示正常加载态，
+/// 不更差——见 P-C11）。代价：首次打开段评面板时快照可能慢一次。
 @MainActor
 final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     static let shared = DpWebPrefetcher()
@@ -18,6 +26,8 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     private var currentStartedAt = Date()
     private var snapshots: [String: UIImage] = [:]
     private var pumping = false
+    /// PF-44：已约好延迟启动 pump，避免重复约。
+    private var pumpDelayScheduled = false
 
     private override init() {
         super.init()
@@ -51,6 +61,7 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     }
 
     /// 后台串行预热，不弹任何 UI；已预热或排队中的 URL 会跳过。
+    /// PF-44：不立即启动，延迟到首帧后（见 schedulePump）。
     func prefetch(_ urls: [URL]) {
         for url in urls where !url.absoluteString.isEmpty {
             let key = url.absoluteString
@@ -60,7 +71,21 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
             queued.insert(key)
             queue.append(url)
         }
-        pump()
+        schedulePump()
+    }
+
+    /// PF-44：首帧优先。空闲时约 0.8s 后再启动 pump，让进章首帧先完成
+    /// 排版/渲染；已在跑时新 URL 已进队列，当前页完成后 pump() 会自动
+    /// 取下一个，不另约。批次内页与页之间不延迟，只延迟批次启动。
+    private func schedulePump() {
+        guard !pumping, current == nil else { return }
+        guard !pumpDelayScheduled else { return }
+        pumpDelayScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            self.pumpDelayScheduled = false
+            self.pump()
+        }
     }
 
     private func pump() {
