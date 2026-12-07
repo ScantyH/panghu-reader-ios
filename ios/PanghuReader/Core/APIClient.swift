@@ -21,6 +21,26 @@ struct APIClient {
         self.token = token
     }
 
+    // MARK: - 地址规范化（唯一实现）
+
+    /// 后端地址的唯一规范化入口：允许用户只填域名或带端口，自动补 https、
+    /// 去掉尾部斜杠；只接受 http/https 且带 host 的地址。
+    /// http 仍被接受（自建后端可能用局域网 http 地址），带凭据的登录请求
+    /// 在登录页另有明文风险提示（见 ConnectView / LoginView），不在此一刀切。
+    /// Session.baseURL、Session.authenticate、AppState.baseURL、ConnectView
+    /// 都直接调用这里，不再各写一份。
+    static func normalizeBase(_ raw: String) -> URL? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return nil }
+        if !text.contains("://") { text = "https://" + text }
+        while text.hasSuffix("/") { text.removeLast() }
+        guard let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil else { return nil }
+        return url
+    }
+
     // MARK: - 基础请求
 
     private func makeRequest(
@@ -149,7 +169,13 @@ struct APIClient {
     }
 
     func login(username: String, password: String) async throws -> LoginPayload {
-        try await post("reader3/login", body: ["username": username, "password": password])
+        let payload: LoginPayload = try await post("reader3/login", body: ["username": username, "password": password])
+        // 原 BackendClient.login 有此校验：登录成功却没给 token 必须当失败，
+        // 不能拿空 token 静默登入。统一走 APIClient 后校验保留在这里。
+        guard !payload.token.isEmpty else {
+            throw APIError(message: "登录响应缺少 token")
+        }
+        return payload
     }
 
     func userInfo() async throws -> UserInfo {
