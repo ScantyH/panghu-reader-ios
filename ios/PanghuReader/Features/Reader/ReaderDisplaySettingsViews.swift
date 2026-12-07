@@ -31,6 +31,8 @@ struct ReaderDisplayPanel: View {
     @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
     @AppStorage("reader.customBackground") private var customBackground = false
     @State private var photoItem: PhotosPickerItem?
+    /// 自定义背景上传失败时弹提示（TH-M5）。
+    @State private var backgroundError = false
 
     private let backgrounds: [ReaderTheme] = [.paper, .paper1, .paper2, .mist, .leaf, .preset1, .preset2, .preset3, .preset4, .white, .green, .gray, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
     private let turnModes: [(id: String, title: String, icon: String)] = [
@@ -262,14 +264,23 @@ struct ReaderDisplayPanel: View {
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             Task {
+                // 读图失败（loadTransferable 为空）或存图失败（save 返回 false）都提示，
+                // 不再静默丢图（TH-M5）。
+                var ok = false
                 if let data = try? await item.loadTransferable(type: Data.self) {
-                    // 上传/移除只改 customBackground，不改 themeRaw（TH-M2）：
-                    // 原主题是夜间/黑板报等时，上传前是什么主题、移除后就回到什么主题。
-                    customBackgrounds.save(data)
+                    ok = customBackgrounds.save(data)
+                }
+                if ok {
+                    // 只改 customBackground，不改 themeRaw（TH-M2），原主题得以保留。
                     customBackground = true
+                } else {
+                    backgroundError = true
                 }
                 photoItem = nil
             }
+        }
+        .alert("背景更换失败，请重试", isPresented: $backgroundError) {
+            Button("好", role: .cancel) {}
         }
     }
 

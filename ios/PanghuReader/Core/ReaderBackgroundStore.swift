@@ -46,15 +46,20 @@ final class ReaderBackgroundStore: ObservableObject {
         return total / 256 < 0.45
     }
 
-    func save(_ data: Data) {
-        guard let image = UIImage(data: data) else { return }
+    /// 保存自定义背景图；成功返回 true，图片损坏或写盘失败返回 false（TH-M5，
+    /// 调用方据此提示用户，失败时不发布半截状态：旧图仍在，不静默丢图）。
+    @discardableResult
+    func save(_ data: Data) -> Bool {
+        guard let image = UIImage(data: data) else { return false }
+        let payload = UserAvatarStore.resizedJPEG(image, maxSide: 2200, quality: 0.9) ?? data
+        do {
+            try payload.write(to: fileURL, options: .atomic)
+        } catch {
+            return false
+        }
         self.image = image
         self.isDark = Self.isDarkImage(image)
-        if let jpeg = UserAvatarStore.resizedJPEG(image, maxSide: 2200, quality: 0.9) {
-            try? jpeg.write(to: fileURL, options: .atomic)
-        } else {
-            try? data.write(to: fileURL, options: .atomic)
-        }
+        return true
     }
 
     func remove() {
