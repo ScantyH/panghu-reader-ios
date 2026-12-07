@@ -56,7 +56,7 @@ struct APIClient {
         func remove(key: String, task: Task<(Data, Int), Error>) {
             lock.lock()
             defer { lock.unlock() }
-            if tasks[key] === task { tasks[key] = nil }
+            tasks[key] = nil
         }
     }
 

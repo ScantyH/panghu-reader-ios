@@ -126,7 +126,7 @@ final class LocalLibrary: ObservableObject {
     }
 
     /// 文件头是不是合法 JSON（`{` 或 `[`）。备份校验只看文件头，不全量解码。
-    private static func fileLooksLikeJSON(_ url: URL) -> Bool {
+    private nonisolated static func fileLooksLikeJSON(_ url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         let head = (try? handle.read(upToCount: 64)) ?? Data()
@@ -137,7 +137,7 @@ final class LocalLibrary: ObservableObject {
     }
 
     /// 解码书库文件：v2 目录与 v1 全量数组都认。返回（书，是否 v2）。
-    private static func decodeLibraryFile(_ data: Data) -> (books: [LocalBook], isV2: Bool)? {
+    private nonisolated static func decodeLibraryFile(_ data: Data) -> (books: [LocalBook], isV2: Bool)? {
         if let v2 = try? JSONDecoder().decode(LibraryFileV2.self, from: data) {
             return (v2.books, true)
         }
@@ -147,13 +147,13 @@ final class LocalLibrary: ObservableObject {
         return nil
     }
 
-    private static func stripped(_ book: LocalBook) -> LocalBook {
+    private nonisolated static func stripped(_ book: LocalBook) -> LocalBook {
         var copy = book
         copy.chapters = book.chapters.map { LocalChapter(index: $0.index, title: $0.title, content: "") }
         return copy
     }
 
-    private static func safeChapterFileName(_ bookID: String) -> String {
+    private nonisolated static func safeChapterFileName(_ bookID: String) -> String {
         let kept = bookID.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }
         let name = String(String.UnicodeScalarView(kept))
         return name.isEmpty ? "book" : name
@@ -372,7 +372,7 @@ final class LocalLibrary: ObservableObject {
     /// 备份校验只看文件头 + 内存中“上次写入成功”标记，不再每次全量解码。
     /// 目录写失败时旧目录仍指向已写好的章节文件，不丢书。
     @discardableResult
-    static func writeLibraryV2(
+    nonisolated static func writeLibraryV2(
         _ books: [LocalBook], main: URL, backup: URL,
         chaptersDir: URL, dirtyIDs: Set<String>, lastWriteOK: Bool
     ) -> Bool {
