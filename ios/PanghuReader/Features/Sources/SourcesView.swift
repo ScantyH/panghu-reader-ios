@@ -969,8 +969,16 @@ struct SourcesView: View {
     private func importFromURL() async {
         guard let client = session.client else { return }
         let text = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, URL(string: text) != nil else {
-            message = "链接不合法"
+        // 只要绝对 URL：URL(string: "abc") 是相对 URL 也不为 nil，不能只判非空。
+        // 与 Session.baseURL 的校验一致（scheme 为 http/https 且 host 非空）；
+        // 注意不像 APIClient.normalizeBase 那样自动补 https://，导入要求
+        // 用户给的就是完整地址，裸文本必须在这里拦掉。
+        guard !text.isEmpty,
+              let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            message = "链接不合法，请输入 http(s) 开头的完整地址"
             return
         }
         busy = true
