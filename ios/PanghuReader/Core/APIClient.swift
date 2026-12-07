@@ -37,9 +37,8 @@ struct APIClient {
     /// 后端地址的唯一规范化入口：允许用户只填域名或带端口，自动补 https、
     /// 去掉尾部斜杠；只接受 http/https 且带 host 的地址。
     /// http 仍被接受（自建后端可能用局域网 http 地址），带凭据的登录请求
-    /// 在登录页另有明文风险提示（见 ConnectView / LoginView），不在此一刀切。
-    /// Session.baseURL、Session.authenticate、AppState.baseURL、ConnectView
-    /// 都直接调用这里，不再各写一份。
+    /// 在登录页另有明文风险提示（见 LoginView），不在此一刀切。
+    /// Session.baseURL、Session.authenticate 都直接调用这里，不再各写一份。
     static func normalizeBase(_ raw: String) -> URL? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return nil }
@@ -185,7 +184,7 @@ struct APIClient {
 
     func login(username: String, password: String) async throws -> LoginPayload {
         let payload: LoginPayload = try await post("reader3/login", body: ["username": username, "password": password])
-        // 原 BackendClient.login 有此校验：登录成功却没给 token 必须当失败，
+        // 原登录实现有此校验：登录成功却没给 token 必须当失败，
         // 不能拿空 token 静默登入。统一走 APIClient 后校验保留在这里。
         guard !payload.token.isEmpty else {
             throw APIError(message: "登录响应缺少 token")
@@ -211,10 +210,13 @@ struct APIClient {
         try await get("reader3/getBookGroups")
     }
 
-    func chapters(book: Book) async throws -> [Chapter] {
+    /// CT-B05：后端 getChapterList 认 refresh，有缓存直接返回；以前 iOS 从不传，
+    /// 书源端目录改名/增删章节后只能等“清除本书缓存”才能看到新目录。
+    func chapters(book: Book, refresh: Bool = false) async throws -> [Chapter] {
         var body: [String: Any] = ["bookUrl": book.bookUrl]
         if !book.tocUrl.isEmpty { body["tocUrl"] = book.tocUrl }
         if !book.origin.isEmpty { body["bookSourceUrl"] = book.origin }
+        if refresh { body["refresh"] = true }
         return try await post("reader3/getChapterList", body: body)
     }
 
@@ -230,9 +232,11 @@ struct APIClient {
         return (old, new)
     }
 
-    func content(book: Book, index: Int, convert: String? = nil) async throws -> String {
+    /// CT-B05：与 chapters 相同，后端 getBookContent 也认 refresh，强制重抓正文时用。
+    func content(book: Book, index: Int, convert: String? = nil, refresh: Bool = false) async throws -> String {
         var body: [String: Any] = ["bookUrl": book.bookUrl, "index": index]
         if let convert, !convert.isEmpty { body["convert"] = convert }
+        if refresh { body["refresh"] = true }
         return try await post("reader3/getBookContent", body: body)
     }
 
@@ -278,10 +282,12 @@ struct APIClient {
         try await post("reader3/saveBook", body: bookDraft(book))
     }
 
+    /// CT-B12：以前 N 本书发 N 个单删请求，中途抛错即中断、剩余的不删。
+    /// 后端有现成的 reader3/deleteBooks 批量端点：body 直接传书数组
+    ///（[{bookUrl}]），一次删完，返回 {deleted}。
     func deleteBooks(_ books: [Book]) async throws {
-        for book in books {
-            try await postIgnoringResult("reader3/deleteBook", body: ["bookUrl": book.bookUrl])
-        }
+        guard !books.isEmpty else { return }
+        try await postIgnoringResult("reader3/deleteBooks", body: books.map { ["bookUrl": $0.bookUrl] })
     }
 
     func bookInfo(url: String, origin: String) async throws -> Book {
@@ -296,13 +302,8 @@ struct APIClient {
         try await get("reader3/getSourceBundles")
     }
 
-    func search(key: String) async throws -> [SearchHit] {
-        try await post("reader3/searchBookMulti", body: ["key": key])
-    }
-
-    func search(key: String, bundle: String) async throws -> [SearchHit] {
-        try await post("reader3/searchBookMulti", body: ["key": key, "bookSourceBundle": bundle])
-    }
+    // DEAD 已删：search(key:)/search(key:bundle:) 两个 POST 搜索包装全仓零调用，
+    // 搜索实际走 SSE（SearchStream）；删于 P2 契约/清理组。
 
     func stats() async throws -> ReadingStats {
         try await get("reader3/getReadingStats")
@@ -313,6 +314,14 @@ struct APIClient {
     }
 
     func saveBookmark(book: Book, index: Int, title: String, paragraph: Int = 0, excerpt: String = "") async throws {
+        // CT-B04：后端 saveBookmark 是纯 INSERT、无去重，同一章连点会存多条。
+        // 先查已有列表，同一章已有书签就直接返回（幂等），不再重复发请求。
+        // 列表拉不到时（断网等）仍按旧行为保存，避免离线加书签被静默吞掉；
+        // 后端按 bookUrl + chapterIndex 做 upsert 才是彻底修法。
+        if let existing = try? await bookmarks(),
+           existing.contains(where: { $0.bookUrl == book.bookUrl && $0.chapterIndex == index }) {
+            return
+        }
         try await postIgnoringResult("reader3/saveBookmark", body: [
             "bookUrl": book.bookUrl,
             "chapterIndex": index,
@@ -445,7 +454,23 @@ struct APIClient {
         try await post("reader3/register", body: ["username": username, "password": password])
     }
 
+    /// CT-B12：后端 setAvatar 只认 data:image/(png|jpeg|jpg|webp|gif);base64,
+    /// 且限 600KB；以前超限要等服务端报错才知道。发送前先校验格式与解码后体积。
+    /// 空串是“清除头像”（AccountView.removeAvatar 在用），放行。
     func setAvatar(dataURL: String) async throws -> String {
+        if !dataURL.isEmpty {
+            let pattern = #"^data:image/(png|jpe?g|webp|gif);base64,"#
+            guard dataURL.range(of: pattern, options: .regularExpression) != nil else {
+                throw APIError(message: "头像格式不支持，只支持 PNG/JPEG/WebP/GIF")
+            }
+            let base64 = String(dataURL.drop(while: { $0 != "," }).dropFirst())
+            guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else {
+                throw APIError(message: "头像数据无法解析")
+            }
+            guard data.count <= 600 * 1024 else {
+                throw APIError(message: "头像超过 600KB，请换一张小一点的图片")
+            }
+        }
         struct Result: Decodable { let avatar: String }
         let result: Result = try await post("reader3/setAvatar", body: ["avatar": dataURL])
         return result.avatar
@@ -785,12 +810,16 @@ struct APIClient {
         try await get("reader3/getChapterNotes", query: ["bookUrl": bookUrl])
     }
 
+    /// CT-B06：后端 saveChapterNote 静默截断 quote 到 400 字、note 到 1000 字
+    ///（text-convert.js），iOS 不预校验会让用户以为全文存下了。
+    /// 这里先按同一上限截断再发，并由输入界面（AddNoteView）提前提示；
+    /// 后端返回截断标志才是彻底修法。
     func saveChapterNote(bookUrl: String, chapterIndex: Int, quote: String, note: String) async throws -> ChapterNote {
         try await post("reader3/saveChapterNote", body: [
             "bookUrl": bookUrl,
             "chapterIndex": chapterIndex,
-            "quote": quote,
-            "note": note,
+            "quote": String(quote.prefix(400)),
+            "note": String(note.prefix(1000)),
         ])
     }
 
@@ -913,7 +942,11 @@ struct APIClient {
     }
 
     private func bookDraft(_ book: Book) -> [String: Any] {
-        [
+        // CT-B09：以前漏发 originName/hasUpdate/newChapterCount，新书入库后来源名
+        // 为空、更新标记丢失。后端 saveBook 是全字段合并存储，有值就补上。
+        // Book 模型里没有 wordCount/type/charset，不编造值；后端如需默认值，
+        // 应由 saveBook/toBook 侧补（见汇报“需后端配合”）。
+        var draft: [String: Any] = [
             "bookUrl": book.bookUrl,
             "name": book.name,
             "author": book.author,
@@ -930,7 +963,11 @@ struct APIClient {
             "durChapterTime": book.durChapterTime,
             "durChapterTitle": book.durChapterTitle,
             "latestChapterTitle": book.latestChapterTitle,
+            "hasUpdate": book.hasUpdate,
+            "newChapterCount": book.newChapterCount,
         ]
+        if !book.originName.isEmpty { draft["originName"] = book.originName }
+        return draft
     }
 }
 

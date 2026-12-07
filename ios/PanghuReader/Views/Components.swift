@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 
 struct CoverImage: View {
     let url: URL?
@@ -8,38 +7,6 @@ struct CoverImage: View {
     var body: some View {
         CachedCoverImage(url: url, name: name)
     }
-}
-
-private struct SvgCoverView: UIViewRepresentable {
-    let url: URL
-
-    func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.suppressesIncrementalRendering = true
-        let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
-        webView.scrollView.isScrollEnabled = false
-        webView.isUserInteractionEnabled = false
-
-        let source = url.absoluteString
-            .replacingOccurrences(of: "\"", with: "%22")
-            .replacingOccurrences(of: "'", with: "%27")
-        let html = """
-        <!doctype html><html><head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-        <style>
-        html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden}
-        img{width:100%;height:100%;object-fit:cover;display:block}
-        </style></head>
-        <body><img src="\(source)"></body></html>
-        """
-        webView.loadHTMLString(html, baseURL: nil)
-        return webView
-    }
-
-    func updateUIView(_ webView: WKWebView, context: Context) {}
 }
 
 struct ReadingProgressBar: View {

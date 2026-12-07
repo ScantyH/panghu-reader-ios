@@ -37,7 +37,7 @@ struct SourceExploreView: View {
                         } else {
                             LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                                 ForEach(books) { book in
-                                    NavigationLink(value: book.asBook(origin: source.bookSourceUrl)) {
+                                    NavigationLink(value: book.asBook(origin: source.bookSourceUrl, originName: source.bookSourceName)) {
                                         card(book)
                                     }
                                     .buttonStyle(PressableCardStyle())

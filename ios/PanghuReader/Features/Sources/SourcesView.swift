@@ -951,21 +951,6 @@ struct SourcesView: View {
         }
     }
 
-    private func exportSources() async {
-        guard let client = session.client else { return }
-        busy = true
-        do {
-            let data = try await client.exportBookSourcesData()
-            let name = "胖虎阅读书源-\(SharedDateFormatters.exportTimestamp()).json"
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-            try data.write(to: url, options: .atomic)
-            exportURL = url
-        } catch {
-            message = error.localizedDescription
-        }
-        busy = false
-    }
-
     private func importFromURL() async {
         guard let client = session.client else { return }
         let text = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
