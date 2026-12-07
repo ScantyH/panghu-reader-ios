@@ -706,6 +706,11 @@ struct ReaderView: View {
         }
         }
         .id("\(themeRaw)-\(customBackground)-\(customBackgrounds.stableKey)")
+        .task(id: readerBackgroundKey) {
+            // PF-35：背景出现/切换时即在后台解码 + 下采样进缓存，
+            // 后续排版直接取位图；首帧仍用原图，不等解码。
+            warmCurrentBackgroundBitmap()
+        }
     }
 
     // MARK: - 屏幕设置
@@ -2115,9 +2120,32 @@ struct ReaderView: View {
     }
 
     private var readerBackgroundImage: UIImage? {
-        if customBackground, let image = customBackgrounds.image { return image }
-        if let name = theme.backgroundImage { return UIImage(named: name) }
+        if customBackground, let image = customBackgrounds.image {
+            return downsampledBackground(image, identity: customBackgrounds.stableKey)
+        }
+        if let name = theme.backgroundImage, let image = UIImage(named: name) {
+            // 牛皮纸是原图平铺（patternImage），不下采样（PF-35）。
+            if theme == .kraft { return image }
+            return downsampledBackground(image, identity: "theme-\(name)")
+        }
         return nil
+    }
+
+    /// 背景位图（PF-35）：缓存命中用下采样位图，draw 时直接复用已解码的位图，
+    /// 不再每页重新解码/缩放；未命中返回原图保证正确，同时后台预热进缓存。
+    private func downsampledBackground(_ image: UIImage, identity: String) -> UIImage {
+        let target = UIScreen.main.bounds.size
+        if let cached = ReaderBackgroundBitmapCache.bitmap(for: image, identity: identity, targetPoints: target) {
+            return cached
+        }
+        ReaderBackgroundBitmapCache.warmBitmap(for: image, identity: identity, targetPoints: target)
+        return image
+    }
+
+    /// 后台预热当前背景的下采样位图（PF-35）：出现/切换时即预热，
+    /// 后续排版直接取位图；首帧仍用原图，不等解码。
+    private func warmCurrentBackgroundBitmap() {
+        _ = readerBackgroundImage
     }
 
     /// 主题图不加遮罩（TH-L3 实测结论，2026-12-07）：6 张新主题图平均亮度
