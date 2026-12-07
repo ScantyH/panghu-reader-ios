@@ -238,13 +238,18 @@ struct ReaderDisplayPanel: View {
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(customBackground ? Color.accentColor : Color.clear, lineWidth: 2))
                 }
                 .buttonStyle(.plain)
+                // 无图时禁用（TH-M4）：没上传过图点它会亮起选中态、实际仍显示主题背景，
+                // 且错误状态会持久化；上传请走旁边的「从相册上传」。
+                .disabled(customBackgrounds.image == nil)
+                .opacity(customBackgrounds.image == nil ? 0.55 : 1)
 
                 PhotosPicker(selection: $photoItem, matching: .images) {
                     Label("从相册上传", systemImage: "photo.badge.plus")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
-                if customBackgrounds.image != nil {
+                // customBackground 为真但无图，是修前误点占位留下的脏状态，也允许移除以清除。
+                if customBackgrounds.image != nil || customBackground {
                     Button("移除", role: .destructive) {
                         customBackgrounds.remove()
                         customBackground = false
