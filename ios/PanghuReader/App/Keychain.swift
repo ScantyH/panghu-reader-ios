@@ -20,9 +20,11 @@ enum Keychain {
         return text
     }
 
-    static func save(_ value: String, for key: String) {
+    /// 保存成功返回 true；值为空时只做删除，也返回 true。
+    @discardableResult
+    static func save(_ value: String, for key: String) -> Bool {
         delete(key)
-        guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
+        guard !value.isEmpty, let data = value.data(using: .utf8) else { return true }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -30,7 +32,7 @@ enum Keychain {
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         ]
-        SecItemAdd(query as CFDictionary, nil)
+        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
     }
 
     static func delete(_ key: String) {

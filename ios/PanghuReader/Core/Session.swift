@@ -87,6 +87,11 @@ final class Session: ObservableObject {
             defaults.set(fresh, forKey: Self.installIDKey)
         }
 
+        // 旧版本把账号密码明文存在 UserDefaults：Keychain 缺失时迁入 Keychain，
+        // 迁完删掉 UserDefaults 旧值；全新安装时两边都是空的，不会误迁。
+        Self.migrateLegacyCredential(keychainKey: "password", defaultsKey: "savedPassword", from: defaults)
+        Self.migrateLegacyCredential(keychainKey: "savedUsername", defaultsKey: "savedUsername", from: defaults)
+
         instance = storedInstance
         keepSignedIn = keep
         rememberPassword = remember
@@ -109,6 +114,22 @@ final class Session: ObservableObject {
         Keychain.delete("password")
         Keychain.delete("savedUsername")
         Keychain.delete(keychainOwnerKey)
+    }
+
+    /// 旧版本把账号密码明文存在 UserDefaults；Keychain 缺失时迁入，迁完删旧值。
+    /// Keychain 已有值时直接删旧值；迁入失败则保留旧值，下次启动再试。
+    private static func migrateLegacyCredential(keychainKey: String, defaultsKey: String, from defaults: UserDefaults) {
+        if Keychain.read(keychainKey) != nil {
+            defaults.removeObject(forKey: defaultsKey)
+            return
+        }
+        guard let legacy = defaults.string(forKey: defaultsKey), !legacy.isEmpty else {
+            defaults.removeObject(forKey: defaultsKey)
+            return
+        }
+        if Keychain.save(legacy, for: keychainKey) {
+            defaults.removeObject(forKey: defaultsKey)
+        }
     }
 
     var baseURL: URL? {
@@ -157,21 +178,21 @@ final class Session: ObservableObject {
         authEnabled = nil
     }
 
-    func persistCredentials(password: String) {
+    /// 记住的账号密码只写 Keychain，不再写 UserDefaults 明文。
+    /// 返回 Keychain 保存是否成功；rememberPassword 关掉时只清理并返回 true。
+    @discardableResult
+    func persistCredentials(password: String) -> Bool {
         guard rememberPassword else {
             Keychain.delete("password")
             Keychain.delete("savedUsername")
             UserDefaults.standard.removeObject(forKey: "savedPassword")
             UserDefaults.standard.removeObject(forKey: "savedUsername")
-            return
+            return true
         }
-        // 账号密码保存在本机 UserDefaults：覆盖安装/重签后仍在，删除 App 后随容器一起清掉。
-        // 这样既不会把凭据打进 IPA，也不会像 Keychain 那样在卸载重装后被带回来。
-        UserDefaults.standard.set(username, forKey: "savedUsername")
-        UserDefaults.standard.set(password, forKey: "savedPassword")
         tagKeychain()
-        Keychain.save(username, for: "savedUsername")
-        Keychain.save(password, for: "password")
+        let usernameSaved = Keychain.save(username, for: "savedUsername")
+        let passwordSaved = Keychain.save(password, for: "password")
+        return usernameSaved && passwordSaved
     }
 
     func signOut() {

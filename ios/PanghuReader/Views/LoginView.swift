@@ -54,11 +54,10 @@ struct LoginView: View {
                 username = ""
                 password = ""
             } else {
-                username = UserDefaults.standard.string(forKey: "savedUsername")
-                    ?? Keychain.read("savedUsername") ?? session.username
+                // 记住的账号密码只从 Keychain 回填，不再读 UserDefaults 明文。
+                username = Keychain.read("savedUsername") ?? session.username
                 if session.rememberPassword {
-                    password = UserDefaults.standard.string(forKey: "savedPassword")
-                        ?? Keychain.read("password") ?? ""
+                    password = Keychain.read("password") ?? ""
                 }
             }
         }
@@ -336,7 +335,10 @@ struct LoginView: View {
         Task {
             do {
                 try await session.authenticate(instance: instance, username: username, password: password)
-                session.persistCredentials(password: password)
+                // 保存失败只提示，不阻塞登录成功本身。
+                if !session.persistCredentials(password: password) {
+                    self.error = "记住密码保存失败"
+                }
                 await session.refreshUserInfo()
             } catch {
                 self.error = error.localizedDescription
