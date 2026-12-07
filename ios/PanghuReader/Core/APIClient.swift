@@ -229,14 +229,18 @@ struct APIClient {
         ])
     }
 
-    func saveProgress(book: Book, index: Int, position: Int, chapterTitle: String) async throws -> Progress {
+    /// clientUpdatedAt 由调用方按 Lamport 时钟给（见 BackendReaderDataProvider）：
+    /// 服务端只认“比已存时间更新”的写入，设备时钟比服务端慢时，
+    /// 用设备时间发出的写入会被一直拒掉；不传时默认用设备当前时间。
+    func saveProgress(book: Book, index: Int, position: Int, chapterTitle: String,
+                      clientUpdatedAt: Int? = nil) async throws -> Progress {
         try await post("reader3/saveBookProgress", body: [
             "bookUrl": book.bookUrl,
             "index": index,
             "position": position,
             "chapterTitle": chapterTitle,
             "device": "app:ios",
-            "clientUpdatedAt": Int(Date().timeIntervalSince1970 * 1000),
+            "clientUpdatedAt": clientUpdatedAt ?? Int(Date().timeIntervalSince1970 * 1000),
         ])
     }
 

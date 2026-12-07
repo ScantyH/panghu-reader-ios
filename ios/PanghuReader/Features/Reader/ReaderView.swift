@@ -389,6 +389,10 @@ struct ReaderView: View {
                 startProgressStream()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .phProgressRejected)) { note in
+            guard let progress = note.object as? Progress, progress.bookUrl == book.bookUrl else { return }
+            applyRejectedProgress(progress)
+        }
         .onDisappear {
             saveProgress(force: true)
             flushReadingTime()
@@ -2455,6 +2459,20 @@ struct ReaderView: View {
         guard target != topParagraph else { return }
         showSyncBanner("已同步\(label)阅读位置")
         restoreTarget = target
+    }
+
+    /// 服务端拒写了本次进度（本机时钟比服务端慢、或别处已有更新进度）：
+    /// 直接采用回包里的服务端权威位置。同一章且位置没变时不做任何事，避免反复重载。
+    private func applyRejectedProgress(_ progress: Progress) {
+        if progress.index == index {
+            let target = paragraphIndex(for: progress.position)
+            guard target != topParagraph else { return }
+            showSyncBanner("服务端已有更新的进度，已同步阅读位置")
+            restoreTarget = target
+            return
+        }
+        showSyncBanner("服务端已有更新的进度，已同步到第 \(progress.index + 1) 章")
+        Task { await loadChapter(progress.index, restorePosition: progress.position, restoring: true) }
     }
 
     private func showSyncBanner(_ text: String) {
