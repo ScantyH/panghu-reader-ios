@@ -459,9 +459,17 @@ struct APIClient {
         // 先查已有列表，同一章已有书签就直接返回（幂等），不再重复发请求。
         // 列表拉不到时（断网等）仍按旧行为保存，避免离线加书签被静默吞掉；
         // 后端按 bookUrl + chapterIndex 做 upsert 才是彻底修法。
-        if let existing = try? await bookmarks(),
-           existing.contains(where: { $0.bookUrl == book.bookUrl && $0.chapterIndex == index }) {
-            return
+        // PF-25：核对——审计称“加书签前先 GET 全量书架”，实际源码是先
+        // GET 全量书签列表（bookmarks()），书架并不参与。改为内存缓存：
+        // 同一会话内多次加书签共用一次拉取；命中缓存且已存在直接返回；
+        // 缓存未命中才拉一次；POST 成功后把新书签记进缓存。
+        if let known = await APIClient.bookmarkCache.lookup(bookUrl: book.bookUrl, chapterIndex: index) {
+            if known { return }
+        } else if let existing = try? await bookmarks() {
+            await APIClient.bookmarkCache.store(existing)
+            if existing.contains(where: { $0.bookUrl == book.bookUrl && $0.chapterIndex == index }) {
+                return
+            }
         }
         try await postIgnoringResult("reader3/saveBookmark", body: [
             "bookUrl": book.bookUrl,
@@ -470,6 +478,7 @@ struct APIClient {
             "paragraph": paragraph,
             "excerpt": excerpt,
         ])
+        await APIClient.bookmarkCache.insert(bookUrl: book.bookUrl, chapterIndex: index)
     }
 
     func deleteBookmark(bookUrl: String, chapterIndex: Int) async throws {
@@ -477,10 +486,13 @@ struct APIClient {
             "bookUrl": bookUrl,
             "chapterIndex": chapterIndex,
         ])
+        // PF-25：删书签后本地去重缓存失效，下次加书签重新拉取。
+        await APIClient.bookmarkCache.invalidate()
     }
 
     func deleteBookmark(id: Int) async throws {
         try await postIgnoringResult("reader3/deleteBookmark", body: ["id": id])
+        await APIClient.bookmarkCache.invalidate()
     }
 
     // MARK: - 书源
