@@ -13,6 +13,15 @@ struct BookshelfView: View {
     @State private var loadGeneration = 0
     @State private var loadTask: Task<Void, Never>?
     @State private var displayLimit = 60
+    /// PF-11/PF-41：visibleBooks 的缓存值，只在 books/activeGroup/shelfQuery
+    /// 变化时重算一次，不再每次 body 求值全量 filter + sort。
+    @State private var cachedVisibleBooks: [Book] = []
+    @State private var cachedUngroupedCount = 0
+    @State private var cachedContinueBook: Book?
+    /// PF-41：本地分支 snapshot 自带的 lookup/sources 字典，封面/详情
+    /// 查找走字典，不再每次线性扫全库。
+    @State private var localLookup: [String: LocalBook] = [:]
+    @State private var sourceLookup: [String: LocalSourceBook] = [:]
     @State private var shelfQuery = ""
     @State private var showShelfSearch = false
     @State private var error: String?
@@ -27,6 +36,22 @@ struct BookshelfView: View {
     @State private var updateProgress: String?
     @State private var showGroupManager = false
     @AppStorage("shelf.viewMode") private var viewMode = 0
+
+    init() {
+        // PF-11：快照在 init 时同步读（轻量 Book 数组），@State books 用
+        // 快照做初始值，首帧直接出书，再由 load() 在后台刷新覆盖。
+        // session 尚未注入，用 loadLatest()（记在 UserDefaults 里的 lastKey）找回快照。
+        let cached = ShelfSnapshotCache.loadLatest()
+        let initialBooks = cached?.books ?? []
+        let initialGroups = cached?.groups.filter { $0.groupId != 0 } ?? []
+        let initialGroup = UserDefaults.standard.integer(forKey: "shelf.activeGroup")
+        let visible = Self.computeVisibleBooks(books: initialBooks, activeGroup: initialGroup, query: "")
+        _books = State(initialValue: initialBooks)
+        _groups = State(initialValue: initialGroups)
+        _cachedVisibleBooks = State(initialValue: visible)
+        _cachedUngroupedCount = State(initialValue: initialBooks.reduce(0) { $0 + ($1.group == 0 ? 1 : 0) })
+        _cachedContinueBook = State(initialValue: visible.first { $0.durChapterTime > 0 } ?? visible.first)
+    }
 
     private let columns = [
         GridItem(.flexible(), spacing: 14, alignment: .top),
@@ -69,8 +94,14 @@ struct BookshelfView: View {
                 }
                 await load()
             }
-            .onChange(of: activeGroup) { _, _ in displayLimit = 60 }
-            .onChange(of: shelfQuery) { _, _ in displayLimit = 60 }
+            .onChange(of: activeGroup) { _, _ in
+                displayLimit = 60
+                recomputeVisibleBooks()
+            }
+            .onChange(of: shelfQuery) { _, _ in
+                displayLimit = 60
+                recomputeVisibleBooks()
+            }
             .onAppear {
                 // 从阅读器 / 详情页返回时刷新进度；首次出现交给 task
                 if !books.isEmpty {
@@ -197,8 +228,12 @@ struct BookshelfView: View {
                     ContinueReadingCard(
                         book: continueBook,
                         coverURL: coverURL(for: continueBook),
-                        localBook: session.localMode ? ShelfBridge.localBook(for: continueBook.bookUrl) : nil,
-                        sourceBook: session.localMode ? ShelfBridge.sourceBook(for: continueBook.bookUrl) : nil
+                        localBook: session.localMode
+                            ? (localLookup[continueBook.bookUrl] ?? ShelfBridge.localBook(for: continueBook.bookUrl))
+                            : nil,
+                        sourceBook: session.localMode
+                            ? (sourceLookup[continueBook.bookUrl] ?? ShelfBridge.sourceBook(for: continueBook.bookUrl))
+                            : nil
                     )
                 }
                 groupChips
@@ -388,9 +423,9 @@ struct BookshelfView: View {
 
     @ViewBuilder
     private func destination(for book: Book) -> some View {
-        if session.localMode, let local = ShelfBridge.localBook(for: book.bookUrl) {
+        if session.localMode, let local = localLookup[book.bookUrl] ?? ShelfBridge.localBook(for: book.bookUrl) {
             LocalBookDetailView(book: local)
-        } else if session.localMode, let source = ShelfBridge.sourceBook(for: book.bookUrl) {
+        } else if session.localMode, let source = sourceLookup[book.bookUrl] ?? ShelfBridge.sourceBook(for: book.bookUrl) {
             LocalSourceBookDetailView(book: source)
         } else {
             BookDetailView(book: book)
@@ -616,12 +651,14 @@ struct BookshelfView: View {
                 sourceShelf.remove(source)
             }
             books.removeAll { $0.bookUrl == book.bookUrl }
+            recomputeVisibleBooks()
             return
         }
         guard let client = session.client else { return }
         do {
             try await client.deleteBooks([book])
             books.removeAll { $0.bookUrl == book.bookUrl }
+            recomputeVisibleBooks()
         } catch {
             // 删除失败：原书保留在书架上，用横幅提示，而不是静默以为删掉了。
             self.error = "删除《\(book.name)》失败：\(error.localizedDescription)"
@@ -703,13 +740,13 @@ struct BookshelfView: View {
         }
     }
 
-    private var ungroupedCount: Int {
-        var count = 0
-        for book in books where book.group == 0 { count += 1 }
-        return count
-    }
+    private var ungroupedCount: Int { cachedUngroupedCount }
 
-    private var visibleBooks: [Book] {        let key = shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var visibleBooks: [Book] { cachedVisibleBooks }
+
+    /// PF-11/PF-41：只在 books/activeGroup/shelfQuery 变化时重算一次。
+    private static func computeVisibleBooks(books: [Book], activeGroup: Int, query: String) -> [Book] {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let grouped: [Book]
         if activeGroup == 0 {
             grouped = books
@@ -727,6 +764,12 @@ struct BookshelfView: View {
         }
     }
 
+    private func recomputeVisibleBooks() {
+        cachedVisibleBooks = Self.computeVisibleBooks(books: books, activeGroup: activeGroup, query: shelfQuery)
+        cachedUngroupedCount = books.reduce(0) { $0 + ($1.group == 0 ? 1 : 0) }
+        cachedContinueBook = cachedVisibleBooks.first { $0.durChapterTime > 0 } ?? cachedVisibleBooks.first
+    }
+
     private var pagedBooks: [Book] {
         Array(visibleBooks.prefix(displayLimit))
     }
@@ -741,12 +784,20 @@ struct BookshelfView: View {
         return base + "|" + session.username
     }
 
-    private var continueBook: Book? {
-        visibleBooks.first { $0.durChapterTime > 0 } ?? visibleBooks.first
-    }
+    private var continueBook: Book? { cachedContinueBook }
 
     private func coverURL(for book: Book) -> URL? {
-        if session.localMode { return ShelfBridge.coverURL(for: book.bookUrl) }
+        if session.localMode {
+            // PF-41：先查本地分支的 lookup/sources 字典，找不到再线性查。
+            if book.bookUrl.hasPrefix(ShelfBridge.prefix),
+               let local = localLookup[book.bookUrl] {
+                return LocalLibrary.shared.coverURL(for: local)
+            }
+            if let source = sourceLookup[book.bookUrl] {
+                return LocalSourceShelf.shared.coverURL(for: source)
+            }
+            return ShelfBridge.coverURL(for: book.bookUrl)
+        }
         return session.client?.coverURL(for: book)
     }
 
@@ -761,18 +812,38 @@ struct BookshelfView: View {
         await task.value
     }
 
+    /// PF-11：书架首屏单独 15 秒超时（默认 40 秒太久）：超时即报错并
+    /// fallback 到快照，不再白转 40 秒。
+    private func withShelfTimeout<T>(_ work: @escaping () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: 15_000_000_000)
+                throw APIError(message: "书架加载超时（15 秒），请检查网络后重试")
+            }
+            guard let result = try await group.next() else {
+                throw APIError(message: "书架加载失败")
+            }
+            group.cancelAll()
+            return result
+        }
+    }
+
     private func performLoad(generation: Int) async {
         guard !Task.isCancelled else { return }
         if session.localMode {
             if generation == loadGeneration { loading = books.isEmpty }
             let snapshot = ShelfBridge.snapshot()
             books = snapshot.books
+            localLookup = snapshot.lookup
+            sourceLookup = snapshot.sources
             resetEmptyUngroupedSelection(books)
             groups = snapshot.groups
             if activeGroup != 0, activeGroup != -1,
                !groups.contains(where: { $0.groupId == activeGroup }) {
                 activeGroup = 0
             }
+            recomputeVisibleBooks()
             if generation == loadGeneration { loading = false }
             return
         }
@@ -782,24 +853,34 @@ struct BookshelfView: View {
             error = nil
         }
         do {
-            async let shelfBooks = client.bookshelf()
-            async let groupList = client.groups()
-            let fetchedBooks = try await shelfBooks
-            let fetchedGroups = try await groupList
+            // PF-11 分步赋值：书架列表先回先显示，不再等分组；
+            // 分组后回再补，分组失败用缓存分组或空分组兜底，不丢已回的书架。
+            let fetchedBooks = try await withShelfTimeout { try await client.bookshelf() }
             guard !Task.isCancelled, generation == loadGeneration else { return }
             books = fetchedBooks
             resetEmptyUngroupedSelection(books)
-            groups = ShelfBridge.orderedGroups(
-                fetchedGroups.filter { $0.groupId != 0 },
-                scope: ShelfBridge.orderScope(session: session),
-                local: false
-            )
-            ShelfSnapshotCache.save(books: books, groups: groups, key: cacheKey)
+            recomputeVisibleBooks()
+            do {
+                let fetchedGroups = try await withShelfTimeout { try await client.groups() }
+                guard !Task.isCancelled, generation == loadGeneration else { return }
+                groups = ShelfBridge.orderedGroups(
+                    fetchedGroups.filter { $0.groupId != 0 },
+                    scope: ShelfBridge.orderScope(session: session),
+                    local: false
+                )
+            } catch {
+                // 分组抖动不拖垮首屏：已有分组不动；没有才用快照分组兜底。
+                if groups.isEmpty, let cached = ShelfSnapshotCache.load(key: cacheKey) {
+                    groups = cached.groups.filter { $0.groupId != 0 }
+                }
+            }
             if activeGroup != 0, activeGroup != -1,
                !groups.contains(where: { $0.groupId == activeGroup }) {
                 activeGroup = 0
+                recomputeVisibleBooks()
             }
-            loading = false
+            ShelfSnapshotCache.saveInBackground(books: books, groups: groups, key: cacheKey)
+            if generation == loadGeneration { loading = false }
         } catch {
             guard !Task.isCancelled, generation == loadGeneration else { return }
             self.error = error.localizedDescription
