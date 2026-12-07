@@ -28,7 +28,13 @@ enum ReaderCache {
     private final class DPBox {
         let markers: [DpMarker]
         let cards: [DpCard]
-        init(markers: [DpMarker], cards: [DpCard]) { self.markers = markers; self.cards = cards }
+        /// 写入时间（Unix 秒）：内存层与磁盘层的过期判断用同一值。
+        let savedAt: TimeInterval
+        init(markers: [DpMarker], cards: [DpCard], savedAt: TimeInterval) {
+            self.markers = markers
+            self.cards = cards
+            self.savedAt = savedAt
+        }
     }
     private final class DiscussionsBox {
         let discussions: [ParagraphDiscussion]
@@ -139,6 +145,36 @@ enum ReaderCache {
     /// 书源修订章节内容、纠错、重排后标题不变也可能换正文，没有 TTL 会永久读旧文。
     static let staleAfter: TimeInterval = 7 * 24 * 3600
 
+    /// PF-18/PF-19：段评缓存 TTL。空结果 1 小时——后端段评异步生成，
+    /// TTL 太短会漏掉刚生成的段评，不短于 30 分钟；非空结果 24 小时，
+    /// 过期后后台静默刷新、先显示旧缓存。
+    static let dpEmptyTTL: TimeInterval = 3600
+    static let dpTTL: TimeInterval = 24 * 3600
+    /// PF-19：神评/讨论缓存 TTL 24 小时，过期后后台静默刷新、先显示旧缓存。
+    static let discussionsTTL: TimeInterval = 24 * 3600
+
+    /// PF-18/PF-19：段评缓存条目（含写入时间，供调用方判断新鲜度）。
+    /// loadDP 不替调用方丢弃过期条目：过期后仍要“先显示旧缓存、再后台
+    /// 静默刷新”，是否信任由调用方按 isFresh() 决定。
+    struct DPCacheEntry {
+        let markers: [DpMarker]
+        let cards: [DpCard]
+        let savedAt: TimeInterval
+        var isEmpty: Bool { markers.isEmpty && cards.isEmpty }
+        func isFresh(now: Date = Date()) -> Bool {
+            now.timeIntervalSince1970 - savedAt < (isEmpty ? ReaderCache.dpEmptyTTL : ReaderCache.dpTTL)
+        }
+    }
+
+    /// PF-19：神评/讨论缓存条目（含写入时间，供调用方判断新鲜度）。
+    struct DiscussionsCacheEntry {
+        let discussions: [ParagraphDiscussion]
+        let savedAt: TimeInterval
+        func isFresh(now: Date = Date()) -> Bool {
+            now.timeIntervalSince1970 - savedAt < ReaderCache.discussionsTTL
+        }
+    }
+
     private static let folderName = "ReaderCache"
 
     private static var root: URL {
@@ -247,13 +283,17 @@ enum ReaderCache {
         return (title, text)
     }
 
+    /// PF-18：空结果也写缓存（带时间戳，见 dpEmptyTTL），下次进章命中
+    /// 新鲜空缓存时直接跳过网络；TTL 到期后由调用方静默刷新。
     static func saveDP(bookUrl: String, index: Int, markers: [DpMarker], cards: [DpCard]) {
+        let savedAt = Date().timeIntervalSince1970
         rememberKey(dpKey(bookUrl: bookUrl, index: index), cost: markers.count * 64 + cards.count * 256,
-                    object: DPBox(markers: markers, cards: cards))
+                    object: DPBox(markers: markers, cards: cards, savedAt: savedAt))
         ioQueue.async {
             ensureFolder()
             let payload: [String: Any] = [
                 "bookUrl": bookUrl,
+                "savedAt": savedAt,
                 "markers": markers.map { ["paragraph": $0.paragraph, "count": $0.count, "url": $0.url ?? ""] },
                 "cards": cards.map { ["paragraph": $0.paragraph, "src": $0.src, "alt": $0.alt] },
             ]
@@ -266,10 +306,10 @@ enum ReaderCache {
         }
     }
 
-    static func loadDP(bookUrl: String, index: Int) -> (markers: [DpMarker], cards: [DpCard])? {
+    static func loadDP(bookUrl: String, index: Int) -> DPCacheEntry? {
         let key = dpKey(bookUrl: bookUrl, index: index)
         if let box = memoryCache.object(forKey: key as NSString) as? DPBox {
-            return (box.markers, box.cards)
+            return DPCacheEntry(markers: box.markers, cards: box.cards, savedAt: box.savedAt)
         }
         let target = file([bookUrl, "dp", String(index)])
         guard let data = try? Data(contentsOf: target) else { return nil }
@@ -278,9 +318,17 @@ enum ReaderCache {
         let cardData = try? JSONSerialization.data(withJSONObject: object["cards"] ?? [])
         let markers = markerData.flatMap { try? JSONDecoder().decode([DpMarker].self, from: $0) } ?? []
         let cards = cardData.flatMap { try? JSONDecoder().decode([DpCard].self, from: $0) } ?? []
+        // 旧版本缓存没有 savedAt：退回文件修改时间；都拿不到视为已过期
+        //（savedAt = 0，下次进章静默刷新），不直接丢弃旧内容。
+        var savedAt = object["savedAt"] as? TimeInterval
+        if savedAt == nil,
+           let mtime = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date {
+            savedAt = mtime.timeIntervalSince1970
+        }
+        let entry = DPCacheEntry(markers: markers, cards: cards, savedAt: savedAt ?? 0)
         rememberKey(key, cost: markers.count * 64 + cards.count * 256,
-                    object: DPBox(markers: markers, cards: cards))
-        return (markers, cards)
+                    object: DPBox(markers: markers, cards: cards, savedAt: entry.savedAt))
+        return entry
     }
 
     static func clearDP(bookUrl: String, index: Int) {
