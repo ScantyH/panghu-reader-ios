@@ -600,6 +600,18 @@ struct ReaderView: View {
                     .overlay(Color.black.opacity(0.16))
             }
             .ignoresSafeArea()
+        } else if theme == .kraft, let name = theme.backgroundImage {
+            // 牛皮纸原图仅 375×667（@3x 下 125×222pt），拉伸满铺需放大 3 倍以上会发糊（TH-M7）：
+            // 改用纯色打底 + 原图原生尺寸平铺，不再拉伸；原图是均匀斑驳纸纹，平铺接缝不明显。
+            GeometryReader { geometry in
+                ZStack {
+                    theme.background
+                    Image(name)
+                        .resizable(resizingMode: .tile)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+            }
+            .ignoresSafeArea()
         } else if let name = theme.backgroundImage {
             // 背景图拉伸满铺：整图铺满全屏，不裁切、不留白（纹理图拉伸无感）。
             // 横屏时 9:16 竖图横向拉伸约 285% 会严重变形，改 aspectFill 裁切；
