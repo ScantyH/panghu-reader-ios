@@ -46,6 +46,8 @@ struct SourcesView: View {
     /// 的思路）：并发的 load() 只拉一次，旧响应不覆盖新状态。
     @State private var loadTask: Task<Void, Never>?
     @State private var loadGeneration = 0
+    /// PF-31：每个批次上未完成的整批开关请求，新拨动先取消旧请求。
+    @State private var bundleTasks: [String: Task<Void, Never>] = [:]
 
     private var groups: [String] {
         Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
@@ -293,7 +295,7 @@ struct SourcesView: View {
                             Toggle("", isOn: Binding(
                                 get: { allEnabled(items) },
                                 set: { enabled in
-                                    Task { await setBundle(group, enabled: enabled) }
+                                    setBundle(group, enabled: enabled)
                                 }
                             ))
                             .labelsHidden()
@@ -695,12 +697,15 @@ struct SourcesView: View {
             do {
                 try await client.setSourceEnabled(url: url, enabled: value)
                 guard !Task.isCancelled else { return }
-                await load()
+                // PF-31：成功只做本地确认（拨动时已乐观更新），不再全量重拉。
             } catch {
                 // 被新拨动取消的旧请求不报错、不回滚。
                 guard !Task.isCancelled else { return }
+                if let index = sources.firstIndex(where: { $0.bookSourceUrl == url }) {
+                    sources[index].enabled = !value
+                }
                 self.message = error.localizedDescription
-                await load()
+                await load(force: true)
             }
         }
         toggleTasks[url] = task
@@ -714,15 +719,29 @@ struct SourcesView: View {
         items.contains { !$0.bundle.isEmpty && $0.bundle == group }
     }
 
-    private func setBundle(_ name: String, enabled: Bool) async {
+    /// PF-31：整批开关补乐观更新 + 按批次名取消旧任务。成功只做本地
+    /// 确认，不全量重拉；失败拨回整组原值并提示，再强制重拉一次校准。
+    private func setBundle(_ name: String, enabled: Bool) {
         guard let client = session.client else { return }
-        do {
-            try await client.setBundleEnabled(bundle: name, enabled: enabled)
-            await load()
-            message = enabled ? "已启用「\(name)」" : "已停用「\(name)」"
-        } catch {
-            message = error.localizedDescription
+        bundleTasks[name]?.cancel()
+        let targets = sources.filter { $0.bundle == name }
+        let previous = Dictionary(uniqueKeysWithValues: targets.map { ($0.bookSourceUrl, $0.enabled) })
+        for source in targets { replaceSource(source.bookSourceUrl, enabled: enabled) }
+        let task = Task {
+            do {
+                try await client.setBundleEnabled(bundle: name, enabled: enabled)
+                guard !Task.isCancelled else { return }
+                message = enabled ? "已启用「\(name)」" : "已停用「\(name)」"
+            } catch {
+                guard !Task.isCancelled else { return }
+                for source in targets {
+                    replaceSource(source.bookSourceUrl, enabled: previous[source.bookSourceUrl] ?? !enabled)
+                }
+                message = error.localizedDescription
+                await load(force: true)
+            }
         }
+        bundleTasks[name] = task
     }
 
     /// 解析单个书源文件（只解析、不弹预览），供多文件合并预览共用。
