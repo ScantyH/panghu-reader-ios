@@ -30,6 +30,9 @@ struct SearchView: View {
     /// 超大单批的剩余部分：每批最多并入 50 本，余量 100ms 后再并入。
     @State private var pendingHits: [SearchHit] = []
     @State private var appendFlushTask: Task<Void, Never>?
+    /// PF-20：进行中的 loadBundles() 复用，.task 重跑或重复进入时不再
+    /// 并发拉两份书源列表。
+    @State private var loadBundlesTask: Task<Void, Never>?
     /// 结果总数软上限 500 本。
     @State private var hitLimitReached = false
 
@@ -69,18 +72,18 @@ struct SearchView: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名 / 作者")
             .onSubmit(of: .search) { runSearch() }
             .task {
-                await loadBundles()
-                if let client = session.client {
-                    shelfBooks = (try? await client.bookshelf()) ?? []
-                    // 书架晚到：在架书可能已在 shelfBooks 为空时混入结果，
-                    // 这里补一次过滤（只在已有结果时跑一次）。
-                    if !hits.isEmpty { refilterHitsAgainstShelf() }
-                }
-            }
-            .onAppear {
-                if !bundles.isEmpty {
-                    Task { await loadBundles() }
-                }
+                // PF-20：书架与书源列表并行拉，不再串行等 loadBundles 结束；
+                // .onAppear 的重复 loadBundles() 已删，只留 .task。
+                // 注意 .task 取消语义：视图消失会取消这里的等待，但
+                // loadBundlesTask 是非结构化任务，会跑完再写回状态——
+                // 写回已消失视图的 @State 是无害的，下次进入 .task 重跑。
+                async let loadedBundles: Void = loadBundles()
+                async let loadedShelf: [Book] = fetchShelfBooks()
+                await loadedBundles
+                shelfBooks = await loadedShelf
+                // 书架晚到：在架书可能已在 shelfBooks 为空时混入结果，
+                // 这里补一次过滤（只在已有结果时跑一次）。
+                if !hits.isEmpty { refilterHitsAgainstShelf() }
             }
             .onDisappear {
                 stream.stop()
@@ -161,7 +164,23 @@ struct SearchView: View {
         session.client?.coverProxyURL(path: hit.coverUrl)
     }
 
+    private func fetchShelfBooks() async -> [Book] {
+        guard let client = session.client else { return [] }
+        return (try? await client.bookshelf()) ?? []
+    }
+
     private func loadBundles() async {
+        if let task = loadBundlesTask {
+            await task.value
+            return
+        }
+        let task = Task { await performLoadBundles() }
+        loadBundlesTask = task
+        await task.value
+        loadBundlesTask = nil
+    }
+
+    private func performLoadBundles() async {
         guard let client = session.client else { return }
         async let bundleList = client.sourceBundles()
         async let sourceList = client.sourceList()
@@ -185,7 +204,10 @@ struct SearchView: View {
 
     private func runSearch() {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !searching, let client = session.client else { return }
+        // PF-20：去掉 !searching 守卫——搜索中按回车直接重搜，不再静默
+        // 忽略。stream.start() 内部先调 stop()，旧会话的晚到回调由
+        // generation 令牌丢弃，不会污染新搜索。
+        guard !key.isEmpty, let client = session.client else { return }
         let chosen = selectedSourceUrls
         // 搜索范围（批次/分组/单个书源）与书源多选互斥：多选非空时走原有 sourceUrls 路径；
         // 多选为空但选了范围时，走范围路径，把范围传给服务端。
