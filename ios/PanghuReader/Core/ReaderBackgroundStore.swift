@@ -34,7 +34,7 @@ final class ReaderBackgroundStore: ObservableObject {
     /// 已存的背景文件：按 png/jpg/heic 顺序找第一个存在的文件；都没有返回 nil。
     /// 兼容旧版只存 background.jpg 的用户。
     private var storedFileURL: URL? {
-        fileNames.map { folderURL.appendingPathComponent($0) }
+        Self.fileNames.map { folderURL.appendingPathComponent($0) }
             .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
