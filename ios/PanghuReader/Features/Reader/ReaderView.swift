@@ -182,6 +182,9 @@ struct ReaderView: View {
     @State private var systemBrightness: Double?
 
     private var theme: ReaderTheme {
+        // 自定义背景图偏暗时，正文自动用黑板报的浅色字（isDark 也随之变真，
+        // 各面板跟随深色）；背景图本身仍是自定义图，不被替换。
+        if customBackground, customBackgrounds.isDark { return .blackboard }
         if themeRaw == "auto" {
             return colorScheme == .dark ? .dark : .paper
         }
