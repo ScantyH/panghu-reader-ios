@@ -134,6 +134,10 @@ struct ReaderView: View {
     @State private var appearanceKeySnapshot: String?
     /// 外观面板打开时所在的段落，滚动模式改完外观后按它恢复位置。
     @State private var appearanceScrollAnchor = 0
+    /// 滚动模式 ScrollView 的精确滚动位置（内容坐标），随滚动实时更新（TH-M8）。
+    @State private var scrollPositionPoint: CGPoint?
+    /// 外观面板打开时的滚动位置快照；为 nil（从未滚动过）时退回段锚点恢复。
+    @State private var appearanceScrollPoint: CGPoint?
     /// 设置面板打开时「会影响排版几何的屏幕设置」快照 key（方向/状态栏）。
     @State private var screenLayoutKeySnapshot: String?
     @State private var chapterPage = 1
@@ -278,7 +282,7 @@ struct ReaderView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chapterTitleRowAlignment)
                     .safeAreaPadding(.top, 2)
                     .zIndex(3)
-                if turnMode != "scroll", showPageHUD {
+                if showPageHUD {
                     pageHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(pageHUDAlign))
                         .safeAreaPadding(.bottom, 2)
@@ -356,6 +360,7 @@ struct ReaderView: View {
             if presented {
                 appearanceKeySnapshot = appearanceLayoutKey
                 appearanceScrollAnchor = topParagraph
+                appearanceScrollPoint = scrollPositionPoint
             }
         }
         .onChange(of: showSettings) { presented in
@@ -406,9 +411,11 @@ struct ReaderView: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .presentationBackground(.clear)
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showTTS) {
             TTSControlView(tts: tts)
+                .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSettings, onDismiss: {
             applyScreenSettingsFromPanel()
@@ -470,6 +477,7 @@ struct ReaderView: View {
                 restoreTarget = index
             }
             .presentationDetents([.medium, .large])
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSourceSwitch) {
             SourceSwitchSheet(
@@ -480,6 +488,7 @@ struct ReaderView: View {
                 }
             )
             .presentationDetents([.medium, .large])
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showDiscussSheet) {
             if let provider {
@@ -502,6 +511,7 @@ struct ReaderView: View {
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .preferredColorScheme(theme.isDark ? .dark : .light)
             }
         }
         .sheet(isPresented: $showDpSheet) {
@@ -544,6 +554,7 @@ struct ReaderView: View {
                     currentQuote: paragraphs.indices.contains(topParagraph) ? paragraphs[topParagraph] : ""
                 )
                 .presentationDetents([.medium, .large])
+                .preferredColorScheme(theme.isDark ? .dark : .light)
             }
         }
         .sheet(isPresented: $showQuickNote) {
@@ -552,6 +563,7 @@ struct ReaderView: View {
                     AddNoteView(provider: provider, book: book, chapterIndex: index, quote: quickQuote) {}
                 }
                 .presentationDetents([.medium, .large])
+                .preferredColorScheme(theme.isDark ? .dark : .light)
             }
         }
         .alert("提示", isPresented: Binding(
@@ -591,6 +603,18 @@ struct ReaderView: View {
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .clipped()
                     .overlay(Color.black.opacity(0.16))
+            }
+            .ignoresSafeArea()
+        } else if theme == .kraft, let name = theme.backgroundImage {
+            // 牛皮纸原图仅 375×667（@3x 下 125×222pt），拉伸满铺需放大 3 倍以上会发糊（TH-M7）：
+            // 改用纯色打底 + 原图原生尺寸平铺，不再拉伸；原图是均匀斑驳纸纹，平铺接缝不明显。
+            GeometryReader { geometry in
+                ZStack {
+                    theme.background
+                    Image(name)
+                        .resizable(resizingMode: .tile)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
             }
             .ignoresSafeArea()
         } else if let name = theme.backgroundImage {
@@ -888,7 +912,10 @@ struct ReaderView: View {
                         }
                     }
                 )
-                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)") {
+                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)-\(styleRevision)") {
+                    // task id 显式加入 styleRevision（TH-M1）：外观/设置改动触发重排时，
+                    // 本 task 必然重跑并按页首锚点（resetCurlAnchorForReflow + syncCurlPage）
+                    // 重新定位，不再只依赖 .id 换 identity 的隐式重跑。
                     // 搜索跳转和同章远程同步在卷页模式没有 ScrollViewReader，
                     // 需要先把段落号换算成字符偏移，再让 syncCurlPage 定位页码。
                     if wantsLastPage {
@@ -1202,6 +1229,9 @@ struct ReaderView: View {
                 .padding(.bottom, CGFloat(bottomPadding) + windowSafeAreaInsets.bottom + scrollHUDReservedBottom)
             }
             .coordinateSpace(name: "reader")
+            // 精确滚动位置绑定（TH-M8）：面板关闭时按打开时的偏移精确恢复，
+            // 并供重试核对；平时它只是跟随实际位置，不干预滚动。
+            .scrollPosition(point: $scrollPositionPoint)
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
                 updateTopParagraph(values)
             }
@@ -1246,6 +1276,14 @@ struct ReaderView: View {
                         proxy.scrollTo("title", anchor: .top)
                     } else {
                         proxy.scrollTo(target, anchor: .top)
+                        // LazyVStack 懒加载下目标段未布局时 scrollTo 会静默失败（TH-M8）：
+                        // 0.3 秒后核对一次，目标段仍未布局就再滚一次（仅一次）。
+                        // 已布局但位置有偏差时不重试，避免与用户手动滚动抢位置。
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            if offsetsBox.values[target] == nil {
+                                proxy.scrollTo(target, anchor: .top)
+                            }
+                        }
                     }
                     restoreTarget = nil
                 }
@@ -1274,7 +1312,7 @@ struct ReaderView: View {
     }
 
     private var scrollHUDReservedBottom: CGFloat {
-        guard turnMode == "scroll", showPercentHUD, !showChrome else { return 0 }
+        guard turnMode == "scroll", showPercentHUD || showPageHUD, !showChrome else { return 0 }
         return 24
     }
 
@@ -1379,11 +1417,20 @@ struct ReaderView: View {
     }
 
     private var pageHUD: some View {
-        Text("\(displayedPage)/\(max(1, chapterPageCount))")
+        // 滚动模式没有“页”的概念：开关不再是摆设，显示段进度（TH-M10）。
+        Text(pageHUDText)
             .font(.caption2.monospacedDigit())
             .foregroundStyle(theme.text.opacity(0.55))
             .padding(.horizontal, 16)
             .allowsHitTesting(false)
+    }
+
+    private var pageHUDText: String {
+        if turnMode == "scroll" {
+            guard !paragraphs.isEmpty else { return "第 1 段/共 1 段" }
+            return "第 \(min(topParagraph + 1, paragraphs.count)) 段/共 \(paragraphs.count) 段"
+        }
+        return "\(displayedPage)/\(max(1, chapterPageCount))"
     }
 
     private var percentHUD: some View {
@@ -1973,8 +2020,21 @@ struct ReaderView: View {
         appearanceKeySnapshot = key
         if turnMode == "scroll" {
             refreshPageStats()
-            // 滚动模式没有分页器可重建：回到打开面板前停留的段落，别让重排把位置带走。
-            restoreTarget = appearanceScrollAnchor
+            // 滚动模式没有分页器可重建：按打开面板时的精确滚动偏移恢复（TH-M8）。
+            // 段首贴顶会让只露一半的段被顶到顶部、位置偏移可达一段高度；精确偏移
+            // 让同一行文字回到同一屏幕位置。scrollPosition 尚未有值（从未滚动过）
+            // 时退回段锚点恢复。
+            if let target = appearanceScrollPoint {
+                scrollPositionPoint = target
+                // 布局未稳定时设置可能被钳制：0.35 秒后核对一次，偏差仍大就再设一次（仅一次）。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    if let current = scrollPositionPoint, abs(current.y - target.y) > 2 {
+                        scrollPositionPoint = target
+                    }
+                }
+            } else {
+                restoreTarget = appearanceScrollAnchor
+            }
         } else {
             styleRevision += 1
             refreshPageStats()
@@ -3021,7 +3081,7 @@ private struct DPBubbleFrameKey: PreferenceKey {
 }
 
 enum ReaderTheme: String, CaseIterable, Identifiable {
-    case paper, paper1, paper2, mist, leaf, preset1, preset2, preset3, preset4, white, green, gray, lilac, dark, parchment, flax, landscape, inkwash, blackboard, kraft, jade, linen, plum
+    case paper, paper1, paper2, mist, leaf, white, green, gray, lilac, dark, parchment, flax, landscape, inkwash, blackboard, kraft, jade, linen, plum
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -3030,10 +3090,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return "牛皮纸"
         case .mist: return "远山"
         case .leaf: return "疏枝"
-        case .preset1: return "预设1"
-        case .preset2: return "预设2"
-        case .preset3: return "预设3"
-        case .preset4: return "预设4"
         case .white: return "白纸"
         case .green: return "浅绿"
         case .gray: return "灰调"
@@ -3044,7 +3100,8 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .landscape: return "山水"
         case .inkwash: return "水墨"
         case .blackboard: return "黑板报"
-        case .kraft: return "牛皮纸"
+        // kraft 是从起点读书提取的牛皮纸（TH-M6：与旧纸 paper2 的“牛皮纸”重名，改名区分）。
+        case .kraft: return "起点牛皮纸"
         case .jade: return "玉色"
         case .linen: return "亚麻色"
         case .plum: return "梅红"
@@ -3057,10 +3114,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return Color(red: 0.906, green: 0.863, blue: 0.753)
         case .mist: return Color(red: 0.898, green: 0.922, blue: 0.937)
         case .leaf: return Color(red: 0.914, green: 0.922, blue: 0.875)
-        case .preset1: return Color(red: 0.95, green: 0.93, blue: 0.86)
-        case .preset2: return Color(red: 0.93, green: 0.89, blue: 0.78)
-        case .preset3: return Color(red: 0.88, green: 0.91, blue: 0.92)
-        case .preset4: return Color(red: 0.90, green: 0.90, blue: 0.84)
         case .white: return .white
         case .green: return Color(red: 0.902, green: 0.941, blue: 0.886)
         case .gray: return Color(red: 0.925, green: 0.925, blue: 0.925)
@@ -3083,10 +3136,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return "ReaderPaper2"
         case .mist: return "ReaderMist"
         case .leaf: return "ReaderLeaf"
-        case .preset1: return "ReaderPreset1"
-        case .preset2: return "ReaderPreset2"
-        case .preset3: return "ReaderPreset3"
-        case .preset4: return "ReaderPreset4"
         case .parchment: return "ReaderParchment"
         case .flax: return "ReaderFlax"
         case .landscape: return "ReaderLandscape"
@@ -3106,10 +3155,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return "#E7DCC0"
         case .mist: return "#E5EBEF"
         case .leaf: return "#E9EBDF"
-        case .preset1: return "#F2EDDB"
-        case .preset2: return "#EDE3C7"
-        case .preset3: return "#E0E8EB"
-        case .preset4: return "#E6E6D6"
         case .white: return "#FFFFFF"
         case .green: return "#E6F0E2"
         case .gray: return "#ECECEC"
@@ -3133,10 +3178,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return Color(red: 0.255, green: 0.204, blue: 0.149)
         case .mist: return Color(red: 0.243, green: 0.290, blue: 0.322)
         case .leaf: return Color(red: 0.227, green: 0.247, blue: 0.208)
-        case .preset1: return Color(red: 0.20, green: 0.17, blue: 0.12)
-        case .preset2: return Color(red: 0.20, green: 0.16, blue: 0.10)
-        case .preset3: return Color(red: 0.14, green: 0.18, blue: 0.20)
-        case .preset4: return Color(red: 0.16, green: 0.18, blue: 0.15)
         case .white: return Color(red: 0.14, green: 0.14, blue: 0.14)
         case .green: return Color(red: 0.17, green: 0.23, blue: 0.16)
         case .gray: return Color(red: 0.17, green: 0.17, blue: 0.17)

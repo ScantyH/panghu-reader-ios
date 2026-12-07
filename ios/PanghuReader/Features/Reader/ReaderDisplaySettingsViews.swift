@@ -31,8 +31,10 @@ struct ReaderDisplayPanel: View {
     @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
     @AppStorage("reader.customBackground") private var customBackground = false
     @State private var photoItem: PhotosPickerItem?
+    /// 自定义背景上传失败时弹提示（TH-M5）。
+    @State private var backgroundError = false
 
-    private let backgrounds: [ReaderTheme] = [.paper, .paper1, .paper2, .mist, .leaf, .preset1, .preset2, .preset3, .preset4, .white, .green, .gray, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
+    private let backgrounds: [ReaderTheme] = [.paper, .paper1, .paper2, .mist, .leaf, .white, .green, .gray, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
     private let turnModes: [(id: String, title: String, icon: String)] = [
         ("cover", "覆盖", "rectangle.on.rectangle"),
         ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),
@@ -147,13 +149,15 @@ struct ReaderDisplayPanel: View {
 
             Divider().overlay(Color.primary.opacity(0.08))
 
+            // 两端对齐在滚动与翻页模式下都生效（TH-M9，TH-H3 已修好渲染映射）：
+            // 滚动模式用 UILabel 的 .justified，翻页模式走分页器的 alignment，
+            // 不再禁用、文案也不再暗示只在翻页模式有效。
             Toggle(isOn: justified) {
-                Text(turnMode == "scroll" ? "两端对齐（翻页模式）" : "两端对齐")
+                Text("两端对齐")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             .tint(Color(red: 0.32, green: 0.78, blue: 0.38))
-            .disabled(turnMode == "scroll")
         }
     }
 
@@ -238,13 +242,18 @@ struct ReaderDisplayPanel: View {
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(customBackground ? Color.accentColor : Color.clear, lineWidth: 2))
                 }
                 .buttonStyle(.plain)
+                // 无图时禁用（TH-M4）：没上传过图点它会亮起选中态、实际仍显示主题背景，
+                // 且错误状态会持久化；上传请走旁边的「从相册上传」。
+                .disabled(customBackgrounds.image == nil)
+                .opacity(customBackgrounds.image == nil ? 0.55 : 1)
 
                 PhotosPicker(selection: $photoItem, matching: .images) {
                     Label("从相册上传", systemImage: "photo.badge.plus")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
-                if customBackgrounds.image != nil {
+                // customBackground 为真但无图，是修前误点占位留下的脏状态，也允许移除以清除。
+                if customBackgrounds.image != nil || customBackground {
                     Button("移除", role: .destructive) {
                         customBackgrounds.remove()
                         customBackground = false
@@ -257,13 +266,23 @@ struct ReaderDisplayPanel: View {
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             Task {
+                // 读图失败（loadTransferable 为空）或存图失败（save 返回 false）都提示，
+                // 不再静默丢图（TH-M5）。
+                var ok = false
                 if let data = try? await item.loadTransferable(type: Data.self) {
-                    customBackgrounds.save(data)
+                    ok = customBackgrounds.save(data)
+                }
+                if ok {
+                    // 只改 customBackground，不改 themeRaw（TH-M2），原主题得以保留。
                     customBackground = true
-                    themeRaw = "paper"
+                } else {
+                    backgroundError = true
                 }
                 photoItem = nil
             }
+        }
+        .alert("背景更换失败，请重试", isPresented: $backgroundError) {
+            Button("好", role: .cancel) {}
         }
     }
 
