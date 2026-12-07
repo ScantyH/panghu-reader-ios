@@ -1,5 +1,15 @@
 import Foundation
 
+enum CommentFetchPriority: Int, Comparable {
+    case preload = 0
+    case allComments = 1
+    case current = 2
+
+    static func < (lhs: CommentFetchPriority, rhs: CommentFetchPriority) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
 /// 阅读器的数据来源。后端模式和本地书源模式共用同一套 `ReaderView`，
 /// 差异全部收敛在这里：章节、正文、进度、书签、笔记、段评、换源。
 @MainActor
@@ -13,6 +23,11 @@ protocol ReaderDataProvider: AnyObject {
     /// 后端能直接返回原生段评；本地书源通常只有段评网页。
     var hasNativeComments: Bool { get }
     var commentsUnavailableMessage: String { get }
+    /// 评论缓存的来源身份：provider 类型、书源/线路、后端地址与书籍共同决定。
+    /// 本地、后端、本地文件即使 bookUrl 相同也不能共用 DP/讨论/面板缓存。
+    var commentCacheIdentity: String { get }
+    /// 本地首屏 HTML 没有楼中楼数据时为 false，UI 不展示可点的空回复入口。
+    var supportsCommentReplies: Bool { get }
 
     func chapters() async throws -> [Chapter]
     /// CT-B05：绕过后端目录缓存强制重抓（目录页下拉刷新、后台目录复核时用）。
@@ -30,7 +45,8 @@ protocol ReaderDataProvider: AnyObject {
 
     func paragraphComments(index: Int) async throws -> DpCommentsResult
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
-                               tab: String, sort: String, panelURLHint: String?) async throws -> DpPanelResult
+                               tab: String, sort: String, panelURLHint: String?,
+                               forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult
     func commentReplies(index: Int, paragraph: Int, rootReviewId: String, page: Int) async throws -> DpRepliesResult
     func mediaURL(_ src: String) -> URL?
     func dpPageURL(panelURL: String, theme: String, background: String) -> URL?
@@ -50,6 +66,16 @@ enum ReaderProviderKind: Equatable {
 extension ReaderDataProvider {
     func refreshChapters() async throws -> [Chapter] {
         try await chapters()
+    }
+
+    /// 兼容既有调用点的默认不强制刷新；需要绕过 raw 面板缓存时显式传 true。
+    func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
+                               tab: String, sort: String, panelURLHint: String?) async throws -> DpPanelResult {
+        try await paragraphCommentPanel(
+            index: index, paragraph: paragraph, offset: offset, limit: limit,
+            tab: tab, sort: sort, panelURLHint: panelURLHint,
+            forceRefresh: false, priority: .current
+        )
     }
 }
 
@@ -85,6 +111,12 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     let supportsSourceLines = true
     let hasNativeComments = true
     let commentsUnavailableMessage = "没有取到段评内容"
+    let supportsCommentReplies = true
+    private var sourceLineURL = ""
+
+    var commentCacheIdentity: String {
+        "server|\(client.baseURL.absoluteString)|\(book.origin)|\(book.bookUrl)|\(sourceLineURL)"
+    }
 
     init(book: Book, client: APIClient) {
         self.book = book
@@ -199,7 +231,10 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
-                               tab: String, sort: String, panelURLHint: String?) async throws -> DpPanelResult {
+                               tab: String, sort: String, panelURLHint: String?,
+                               forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult {
+        _ = forceRefresh
+        _ = priority // 后端面板本身不走本地 raw 缓存，强制刷新由调用方清展示缓存。
         try await client.paragraphCommentPanel(
             book: book,
             index: index,
@@ -231,11 +266,14 @@ final class BackendReaderDataProvider: ReaderDataProvider {
 
     func sourceLines() async throws -> SourceLinesResult? {
         guard !book.origin.isEmpty, !book.origin.hasPrefix("local://") else { return nil }
-        return try await client.sourceLines(url: book.origin)
+        let result = try await client.sourceLines(url: book.origin)
+        sourceLineURL = result.current
+        return result
     }
 
     func setSourceLine(_ lineURL: String) async throws {
         try await client.setSourceLine(url: book.origin, lineURL: lineURL)
+        sourceLineURL = lineURL
     }
 
     func availableSources() async throws -> [SwitchCandidate] {
@@ -249,6 +287,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             bookSourceUrl: candidate.origin
         )
         book = switched
+        sourceLineURL = ""
         return switched
     }
 

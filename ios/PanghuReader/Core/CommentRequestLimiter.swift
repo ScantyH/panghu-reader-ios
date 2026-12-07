@@ -1,0 +1,79 @@
+import Foundation
+
+/// 全局评论请求限流：当前章、查看全部、预加载共用同一上限，
+/// 避免三处各开 4 并发叠加成 12 个面板请求。等待者按优先级调度，
+/// 取消时从队列移除，不占用名额。
+@MainActor
+final class CommentRequestLimiter {
+    static let shared = CommentRequestLimiter(limit: 4)
+
+    private let limit: Int
+    private var active = 0
+    private var sequence = 0
+    private var waiters: [Waiter] = []
+
+    private final class Waiter {
+        let id = UUID()
+        let priority: CommentFetchPriority
+        let sequence: Int
+        let continuation: CheckedContinuation<Bool, Never>
+        init(priority: CommentFetchPriority, sequence: Int,
+             continuation: CheckedContinuation<Bool, Never>) {
+            self.priority = priority
+            self.sequence = sequence
+            self.continuation = continuation
+        }
+    }
+
+    private final class WaiterIDBox: @unchecked Sendable {
+        var id: UUID?
+    }
+
+    init(limit: Int) {
+        self.limit = max(1, limit)
+    }
+
+    /// 返回 false 表示等待期间被取消，调用方不应发起请求、也不用 release。
+    func acquire(priority: CommentFetchPriority) async -> Bool {
+        if Task.isCancelled { return false }
+        if active < limit, waiters.isEmpty {
+            active += 1
+            return true
+        }
+        let box = WaiterIDBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                sequence += 1
+                let waiter = Waiter(priority: priority, sequence: sequence,
+                                    continuation: continuation)
+                box.id = waiter.id
+                waiters.append(waiter)
+                pump()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, let id = box.id,
+                      let index = self.waiters.firstIndex(where: { $0.id == id }) else { return }
+                let waiter = self.waiters.remove(at: index)
+                waiter.continuation.resume(returning: false)
+            }
+        }
+    }
+
+    func release() {
+        active = max(0, active - 1)
+        pump()
+    }
+
+    private func pump() {
+        while active < limit, !waiters.isEmpty {
+            waiters.sort {
+                if $0.priority != $1.priority { return $0.priority > $1.priority }
+                return $0.sequence < $1.sequence
+            }
+            let waiter = waiters.removeFirst()
+            active += 1
+            waiter.continuation.resume(returning: true)
+        }
+    }
+}

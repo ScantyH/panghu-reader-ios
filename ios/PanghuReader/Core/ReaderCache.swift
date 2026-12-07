@@ -26,24 +26,12 @@ enum ReaderCache {
         init(_ chapters: [Chapter]) { self.chapters = chapters }
     }
     private final class DPBox {
-        let markers: [DpMarker]
-        let cards: [DpCard]
-        /// 写入时间（Unix 秒）：内存层与磁盘层的过期判断用同一值。
-        let savedAt: TimeInterval
-        init(markers: [DpMarker], cards: [DpCard], savedAt: TimeInterval) {
-            self.markers = markers
-            self.cards = cards
-            self.savedAt = savedAt
-        }
+        let entry: DPCacheEntry
+        init(_ entry: DPCacheEntry) { self.entry = entry }
     }
     private final class DiscussionsBox {
-        let discussions: [ParagraphDiscussion]
-        /// 写入时间（Unix 秒）：内存层与磁盘层的过期判断用同一值。
-        let savedAt: TimeInterval
-        init(_ discussions: [ParagraphDiscussion], savedAt: TimeInterval) {
-            self.discussions = discussions
-            self.savedAt = savedAt
-        }
+        let entry: DiscussionsCacheEntry
+        init(_ entry: DiscussionsCacheEntry) { self.entry = entry }
     }
     private final class PanelBox {
         let panel: CachedDpPanel
@@ -80,14 +68,51 @@ enum ReaderCache {
     }
     private static let memoryKeyStore = MemoryKeyStore()
 
+    /// 清理代次：异步写在入队时捕获代次，真正落盘前再核对。切源/切线路
+    /// 清理后，清理前排队的旧写不会在删除之后复活；清理后的新写捕获新代次。
+    private final class GenerationStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String: Int] = [:]
+        func current(_ scope: String) -> Int {
+            lock.lock(); defer { lock.unlock() }
+            return values[scope] ?? 0
+        }
+        func bump(_ scope: String) {
+            lock.lock(); defer { lock.unlock() }
+            values[scope, default: 0] += 1
+        }
+        func bumpAll() {
+            lock.lock(); defer { lock.unlock() }
+            for key in Array(values.keys) { values[key, default: 0] += 1 }
+            values["*"] = (values["*"] ?? 0) + 1
+        }
+        func isCurrent(_ generation: Int, scope: String) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return (values[scope] ?? 0) == generation
+        }
+    }
+    private static let generationStore = GenerationStore()
+    private static func generationScope(bookUrl: String, identity: String) -> String {
+        "comments|\(identity)|\(bookUrl)"
+    }
+
     private static func chapterKey(bookUrl: String, index: Int, convert: String = "") -> String {
         convert.isEmpty ? "chapter|\(bookUrl)|\(index)" : "chapter|\(bookUrl)|\(index)|\(convert)"
     }
-    private static func rawKey(bookUrl: String, index: Int) -> String { "raw|\(bookUrl)|\(index)" }
-    private static func dpKey(bookUrl: String, index: Int) -> String { "dp|\(bookUrl)|\(index)" }
-    private static func discussionsKey(bookUrl: String, index: Int) -> String { "comments|\(bookUrl)|\(index)" }
-    private static func panelKey(bookUrl: String, index: Int, paragraph: Int, tab: String, sort: String) -> String {
-        "panel|\(bookUrl)|\(index)|\(paragraph)|\(tab)|\(sort)"
+    /// 评论缓存算法版本：形状/口径变化时 bump，旧缓存不再命中。
+    static let commentCacheVersion = "comments-v2"
+    private static func rawKey(bookUrl: String, index: Int, identity: String) -> String {
+        "raw|\(commentCacheVersion)|\(identity)|\(bookUrl)|\(index)"
+    }
+    private static func dpKey(bookUrl: String, index: Int, identity: String) -> String {
+        "dp|\(commentCacheVersion)|\(identity)|\(bookUrl)|\(index)"
+    }
+    private static func discussionsKey(bookUrl: String, index: Int, identity: String) -> String {
+        "comments|\(commentCacheVersion)|\(identity)|\(bookUrl)|\(index)"
+    }
+    private static func panelKey(bookUrl: String, index: Int, paragraph: Int, tab: String, sort: String,
+                                 identity: String, panelURL: String?) -> String {
+        "panel|\(commentCacheVersion)|\(identity)|\(bookUrl)|\(index)|\(paragraph)|\(tab)|\(sort)|\(hash([panelURL ?? ""]))"
     }
     private static func tocKey(bookUrl: String) -> String { "toc|\(bookUrl)" }
 
@@ -157,6 +182,10 @@ enum ReaderCache {
     static let dpTTL: TimeInterval = 24 * 3600
     /// PF-19：神评/讨论缓存 TTL 24 小时，过期后后台静默刷新、先显示旧缓存。
     static let discussionsTTL: TimeInterval = 24 * 3600
+    /// 面板展示缓存与本地 raw 首屏缓存的 TTL；过期后刷新，失败时可用旧值兜底。
+    static let panelTTL: TimeInterval = 24 * 3600
+    static let rawPanelTTL: TimeInterval = 6 * 3600
+    static let rawChapterTTL: TimeInterval = 7 * 24 * 3600
 
     /// PF-18/PF-19：段评缓存条目（含写入时间，供调用方判断新鲜度）。
     /// loadDP 不替调用方丢弃过期条目：过期后仍要“先显示旧缓存、再后台
@@ -165,19 +194,33 @@ enum ReaderCache {
         let markers: [DpMarker]
         let cards: [DpCard]
         let savedAt: TimeInterval
+        let identity: String
         var isEmpty: Bool { markers.isEmpty && cards.isEmpty }
         func isFresh(now: Date = Date()) -> Bool {
-            now.timeIntervalSince1970 - savedAt < (isEmpty ? ReaderCache.dpEmptyTTL : ReaderCache.dpTTL)
+            savedAt > 0 && now.timeIntervalSince1970 - savedAt < (isEmpty ? ReaderCache.dpEmptyTTL : ReaderCache.dpTTL)
         }
     }
 
-    /// PF-19：神评/讨论缓存条目（含写入时间，供调用方判断新鲜度）。
+    /// 热评/讨论缓存条目。complete=false 表示有段失败/html-only/不支持，
+    /// 只能作部分结果展示，不能冒充新鲜精确 Top-3，也不能按 24h 新鲜缓存。
     struct DiscussionsCacheEntry {
         let discussions: [ParagraphDiscussion]
         let savedAt: TimeInterval
+        let identity: String
+        let markerFingerprint: String
+        let complete: Bool
+        let failedParagraphs: [Int]
         func isFresh(now: Date = Date()) -> Bool {
-            now.timeIntervalSince1970 - savedAt < ReaderCache.discussionsTTL
+            complete && savedAt > 0
+                && now.timeIntervalSince1970 - savedAt < ReaderCache.discussionsTTL
         }
+    }
+
+    /// marker 集合指纹：段号、条数、面板 URL 任一变化，旧 Top-3 都不再精确。
+    static func markerFingerprint(_ markers: [DpMarker]) -> String {
+        hash(DpMarker.normalized(markers).map {
+            "\($0.paragraph)|\($0.count)|\($0.url ?? "")"
+        })
     }
 
     private static let folderName = "ReaderCache"
@@ -236,13 +279,22 @@ enum ReaderCache {
 
     /// 本地书源的原始正文（含段评 `<img>` 等标记）。统一阅读器展示的是清洗后的正文，
     /// 但段评定位、图片地址仍需要原始内容，单独存一份避免被清洗后的缓存覆盖。
-    static func saveRawChapter(bookUrl: String, index: Int, raw: String) {
-        rememberKey(rawKey(bookUrl: bookUrl, index: index), cost: raw.utf8.count, object: StringBox(raw))
+    /// key 与 payload 都带来源身份和版本，切源/切线路后旧 raw 不再命中。
+    static func saveRawChapter(bookUrl: String, index: Int, raw: String, identity: String) {
+        let savedAt = Date().timeIntervalSince1970
+        let scope = generationScope(bookUrl: bookUrl, identity: identity)
+        let generation = generationStore.current(scope)
+        rememberKey(rawKey(bookUrl: bookUrl, index: index, identity: identity),
+                    cost: raw.utf8.count, object: StringBox(raw))
         ioQueue.async {
+            guard generationStore.isCurrent(generation, scope: scope) else { return }
             ensureFolder()
-            let target = file([bookUrl, "raw", String(index)])
+            let target = file([commentCacheVersion, identity, bookUrl, "raw", String(index)])
             let oldSize = fileSize(at: target)
-            let payload: [String: String] = ["bookUrl": bookUrl, "raw": raw]
+            let payload: [String: Any] = [
+                "bookUrl": bookUrl, "raw": raw, "identity": identity,
+                "version": commentCacheVersion, "savedAt": savedAt,
+            ]
             guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
             try? data.write(to: target, options: .atomic)
             noteFileSizeChanged(at: target, oldSize: oldSize)
@@ -250,16 +302,24 @@ enum ReaderCache {
         }
     }
 
-    static func loadRawChapter(bookUrl: String, index: Int) -> String? {
-        let key = rawKey(bookUrl: bookUrl, index: index)
+    static func loadRawChapter(bookUrl: String, index: Int, identity: String) -> String? {
+        let key = rawKey(bookUrl: bookUrl, index: index, identity: identity)
         if let box = memoryCache.object(forKey: key as NSString) as? StringBox { return box.value }
-        let target = file([bookUrl, "raw", String(index)])
+        let target = file([commentCacheVersion, identity, bookUrl, "raw", String(index)])
         guard let data = try? Data(contentsOf: target),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return nil }
-        if let raw = object["raw"] {
-            rememberKey(key, cost: raw.utf8.count, object: StringBox(raw))
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["bookUrl"] as? String == bookUrl,
+              object["identity"] as? String == identity,
+              object["version"] as? String == commentCacheVersion,
+              let raw = object["raw"] as? String else { return nil }
+        let savedAt = object["savedAt"] as? TimeInterval ?? 0
+        guard savedAt > 0, Date().timeIntervalSince1970 - savedAt < rawChapterTTL else {
+            forgetKey(key)
+            ioQueue.async { try? FileManager.default.removeItem(at: target) }
+            return nil
         }
-        return object["raw"]
+        rememberKey(key, cost: raw.utf8.count, object: StringBox(raw))
+        return raw
     }
 
     static func loadChapter(bookUrl: String, index: Int, convert: String = "") -> (title: String, text: String)? {
@@ -290,22 +350,31 @@ enum ReaderCache {
 
     /// PF-18：空结果也写缓存（带时间戳，见 dpEmptyTTL），下次进章命中
     /// 新鲜空缓存时直接跳过网络；TTL 到期后由调用方静默刷新。
-    static func saveDP(bookUrl: String, index: Int, markers rawMarkers: [DpMarker], cards rawCards: [DpCard]) {
+    /// key/payload 带来源身份与算法版本，本地/后端/切源后互不串味。
+    static func saveDP(bookUrl: String, index: Int, markers rawMarkers: [DpMarker],
+                       cards rawCards: [DpCard], identity: String) {
         let markers = DpMarker.normalized(rawMarkers)
         let cards = DpCard.normalized(rawCards)
         let savedAt = Date().timeIntervalSince1970
-        rememberKey(dpKey(bookUrl: bookUrl, index: index), cost: markers.count * 64 + cards.count * 256,
-                    object: DPBox(markers: markers, cards: cards, savedAt: savedAt))
+        let scope = generationScope(bookUrl: bookUrl, identity: identity)
+        let generation = generationStore.current(scope)
+        let entry = DPCacheEntry(markers: markers, cards: cards, savedAt: savedAt, identity: identity)
+        rememberKey(dpKey(bookUrl: bookUrl, index: index, identity: identity),
+                    cost: markers.count * 64 + cards.count * 256,
+                    object: DPBox(entry))
         ioQueue.async {
+            guard generationStore.isCurrent(generation, scope: scope) else { return }
             ensureFolder()
             let payload: [String: Any] = [
                 "bookUrl": bookUrl,
+                "identity": identity,
+                "version": commentCacheVersion,
                 "savedAt": savedAt,
                 "markers": markers.map { ["paragraph": $0.paragraph, "count": $0.count, "url": $0.url ?? ""] },
                 "cards": cards.map { ["paragraph": $0.paragraph, "src": $0.src, "alt": $0.alt] },
             ]
             guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-            let target = file([bookUrl, "dp", String(index)])
+            let target = file([commentCacheVersion, identity, bookUrl, "dp", String(index)])
             let oldSize = fileSize(at: target)
             try? data.write(to: target, options: .atomic)
             noteFileSizeChanged(at: target, oldSize: oldSize)
@@ -313,87 +382,119 @@ enum ReaderCache {
         }
     }
 
-    static func loadDP(bookUrl: String, index: Int) -> DPCacheEntry? {
-        let key = dpKey(bookUrl: bookUrl, index: index)
-        if let box = memoryCache.object(forKey: key as NSString) as? DPBox {
-            return DPCacheEntry(markers: box.markers, cards: box.cards, savedAt: box.savedAt)
+    static func loadDP(bookUrl: String, index: Int, identity: String) -> DPCacheEntry? {
+        let key = dpKey(bookUrl: bookUrl, index: index, identity: identity)
+        if let box = memoryCache.object(forKey: key as NSString) as? DPBox,
+           box.entry.identity == identity {
+            return box.entry
         }
-        let target = file([bookUrl, "dp", String(index)])
-        guard let data = try? Data(contentsOf: target) else { return nil }
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let target = file([commentCacheVersion, identity, bookUrl, "dp", String(index)])
+        guard let data = try? Data(contentsOf: target),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["bookUrl"] as? String == bookUrl,
+              object["identity"] as? String == identity,
+              object["version"] as? String == commentCacheVersion else { return nil }
         let markerData = try? JSONSerialization.data(withJSONObject: object["markers"] ?? [])
         let cardData = try? JSONSerialization.data(withJSONObject: object["cards"] ?? [])
         let markers = markerData.flatMap { try? JSONDecoder().decode([DpMarker].self, from: $0) } ?? []
         let cards = cardData.flatMap { try? JSONDecoder().decode([DpCard].self, from: $0) } ?? []
-        // 旧版本缓存没有 savedAt：退回文件修改时间；都拿不到视为已过期
-        //（savedAt = 0，下次进章静默刷新），不直接丢弃旧内容。
-        var savedAt = object["savedAt"] as? TimeInterval
-        if savedAt == nil,
-           let mtime = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date {
-            savedAt = mtime.timeIntervalSince1970
-        }
-        let entry = DPCacheEntry(markers: DpMarker.normalized(markers), cards: DpCard.normalized(cards), savedAt: savedAt ?? 0)
-        rememberKey(key, cost: markers.count * 64 + cards.count * 256,
-                    object: DPBox(markers: entry.markers, cards: entry.cards, savedAt: entry.savedAt))
+        let savedAt = object["savedAt"] as? TimeInterval ?? 0
+        let entry = DPCacheEntry(
+            markers: DpMarker.normalized(markers),
+            cards: DpCard.normalized(cards),
+            savedAt: savedAt,
+            identity: identity
+        )
+        rememberKey(key, cost: entry.markers.count * 64 + entry.cards.count * 256,
+                    object: DPBox(entry))
         return entry
     }
 
-    static func clearDP(bookUrl: String, index: Int) {
-        forgetKey(dpKey(bookUrl: bookUrl, index: index))
-        let target = file([bookUrl, "dp", String(index)])
-        let size = fileSize(at: target)
-        try? FileManager.default.removeItem(at: target)
-        if size > 0 { AppCache.noteReaderBytesChanged(by: -size) }
+    static func clearDP(bookUrl: String, index: Int, identity: String) {
+        generationStore.bump(generationScope(bookUrl: bookUrl, identity: identity))
+        forgetKey(dpKey(bookUrl: bookUrl, index: index, identity: identity))
+        let target = file([commentCacheVersion, identity, bookUrl, "dp", String(index)])
+        ioQueue.async {
+            let size = fileSize(at: target)
+            try? FileManager.default.removeItem(at: target)
+            if size > 0 { AppCache.noteReaderBytesChanged(by: -size) }
+        }
     }
 
     /// 清掉某一章的正文、原始正文、段评和讨论缓存，用于密钥占位/错误正文重试。
     /// 转换后文本存在独立 key 下，一并清除（已知转换模式只有 tw/cn）。
-    static func clearChapter(bookUrl: String, index: Int) {
+    /// 评论部分按 identity 清；identity 为空时只清正文，不误删其它来源评论。
+    static func clearChapter(bookUrl: String, index: Int, identity: String = "") {
         forgetKey(chapterKey(bookUrl: bookUrl, index: index))
         forgetKey(chapterKey(bookUrl: bookUrl, index: index, convert: "tw"))
         forgetKey(chapterKey(bookUrl: bookUrl, index: index, convert: "cn"))
-        forgetKey(rawKey(bookUrl: bookUrl, index: index))
-        forgetKey(dpKey(bookUrl: bookUrl, index: index))
-        forgetKey(discussionsKey(bookUrl: bookUrl, index: index))
+        if !identity.isEmpty {
+            generationStore.bump(generationScope(bookUrl: bookUrl, identity: identity))
+            forgetKey(rawKey(bookUrl: bookUrl, index: index, identity: identity))
+            forgetKey(dpKey(bookUrl: bookUrl, index: index, identity: identity))
+            forgetKey(discussionsKey(bookUrl: bookUrl, index: index, identity: identity))
+            forgetKeys(withPrefix: "panel|\(commentCacheVersion)|\(identity)|\(bookUrl)|\(index)|")
+        }
         let suffix = String(index)
         let chapterTarget = file([bookUrl, "chapter", suffix])
         let chapterTwTarget = file([bookUrl, "chapter", suffix, "tw"])
         let chapterCnTarget = file([bookUrl, "chapter", suffix, "cn"])
-        let hadChapter = FileManager.default.fileExists(atPath: chapterTarget.path)
-        var removedBytes: Int64 = 0
-        for target in [chapterTarget, chapterTwTarget, chapterCnTarget,
-                       file([bookUrl, "raw", suffix]),
-                       file([bookUrl, "dp", suffix]), file([bookUrl, "comments", suffix])] {
-            removedBytes += fileSize(at: target)
+        var targets = [chapterTarget, chapterTwTarget, chapterCnTarget]
+        if !identity.isEmpty {
+            targets.append(file([commentCacheVersion, identity, bookUrl, "raw", suffix]))
+            targets.append(file([commentCacheVersion, identity, bookUrl, "dp", suffix]))
+            targets.append(file([commentCacheVersion, identity, bookUrl, "comments", suffix]))
         }
-        try? FileManager.default.removeItem(at: chapterTarget)
-        try? FileManager.default.removeItem(at: chapterTwTarget)
-        try? FileManager.default.removeItem(at: chapterCnTarget)
-        if hadChapter { noteChapterCountChanged(bookUrl: bookUrl, by: -1) }
-        try? FileManager.default.removeItem(at: file([bookUrl, "raw", suffix]))
-        try? FileManager.default.removeItem(at: file([bookUrl, "dp", suffix]))
-        try? FileManager.default.removeItem(at: file([bookUrl, "comments", suffix]))
-        if removedBytes > 0 { AppCache.noteReaderBytesChanged(by: -removedBytes) }
+        ioQueue.async {
+            let hadChapter = FileManager.default.fileExists(atPath: chapterTarget.path)
+            var removedBytes: Int64 = 0
+            for target in targets {
+                removedBytes += fileSize(at: target)
+                try? FileManager.default.removeItem(at: target)
+            }
+            if hadChapter { noteChapterCountChanged(bookUrl: bookUrl, by: -1) }
+            if removedBytes > 0 { AppCache.noteReaderBytesChanged(by: -removedBytes) }
+            if !identity.isEmpty {
+                removeCommentFiles(bookUrl: bookUrl, identity: identity, index: index)
+            }
+        }
     }
 
-    /// 本地书源切线路后，整本书的段评网页地址都可能失效，统一清掉。
-    static func clearAllDP(bookUrl: String) {
-        // 只逐出本段评内存；章节正文/目录不受影响。
-        forgetKeys(withPrefix: "dp|\(bookUrl)|")
+    /// 切源/切线路后清掉整本书的 DP、discussions、panel 与 raw 评论缓存。
+    /// 先 bump 代次阻止旧异步写复活，再清内存；磁盘删除进同一串行队列，
+    /// 排在清理前已开始的写之后，最终状态一定是已删除。
+    static func clearAllCommentCaches(bookUrl: String, identity: String) {
+        generationStore.bump(generationScope(bookUrl: bookUrl, identity: identity))
+        forgetKeys(withPrefix: "dp|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
+        forgetKeys(withPrefix: "comments|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
+        forgetKeys(withPrefix: "panel|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
+        forgetKeys(withPrefix: "raw|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
+        ioQueue.async {
+            removeCommentFiles(bookUrl: bookUrl, identity: identity, index: nil)
+        }
+    }
 
+    /// 兼容旧调用名；语义已扩展为整套评论缓存，不再只清 DP。
+    static func clearAllDP(bookUrl: String, identity: String) {
+        clearAllCommentCaches(bookUrl: bookUrl, identity: identity)
+    }
+
+    private static func removeCommentFiles(bookUrl: String, identity: String, index: Int?) {
         guard let names = try? FileManager.default.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else { return }
         var removedBytes = 0
-        for url in names {
-            // PF-19：卡片原图是 .png，不参与 JSON 缓存扫描。
-            guard url.pathExtension == "json" else { continue }
+        for url in names where url.pathExtension == "json" {
             guard let data = try? Data(contentsOf: url),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   object["bookUrl"] as? String == bookUrl,
-                  object["markers"] != nil else { continue }
+                  object["identity"] as? String == identity,
+                  object["version"] as? String == commentCacheVersion else { continue }
+            // index 非 nil 时只删该章面板；DP/discussions/raw 已按确定文件名删，
+            // 这里主要补面板这类文件名含 tab/sort/URL 的条目。
+            if let index, object["index"] as? Int != index { continue }
             removedBytes += data.count
             try? FileManager.default.removeItem(at: url)
         }
@@ -403,22 +504,42 @@ enum ReaderCache {
     private struct DiscussionsPayload: Codable {
         let bookUrl: String
         let discussions: [ParagraphDiscussion]
-        /// 写入时间（Unix 秒）：旧缓存无此字段时为 nil，视为已过期。
         let savedAt: TimeInterval?
+        let identity: String?
+        let version: String?
+        let markerFingerprint: String?
+        let complete: Bool?
+        let failedParagraphs: [Int]?
     }
 
-    /// 段评/神评论/本章说内容也落本机缓存：读过一次后，回上一章本章说不用再等网络。
-    /// PF-19：带 savedAt，24h TTL，过期后后台静默刷新、先显示旧缓存。
-    static func saveDiscussions(bookUrl: String, index: Int, discussions rawDiscussions: [ParagraphDiscussion]) {
+    /// 热评/本章说内容落本机缓存。partial 结果也保存以便先展示，
+    /// 但 complete=false 且 isFresh 恒为 false，下次进章必须重试补齐。
+    static func saveDiscussions(bookUrl: String, index: Int,
+                                discussions rawDiscussions: [ParagraphDiscussion],
+                                identity: String, markerFingerprint: String,
+                                complete: Bool, failedParagraphs: [Int] = []) {
         let discussions = ParagraphDiscussion.normalized(rawDiscussions)
         let savedAt = Date().timeIntervalSince1970
-        rememberKey(discussionsKey(bookUrl: bookUrl, index: index),
-                    cost: discussions.count * 512, object: DiscussionsBox(discussions, savedAt: savedAt))
+        let scope = generationScope(bookUrl: bookUrl, identity: identity)
+        let generation = generationStore.current(scope)
+        let entry = DiscussionsCacheEntry(
+            discussions: discussions, savedAt: savedAt, identity: identity,
+            markerFingerprint: markerFingerprint, complete: complete,
+            failedParagraphs: Array(Set(failedParagraphs)).sorted()
+        )
+        rememberKey(discussionsKey(bookUrl: bookUrl, index: index, identity: identity),
+                    cost: discussions.count * 512, object: DiscussionsBox(entry))
         ioQueue.async {
+            guard generationStore.isCurrent(generation, scope: scope) else { return }
             ensureFolder()
-            let payload = DiscussionsPayload(bookUrl: bookUrl, discussions: discussions, savedAt: savedAt)
+            let payload = DiscussionsPayload(
+                bookUrl: bookUrl, discussions: discussions, savedAt: savedAt,
+                identity: identity, version: commentCacheVersion,
+                markerFingerprint: markerFingerprint, complete: complete,
+                failedParagraphs: entry.failedParagraphs
+            )
             guard let data = try? JSONEncoder().encode(payload) else { return }
-            let target = file([bookUrl, "comments", String(index)])
+            let target = file([commentCacheVersion, identity, bookUrl, "comments", String(index)])
             let oldSize = fileSize(at: target)
             try? data.write(to: target, options: .atomic)
             noteFileSizeChanged(at: target, oldSize: oldSize)
@@ -426,24 +547,29 @@ enum ReaderCache {
         }
     }
 
-    static func loadDiscussions(bookUrl: String, index: Int) -> DiscussionsCacheEntry? {
-        let key = discussionsKey(bookUrl: bookUrl, index: index)
-        if let box = memoryCache.object(forKey: key as NSString) as? DiscussionsBox {
-            return DiscussionsCacheEntry(discussions: box.discussions, savedAt: box.savedAt)
+    static func loadDiscussions(bookUrl: String, index: Int, identity: String) -> DiscussionsCacheEntry? {
+        let key = discussionsKey(bookUrl: bookUrl, index: index, identity: identity)
+        if let box = memoryCache.object(forKey: key as NSString) as? DiscussionsBox,
+           box.entry.identity == identity {
+            return box.entry
         }
-        let target = file([bookUrl, "comments", String(index)])
+        let target = file([commentCacheVersion, identity, bookUrl, "comments", String(index)])
         guard let data = try? Data(contentsOf: target),
-              let payload = try? JSONDecoder().decode(DiscussionsPayload.self, from: data) else { return nil }
-        // 旧版本缓存没有 savedAt：退回文件修改时间；都拿不到视为已过期
-        //（savedAt = 0，下次进章静默刷新），不直接丢弃旧内容。
-        var savedAt = payload.savedAt
-        if savedAt == nil,
-           let mtime = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date {
-            savedAt = mtime.timeIntervalSince1970
-        }
-        let entry = DiscussionsCacheEntry(discussions: ParagraphDiscussion.normalized(payload.discussions), savedAt: savedAt ?? 0)
-        rememberKey(key, cost: payload.discussions.count * 512,
-                    object: DiscussionsBox(entry.discussions, savedAt: entry.savedAt))
+              let payload = try? JSONDecoder().decode(DiscussionsPayload.self, from: data),
+              payload.bookUrl == bookUrl,
+              payload.identity == identity,
+              payload.version == commentCacheVersion,
+              let fingerprint = payload.markerFingerprint else { return nil }
+        let entry = DiscussionsCacheEntry(
+            discussions: ParagraphDiscussion.normalized(payload.discussions),
+            savedAt: payload.savedAt ?? 0,
+            identity: identity,
+            markerFingerprint: fingerprint,
+            complete: payload.complete ?? false,
+            failedParagraphs: payload.failedParagraphs ?? []
+        )
+        rememberKey(key, cost: entry.discussions.count * 512,
+                    object: DiscussionsBox(entry))
         return entry
     }
 
@@ -475,17 +601,30 @@ enum ReaderCache {
         try? Data(contentsOf: cardImageFile(for: key))
     }
 
-    /// 需求 2：去白规则变了，旧的已洗卡片图（磁盘 cardimg-*.png）全部失效，
-    /// 一次性删掉，之后按新规则重新下载/清洗；内存层随 key 的 v3 前缀一起失效。
-    static func clearAllCardImages() {
-        ioQueue.async {
+    /// 清洗规则/缓存版本变化时删掉旧卡片图。同步完成并返回是否成功，
+    /// 调用方只在成功后置版本标志；字节记账随删除一并扣减。
+    @discardableResult
+    static func clearAllCardImages() -> Bool {
+        var success = true
+        ioQueue.sync {
             guard let files = try? FileManager.default.contentsOfDirectory(
                 at: root, includingPropertiesForKeys: nil
-            ) else { return }
-            for url in files where url.lastPathComponent.hasPrefix("cardimg-") {
-                try? FileManager.default.removeItem(at: url)
+            ) else {
+                success = false
+                return
             }
+            var removed: Int64 = 0
+            for url in files where url.lastPathComponent.hasPrefix("cardimg-") {
+                removed += fileSize(at: url)
+                do {
+                    try FileManager.default.removeItem(at: url)
+                } catch {
+                    success = false
+                }
+            }
+            if removed > 0 { AppCache.noteReaderBytesChanged(by: -removed) }
         }
+        return success
     }
 
     struct CachedDpPanel: Codable {
@@ -496,28 +635,73 @@ enum ReaderCache {
         let img: Int
         let audio: Int
         let hasMore: Bool
+        let savedAt: TimeInterval?
+        let identity: String?
+        let version: String?
+        let index: Int?
+        let paragraph: Int?
+        let panelURLHash: String?
+
+        init(bookUrl: String, comments: [DpComment], total: Int, all: Int, img: Int,
+             audio: Int, hasMore: Bool, savedAt: TimeInterval? = nil,
+             identity: String? = nil, version: String? = nil, index: Int? = nil,
+             paragraph: Int? = nil, panelURLHash: String? = nil) {
+            self.bookUrl = bookUrl
+            self.comments = comments
+            self.total = total
+            self.all = all
+            self.img = img
+            self.audio = audio
+            self.hasMore = hasMore
+            self.savedAt = savedAt
+            self.identity = identity
+            self.version = version
+            self.index = index
+            self.paragraph = paragraph
+            self.panelURLHash = panelURLHash
+        }
+
+        func isFresh(tab: String, now: Date = Date()) -> Bool {
+            guard let savedAt, savedAt > 0 else { return false }
+            let ttl = tab == "raw" ? ReaderCache.rawPanelTTL : ReaderCache.panelTTL
+            return now.timeIntervalSince1970 - savedAt < ttl
+        }
     }
 
     static func saveDpPanel(bookUrl: String, index: Int, paragraph: Int,
                             tab: String, sort: String, comments: [DpComment],
-                            total: Int, counts: DpCounts, hasMore: Bool) {
-        guard !comments.isEmpty else { return }
-        ensureFolder()
+                            total: Int, counts: DpCounts, hasMore: Bool,
+                            identity: String, panelURL: String? = nil) {
+        let normalizedComments = DpComment.normalized(comments)
+        let normalizedCounts = counts.normalized
+        let savedAt = Date().timeIntervalSince1970
+        let scope = generationScope(bookUrl: bookUrl, identity: identity)
+        let generation = generationStore.current(scope)
         let payload = CachedDpPanel(
             bookUrl: bookUrl,
-            comments: DpComment.normalized(comments),
-            total: total,
-            all: counts.all,
-            img: counts.img,
-            audio: counts.audio,
-            hasMore: hasMore
+            comments: normalizedComments,
+            total: max(0, total),
+            all: normalizedCounts.all,
+            img: normalizedCounts.img,
+            audio: normalizedCounts.audio,
+            hasMore: hasMore,
+            savedAt: savedAt,
+            identity: identity,
+            version: commentCacheVersion,
+            index: index,
+            paragraph: paragraph,
+            panelURLHash: hash([panelURL ?? ""])
         )
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        let key = panelKey(bookUrl: bookUrl, index: index, paragraph: paragraph, tab: tab, sort: sort)
-        rememberKey(key, cost: data.count, object: PanelBox(payload))
-        let target = file([bookUrl, "panel", String(index), String(paragraph), tab, sort])
-        let oldSize = fileSize(at: target)
+        let key = panelKey(bookUrl: bookUrl, index: index, paragraph: paragraph, tab: tab, sort: sort,
+                           identity: identity, panelURL: panelURL)
+        rememberKey(key, cost: normalizedComments.count * 512, object: PanelBox(payload))
+        let target = file([commentCacheVersion, identity, bookUrl, "panel", String(index),
+                           String(paragraph), tab, sort, hash([panelURL ?? ""])])
         ioQueue.async {
+            guard generationStore.isCurrent(generation, scope: scope) else { return }
+            ensureFolder()
+            guard let data = try? JSONEncoder().encode(payload) else { return }
+            let oldSize = fileSize(at: target)
             try? data.write(to: target, options: .atomic)
             noteFileSizeChanged(at: target, oldSize: oldSize)
             AppCache.enforceLimitIfNeeded()
@@ -525,21 +709,85 @@ enum ReaderCache {
     }
 
     static func loadDpPanel(bookUrl: String, index: Int, paragraph: Int,
-                            tab: String, sort: String) -> CachedDpPanel? {
-        let key = panelKey(bookUrl: bookUrl, index: index, paragraph: paragraph, tab: tab, sort: sort)
-        if let box = memoryCache.object(forKey: key as NSString) as? PanelBox {
-            var panel = box.panel
-            panel = CachedDpPanel(bookUrl: panel.bookUrl, comments: DpComment.normalized(panel.comments), total: panel.total, all: panel.all, img: panel.img, audio: panel.audio, hasMore: panel.hasMore)
-            return panel
+                            tab: String, sort: String, identity: String,
+                            panelURL: String? = nil) -> CachedDpPanel? {
+        let key = panelKey(bookUrl: bookUrl, index: index, paragraph: paragraph, tab: tab, sort: sort,
+                           identity: identity, panelURL: panelURL)
+        if let box = memoryCache.object(forKey: key as NSString) as? PanelBox,
+           box.panel.identity == identity,
+           box.panel.version == commentCacheVersion {
+            return normalizedPanel(box.panel)
         }
-        let target = file([bookUrl, "panel", String(index), String(paragraph), tab, sort])
+        let target = file([commentCacheVersion, identity, bookUrl, "panel", String(index),
+                           String(paragraph), tab, sort, hash([panelURL ?? ""])])
         guard let data = try? Data(contentsOf: target),
               let payload = try? JSONDecoder().decode(CachedDpPanel.self, from: data),
               payload.bookUrl == bookUrl,
-              !payload.comments.isEmpty else { return nil }
-        let normalized = CachedDpPanel(bookUrl: payload.bookUrl, comments: DpComment.normalized(payload.comments), total: payload.total, all: payload.all, img: payload.img, audio: payload.audio, hasMore: payload.hasMore)
+              payload.identity == identity,
+              payload.version == commentCacheVersion,
+              payload.index == index,
+              payload.paragraph == paragraph,
+              payload.panelURLHash == hash([panelURL ?? ""]) else { return nil }
+        let normalized = normalizedPanel(payload)
         rememberKey(key, cost: data.count, object: PanelBox(normalized))
         return normalized
+    }
+
+    private static func normalizedPanel(_ panel: CachedDpPanel) -> CachedDpPanel {
+        CachedDpPanel(
+            bookUrl: panel.bookUrl,
+            comments: DpComment.normalized(panel.comments),
+            total: max(0, panel.total),
+            all: max(0, panel.all),
+            img: max(0, panel.img),
+            audio: max(0, panel.audio),
+            hasMore: panel.hasMore,
+            savedAt: panel.savedAt,
+            identity: panel.identity,
+            version: panel.version,
+            index: panel.index,
+            paragraph: panel.paragraph,
+            panelURLHash: panel.panelURLHash
+        )
+    }
+
+    // MARK: - 异步读缓存（避免 MainActor 同步读盘/解码）
+
+    static func loadDPAsync(bookUrl: String, index: Int, identity: String) async -> DPCacheEntry? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: loadDP(bookUrl: bookUrl, index: index, identity: identity))
+            }
+        }
+    }
+
+    static func loadDiscussionsAsync(bookUrl: String, index: Int, identity: String) async -> DiscussionsCacheEntry? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: loadDiscussions(bookUrl: bookUrl, index: index, identity: identity))
+            }
+        }
+    }
+
+    static func loadDpPanelAsync(bookUrl: String, index: Int, paragraph: Int,
+                                 tab: String, sort: String, identity: String,
+                                 panelURL: String? = nil) async -> CachedDpPanel? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: loadDpPanel(
+                    bookUrl: bookUrl, index: index, paragraph: paragraph,
+                    tab: tab, sort: sort, identity: identity, panelURL: panelURL
+                ))
+            }
+        }
+    }
+
+    static func loadRawChapterAsync(bookUrl: String, index: Int, identity: String) async -> String? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: loadRawChapter(bookUrl: bookUrl, index: index, identity: identity))
+            }
+        }
     }
 
     /// 这本书是否还有本机缓存（用于清理后校验）。
@@ -577,6 +825,7 @@ enum ReaderCache {
     /// 只清除这本书的本机缓存；返回删除后是否已不存在该书缓存。
     @discardableResult
     static func clear(bookUrl: String) -> Bool {
+        generationStore.bumpAll()
         // 先读出目录标题，再删 TOC；否则下面认领旧缓存的标题集合永远是空的。
         let tocTitles: Set<String> = {
             guard let data = try? Data(contentsOf: file([bookUrl, "toc"])),
@@ -658,6 +907,7 @@ enum ReaderCache {
     }
 
     static func clear() {
+        generationStore.bumpAll()
         forgetAllMemory()
         invalidateCountsIndex()
         AppCache.resetReaderBytesCache()

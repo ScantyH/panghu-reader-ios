@@ -1,91 +1,124 @@
 import Foundation
 
-/// 本地书源段评面板页（起点系）HTML 解析。
+/// 本地书源段评面板 HTML 解析。
 ///
-/// 面板页首屏 HTML 里内嵌 `window.__QD_BOOT__` JSON（后端 `reader3.js` 的
-/// HTML 兜底用的就是同一份数据），其中 `page.Data.DataList` 是本段评论首屏
-/// 列表，`counts.all` / `page.total` 是本段评论总数。字段形态与后端
-/// `mapComment` 保持一致（大写 PascalCase 为主，兼顾小写）。
-///
-/// 只解析最有把握的起点系结构；结构对不上、取不到、JSON 损坏、解析出
-/// 0 条有效评论时一律返回 nil，调用方退回 WebView 面板，不编造评论。
-/// 非起点系源站（面板页没有 `__QD_BOOT__`）同样返回 nil、走空态。
+/// 起点系书源的面板页内嵌 `window.__QD_BOOT__ = {...}` JSON，首屏评论在
+/// `page.Data.DataList`。本地模式没有后端 reader3 可用，只能从这份首屏
+/// 数据里还原原生评论：保留纯图片/纯音频/空正文评论、相对 URL、counts、
+/// 内嵌楼中楼与稳定 ID；异常数字/日期全部钳制，不 trap。
+/// 解析在调用方放到后台任务执行；正则与 formatter 在此复用。
 enum LocalDpPanelParser {
-
     struct ParsedPanel {
-        /// 首屏原始顺序的全部评论（未做 tab/sort 过滤，未分页）。
         let comments: [DpComment]
         let total: Int
         let counts: DpCounts
+        /// true 表示刷新失败后返回的是过期 raw 缓存，Top-3 不能算精确完整。
+        var isStaleCache: Bool = false
     }
 
-    static func parse(html: String) -> ParsedPanel? {
-        guard let boot = extractBootJSON(from: html),
-              let root = try? JSONSerialization.jsonObject(with: boot) as? [String: Any] else {
+    private static let maxHTMLBytes = 20 * 1024 * 1024
+    private static let maxComments = 1000
+
+    private static let bootRegex = try? NSRegularExpression(
+        pattern: #"(?:window\s*\.\s*)?__QD_BOOT__\s*="#
+    )
+    private static let imgRegex = try? NSRegularExpression(
+        pattern: #"<img[^>]+src\s*=\s*["']([^"']+)["'][^>]*>"#,
+        options: [.caseInsensitive]
+    )
+    private static let tagRegex = try? NSRegularExpression(pattern: "<[^>]+>")
+    private static let whitespaceRegex = try? NSRegularExpression(pattern: #"\s+"#)
+
+    private static let formatterLock = NSLock()
+    private static let dateFormatters: [DateFormatter] = [
+        "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy/MM/dd HH:mm:ss",
+        "yyyy-MM-dd", "MM-dd HH:mm",
+    ].map { format in
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = format
+        return formatter
+    }
+    private static let isoFormatter = ISO8601DateFormatter()
+
+    /// 从面板 HTML 里提取首屏评论。识别到 QD 结构但确实 0 条时返回空面板
+    /// （与“解析不出/只有网页”区分）；结构不识别返回 nil。
+    static func parse(html: String, baseURL: URL? = nil) -> ParsedPanel? {
+        guard html.utf8.count <= maxHTMLBytes,
+              let boot = extractBootJSON(from: html) else { return nil }
+        let page = dict(boot["page"]) ?? dict(boot["Page"]) ?? boot
+        let data = dict(page["Data"]) ?? dict(page["data"]) ?? page
+        let rawList = array(data["DataList"]) ?? array(data["dataList"])
+            ?? array(data["List"]) ?? array(data["list"])
+            ?? array(page["DataList"]) ?? array(boot["DataList"])
+        let countsDict = dict(data["Counts"]) ?? dict(data["counts"])
+            ?? dict(page["Counts"]) ?? dict(boot["Counts"]) ?? dict(boot["counts"])
+        let total = firstPositiveInt([
+            data["Total"], data["total"], data["Count"], data["count"],
+            page["Total"], page["total"], boot["Total"], boot["total"],
+            countsDict?["All"], countsDict?["all"], countsDict?["Total"],
+        ])
+        guard let rawList else {
+            // 结构已识别且总数为 0：真空面板；否则视为解析失败走网页兜底。
+            if total == 0, dict(page["Data"]) != nil || dict(boot["page"]) != nil {
+                return ParsedPanel(comments: [], total: 0, counts: .zero)
+            }
             return nil
         }
-        let page = root["page"] as? [String: Any]
-        let data = page?["Data"] as? [String: Any]
-        var raw: [[String: Any]] = []
-        if let list = data?["DataList"] as? [[String: Any]] {
-            raw = list
-        } else if let list = page?["data"] as? [[String: Any]] {
-            raw = list
-        } else if let list = page?["DataList"] as? [[String: Any]] {
-            raw = list
-        } else if let list = root["DataList"] as? [[String: Any]] {
-            raw = list
+        var comments: [DpComment] = []
+        comments.reserveCapacity(min(rawList.count, maxComments))
+        for raw in rawList.prefix(maxComments) {
+            guard let item = dict(raw), let comment = mapComment(item, baseURL: baseURL) else { continue }
+            comments.append(comment)
         }
-        let comments = raw.map(mapComment).filter { !$0.content.isEmpty }
-        guard !comments.isEmpty else { return nil }
-        let countsDict = root["counts"] as? [String: Any]
-        // 总数口径与后端一致：counts.all → page.total → Data.TotalCount → 首屏条数。
-        let total = intValue(countsDict, keys: ["all", "All"])
-            ?? intValue(page, keys: ["total", "TotalCount"])
-            ?? intValue(data, keys: ["TotalCount", "total"])
-            ?? raw.count
+        let normalized = DpComment.normalized(comments)
+        if normalized.isEmpty, total > 0 { return nil }
+        let imageCount = normalized.filter { !$0.images.isEmpty }.count
+        let audioCount = normalized.filter { !$0.audio.isEmpty }.count
         let counts = DpCounts(
-            all: total,
-            img: intValue(countsDict, keys: ["img", "Img"]) ?? 0,
-            audio: intValue(countsDict, keys: ["audio", "Audio"]) ?? 0
+            all: max(total, normalized.count, intValue(countsDict?["All"] ?? countsDict?["all"])),
+            img: max(intValue(countsDict?["Img"] ?? countsDict?["img"] ?? countsDict?["Image"]), imageCount),
+            audio: max(intValue(countsDict?["Audio"] ?? countsDict?["audio"]), audioCount)
+        ).normalized
+        return ParsedPanel(
+            comments: normalized,
+            total: max(total, normalized.count),
+            counts: counts
         )
-        return ParsedPanel(comments: comments, total: max(total, comments.count), counts: counts)
     }
 
     // MARK: - __QD_BOOT__ 提取
 
-    /// 从 HTML 里抠出 `window.__QD_BOOT__={...}` 的 JSON 对象。
-    /// 不用 `;window.` 截断（评论正文里也可能出现该字串），改用花括号配对扫描，
-    /// 字符串内的括号不计入（转义引号已处理）。
-    private static func extractBootJSON(from html: String) -> Data? {
-        guard let markerRange = html.range(of: "window.__QD_BOOT__=") else { return nil }
-        var index = markerRange.upperBound
-        while index < html.endIndex && html[index].isWhitespace {
-            index = html.index(after: index)
-        }
+    /// 定位 `__QD_BOOT__ =` 后的 JSON 对象，用括号配平（跳过字符串内括号）截取。
+    private static func extractBootJSON(from html: String) -> [String: Any]? {
+        guard let regex = bootRegex,
+              let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+              let matchRange = Range(match.range, in: html) else { return nil }
+        var index = matchRange.upperBound
+        while index < html.endIndex, html[index].isWhitespace { index = html.index(after: index) }
         guard index < html.endIndex, html[index] == "{" else { return nil }
         var depth = 0
         var inString = false
         var escaped = false
         var cursor = index
         while cursor < html.endIndex {
-            let ch = html[cursor]
+            let char = html[cursor]
             if inString {
-                if escaped {
-                    escaped = false
-                } else if ch == "\\" {
-                    escaped = true
-                } else if ch == "\"" {
-                    inString = false
-                }
-            } else if ch == "\"" {
+                if escaped { escaped = false }
+                else if char == "\\" { escaped = true }
+                else if char == "\"" { inString = false }
+            } else if char == "\"" {
                 inString = true
-            } else if ch == "{" {
+            } else if char == "{" {
                 depth += 1
-            } else if ch == "}" {
+            } else if char == "}" {
                 depth -= 1
                 if depth == 0 {
-                    return String(html[index...cursor]).data(using: .utf8)
+                    let json = String(html[index...cursor])
+                    guard let data = json.data(using: .utf8),
+                          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    else { return nil }
+                    return object
                 }
             }
             cursor = html.index(after: cursor)
@@ -93,166 +126,281 @@ enum LocalDpPanelParser {
         return nil
     }
 
-    // MARK: - 评论映射（与后端 reader3.js mapComment 同字段）
+    // MARK: - 字段映射
 
-    private static func mapComment(_ item: [String: Any]) -> DpComment {
-        let content = stripImageTags(stringValue(item, keys: ["Content", "content"]) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawId = stringValue(item, keys: ["Id", "id"]) ?? ""
-        return DpComment(
-            id: rawId.isEmpty ? UUID().uuidString : rawId,
-            user: stringValue(item, keys: ["UserName", "userName"]) ?? "书友",
-            avatar: urlValue(item, keys: ["UserHeadIcon", "HeadIcon", "Avatar", "UserAvatar"]),
-            content: content,
-            quote: stringValue(item, keys: ["RefferContent", "quote"]) ?? "",
-            agree: intValue(item, keys: ["AgreeAmount", "agree"]) ?? 0,
-            disagree: intValue(item, keys: ["OpposeAmount", "disagree"]) ?? 0,
-            ip: stringValue(item, keys: ["IpLocation", "ip"]) ?? "",
-            time: timeValue(item, keys: ["CreateTime", "createTime"]) ?? 0,
-            images: imageURLs(from: item),
-            audio: urlValue(item, keys: ["AudioUrl", "VoiceUrl", "SoundUrl", "MediaUrl", "Audio", "Voice"]),
-            audioTime: intValue(item, keys: ["AudioTime", "AudioDuration", "VoiceTime", "SoundTime"]) ?? 0,
-            floor: intValue(item, keys: ["Floor", "floor"]) ?? 0,
-            replyCount: intValue(item, keys: ["ReviewCount", "replyCount"]) ?? 0,
-            titles: titles(from: item)
-        )
-    }
-
-    private static func titles(from item: [String: Any]) -> [String] {
-        guard let list = item["TitleInfoList"] as? [[String: Any]] else { return [] }
-        return list
-            .compactMap { stringValue($0, keys: ["TitleName", "titleName"]) }
-            .filter { !$0.isEmpty }
-            .prefix(3)
-            .map { $0 }
-    }
-
-    /// 与后端 commentImages 同口径：多个图片字段 + Content 里的 <img>，去重，最多 6 张。
-    private static func imageURLs(from item: [String: Any]) -> [String] {
-        var out: [String] = []
-        let keys = ["Images", "ImageList", "PicList", "PicUrls", "ImageUrls",
-                    "Pictures", "Attachments", "PicUrl", "ImageUrl", "PictureUrl", "Content"]
-        for key in keys {
-            guard let value = item[key] else { continue }
-            collectImageURLs(value, into: &out)
-        }
-        var seen = Set<String>()
-        return out.filter { seen.insert($0).inserted }.prefix(6).map { $0 }
-    }
-
-    private static func collectImageURLs(_ value: Any, into out: inout [String]) {
-        if let list = value as? [Any] {
-            for element in list { collectImageURLs(element, into: &out) }
-            return
-        }
-        if let dict = value as? [String: Any] {
-            let url = urlValue(dict, keys: ["Url", "url", "Src", "src"])
-            if !url.isEmpty { out.append(url) }
-            return
-        }
-        guard let text = value as? String, !text.isEmpty else { return }
-        // Content 可能是带 <img> 的 HTML，也可能本身就是一条 URL。
-        let pattern = #"<img[^>]+src=["']([^"']+)["']"#
-        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-            let ns = text as NSString
-            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                let src = ns.substring(with: match.range(at: 1))
-                if !src.isEmpty { out.append(src) }
-            }
-        }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("//") {
-            out.append(normalizeURL(trimmed))
-        }
-    }
-
-    private static func stripImageTags(_ text: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"<img[^>]*>"#, options: [.caseInsensitive]) else {
-            return text
-        }
-        let ns = text as NSString
-        return regex.stringByReplacingMatches(in: text, options: [], range: NSRange(location: 0, length: ns.length), withTemplate: "")
-    }
-
-    // MARK: - 宽容取值（与 Models.flexInt/flexString/flexTime 同语义）
-
-    private static func stringValue(_ dict: [String: Any]?, keys: [String]) -> String? {
-        guard let dict else { return nil }
-        for key in keys {
-            guard let value = dict[key] else { continue }
-            if let text = value as? String, !text.isEmpty { return text }
-            if let number = value as? Int { return String(number) }
-            if let number = value as? Double { return String(number) }
-        }
-        return nil
-    }
-
-    private static func intValue(_ dict: [String: Any]?, keys: [String]) -> Int? {
-        guard let dict else { return nil }
-        for key in keys {
-            guard let value = dict[key] else { continue }
-            if let number = value as? Int { return number }
-            if let number = value as? Double { return Int(number) }
-            if let text = value as? String {
-                if let number = Int(text) { return number }
-                if let number = Double(text) { return Int(number) }
-            }
-        }
-        return nil
-    }
-
-    /// 时间戳：数字直接取（毫秒/秒由展示层自适应，与 flexTime 一致）；
-    /// 字符串支持 /Date(毫秒)/、ISO 8601、yyyy-MM-dd HH:mm:ss / yyyy-MM-dd，统一转毫秒。
-    private static func timeValue(_ dict: [String: Any]?, keys: [String]) -> Int? {
-        guard let dict else { return nil }
-        for key in keys {
-            guard let value = dict[key] else { continue }
-            if let number = intValue(dict, keys: [key]) { return number }
-            guard let text = value as? String else { continue }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if trimmed.hasPrefix("/Date("),
-               let start = trimmed.firstIndex(of: "("),
-               let end = trimmed.firstIndex(of: ")") {
-                let digits = trimmed[trimmed.index(after: start)..<end]
-                    .filter { $0.isNumber || $0 == "-" }
-                if let number = Int(digits) { return number }
-            }
-            if let date = ISO8601DateFormatter().date(from: trimmed) {
-                return Int(date.timeIntervalSince1970 * 1000)
-            }
-            for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"] {
-                let formatter = DateFormatter()
-                formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.dateFormat = format
-                if let date = formatter.date(from: trimmed) {
-                    return Int(date.timeIntervalSince1970 * 1000)
+    private static func mapComment(_ item: [String: Any], baseURL: URL?) -> DpComment? {
+        let rawContent = stringValue(item["Content"] ?? item["content"] ?? item["Text"] ?? item["text"])
+        var images = extractImages(from: rawContent, baseURL: baseURL)
+        for key in ["Images", "images", "ImageList", "imageList", "Pics", "pics"] {
+            for raw in array(item[key]) ?? [] {
+                let value: String
+                if let dict = dict(raw) {
+                    value = stringValue(dict["Url"] ?? dict["url"] ?? dict["Src"] ?? dict["src"])
+                } else {
+                    value = stringValue(raw)
+                }
+                if let resolved = resolveMediaURL(value, baseURL: baseURL), !images.contains(resolved) {
+                    images.append(resolved)
                 }
             }
         }
-        return nil
-    }
-
-    /// 取 URL：字符串本身，或 {Url/url/Src/src} 对象。只接受绝对地址
-    /// （// 开头补 https:），相对地址返回空，不猜。
-    private static func urlValue(_ dict: [String: Any]?, keys: [String]) -> String {
-        guard let dict else { return "" }
-        for key in keys {
-            guard let value = dict[key] else { continue }
-            if let text = value as? String {
-                let url = normalizeURL(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                if !url.isEmpty { return url }
-            } else if let nested = value as? [String: Any] {
-                let url = urlValue(nested, keys: ["Url", "url", "Src", "src"])
-                if !url.isEmpty { return url }
+        for key in ["Image", "image", "Img", "img", "Pic", "pic"] {
+            if let resolved = resolveMediaURL(stringValue(item[key]), baseURL: baseURL),
+               !images.contains(resolved) {
+                images.append(resolved)
             }
         }
-        return ""
+        let content = stripHTML(rawContent)
+        let audio = resolveMediaURL(
+            stringValue(item["Audio"] ?? item["audio"] ?? item["AudioUrl"] ?? item["audioUrl"]),
+            baseURL: baseURL
+        ) ?? ""
+        let user = firstNonEmpty([
+            stringValue(item["UserName"] ?? item["userName"] ?? item["NickName"] ?? item["nickname"]),
+            stringValue(dict(item["User"] ?? item["user"])?["Name"]),
+            stringValue(dict(item["User"] ?? item["user"])?["name"]),
+            stringValue(dict(item["User"] ?? item["user"])?["NickName"]),
+        ]) ?? "书友"
+        let avatarRaw = firstNonEmpty([
+            stringValue(item["Avatar"] ?? item["avatar"] ?? item["UserAvatar"] ?? item["HeadImg"]),
+            stringValue(dict(item["User"] ?? item["user"])?["Avatar"]),
+            stringValue(dict(item["User"] ?? item["user"])?["avatar"]),
+        ]) ?? ""
+        let time = timeValue(item["Time"] ?? item["time"] ?? item["CreateTime"] ?? item["createTime"]
+            ?? item["Date"] ?? item["date"] ?? item["PublishTime"])
+        let floor = max(0, intValue(item["Floor"] ?? item["floor"] ?? item["FloorNum"]))
+        let replies = mapReplies(item, baseURL: baseURL)
+        let replyCount = max(
+            intValue(item["ReplyCount"] ?? item["replyCount"] ?? item["Replies"] ?? item["ChildCount"]),
+            replies.count
+        )
+        let rawID = stringValue(item["Id"] ?? item["id"] ?? item["ReviewId"] ?? item["reviewId"]
+            ?? item["CommentId"] ?? item["commentId"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = rawID.isEmpty
+            ? DpComment.stableID(user: user, content: content, time: time, floor: floor,
+                                 images: images, audio: audio)
+            : rawID
+        return DpComment(
+            id: id,
+            user: user,
+            avatar: resolveMediaURL(avatarRaw, baseURL: baseURL) ?? "",
+            content: content,
+            quote: stripHTML(stringValue(item["Quote"] ?? item["quote"] ?? item["Original"])),
+            agree: max(0, intValue(item["Agree"] ?? item["agree"] ?? item["LikeCount"]
+                ?? item["likeCount"] ?? item["Likes"] ?? item["VoteCount"])),
+            disagree: max(0, intValue(item["Disagree"] ?? item["disagree"])),
+            ip: stringValue(item["Ip"] ?? item["ip"] ?? item["IP"]),
+            time: time,
+            images: images,
+            audio: audio,
+            audioTime: max(0, intValue(item["AudioTime"] ?? item["audioTime"] ?? item["Duration"])),
+            floor: floor,
+            replyCount: replyCount,
+            titles: titlesValue(item),
+            replies: replies
+        )
     }
 
-    private static func normalizeURL(_ text: String) -> String {
-        if text.hasPrefix("//") { return "https:" + text }
-        if text.hasPrefix("http://") || text.hasPrefix("https://") { return text }
-        return ""
+    private static func mapReplies(_ item: [String: Any], baseURL: URL?) -> [DpReply] {
+        for key in ["ReplyList", "replyList", "RepliesList", "ChildList", "children",
+                    "Children", "SubList", "ReviewList"] {
+            guard let rawList = array(item[key]), !rawList.isEmpty else { continue }
+            let replies = rawList.prefix(200).compactMap { raw -> DpReply? in
+                guard let dict = dict(raw) else { return nil }
+                let user = firstNonEmpty([
+                    stringValue(dict["UserName"] ?? dict["userName"] ?? dict["NickName"]),
+                    stringValue(self.dict(dict["User"] ?? dict["user"])?["Name"]),
+                ]) ?? "书友"
+                let content = stripHTML(stringValue(dict["Content"] ?? dict["content"] ?? dict["Text"]))
+                let time = timeValue(dict["Time"] ?? dict["time"] ?? dict["CreateTime"])
+                let floor = max(0, intValue(dict["Floor"] ?? dict["floor"]))
+                let rawID = stringValue(dict["Id"] ?? dict["id"] ?? dict["ReviewId"])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return DpReply(
+                    id: rawID.isEmpty
+                        ? DpComment.stableID(user: user, content: content, time: time,
+                                             floor: floor, images: [], audio: "")
+                        : rawID,
+                    user: user,
+                    avatar: resolveMediaURL(
+                        stringValue(dict["Avatar"] ?? dict["avatar"]), baseURL: baseURL) ?? "",
+                    content: content,
+                    quote: stripHTML(stringValue(dict["Quote"] ?? dict["quote"])),
+                    agree: max(0, intValue(dict["Agree"] ?? dict["agree"] ?? dict["LikeCount"])),
+                    time: time,
+                    floor: floor,
+                    titles: titlesValue(dict)
+                )
+            }
+            if !replies.isEmpty { return DpReply.normalized(replies) }
+        }
+        return []
+    }
+
+    private static func titlesValue(_ item: [String: Any]) -> [String] {
+        var titles: [String] = []
+        for key in ["Titles", "titles", "TitleList", "Badges", "badges"] {
+            for raw in array(item[key]) ?? [] {
+                let value: String
+                if let dict = dict(raw) {
+                    value = stringValue(dict["Name"] ?? dict["name"] ?? dict["Title"] ?? dict["title"])
+                } else {
+                    value = stringValue(raw)
+                }
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, !titles.contains(trimmed) { titles.append(trimmed) }
+            }
+        }
+        return titles
+    }
+
+    // MARK: - 值转换（全部安全钳制）
+
+    private static func dict(_ value: Any?) -> [String: Any]? { value as? [String: Any] }
+    private static func array(_ value: Any?) -> [Any]? { value as? [Any] }
+
+    private static func stringValue(_ value: Any?) -> String {
+        switch value {
+        case let string as String: return string
+        case let number as NSNumber:
+            let double = number.doubleValue
+            guard double.isFinite else { return "" }
+            if double.rounded() == double, abs(double) < 9_007_199_254_740_992 {
+                return String(Int64(double))
+            }
+            return String(double)
+        default: return ""
+        }
+    }
+
+    private static func firstNonEmpty(_ values: [String]) -> String? {
+        values.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    private static func firstPositiveInt(_ values: [Any?]) -> Int {
+        for value in values {
+            let int = intValue(value)
+            if int > 0 { return int }
+        }
+        return 0
+    }
+
+    /// 超大数、inf/nan、带千分位/单位的字符串都不 trap，钳制到合理范围。
+    private static func intValue(_ value: Any?) -> Int {
+        let cap = 2_000_000_000
+        switch value {
+        case let number as NSNumber:
+            let double = number.doubleValue
+            guard double.isFinite else { return 0 }
+            return min(cap, max(-cap, Int(min(Double(cap), max(Double(-cap), double)))))
+        case let string as String:
+            let cleaned = string
+                .replacingOccurrences(of: ",", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let int = Int(cleaned) { return min(cap, max(-cap, int)) }
+            if let double = Double(cleaned), double.isFinite {
+                return min(cap, max(-cap, Int(min(Double(cap), max(Double(-cap), double)))))
+            }
+            // “1.2万”这类展示值：只取数字部分粗算，避免整段丢失。
+            let digits = cleaned.filter { $0.isNumber || $0 == "." || $0 == "-" }
+            if let double = Double(digits), double.isFinite {
+                let multiplier = cleaned.contains("万") ? 10_000.0 : 1.0
+                let scaled = double * multiplier
+                return min(cap, max(-cap, Int(min(Double(cap), max(Double(-cap), scaled)))))
+            }
+            return 0
+        default:
+            return 0
+        }
+    }
+
+    /// 秒/毫秒时间戳与日期字符串统一成毫秒，钳制在 1970…9999 年内。
+    private static func timeValue(_ value: Any?) -> Int {
+        let cap = 253_402_300_799_000
+        switch value {
+        case let number as NSNumber:
+            let double = number.doubleValue
+            guard double.isFinite, double > 0 else { return 0 }
+            let milliseconds = double < 100_000_000_000 ? double * 1000 : double
+            return min(cap, max(0, Int(min(Double(cap), milliseconds))))
+        case let string as String:
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let double = Double(trimmed), double.isFinite, double > 0 {
+                let milliseconds = double < 100_000_000_000 ? double * 1000 : double
+                return min(cap, max(0, Int(min(Double(cap), milliseconds))))
+            }
+            formatterLock.lock()
+            defer { formatterLock.unlock() }
+            if let date = isoFormatter.date(from: trimmed) {
+                return min(cap, max(0, Int(date.timeIntervalSince1970 * 1000)))
+            }
+            for formatter in dateFormatters {
+                if let date = formatter.date(from: trimmed) {
+                    return min(cap, max(0, Int(date.timeIntervalSince1970 * 1000)))
+                }
+            }
+            return 0
+        default:
+            return 0
+        }
+    }
+
+    /// 相对/协议相对媒体 URL 按面板地址解析；只放行 http/https 与图片/音频 data URI。
+    private static func resolveMediaURL(_ raw: String, baseURL: URL?) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("data:image/") || trimmed.hasPrefix("data:audio/") {
+            return trimmed
+        }
+        let candidate: URL?
+        if trimmed.hasPrefix("//") {
+            candidate = URL(string: "https:" + trimmed)
+        } else if let absolute = URL(string: trimmed), absolute.scheme != nil {
+            candidate = absolute
+        } else if let baseURL {
+            candidate = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL
+        } else {
+            candidate = nil
+        }
+        guard let url = candidate,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil else { return nil }
+        return url.absoluteString
+    }
+
+    private static func extractImages(from content: String, baseURL: URL?) -> [String] {
+        guard let regex = imgRegex else { return [] }
+        let range = NSRange(content.startIndex..., in: content)
+        var images: [String] = []
+        for match in regex.matches(in: content, range: range) {
+            guard match.numberOfRanges > 1,
+                  let srcRange = Range(match.range(at: 1), in: content),
+                  let resolved = resolveMediaURL(String(content[srcRange]), baseURL: baseURL),
+                  !images.contains(resolved) else { continue }
+            images.append(resolved)
+        }
+        return images
+    }
+
+    private static func stripHTML(_ raw: String) -> String {
+        var text = raw
+        if let regex = tagRegex {
+            text = regex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " ")
+        }
+        text = text
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+        if let regex = whitespaceRegex {
+            text = regex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " ")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

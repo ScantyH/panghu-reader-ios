@@ -14,7 +14,9 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
     let supportsRemoteProgress = false
     let supportsSourceLines = false
     let hasNativeComments = false
-    let commentsUnavailableMessage = "本地文件没有段评/神评论"
+    let commentsUnavailableMessage = "本地文件没有段评/热评"
+    let supportsCommentReplies = false
+    var commentCacheIdentity: String { "local-file|\(bookID)|\(book.bookUrl)" }
 
     private var notesKey: String { "local.file.notes.\(bookID)" }
 
@@ -158,7 +160,8 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
     }
 
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
-                               tab: String, sort: String, panelURLHint: String?) async throws -> DpPanelResult {
+                               tab: String, sort: String, panelURLHint: String?,
+                               forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult {
         DpPanelResult(limit: limit)
     }
 

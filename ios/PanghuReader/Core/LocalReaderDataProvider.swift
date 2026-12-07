@@ -22,6 +22,13 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     let supportsSourceLines = true
     let hasNativeComments = false
     let commentsUnavailableMessage = "这个书源没有提供段评/本章说数据"
+    /// 本地面板首屏可能内嵌楼中楼；没有内嵌数据时 UI 只显示回复数、不给空入口。
+    let supportsCommentReplies = false
+
+    var commentCacheIdentity: String {
+        let line = localSource.map { LocalSourceLineProbe.currentLine(for: $0) } ?? ""
+        return "local-source|\(localBook.sourceID)|\(localSource?.bookSourceUrl ?? "")|\(line)|\(book.bookUrl)"
+    }
 
     private var localSource: OfflineSource? {
         store.sources.first { $0.id == localBook.sourceID }
@@ -100,7 +107,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         // 书源运行时第一次请求可能在密钥/登录态就绪前返回占位页；重置运行时并重试，
         // 避免第一章永远显示“请先登录书源密钥”，而第二章正常。
         if ReaderKeyPrompt.isPrompt(raw) {
-            ReaderCache.clearChapter(bookUrl: book.bookUrl, index: index)
+            ReaderCache.clearChapter(bookUrl: book.bookUrl, index: index, identity: commentCacheIdentity)
             store.resetRuntime(localBook.sourceID)
             try? await Task.sleep(nanoseconds: 500_000_000)
             runtime = try await store.runtime(forBook: localBook)
@@ -116,12 +123,17 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         if ReaderKeyPrompt.isPrompt(raw) {
             throw ReaderProviderError.needKey
         }
-        ReaderCache.saveRawChapter(bookUrl: book.bookUrl, index: index, raw: raw)
-        let parsed = LocalDpParser.parse(raw)
-        markersByChapter[index] = parsed.markers.map {
+        ReaderCache.saveRawChapter(bookUrl: book.bookUrl, index: index, raw: raw,
+                                   identity: commentCacheIdentity)
+        let parsed = await Task.detached(priority: .userInitiated) {
+            LocalDpParser.parse(raw)
+        }.value
+        markersByChapter[index] = DpMarker.normalized(parsed.markers.map {
             DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
-        }
-        let text = convertText(parsed.text, mode: convert)
+        })
+        let text = await Task.detached(priority: .userInitiated) { [self] in
+            convertText(parsed.text, mode: convert)
+        }.value
         textByChapter[index] = text
         return text
     }
@@ -240,134 +252,246 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     // MARK: - 段评
 
     func paragraphComments(index: Int) async throws -> DpCommentsResult {
-        if let cached = ReaderCache.loadDP(bookUrl: book.bookUrl, index: index),
-           !cached.markers.isEmpty {
-            markersByChapter[index] = cached.markers
-            return DpCommentsResult(markers: cached.markers, cards: cached.cards)
-        }
-        if let markers = markersByChapter[index], !markers.isEmpty {
+        // 1) 本章正文刚解析出的标记最可信（含空标记=不支持），新鲜空 DP
+        //    缓存不得挡住后来正文解析出的标记。
+        if let markers = markersByChapter[index] {
             return DpCommentsResult(markers: markers, cards: [])
         }
-        // 正文从 ReaderCache 直接命中时（例如“缓存后 20 章”之后断网阅读），
-        // 清洗后的缓存不含段评标记，需要从原始正文里重新解析一次。
-        let raw = ReaderCache.loadRawChapter(bookUrl: book.bookUrl, index: index)
-            ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: index)?.text
+        // 2) raw 原始正文重新解析（后台），结果覆盖旧 DP 缓存。
+        let identity = commentCacheIdentity
+        let raw = await ReaderCache.loadRawChapterAsync(
+            bookUrl: book.bookUrl, index: index, identity: identity
+        ) ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: index)?.text
         if let raw {
-            let parsed = LocalDpParser.parse(raw)
-            let markers = parsed.markers.map {
+            let parsed = await Task.detached(priority: .utility) {
+                LocalDpParser.parse(raw)
+            }.value
+            let markers = DpMarker.normalized(parsed.markers.map {
                 DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
-            }
+            })
             markersByChapter[index] = markers
-            if !markers.isEmpty {
-                return DpCommentsResult(markers: markers, cards: [])
-            }
+            return DpCommentsResult(markers: markers, cards: [])
+        }
+        // 3) 最后才用 DP 缓存，并带原始写入时间，调用方不得自续期；
+        //    本地模式永远不返回后端卡片（cards 恒空）。
+        if let cached = await ReaderCache.loadDPAsync(
+            bookUrl: book.bookUrl, index: index, identity: identity
+        ) {
+            markersByChapter[index] = cached.markers
+            return DpCommentsResult(markers: cached.markers, cards: [],
+                                    cacheSavedAt: cached.savedAt)
         }
         return DpCommentsResult(markers: [], cards: [])
     }
 
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
-                               tab: String, sort: String, panelURLHint: String?) async throws -> DpPanelResult {
-        var url = panelURLHint ?? ""
+                               tab: String, sort: String, panelURLHint: String?,
+                               forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult {
+        var url = panelURLHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if url.isEmpty {
             url = markersByChapter[index]?.first { $0.paragraph == paragraph }?.url ?? ""
         }
         if url.isEmpty {
-            let raw = ReaderCache.loadRawChapter(bookUrl: book.bookUrl, index: index)
-                ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: index)?.text
+            let identity = commentCacheIdentity
+            let raw = await ReaderCache.loadRawChapterAsync(
+                bookUrl: book.bookUrl, index: index, identity: identity
+            ) ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: index)?.text
             if let raw {
-                let parsed = LocalDpParser.parse(raw)
-                markersByChapter[index] = parsed.markers.map {
+                let parsed = await Task.detached(priority: .utility) {
+                    LocalDpParser.parse(raw)
+                }.value
+                let markers = DpMarker.normalized(parsed.markers.map {
                     DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
-                }
-                url = parsed.markers.first { $0.paragraph == paragraph }?.url ?? ""
+                })
+                markersByChapter[index] = markers
+                url = markers.first { $0.paragraph == paragraph }?.url ?? ""
             }
         }
-        guard !url.isEmpty else {
-            return DpPanelResult(limit: limit)
+        if url.isEmpty,
+           let cached = await ReaderCache.loadDPAsync(
+               bookUrl: book.bookUrl, index: index, identity: commentCacheIdentity
+           ) {
+            url = cached.markers.first { $0.paragraph == paragraph }?.url ?? ""
         }
-        // 需求 1：本地书源书的段评走面板 HTML 解析（链路 a），绝不调后端接口。
-        // 解析出评论就返回原生列表；解析失败/无评论时退回 panelURL，
-        // 走原有 WebView 面板，不报错。
-        if let parsed = await localPanelComments(index: index, paragraph: paragraph, url: url) {
+        guard !url.isEmpty, dpPageURL(panelURL: url, theme: "light", background: "") != nil else {
+            return DpPanelResult(limit: limit, unavailableReason: "unsupported")
+        }
+        // 本地书源书的段评只走面板 HTML 解析，绝不调后端 reader3。
+        if let parsed = await localPanelComments(
+            index: index, paragraph: paragraph, url: url,
+            forceRefresh: forceRefresh, priority: priority
+        ) {
             let filtered = applyPanelView(parsed.comments, tab: tab, sort: sort)
-            let page = Array(filtered.dropFirst(max(0, offset)).prefix(max(1, limit)))
+            let safeOffset = max(0, offset)
+            let safeLimit = max(1, limit)
+            let page = Array(filtered.dropFirst(safeOffset).prefix(safeLimit))
+            let tabTotal: Int
+            switch tab {
+            case "img": tabTotal = max(parsed.counts.img, filtered.count)
+            case "audio": tabTotal = max(parsed.counts.audio, filtered.count)
+            default: tabTotal = max(parsed.total, parsed.counts.all, filtered.count)
+            }
             return DpPanelResult(
                 comments: page,
-                total: parsed.total,
-                offset: offset,
-                limit: limit,
-                hasMore: offset + page.count < filtered.count,
-                panelURL: url
+                total: tabTotal,
+                offset: safeOffset,
+                limit: safeLimit,
+                hasMore: safeOffset + page.count < filtered.count,
+                panelURL: url,
+                counts: parsed.counts,
+                unavailableReason: parsed.isStaleCache ? "staleCache" : "",
+                isStaleCache: parsed.isStaleCache
             )
         }
-        return DpPanelResult(panelURL: url)
+        return DpPanelResult(limit: limit, panelURL: url, unavailableReason: "htmlOnly")
     }
 
-    /// 取某段面板的首屏评论（原始顺序、未分页）：先读面板缓存，再用隐藏
-    /// WKWebView 加载面板页取 HTML 解析。返回 nil 表示没有可解析的评论。
-    private func localPanelComments(index: Int, paragraph: Int, url: String) async -> LocalDpPanelParser.ParsedPanel? {
-        // 面板缓存的 canonical key 固定为 ("raw","default")：缓存里存的是解析后
-        // 的原始顺序首屏，tab/sort 在读出后由 applyPanelView 再算，同一份缓存
-        // 服务所有 tab/sort 组合。用 "raw" 作 tab 是为了与 DpPanelView 按请求
-        // (tab,sort) 写的展示页缓存分开，避免它把累计页覆盖进来、污染原始首屏。
-        if let cached = ReaderCache.loadDpPanel(
-            bookUrl: book.bookUrl, index: index, paragraph: paragraph, tab: "raw", sort: "default"
-        ), !cached.comments.isEmpty {
+    /// 取某段面板首屏评论：raw 缓存（TTL+身份+URL）→ WKWebView 池取 HTML
+    /// → 后台解析。刷新失败时可用过期缓存兜底并标记 stale。
+    private func localPanelComments(index: Int, paragraph: Int, url: String,
+                                    forceRefresh: Bool,
+                                    priority: CommentFetchPriority) async -> LocalDpPanelParser.ParsedPanel? {
+        let identity = commentCacheIdentity
+        let cached = await ReaderCache.loadDpPanelAsync(
+            bookUrl: book.bookUrl, index: index, paragraph: paragraph,
+            tab: "raw", sort: "default", identity: identity, panelURL: url
+        )
+        if let cached, !forceRefresh, cached.isFresh(tab: "raw") {
             return LocalDpPanelParser.ParsedPanel(
                 comments: cached.comments,
                 total: max(cached.total, cached.comments.count),
-                counts: DpCounts(all: cached.all, img: cached.img, audio: cached.audio)
+                counts: DpCounts(all: cached.all, img: cached.img, audio: cached.audio).normalized
             )
         }
-        guard !Task.isCancelled else { return nil }
-        guard let pageURL = dpPageURL(panelURL: url, theme: "light", background: "") else { return nil }
-        guard let html = await DpWebPrefetcher.shared.fetchHTML(for: pageURL) else { return nil }
-        guard !Task.isCancelled else { return nil }
-        guard let parsed = LocalDpPanelParser.parse(html: html) else { return nil }
+        guard !Task.isCancelled,
+              let pageURL = dpPageURL(panelURL: url, theme: "light", background: "") else {
+            return stalePanel(cached)
+        }
+        let html = await DpWebPrefetcher.shared.fetchHTML(
+            for: pageURL, timeout: 15, priority: priority, forceRefresh: forceRefresh
+        )
+        guard !Task.isCancelled, let html else { return stalePanel(cached) }
+        let parsed = await Task.detached(priority: .utility) {
+            LocalDpPanelParser.parse(html: html, baseURL: pageURL)
+        }.value
+        guard let parsed else { return stalePanel(cached) }
         ReaderCache.saveDpPanel(
             bookUrl: book.bookUrl, index: index, paragraph: paragraph,
             tab: "raw", sort: "default",
-            comments: parsed.comments, total: parsed.total, counts: parsed.counts, hasMore: false
+            comments: parsed.comments, total: parsed.total, counts: parsed.counts,
+            hasMore: false, identity: identity, panelURL: url
         )
         return parsed
     }
 
-    /// 面板首屏数据的客户端视图：tab 过滤 + sort 重排。
-    /// __QD_BOOT__ 只有首屏一页，服务端排序/分页无法复现，只在首屏内做
-    /// 最有把握的变换：hot 取首屏内点赞倒序（不是全段最热），new 取时间倒序。
+    private func stalePanel(_ cached: ReaderCache.CachedDpPanel?) -> LocalDpPanelParser.ParsedPanel? {
+        guard let cached else { return nil }
+        return LocalDpPanelParser.ParsedPanel(
+            comments: cached.comments,
+            total: max(cached.total, cached.comments.count),
+            counts: DpCounts(all: cached.all, img: cached.img, audio: cached.audio).normalized,
+            isStaleCache: true
+        )
+    }
+
+    /// 面板首屏客户端视图：tab 过滤 + sort 重排（只在首屏内）。
+    /// hot=点赞倒序，new=时间倒序，floor=楼层升序，default=原始顺序。
     private func applyPanelView(_ comments: [DpComment], tab: String, sort: String) -> [DpComment] {
-        var list = comments
+        var list = DpComment.normalized(comments)
         if tab == "img" {
             list = list.filter { !$0.images.isEmpty }
         } else if tab == "audio" {
             list = list.filter { !$0.audio.isEmpty }
         }
-        if sort == "hot" {
+        switch sort {
+        case "hot":
             list = list.sorted {
                 if $0.agree != $1.agree { return $0.agree > $1.agree }
-                return $0.time > $1.time
+                if $0.time != $1.time { return $0.time > $1.time }
+                return $0.id < $1.id
             }
-        } else if sort == "new" {
-            list = list.sorted { $0.time > $1.time }
+        case "new":
+            list = list.sorted {
+                if $0.time != $1.time { return $0.time > $1.time }
+                return $0.id < $1.id
+            }
+        case "floor":
+            list = list.sorted {
+                if $0.floor != $1.floor { return $0.floor < $1.floor }
+                if $0.time != $1.time { return $0.time < $1.time }
+                return $0.id < $1.id
+            }
+        default:
+            break
         }
         return list
     }
 
     func commentReplies(index: Int, paragraph: Int, rootReviewId: String, page: Int) async throws -> DpRepliesResult {
-        DpRepliesResult()
+        // 本地首屏若内嵌楼中楼则直接返回；没有内嵌数据时返回空，
+        // UI 侧 supportsCommentReplies=false，不展示可点的空入口。
+        let url = markersByChapter[index]?.first { $0.paragraph == paragraph }?.url ?? ""
+        guard !url.isEmpty,
+              let parsed = await localPanelComments(
+                  index: index, paragraph: paragraph, url: url,
+                  forceRefresh: false, priority: .current
+              ),
+              let comment = parsed.comments.first(where: { $0.id == rootReviewId }),
+              !comment.replies.isEmpty else {
+            return DpRepliesResult()
+        }
+        let pageSize = 20
+        let start = max(0, page - 1) * pageSize
+        let slice = Array(comment.replies.dropFirst(start).prefix(pageSize))
+        return DpRepliesResult(
+            replies: slice,
+            total: comment.replies.count,
+            hasMore: start + slice.count < comment.replies.count
+        )
     }
 
     func mediaURL(_ src: String) -> URL? {
-        guard !src.isEmpty else { return nil }
-        if src.hasPrefix("//") { return URL(string: "https:" + src) }
-        if let url = URL(string: src), url.scheme != nil { return url }
-        return URL(string: src, relativeTo: URL(string: localBook.bookUrl))?.absoluteURL
+        resolveSafeURL(src, allowDataMedia: true)
     }
 
     func dpPageURL(panelURL: String, theme: String, background: String) -> URL? {
-        guard !panelURL.isEmpty else { return nil }
-        if let url = URL(string: panelURL), url.scheme != nil { return url }
-        return URL(string: panelURL, relativeTo: URL(string: localBook.bookUrl))?.absoluteURL
+        _ = theme
+        _ = background
+        return resolveSafeURL(panelURL, allowDataMedia: false)
+    }
+
+    /// 只放行 http/https（媒体另放行 data:image/audio）；相对地址按书籍/
+    /// 书源地址解析；私网地址只允许与书籍/书源同 host，防异常书源把
+    /// 面板/媒体指向内网其它服务。
+    private func resolveSafeURL(_ raw: String, allowDataMedia: Bool) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if allowDataMedia,
+           trimmed.hasPrefix("data:image/") || trimmed.hasPrefix("data:audio/") {
+            return URL(string: trimmed)
+        }
+        let bases = [localBook.bookUrl, localSource?.bookSourceUrl ?? ""]
+            .compactMap { URL(string: $0) }
+        let candidate: URL?
+        if trimmed.hasPrefix("//") {
+            candidate = URL(string: "https:" + trimmed)
+        } else if let absolute = URL(string: trimmed), absolute.scheme != nil {
+            candidate = absolute
+        } else {
+            candidate = bases.lazy.compactMap {
+                URL(string: trimmed, relativeTo: $0)?.absoluteURL
+            }.first
+        }
+        guard let url = candidate,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(), !host.isEmpty,
+              url.user == nil, url.password == nil else { return nil }
+        if DpWebPrefetcher.isPrivateHost(host) {
+            let allowedHosts = Set(bases.compactMap { $0.host?.lowercased() })
+            guard allowedHosts.contains(host) else { return nil }
+        }
+        return url
     }
 
     // MARK: - 换源
@@ -397,9 +521,14 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         guard let source = localSource else {
             throw LocalReaderProviderError.missingBookSource
         }
+        let oldIdentity = commentCacheIdentity
+        ReaderCache.clearAllCommentCaches(bookUrl: book.bookUrl, identity: oldIdentity)
         var cache = UserDefaults.standard.dictionary(forKey: "offline.cache.\(source.bookSourceUrl)") ?? [:]
         cache["qdBaseOverride"] = lineURL
         UserDefaults.standard.set(cache, forKey: "offline.cache.\(source.bookSourceUrl)")
+        markersByChapter = [:]
+        textByChapter = [:]
+        cachedChapters = []
         store.resetRuntime(source.id)
     }
 
@@ -423,6 +552,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
                 originName: item.sourceName,
                 coverUrl: item.coverUrl
             )
+            guard mapping[candidate.id] == nil else { continue }
             mapping[candidate.id] = item
             candidates.append(candidate)
         }
@@ -434,12 +564,14 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         guard let target = switchResults[candidate.id] else {
             throw LocalReaderProviderError.missingSource
         }
+        ReaderCache.clearAllCommentCaches(bookUrl: book.bookUrl, identity: commentCacheIdentity)
         localBook = target
         let saved = shelf.add(target)
         cachedChapters = []
         markersByChapter = [:]
         textByChapter = [:]
         switchResults = [:]
+        notesCache = nil
         book = Self.makeBook(for: target)
         book.durChapterIndex = max(0, saved.progressIndex)
         book.durChapterPos = max(0, saved.progressParagraph ?? 0)
@@ -478,7 +610,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             .filter { !$0.isEmpty }
     }
 
-    private func convertText(_ text: String, mode: String?) -> String {
+    private nonisolated func convertText(_ text: String, mode: String?) -> String {
         guard let mode, !mode.isEmpty else { return text }
         let mutable = NSMutableString(string: text)
         CFStringTransform(mutable, nil, (mode == "tw" ? "Hans-Hant" : "Hant-Hans") as CFString, false)

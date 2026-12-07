@@ -1,70 +1,90 @@
 import UIKit
 import WebKit
 
-/// 本地书源 qddp 段评网页的静默预热器。
+/// 本地书源段评面板网页加载池。
 ///
-/// 用一个不显示的 WKWebView 在后台打开段评页，暖 WKWebView 的网络缓存，
-/// 并截一张页面快照。用户打开段评面板时先显示快照，网页加载完成后再替换，
-/// 这样不会先看到白屏/转圈。
-///
-/// PF-44：预热延迟到首帧后——进章时正文首帧正在主线程排版/渲染，完整
-/// 网页加载（含 JS 执行与截图）与首帧抢主线程；prefetch 先把 URL 排队，
-/// 0.8s 后再启动 pump，首帧大概率已呈现。保守方案：不移到后台线程
-/// （WKWebView 必须在主线程创建/使用，后台创建未经验证），不并行多个
-/// webView（每个 WKWebView 一个独立 web content 进程，内存与进程开销大；
-/// 而预热只影响“点开面板时快照是否已备好”，未备好时面板仍显示正常加载态，
-/// 不更差——见 P-C11）。代价：首次打开段评面板时快照可能慢一次。
+/// 最多 2 个隐藏 WKWebView 有限并发（不是无限并发）：同 URL 请求合并、
+/// 当前章优先于查看全部/预加载、排队时间计入超时、排队可取消、失败
+/// 60 秒负缓存、navigation 身份校验、重定向/HTTP 状态/最终 URL 校验。
+/// 快照预热是最低优先级，只在有空闲 worker 且没有 HTML 请求排队时跑。
 @MainActor
 final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     static let shared = DpWebPrefetcher()
 
-    private var webView: WKWebView!
-    private var hostWindow: UIWindow?
-    private var queue: [URL] = []
-    private var queued: Set<String> = []
-    private var current: URL?
-    private var currentStartedAt = Date()
-    private var snapshots: [String: UIImage] = [:]
-    private var pumping = false
-    /// PF-44：已约好延迟启动 pump，避免重复约。
-    private var pumpDelayScheduled = false
+    private static let maxWorkers = 2
+    private static let negativeCacheTTL: TimeInterval = 60
+    private static let maxSnapshots = 24
 
-    /// 取面板 HTML 的排队请求（需求 1：本地段评解析）。与快照预热共用同一个
-    /// 隐藏 WKWebView、串行执行，复用它的 Cookie 与 JS 执行；一次只跑一个网页加载。
-    private struct HTMLRequest {
-        let url: URL
-        let timeout: TimeInterval
+    private final class Waiter {
+        let id = UUID()
         let continuation: CheckedContinuation<String?, Never>
-        let token: UUID
+        let deadline: Date
+        var timer: DispatchWorkItem?
+        init(continuation: CheckedContinuation<String?, Never>, deadline: Date) {
+            self.continuation = continuation
+            self.deadline = deadline
+        }
     }
-    private var htmlQueue: [HTMLRequest] = []
-    private var htmlCurrent: HTMLRequest?
-    private var htmlTimeoutWorkItem: DispatchWorkItem?
+
+    private final class HTMLRequest {
+        let key: String
+        let url: URL
+        let requiredSubstring: String?
+        var priority: CommentFetchPriority
+        let sequence: Int
+        var waiters: [UUID: Waiter] = [:]
+        var workerID: Int?
+        var navigation: WKNavigation?
+        var evaluateAttempts = 0
+        init(url: URL, requiredSubstring: String?, priority: CommentFetchPriority, sequence: Int) {
+            self.key = url.absoluteString
+            self.url = url
+            self.requiredSubstring = requiredSubstring
+            self.priority = priority
+            self.sequence = sequence
+        }
+    }
+
+    private final class Worker {
+        let id: Int
+        var webView: WKWebView
+        var requestKey: String?
+        var snapshotKey: String?
+        var navigation: WKNavigation?
+        var snapshotToken: UUID?
+        init(id: Int, webView: WKWebView) {
+            self.id = id
+            self.webView = webView
+        }
+        var isIdle: Bool { requestKey == nil && snapshotKey == nil }
+    }
+
+    private final class WaiterIDBox: @unchecked Sendable {
+        var id: UUID?
+    }
+
+    private var hostWindow: UIWindow?
+    private var hostController: UIViewController?
+    private var workers: [Worker] = []
+    private var requests: [String: HTMLRequest] = [:]
+    private var sequence = 0
+    private var negativeCache: [String: Date] = [:]
+    private var snapshots: [String: UIImage] = [:]
+    private var snapshotOrder: [String] = []
+    private var snapshotQueue: [URL] = []
+    private var snapshotQueued: Set<String> = []
+    private var pumpDelayScheduled = false
 
     private override init() {
         super.init()
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-        webView = WKWebView(
-            frame: CGRect(x: 0, y: 0, width: 390, height: 844),
-            configuration: configuration
-        )
-        webView.isHidden = false
-        webView.alpha = 1
-        webView.navigationDelegate = self
-
-        // WKWebView 只有在窗口层级里才会稳定渲染，takeSnapshot 才不会拿到空白图。
-        // 用一个几乎透明、不可交互的窗口承载，不抢 key window，也不影响触摸。
         let controller = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.windowLevel = .normal - 1
         window.rootViewController = controller
         window.isUserInteractionEnabled = false
         window.alpha = 0.01
-        webView.frame = window.bounds
-        controller.view.addSubview(webView)
         window.isHidden = false
+        hostController = controller
         hostWindow = window
     }
 
@@ -72,174 +92,376 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
         snapshots[url.absoluteString]
     }
 
-    /// 加载面板页并取回 `document.documentElement.outerHTML`（需求 1：
-    /// 本地书源段评解析）。失败、超时、取消一律返回 nil，不抛错。
-    /// 与快照预热串行：快照加载中时排队等它结束；取 HTML 时 pump 暂停，
-    /// 结束后自动续跑。任务取消时不再排队；已在加载的等它自然结束，
-    /// 结果由调用方的 chapter/cancel 守卫丢弃。
-    func fetchHTML(for url: URL, timeout: TimeInterval = 15) async -> String? {
-        guard !Task.isCancelled else { return nil }
-        return await withCheckedContinuation { continuation in
-            htmlQueue.append(HTMLRequest(
-                url: url,
-                timeout: timeout,
-                continuation: continuation,
-                token: UUID()
-            ))
-            startHTMLFetchIfNeeded()
+    /// 加载面板页并取回 outerHTML。失败、超时、取消返回 nil。
+    /// 同 URL 并发调用合并为一次加载；排队时间计入 timeout；
+    /// forceRefresh 绕过失败负缓存（不绕过正在进行的合并请求）。
+    func fetchHTML(for url: URL, timeout: TimeInterval = 15,
+                   priority: CommentFetchPriority = .current,
+                   requiredSubstring: String? = "__QD_BOOT__",
+                   forceRefresh: Bool = false) async -> String? {
+        guard !Task.isCancelled, Self.isAllowedURL(url, initialHost: url.host) else { return nil }
+        let key = url.absoluteString
+        if !forceRefresh, let failedAt = negativeCache[key],
+           Date().timeIntervalSince(failedAt) < Self.negativeCacheTTL {
+            return nil
+        }
+        let waiterIDBox = WaiterIDBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let waiter = Waiter(
+                    continuation: continuation,
+                    deadline: Date().addingTimeInterval(max(1, timeout))
+                )
+                waiterIDBox.id = waiter.id
+                let request: HTMLRequest
+                if let existing = requests[key] {
+                    request = existing
+                    if priority > request.priority { request.priority = priority }
+                } else {
+                    sequence += 1
+                    request = HTMLRequest(
+                        url: url, requiredSubstring: requiredSubstring,
+                        priority: priority, sequence: sequence
+                    )
+                    requests[key] = request
+                }
+                request.waiters[waiter.id] = waiter
+                let timer = DispatchWorkItem { [weak self] in
+                    self?.expireWaiter(requestKey: key, waiterID: waiter.id)
+                }
+                waiter.timer = timer
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + max(1, timeout), execute: timer
+                )
+                schedule()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, let waiterID = waiterIDBox.id else { return }
+                self.cancelWaiter(requestKey: key, waiterID: waiterID)
+            }
         }
     }
 
-    private func startHTMLFetchIfNeeded() {
-        guard htmlCurrent == nil, !pumping, current == nil, !htmlQueue.isEmpty else { return }
-        let request = htmlQueue.removeFirst()
-        htmlCurrent = request
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self, self.htmlCurrent?.token == request.token else { return }
-            // 先清状态、恢复 continuation，再停加载：stopLoading 可能触发
-            // didFail 回调，此时 htmlCurrent 已空，不会二次恢复 continuation。
-            self.htmlCurrent = nil
-            self.htmlTimeoutWorkItem = nil
-            request.continuation.resume(returning: nil)
-            self.webView.stopLoading()
-            self.startHTMLFetchIfNeeded()
-            self.pump()
-        }
-        htmlTimeoutWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + request.timeout, execute: workItem)
-        currentStartedAt = Date()
-        webView.load(URLRequest(
-            url: request.url,
-            cachePolicy: .useProtocolCachePolicy,
-            timeoutInterval: request.timeout
-        ))
-    }
-
-    private func finishHTMLFetch(with html: String?) {
-        guard let request = htmlCurrent else { return }
-        htmlCurrent = nil
-        htmlTimeoutWorkItem?.cancel()
-        htmlTimeoutWorkItem = nil
-        request.continuation.resume(returning: html)
-        startHTMLFetchIfNeeded()
-        pump()
-    }
-
-    /// 后台串行预热，不弹任何 UI；已预热或排队中的 URL 会跳过。
-    /// PF-44：不立即启动，延迟到首帧后（见 schedulePump）。
+    /// 后台预热快照：最低优先级、去重、数量有上限。
     func prefetch(_ urls: [URL]) {
-        for url in urls where !url.absoluteString.isEmpty {
+        for url in urls where Self.isAllowedURL(url, initialHost: url.host) {
             let key = url.absoluteString
-            guard snapshots[key] == nil,
-                  !queued.contains(key),
-                  current?.absoluteString != key else { continue }
-            queued.insert(key)
-            queue.append(url)
+            guard snapshots[key] == nil, !snapshotQueued.contains(key),
+                  requests[key] == nil,
+                  !workers.contains(where: { $0.snapshotKey == key }) else { continue }
+            if let failedAt = negativeCache[key],
+               Date().timeIntervalSince(failedAt) < Self.negativeCacheTTL { continue }
+            snapshotQueued.insert(key)
+            snapshotQueue.append(url)
         }
         schedulePump()
     }
 
-    /// PF-44：首帧优先。空闲时约 0.8s 后再启动 pump，让进章首帧先完成
-    /// 排版/渲染；已在跑时新 URL 已进队列，当前页完成后 pump() 会自动
-    /// 取下一个，不另约。批次内页与页之间不延迟，只延迟批次启动。
+    // MARK: - 调度
+
     private func schedulePump() {
-        guard !pumping, current == nil else { return }
         guard !pumpDelayScheduled else { return }
         pumpDelayScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self else { return }
             self.pumpDelayScheduled = false
-            self.startHTMLFetchIfNeeded()
-            self.pump()
+            self.schedule()
         }
     }
 
-    private func pump() {
-        guard !pumping, current == nil, !queue.isEmpty else { return }
-        guard htmlCurrent == nil else { return }
-        pumping = true
-        current = queue.removeFirst()
-        currentStartedAt = Date()
-        guard let current else {
-            pumping = false
-            return
+    private func schedule() {
+        let queued = requests.values
+            .filter { $0.workerID == nil && !$0.waiters.isEmpty }
+            .sorted {
+                if $0.priority != $1.priority { return $0.priority > $1.priority }
+                return $0.sequence < $1.sequence
+            }
+        for request in queued {
+            guard let worker = idleWorker() else { break }
+            start(request, on: worker)
         }
-        // 用缓存优先策略，避免重复网页请求；没有缓存时正常走网络。
-        webView.load(URLRequest(
-            url: current,
+        let hasQueuedHTML = requests.values.contains { $0.workerID == nil && !$0.waiters.isEmpty }
+        guard !hasQueuedHTML else { return }
+        while let url = snapshotQueue.first, let worker = idleWorker() {
+            snapshotQueue.removeFirst()
+            startSnapshot(url, on: worker)
+        }
+    }
+
+    private func idleWorker() -> Worker? {
+        if let idle = workers.first(where: \.isIdle) { return idle }
+        guard workers.count < Self.maxWorkers else { return nil }
+        let worker = Worker(id: workers.count, webView: makeWebView())
+        workers.append(worker)
+        return worker
+    }
+
+    private func makeWebView() -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        let webView = WKWebView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 844),
+            configuration: configuration
+        )
+        webView.isHidden = false
+        webView.alpha = 1
+        webView.navigationDelegate = self
+        hostController?.view.addSubview(webView)
+        return webView
+    }
+
+    private func worker(for webView: WKWebView) -> Worker? {
+        workers.first { $0.webView === webView }
+    }
+
+    private func start(_ request: HTMLRequest, on worker: Worker) {
+        request.workerID = worker.id
+        worker.requestKey = request.key
+        let remaining = request.waiters.values.map { $0.deadline.timeIntervalSinceNow }.max() ?? 15
+        let navigation = worker.webView.load(URLRequest(
+            url: request.url,
+            cachePolicy: .useProtocolCachePolicy,
+            timeoutInterval: max(1, remaining)
+        ))
+        request.navigation = navigation
+        worker.navigation = navigation
+    }
+
+    private func startSnapshot(_ url: URL, on worker: Worker) {
+        worker.snapshotKey = url.absoluteString
+        worker.snapshotToken = UUID()
+        let navigation = worker.webView.load(URLRequest(
+            url: url,
             cachePolicy: .returnCacheDataElseLoad,
             timeoutInterval: 30
         ))
+        worker.navigation = navigation
     }
 
-    private func finishCurrent() {
-        guard let url = current else {
-            pumping = false
+    private func expireWaiter(requestKey: String, waiterID: UUID) {
+        guard let request = requests[requestKey],
+              let waiter = request.waiters.removeValue(forKey: waiterID) else { return }
+        waiter.continuation.resume(returning: nil)
+        if request.waiters.isEmpty {
+            abandon(request, markNegative: false)
+        }
+    }
+
+    private func cancelWaiter(requestKey: String, waiterID: UUID) {
+        guard let request = requests[requestKey],
+              let waiter = request.waiters.removeValue(forKey: waiterID) else { return }
+        waiter.timer?.cancel()
+        waiter.continuation.resume(returning: nil)
+        if request.waiters.isEmpty {
+            abandon(request, markNegative: false)
+        }
+    }
+
+    private func abandon(_ request: HTMLRequest, markNegative: Bool) {
+        requests.removeValue(forKey: request.key)
+        if markNegative { negativeCache[request.key] = Date() }
+        if let workerID = request.workerID,
+           let worker = workers.first(where: { $0.id == workerID }),
+           worker.requestKey == request.key {
+            worker.requestKey = nil
+            worker.navigation = nil
+            worker.webView.stopLoading()
+        }
+        schedule()
+    }
+
+    private func finish(_ request: HTMLRequest, html: String?) {
+        guard requests[request.key] === request else { return }
+        requests.removeValue(forKey: request.key)
+        if html == nil {
+            negativeCache[request.key] = Date()
+        } else {
+            negativeCache.removeValue(forKey: request.key)
+        }
+        if let workerID = request.workerID,
+           let worker = workers.first(where: { $0.id == workerID }),
+           worker.requestKey == request.key {
+            worker.requestKey = nil
+            worker.navigation = nil
+        }
+        for waiter in request.waiters.values {
+            waiter.timer?.cancel()
+            waiter.continuation.resume(returning: html)
+        }
+        request.waiters.removeAll()
+        schedule()
+    }
+
+    private func finishSnapshot(_ worker: Worker, image: UIImage?) {
+        guard let key = worker.snapshotKey else { return }
+        worker.snapshotKey = nil
+        worker.snapshotToken = nil
+        worker.navigation = nil
+        snapshotQueued.remove(key)
+        if let image {
+            snapshots[key] = image
+            snapshotOrder.removeAll { $0 == key }
+            snapshotOrder.append(key)
+            while snapshotOrder.count > Self.maxSnapshots {
+                let old = snapshotOrder.removeFirst()
+                snapshots.removeValue(forKey: old)
+            }
+            negativeCache.removeValue(forKey: key)
+        } else {
+            negativeCache[key] = Date()
+        }
+        schedule()
+    }
+
+    // MARK: - URL 安全校验
+
+    /// 只放行 http/https；私网/回环/链路本地地址只允许与初始面板同 host
+    /// （书源本身就在局域网时），重定向到其它内网地址一律拒绝。
+    static func isAllowedURL(_ url: URL, initialHost: String?) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(), !host.isEmpty,
+              url.user == nil, url.password == nil else { return false }
+        if isPrivateHost(host) {
+            return host == initialHost?.lowercased()
+        }
+        return true
+    }
+
+    static func isPrivateHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        if lower == "localhost" || lower.hasSuffix(".local") || lower == "::1" { return true }
+        let parts = lower.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else {
+            return lower.hasPrefix("fe80:")
+                || (lower.hasPrefix("fc") && lower.contains(":"))
+                || (lower.hasPrefix("fd") && lower.contains(":"))
+        }
+        switch (parts[0], parts[1]) {
+        case (10, _), (127, _), (0, _): return true
+        case (172, 16...31): return true
+        case (192, 168): return true
+        case (169, 254): return true
+        case (100, 64...127): return true
+        default: return false
+        }
+    }
+
+    // MARK: - WKNavigationDelegate（全部校验 navigation 身份）
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let worker = worker(for: webView),
+              let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
             return
         }
-        queued.remove(url.absoluteString)
-        current = nil
-        pumping = false
-        startHTMLFetchIfNeeded()
-        pump()
+        let initialHost: String?
+        if let key = worker.requestKey, let request = requests[key] {
+            initialHost = request.url.host
+        } else {
+            initialHost = worker.snapshotKey.flatMap { URL(string: $0)?.host }
+        }
+        if url.scheme == "about" {
+            decisionHandler(.allow)
+            return
+        }
+        decisionHandler(Self.isAllowedURL(url, initialHost: initialHost) ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let http = navigationResponse.response as? HTTPURLResponse,
+           http.statusCode >= 400 {
+            decisionHandler(.cancel)
+            if let worker = worker(for: webView) {
+                failWorker(worker)
+            }
+            return
+        }
+        decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if let request = htmlCurrent {
-            // 面板 HTML：__QD_BOOT__ 在首屏 HTML 里，JS 渲染不改它；等 0.5s
-            // 让页面定稿再取 outerHTML。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak webView] in
-                guard let self, let webView, self.htmlCurrent?.token == request.token else { return }
-                webView.evaluateJavaScript("document.documentElement.outerHTML") { [weak self] result, _ in
-                    guard let self, self.htmlCurrent?.token == request.token else { return }
-                    self.finishHTMLFetch(with: result as? String)
-                }
-            }
-            return
-        }
-        guard let url = current else { return }
-        // 给评论 JS 一点渲染时间，再截快照；最多等 2 秒。
-        let elapsed = Date().timeIntervalSince(currentStartedAt)
-        let delay = max(0.35, min(2.0, 1.1 - elapsed))
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak webView] in
-            guard let self, let webView, let current = self.current,
-                  current.absoluteString == url.absoluteString else {
-                self?.finishCurrent()
+        guard let worker = worker(for: webView),
+              worker.navigation === navigation else { return }
+        if let key = worker.requestKey, let request = requests[key],
+           request.navigation === navigation {
+            if let finalURL = webView.url,
+               !Self.isAllowedURL(finalURL, initialHost: request.url.host) {
+                finish(request, html: nil)
                 return
             }
-            let config = WKSnapshotConfiguration()
-            config.rect = CGRect(origin: .zero, size: webView.bounds.size)
-            webView.takeSnapshot(with: config) { [weak self] image, _ in
-                guard let self else { return }
-                if let image {
-                    self.snapshots[url.absoluteString] = image
+            evaluateHTML(request: request, worker: worker)
+            return
+        }
+        if worker.snapshotKey != nil {
+            let token = worker.snapshotToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self, weak webView] in
+                guard let self, let webView,
+                      let worker = self.worker(for: webView),
+                      worker.snapshotToken == token, worker.snapshotKey != nil else { return }
+                let config = WKSnapshotConfiguration()
+                config.rect = CGRect(origin: .zero, size: webView.bounds.size)
+                webView.takeSnapshot(with: config) { [weak self] image, _ in
+                    guard let self, let worker = self.worker(for: webView),
+                          worker.snapshotToken == token else { return }
+                    self.finishSnapshot(worker, image: image)
                 }
-                self.finishCurrent()
             }
+        }
+    }
+
+    private func evaluateHTML(request: HTMLRequest, worker: Worker) {
+        let navigation = request.navigation
+        worker.webView.evaluateJavaScript("document.documentElement.outerHTML") { [weak self] result, _ in
+            guard let self, self.requests[request.key] === request,
+                  request.navigation === navigation else { return }
+            let html = result as? String
+            if let required = request.requiredSubstring,
+               let html, !html.contains(required), request.evaluateAttempts == 0 {
+                request.evaluateAttempts += 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                    guard let self, self.requests[request.key] === request,
+                          let worker = self.workers.first(where: { $0.id == request.workerID }),
+                          worker.requestKey == request.key else { return }
+                    self.evaluateHTML(request: request, worker: worker)
+                }
+                return
+            }
+            self.finish(request, html: html)
+        }
+    }
+
+    private func failWorker(_ worker: Worker) {
+        if let key = worker.requestKey, let request = requests[key] {
+            finish(request, html: nil)
+        } else if worker.snapshotKey != nil {
+            finishSnapshot(worker, image: nil)
         }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if htmlCurrent != nil {
-            finishHTMLFetch(with: nil)
-            return
-        }
-        finishCurrent()
+        guard let worker = worker(for: webView),
+              worker.navigation === navigation else { return }
+        failWorker(worker)
     }
 
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if htmlCurrent != nil {
-            finishHTMLFetch(with: nil)
-            return
-        }
-        finishCurrent()
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: Error) {
+        guard let worker = worker(for: webView),
+              worker.navigation === navigation else { return }
+        failWorker(worker)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if htmlCurrent != nil {
-            finishHTMLFetch(with: nil)
-            return
-        }
-        finishCurrent()
+        guard let worker = worker(for: webView) else { return }
+        failWorker(worker)
+        let replacement = makeWebView()
+        worker.webView.removeFromSuperview()
+        worker.webView = replacement
+        schedule()
     }
 }

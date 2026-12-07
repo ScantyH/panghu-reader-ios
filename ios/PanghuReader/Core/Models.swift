@@ -773,6 +773,9 @@ struct DpCard: Identifiable, Decodable, Hashable {
 struct DpCommentsResult: Decodable {
     let markers: [DpMarker]
     let cards: [DpCard]
+    /// 本地 provider 从 DP 缓存返回时带原始写入时间；调用方不得把同一份
+    /// 缓存重新 save 成“新鲜”结果（自续期）。后端/新解析结果为 nil。
+    var cacheSavedAt: TimeInterval? = nil
 
     enum CodingKeys: String, CodingKey { case markers, cards }
 
@@ -782,9 +785,10 @@ struct DpCommentsResult: Decodable {
         cards = (try? container.decodeIfPresent([DpCard].self, forKey: .cards)) ?? []
     }
 
-    init(markers: [DpMarker], cards: [DpCard]) {
-        self.markers = markers
-        self.cards = cards
+    init(markers: [DpMarker], cards: [DpCard], cacheSavedAt: TimeInterval? = nil) {
+        self.markers = DpMarker.normalized(markers)
+        self.cards = DpCard.normalized(cards)
+        self.cacheSavedAt = cacheSavedAt
     }
 }
 
@@ -804,10 +808,12 @@ struct DpComment: Identifiable, Codable, Hashable {
     let floor: Int
     let replyCount: Int
     let titles: [String]
+    /// 本地面板首屏若内嵌楼中楼则保留；后端评论通常为空，回复走接口。
+    let replies: [DpReply]
 
     enum CodingKeys: String, CodingKey {
         case id, user, avatar, content, quote, agree, disagree, ip, time
-        case images, audio, audioTime, floor, replyCount, titles
+        case images, audio, audioTime, floor, replyCount, titles, replies
     }
 
     init(from decoder: Decoder) throws {
@@ -839,12 +845,14 @@ struct DpComment: Identifiable, Codable, Hashable {
         floor = decodedFloor
         replyCount = max(0, container.flexInt(.replyCount) ?? 0)
         titles = (try? container.decodeIfPresent([String].self, forKey: .titles)) ?? []
+        replies = DpReply.normalized((try? container.decodeIfPresent([DpReply].self, forKey: .replies)) ?? [])
     }
 
     /// 本地面板 HTML 解析用：直接用已解析的字段构造（后端 JSON 解码走上面的 init(from:)）。
     init(id: String, user: String, avatar: String, content: String, quote: String,
          agree: Int, disagree: Int, ip: String, time: Int, images: [String],
-         audio: String, audioTime: Int, floor: Int, replyCount: Int, titles: [String]) {
+         audio: String, audioTime: Int, floor: Int, replyCount: Int, titles: [String],
+         replies: [DpReply] = []) {
         self.id = id
         self.user = user
         self.avatar = avatar
@@ -860,6 +868,7 @@ struct DpComment: Identifiable, Codable, Hashable {
         self.floor = floor
         self.replyCount = replyCount
         self.titles = titles
+        self.replies = DpReply.normalized(replies)
     }
 }
 
@@ -901,6 +910,10 @@ struct DpPanelResult: Decodable {
     let panelURL: String
     let html: String
     let counts: DpCounts
+    /// 本地链路状态："" 正常；"unsupported" 无面板；"htmlOnly" 只有网页；
+    /// "staleCache" 刷新失败后用过期缓存。用于区分无评论与不完整结果。
+    var unavailableReason: String = ""
+    var isStaleCache: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case comments, total, offset, limit, hasMore, panelUrl, html, counts
@@ -916,22 +929,27 @@ struct DpPanelResult: Decodable {
         panelURL = container.flexString(.panelUrl) ?? ""
         html = container.flexString(.html) ?? ""
         counts = (try? container.decodeIfPresent(DpCounts.self, forKey: .counts)) ?? .zero
+        unavailableReason = ""
+        isStaleCache = false
     }
 
     init(comments: [DpComment] = [], total: Int = 0, offset: Int = 0, limit: Int = 10,
-         hasMore: Bool = false, panelURL: String = "", html: String = "", counts: DpCounts = .zero) {
-        self.comments = comments
-        self.total = total
-        self.offset = offset
-        self.limit = limit
+         hasMore: Bool = false, panelURL: String = "", html: String = "", counts: DpCounts = .zero,
+         unavailableReason: String = "", isStaleCache: Bool = false) {
+        self.comments = DpComment.normalized(comments)
+        self.total = max(0, total)
+        self.offset = max(0, offset)
+        self.limit = max(0, limit)
         self.hasMore = hasMore
         self.panelURL = panelURL
         self.html = html
-        self.counts = counts
+        self.counts = counts.normalized
+        self.unavailableReason = unavailableReason
+        self.isStaleCache = isStaleCache
     }
 }
 
-struct DpReply: Identifiable, Decodable, Hashable {
+struct DpReply: Identifiable, Codable, Hashable {
     let id: String
     let user: String
     let avatar: String
@@ -965,6 +983,19 @@ struct DpReply: Identifiable, Decodable, Hashable {
         time = decodedTime
         floor = decodedFloor
         titles = (try? container.decodeIfPresent([String].self, forKey: .titles)) ?? []
+    }
+
+    init(id: String, user: String, avatar: String, content: String, quote: String,
+         agree: Int, time: Int, floor: Int, titles: [String]) {
+        self.id = id
+        self.user = user
+        self.avatar = avatar
+        self.content = content
+        self.quote = quote
+        self.agree = agree
+        self.time = time
+        self.floor = floor
+        self.titles = titles
     }
 }
 
@@ -1060,7 +1091,8 @@ extension DpCard {
 
 extension DpCommentsResult {
     var normalized: DpCommentsResult {
-        DpCommentsResult(markers: DpMarker.normalized(markers), cards: DpCard.normalized(cards))
+        DpCommentsResult(markers: DpMarker.normalized(markers), cards: DpCard.normalized(cards),
+                         cacheSavedAt: cacheSavedAt)
     }
 }
 
@@ -1088,7 +1120,7 @@ extension DpComment {
             user: user, avatar: avatar, content: content, quote: quote,
             agree: agree, disagree: disagree, ip: ip, time: time,
             images: images, audio: audio, audioTime: audioTime, floor: floor,
-            replyCount: replyCount, titles: titles
+            replyCount: replyCount, titles: titles, replies: replies
         )
     }
 
@@ -1142,7 +1174,8 @@ extension DpComment {
             audioTime: max(audioTime, other.audioTime),
             floor: max(floor, other.floor),
             replyCount: max(replyCount, other.replyCount),
-            titles: titles
+            titles: titles,
+            replies: DpReply.normalized(replies + other.replies)
         )
     }
 }
