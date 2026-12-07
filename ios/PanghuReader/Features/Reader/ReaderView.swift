@@ -180,7 +180,6 @@ struct ReaderView: View {
     @AppStorage("reader.convert") private var convertMode = ""
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
     @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
-    @AppStorage("reader.horizontalPadding") private var horizontalPadding = 8.0
     @AppStorage("reader.leftPadding") private var leftPadding = 8.0
     @AppStorage("reader.rightPadding") private var rightPadding = 8.0
     @AppStorage("reader.topPadding") private var topPadding = 0.0
