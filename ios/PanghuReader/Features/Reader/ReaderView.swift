@@ -497,6 +497,12 @@ struct ReaderView: View {
             stream.stop()
             pollTask?.cancel()
             preloadTask?.cancel()
+            // PF-27：退出阅读器时把本次新增的后台任务句柄一并取消。
+            preloadCommentsTask?.cancel()
+            dpFetchTask?.cancel()
+            dpRefreshTask?.cancel()
+            dpCardImagesTask?.cancel()
+            openProgressTask?.cancel()
             tts.stop()
             restoreScreenSettings()
         }
@@ -1897,6 +1903,8 @@ struct ReaderView: View {
     private func reloadAfterLocalLineChange() async {
         guard let provider, provider.kind == .local else { return }
         preloadTask?.cancel()
+        // PF-27：评论 lane 与正文 lane 一起取消。
+        preloadCommentsTask?.cancel()
         pendingChapter = nil
         loadGeneration += 1
         loadedBookUrl = ""
@@ -2489,6 +2497,10 @@ struct ReaderView: View {
         loadingChapter = true
         loadGeneration += 1
         let generation = loadGeneration
+        // PF-27：切章时取消旧章的段评刷新/卡片图后台任务，避免旧任务继续
+        // 占带宽与主线程；段评预取任务由下面的 startDpPrefetch 接管取消+重建。
+        dpRefreshTask?.cancel()
+        dpCardImagesTask?.cancel()
         let targetBookUrl = book.bookUrl
         let targetProviderBookUrl = provider.book.bookUrl
         defer {
@@ -3607,6 +3619,12 @@ struct ReaderView: View {
         preloadTask?.cancel()
         pollTask?.cancel()
         saveTask?.cancel()
+        // PF-27：换源时把本次新增的后台任务句柄一并取消。
+        preloadCommentsTask?.cancel()
+        dpFetchTask?.cancel()
+        dpRefreshTask?.cancel()
+        dpCardImagesTask?.cancel()
+        openProgressTask?.cancel()
         // PF-08：换书后预加载的卡片图失败标记失效，清空。
         failedDpCardImages.removeAll()
         pendingChapter = nil
