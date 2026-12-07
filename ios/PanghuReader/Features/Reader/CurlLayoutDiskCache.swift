@@ -53,7 +53,7 @@ enum CurlLayoutDiskCache {
               snapshot.layoutKey == layoutKey else { return nil }
         return snapshot.pages.map {
             CurlPage(
-                kind: $0.kind == "comments" ? .comments : .text,
+                kind: .text,
                 glyphRange: NSRange(location: $0.glyphLocation, length: $0.glyphLength),
                 pageTop: CGFloat($0.pageTop),
                 start: $0.start,
@@ -69,7 +69,7 @@ enum CurlLayoutDiskCache {
             layoutKey: layoutKey,
             pages: pages.map {
                 PageRecord(
-                    kind: $0.kind == .comments ? "comments" : "text",
+                    kind: "text",
                     glyphLocation: $0.glyphRange.location,
                     glyphLength: $0.glyphRange.length,
                     pageTop: Double($0.pageTop),

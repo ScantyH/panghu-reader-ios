@@ -910,86 +910,103 @@ struct GodCommentArtCard: View {
     }
 }
 
-/// 卷页模式最后一页：章末本章说，直接铺卡片。
-@MainActor
-struct ChapterCommentsPage: View {
-    let discussions: [ParagraphDiscussion]
-    let markers: [DpMarker]
-    let paragraphs: [String]
+/// 卷页模式把章末 Top-3 本章说卡片渲染成图片插进正文末尾，这里是不带按钮/
+/// 玻璃材质的画图版本（与 GodCommentArtCard 同款近似：不透明取样底色）。
+/// 点按走整卡一个动作 panghu-top3:// → 全章扁平列表；行级进段面板不保留。
+/// items 为空时画三条段引静态行（与 ChapterCommentsSection 的 fallback 一致），
+/// 不挂空卡片——此时只有标题行 + 三条静态行，没有玻璃卡底。
+struct Top3CommentsArtCard: View {
+    let total: Int
+    let rows: [(comment: DpComment, avatarImage: UIImage?)]
+    let fallbackRows: [(title: String, quote: String, countText: String)]
     let theme: ReaderTheme
-    let provider: (any ReaderDataProvider)?
-    let hasNext: Bool
-    let onOpen: (DpMarker) -> Void
-    let onOpenAll: () -> Void
-    let onNextChapter: () -> Void
-    let onPreviousChapter: () -> Void
-    let onPreviousPage: () -> Void
-    let onZoneTap: (CGFloat, CGFloat) -> Void
-
-    @State private var suppressTap = false
+    let width: CGFloat
+    var targetHeight: CGFloat? = nil
+    var fill: Color? = nil
 
     var body: some View {
-        GeometryReader { geo in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    ChapterCommentsSection(
-                        discussions: discussions,
-                        markers: markers,
-                        paragraphs: paragraphs,
-                        theme: theme,
-                        provider: provider,
-                        onOpen: onOpen,
-                        onOpenAll: onOpenAll,
-                        suppressTap: suppressTap
-                    )
-                    Button {
-                        if !suppressTap { onNextChapter() }
-                    } label: {
-                        Text(hasNext ? "下一章 →" : "已是最后一章")
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(theme.text.opacity(0.7))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 24)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!hasNext)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("本章说")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.accentPurple)
+                Text("\(total)")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.accentPurple)
+                Spacer()
+                HStack(spacing: 2) {
+                    Text("查看全部")
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                 }
-                .padding(20)
-                .padding(.top, 64)
-                .padding(.bottom, 28)
+                .font(.caption2)
+                .foregroundStyle(theme.text.opacity(0.55))
             }
-            .background(theme.background)
-            .gesture(
-                SpatialTapGesture().onEnded { value in
-                    guard !suppressTap else { return }
-                    onZoneTap(value.location.x, max(1, geo.size.width))
+            if rows.isEmpty {
+                ForEach(fallbackRows, id: \.title) { row in
+                    HStack(spacing: 8) {
+                        Text(row.title)
+                            .font(.caption2)
+                            .foregroundStyle(theme.text.opacity(0.5))
+                        Text(row.quote)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .foregroundStyle(theme.text.opacity(0.8))
+                        Spacer(minLength: 6)
+                        Text(row.countText)
+                            .font(.caption2)
+                            .foregroundStyle(theme.text.opacity(0.5))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            )
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 8)
-                    .onChanged { value in
-                        let dx = abs(value.translation.width)
-                        let dy = abs(value.translation.height)
-                        if dx > 10 || dy > 10 {
-                            suppressTap = true
-                        }
-                    }
-                    .onEnded { value in
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        if abs(dx) > 60, abs(dx) > abs(dy) * 1.5 {
-                            if dx < 0 {
-                                if hasNext { onNextChapter() }
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(rows, id: \.comment.id) { row in
+                        HStack(alignment: .top, spacing: 8) {
+                            if let avatarImage = row.avatarImage {
+                                Image(uiImage: avatarImage)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 20, height: 20)
+                                    .clipShape(Circle())
                             } else {
-                                // 本章说页右滑先回本章正文最后一页，不能直接跨到上一章。
-                                onPreviousPage()
+                                Image(systemName: "person.crop.circle.fill")
+                                    .resizable()
+                                    .frame(width: 20, height: 20)
+                                    .foregroundStyle(theme.text.opacity(0.3))
                             }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(row.comment.user)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(theme.text.opacity(0.7))
+                                Text(row.comment.content)
+                                    .font(.footnote)
+                                    .foregroundStyle(theme.text.opacity(0.88))
+                                    .lineLimit(3)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            HStack(spacing: 3) {
+                                Image(systemName: "hand.thumbsup.fill").font(.system(size: 8))
+                                Text(SharedNumberFormatters.likes(row.comment.agree)).font(.system(size: 10))
+                            }
+                            .foregroundStyle(theme.accentPurple)
                         }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            suppressTap = false
-                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-            )
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(fill ?? theme.artCardFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(theme.text.opacity(0.12))
+                )
+            }
         }
+        .frame(width: width, alignment: .leading)
+        .frame(width: width, height: targetHeight, alignment: .leading)
     }
 }

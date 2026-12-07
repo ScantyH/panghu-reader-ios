@@ -196,17 +196,11 @@ struct ReaderView: View {
     @State private var discussionsLoadedChapter = -1
     @State private var boundaryRequest = 0
     @State private var cancelBoundaryRequest = 0
-    /// 本章说页返回上一页的带动画翻页请求（单调递增计数）：点左区／右滑时 +1，
-    /// CurlPagerView 在 updateUIViewController 里消费，走 go/startGo。
-    @State private var animatedTurnRequest = 0
     @State private var curlTargetOffset = 0
     @State private var lastCurlChapter = -1
     /// 当前页的真实页首偏移（正文坐标，不含标题前缀，与 curlTargetOffset 同一坐标系）。
     /// 由 onPageChanged / syncCurlPage 在每次定位后刷新，外观/设置重排时按它精确恢复本页。
     @State private var curlPageStartOffset = 0
-    /// 当前页是不是章末本章说页（TH-L2）：本章说页的 start 是正文总长，
-    /// 不能按正文页那样比对恢复，靠这个标志让重排直接定位到最后一页。
-    @State private var curlAnchorIsComments = false
     /// 尺寸变化/段评回填等重排计数：.task 靠它重新按页首锚点定位。
     @State private var curlReflowRevision = 0
     /// 段评/卡片数据指纹：异步回填改变排版时，.task 靠它重新按页首锚点定位。
@@ -1027,12 +1021,55 @@ struct ReaderView: View {
     /// 卡片渲染参数（主题/字号/行距/字体，inlineDpCardImage 与 godCommentImage
     /// 的缓存键就含这四项）。dpCardImages 本身不进指纹：同一 src 恒对应
     /// 同一张图，就绪与否已由位图覆盖；跨章时正文哈希一定变，不会串章。
+    /// 章末 Top-3 卡片：discussions 项只含每段 hot.id，Top-3 是全局排序结果——
+    /// 某段第 2、3 名评论的 agree 变化不会体现在 hot.id 里，所以单独加
+    /// Top-3 的内容签名，否则内容变了正文缓存命中旧版、卡片图不更新。
     private func layoutBodyFingerprint(size: CGSize) -> String {
         let markers = sortedMarkers.map { "\($0.paragraph):\($0.count)" }.joined(separator: ",")
         let cards = dpCards.map { "\($0.paragraph):\(( $0.src as NSString).length)" }.sorted().joined(separator: ",")
         let discussions = discussions.map { "\($0.marker.paragraph):\($0.hot?.id ?? "-")" }.sorted().joined(separator: ",")
         let images = dpCards.map { dpCardImages[$0.src] != nil ? "1" : "0" }.joined()
-        return "\(layoutBodyParagraphsHash)|\(markers)|\(cards)|\(discussions)|\(images)|\(Int(size.width))x\(Int(size.height))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)"
+        return "\(layoutBodyParagraphsHash)|\(markers)|\(cards)|\(discussions)|\(images)|\(Int(size.width))x\(Int(size.height))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)|top3:\(top3Signature(discussions: discussions))"
+    }
+
+    /// 本章说 Top-3：拍平全部 discussions 的非空评论，按 agree 倒序（并列按 time
+    /// 倒序），取前 3——与 ChapterCommentsSection.items 同一口径。
+    private func top3Items(discussions: [ParagraphDiscussion]) -> [(marker: DpMarker, comment: DpComment)] {
+        var list: [(marker: DpMarker, comment: DpComment)] = []
+        for discussion in discussions {
+            for comment in discussion.comments where !comment.content.isEmpty {
+                list.append((discussion.marker, comment))
+            }
+        }
+        return list
+            .sorted {
+                if $0.comment.agree != $1.comment.agree { return $0.comment.agree > $1.comment.agree }
+                return $0.comment.time > $1.comment.time
+            }
+            .prefix(3)
+            .map { $0 }
+    }
+
+    /// Top-3 内容签名：id + 点赞数 + 内容前缀，三者任一变了卡片图都必须重渲、
+    /// 分页必须失效；只拼 hot.id 会漏掉第 2、3 名的 agree 变化。
+    private func top3Signature(discussions: [ParagraphDiscussion]) -> String {
+        top3Items(discussions: discussions)
+            .map { "\($0.comment.id):\($0.comment.agree):\($0.comment.content.prefix(16))" }
+            .joined(separator: ",")
+    }
+
+    /// Top-3 空态的段引静态行：与 ChapterCommentsSection.fallbackMarkers
+    /// 同一口径（段号升序、前 3 段）；items 为空时 ArtCard 画这三行。
+    private func top3FallbackRows(markers: [DpMarker], paragraphs: [String]) -> [(title: String, quote: String, countText: String)] {
+        markers
+            .filter { $0.paragraph >= 0 }
+            .sorted { $0.paragraph < $1.paragraph }
+            .prefix(3)
+            .map { marker in
+                (title: "第 \(marker.paragraph + 1) 段",
+                 quote: paragraphs.indices.contains(marker.paragraph) ? paragraphs[marker.paragraph] : "",
+                 countText: "\(marker.count) 条")
+            }
     }
 
     private func buildCurlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool) {
@@ -1081,6 +1118,19 @@ struct ReaderView: View {
             }
             if offset + 1 < paragraphs.count { appendText("\n", paragraph: offset) }
         }
+        // 章末 Top-3 本章说卡片：跟在正文流末尾（位图附件），放得下留在末页正文
+        // 下方，放不下由 TextKit 整行推到下一页；整页 .comments 已删除。
+        // 段号用 paragraphs.count（恒越界，不与真实段落冲突）；点按走 panghu-top3://。
+        if !sortedMarkers.isEmpty,
+           let image = top3CommentsImage(discussions: discussions, markers: sortedMarkers, paragraphs: paragraphs, width: cardWidth) {
+            let top3Paragraph = paragraphs.count
+            cardImages[top3Paragraph] = image
+            cardIdentities[top3Paragraph] = "top3:" + top3Signature(discussions: discussions)
+            appendText("\n\u{0003}CARD\(top3Paragraph)\u{0003}", paragraph: top3Paragraph)
+        } else if !sortedMarkers.isEmpty {
+            // Top-3 卡片图没出来：这次排的是无卡片版，别写入磁盘缓存。
+            cardsPending = true
+        }
         return (bodyText, paragraphMap, cardImages, cardWidth, cardIdentities, cardsPending)
     }
 
@@ -1091,15 +1141,13 @@ struct ReaderView: View {
         config.inlineCardImages = body.cardImages
         config.inlineCardWidth = body.cardWidth
         config.inlineCardKeys = body.cardIdentities
+        config.top3CardParagraph = paragraphs.count
         config.cardsPending = body.cardsPending
         let text = body.text
-        let textLength = (text as NSString).length
         let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap, textHash: body.textHash)
-        var pages = layout.pages
-        if !sortedMarkers.isEmpty, !pages.isEmpty {
-            pages.append(.comments(start: textLength, paragraph: max(0, paragraphs.count - 1)))
-        }
-        let displayPages = pages
+        // 整页本章说已删除：displayPages 从此恒等于 layout.pages（纯正文），
+        // 章末 Top-3 卡片跟在正文流末尾（见 buildCurlLayoutBody）。
+        let displayPages = layout.pages
         return Group {
             if displayPages.isEmpty {
                 ProgressView().tint(theme.text.opacity(0.5))
@@ -1115,7 +1163,6 @@ struct ReaderView: View {
                     currentIndex: $curlPageIndex,
                     boundaryRequest: $boundaryRequest,
                     cancelBoundaryRequest: $cancelBoundaryRequest,
-                    animatedTurnRequest: $animatedTurnRequest,
                     onPageChanged: { page, _ in
                         if wantsLastPage, page < displayPages.count - 1 {
                             wantsLastPage = false
@@ -1138,10 +1185,7 @@ struct ReaderView: View {
                             // 记下本页真实页首（正文已无标题前缀，page.start 就是正文坐标），
                             // 外观/设置重排后按它恢复；不能用页首段的段首——
                             // 页从段落中间开始时段首在上一页，会回翻一页。
-                            // TH-L2：本章说页也记锚点（start 为正文总长），并记下页类型，
-                            // 否则停在本章说页改排版后恢复会跳回正文末页。
                             curlPageStartOffset = displayPages[page].start
-                            curlAnchorIsComments = displayPages[page].kind == .comments
                         }
                         scheduleSave()
                         // 问题 2-1：以实际落点页结算显示标题（跨章翻页完成时才切到新章）。
@@ -1181,43 +1225,10 @@ struct ReaderView: View {
                             openDpPanel(marker)
                         }
                     },
-                    commentsContent: sortedMarkers.isEmpty ? nil : AnyView(
-                        ChapterCommentsPage(
-                            discussions: discussions,
-                            markers: sortedMarkers,
-                            paragraphs: paragraphs,
-                            theme: theme,
-                            provider: provider,
-                            hasNext: index + 1 < chapters.count,
-                            onOpen: { marker in openDpPanel(marker) },
-                            onOpenAll: { showAllCommentsSheet = true },
-                            onNextChapter: {
-                                if index + 1 < chapters.count { boundaryRequest = 1 }
-                            },
-                            onPreviousChapter: {
-                                if index > 0 { boundaryRequest = -1 }
-                            },
-                            onPreviousPage: {
-                                // 本章说页返回上一页：走带动画翻页请求（go/startGo），
-                                // 不再直接改 curlPageIndex（那会经 sync(animated: false) 瞬切）。
-                                animatedTurnRequest += 1
-                            },
-                            onZoneTap: { x, width in
-                                // 和卡片/按钮的点击错开：卡片会先设置 lastDPTap，这里就不再翻页
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                                    guard Date().timeIntervalSince(lastDPTap) >= 0.6 else { return }
-                                    if x > width * 0.7 {
-                                        if index + 1 < chapters.count { boundaryRequest = 1 }
-                                    } else if x < width * 0.3 {
-                                        // 与 onPreviousPage 同一入口：带动画翻回上一页。
-                                        animatedTurnRequest += 1
-                                    } else {
-                                        withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
-                                    }
-                                }
-                            }
-                        )
-                    ),
+                    onTop3Tap: {
+                        // 章末 Top-3 卡片整卡一个动作：点任意处进全章扁平列表。
+                        showAllCommentsSheet = true
+                    },
                     onSizeChange: { size in
                         guard size.width > 1, size.height > 1 else { return }
                         if abs(size.width - curlViewSize.width) > 1 || abs(size.height - curlViewSize.height) > 1 {
@@ -1239,7 +1250,7 @@ struct ReaderView: View {
                     // 搜索跳转和同章远程同步在卷页模式没有 ScrollViewReader，
                     // 需要先把段落号换算成字符偏移，再让 syncCurlPage 定位页码。
                     if wantsLastPage {
-                        // 上一章有本章说时，等页码列表把本章说页追加进来后仍要落到最后一页。
+                        // 回上一章末尾时落到最后一页（正文末页）。
                         curlTargetOffset = Int.max / 4
                         lastCurlChapter = -1
                     } else if let target = restoreTarget {
@@ -1251,16 +1262,15 @@ struct ReaderView: View {
                         // 而不是沿用旧页码；初次定位时 lastCurlChapter == -1，不走这支。
                         resetCurlAnchorForReflow()
                     }
-                    syncCurlPage(displayPages, includeComments: wantsLastPage || curlAnchorIsComments)
+                    syncCurlPage(displayPages)
                 }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 40).onEnded { value in
                         let dx = value.translation.width
                         let dy = value.translation.height
                         guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
-                        // 本章说页面有自己的边界手势；这里只处理正文页，避免同一次滑动触发两次翻章。
-                        guard displayPages.indices.contains(curlPageIndex),
-                              displayPages[curlPageIndex].kind == .text else { return }
+                        // 整页本章说已删除：全部页都是正文页，滑动翻章只在这里处理。
+                        guard displayPages.indices.contains(curlPageIndex) else { return }
                         if dx < 0 {
                             if index + 1 < chapters.count,
                                curlPageIndex < 0 || curlPageIndex >= displayPages.count - 1 {
@@ -1440,6 +1450,49 @@ struct ReaderView: View {
         return result
     }
 
+    /// 章末 Top-3 本章说卡片的位图版（卷页模式）：与 godCommentImage 同款两步法——
+    /// 先量自然高、按行高取整、重渲、入 GodCommentImageCache。
+    /// discussions/markers/paragraphs 用参数传入：prewarmLayout 给别的章节预排时
+    /// 不能用当前章的 self.discussions。
+    private func top3CommentsImage(discussions: [ParagraphDiscussion], markers: [DpMarker], paragraphs: [String], width: CGFloat) -> UIImage? {
+        guard width > 0, !markers.isEmpty else { return nil }
+        let items = top3Items(discussions: discussions)
+        let total = markers.reduce(0) { $0 + $1.count }
+        let fallbackRows = items.isEmpty ? top3FallbackRows(markers: markers, paragraphs: paragraphs) : []
+        let rows: [(comment: DpComment, avatarImage: UIImage?)] = items.map { ($0.comment, cachedAvatarImage(for: $0.comment)) }
+        let key = "top3|\(top3Signature(discussions: discussions))|\(fallbackRows.map { "\($0.title)|\($0.quote.prefix(12))|\($0.countText)" }.joined(separator: ","))|\(total)|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)|glassv4|\(readerBackgroundKey)" as NSString
+        if let cached = GodCommentImageCache.shared.object(forKey: key) { return cached }
+        let base = ImageRenderer(content: Top3CommentsArtCard(total: total, rows: rows, fallbackRows: fallbackRows, theme: theme, width: width, fill: cardArtFill))
+        base.scale = UIScreen.main.scale
+        // 需求 2：isOpaque=false，圆角外透明区不再烤白；卡片内底色本身是
+        // 不透明取样色（方案 ①），不依赖 alpha 合成。
+        base.isOpaque = false
+        guard let natural = base.uiImage else { return nil }
+
+        // 固定行数分页：把卡片高度向上取整到行高整数倍，卡片后面的文字才能回到同一基线。
+        let font = fontName.isEmpty
+            ? UIFont.systemFont(ofSize: fontSize)
+            : (UIFont(name: fontName, size: fontSize) ?? UIFont.systemFont(ofSize: fontSize))
+        let lineUnit = max(1, font.lineHeight + max(0, fontSize * (lineHeight - 1)))
+        let rowsCount = max(1, Int(ceil(natural.size.height / lineUnit)))
+        let targetHeight = CGFloat(rowsCount) * lineUnit
+
+        let renderer = ImageRenderer(content: Top3CommentsArtCard(
+            total: total,
+            rows: rows,
+            fallbackRows: fallbackRows,
+            theme: theme,
+            width: width,
+            targetHeight: targetHeight,
+            fill: cardArtFill
+        ))
+        renderer.scale = UIScreen.main.scale
+        renderer.isOpaque = false
+        let result = renderer.uiImage ?? natural
+        GodCommentImageCache.shared.setObject(result, forKey: key, cost: GodCommentImageCache.cost(of: result))
+        return result
+    }
+
     /// 卷页位图卡片的头像：ImageRenderer 离线渲染等不到 AsyncImage，只能同步读
     /// URLCache 里已有的头像（看过面板、已加载过即有）；没有就返回 nil，
     /// ArtCard 画占位圆。只读缓存、不发网络，不堵排版。
@@ -1450,16 +1503,15 @@ struct ReaderView: View {
         return UIImage(data: cached.data)
     }
 
-    private func syncCurlPage(_ pages: [CurlPage], includeComments: Bool = false) {
+    private func syncCurlPage(_ pages: [CurlPage]) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
         // 正文已无标题前缀，curlTargetOffset 与 page.start 同为正文坐标，直接比对。
         let target = curlTargetOffset
-        // 回上一章末尾（wantsLastPage）时要落到 displayPages 最后一页（含本章说）；
-        // 普通定位只在正文页里找，避免把本章说页当成正文页首。
+        // 整页本章说已删除，全部页都是正文页；回上一章末尾（wantsLastPage）时
+        // 直接落到 displayPages 最后一页。
         // 注意：enumerated 在过滤前做，match.offset 才是页在 pages 里的真实下标。
-        let candidates = pages.enumerated().filter { includeComments || $0.element.kind == .text }
-        guard let match = candidates.last(where: { $0.element.start <= target }) ?? candidates.first else { return }
+        guard let match = pages.enumerated().last(where: { $0.element.start <= target }) ?? pages.enumerated().first else { return }
         let page = match.offset
         curlPageIndex = page
         chapterPage = page + 1
@@ -1468,8 +1520,6 @@ struct ReaderView: View {
         topParagraph = min(max(0, pages[page].paragraph), max(0, paragraphs.count - 1))
         // 定位成功后把本页真实页首记下来（正文坐标），供外观/设置重排时精确恢复。
         curlPageStartOffset = pages[page].start
-        // TH-L2：定位到本章说页时同样记下页类型，重排恢复才能回到本章说页。
-        curlAnchorIsComments = pages[page].kind == .comments
     }
 
     // MARK: - 正文
@@ -1942,6 +1992,7 @@ struct ReaderView: View {
         config.inlineCardImages = body.cardImages
         config.inlineCardWidth = body.cardWidth
         config.inlineCardKeys = body.cardIdentities
+        config.top3CardParagraph = paragraphs.count
         config.cardsPending = body.cardsPending
         let layout = CurlPaginator.layout(
             text: body.text,
@@ -2584,9 +2635,10 @@ struct ReaderView: View {
     /// 把 A 系段号换算成分页用的 plain 系偏移（UTF-16 坐标，与 CurlPaginator.makeAttributed 的 plainMap 同系）。
     /// 与 curlLayoutBody 逐项对齐：每段按 (NSString).length 计长（不用 String.count，
     /// 字素簇会把 💬/emoji 这类代理对算成 1，plain 系是 UTF-16）；段间 "\n" 只在
-    /// 两段之间出现（章末没有）；段评气泡按实际拼入的 " 💬{count}/{段号}" 全长计
+    /// 两段之间出现；段评气泡按实际拼入的 " 💬{count}/{段号}" 全长计
     /// （6–12 个 UTF-16 单位，随数字位数变，不是固定 2）；神评卡片按实际拼入的
     /// "\n\u{0003}CARD{段号}\u{0003}" 全长计（8–11 个单位，不是固定 2）。
+    /// 章末 Top-3 卡片的标记（"\n\u{0003}CARD{段数}\u{0003}"）只在算总长时计入。
     /// 卡片只在图真正能渲染时才进正文：图未到时 curlLayoutBody 不拼 CARD 标记，
     /// 这里也不计长度，否则锚点偏大。只做恢复/保存的换算，不参与排版。
     private func plainOffset(ofParagraph paragraph: Int) -> Int {
@@ -2617,6 +2669,12 @@ struct ReaderView: View {
                 offset += ("\n\u{0003}CARD\(i)\u{0003}" as NSString).length
             }
             if i + 1 < paragraphs.count { offset += 1 } // 段间 "\n"
+        }
+        // 章末 Top-3 卡片：与 buildCurlLayoutBody 同一入版条件——有 markers 即拼
+        // CARD 标记（图未渲染出来时不拼，这里也不计）；只在算总长（p == 段数）时
+        // 计入，否则末页锚点（卡片单独成页时的页首）会超过 total、回落到末段段首。
+        if p == paragraphs.count, !sortedMarkers.isEmpty {
+            offset += ("\n\u{0003}CARD\(paragraphs.count)\u{0003}" as NSString).length
         }
         return offset
     }
@@ -2662,12 +2720,6 @@ struct ReaderView: View {
     private func resetCurlAnchorForReflow() {
         guard turnMode != "scroll" else { return }
         lastCurlChapter = -1
-        // TH-L2：锚点在本章说页时直接定位到最后一页（与 wantsLastPage 同一路）；
-        // 本章说页的 start 是正文总长，走下面的正文比对会越界回落到段锚点、跳回正文末页。
-        if curlAnchorIsComments {
-            curlTargetOffset = Int.max / 4
-            return
-        }
         // 锚点可能来自上一章而过期：超过本章 plain 总长时改用滚动顶段定位，
         // 避免跳到章尾或越界。
         let total = plainOffset(ofParagraph: paragraphs.count)
@@ -3004,7 +3056,6 @@ struct ReaderView: View {
                     // 否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
                     curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
                     lastCurlChapter = -1
-                    curlAnchorIsComments = false
                     curlPageIndex = 0
                 }
                 restoreTarget = startAtEnd
@@ -3050,7 +3101,6 @@ struct ReaderView: View {
                 // 否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
                 curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
                 lastCurlChapter = -1
-                curlAnchorIsComments = false
                 curlPageIndex = 0
             }
             if startAtEnd {
@@ -3683,9 +3733,21 @@ struct ReaderView: View {
             }
             if offset + 1 < paragraphs.count { append("\n", paragraph: offset) }
         }
+        // 章末 Top-3 本章说卡片：与 buildCurlLayoutBody 同款，跟在正文流末尾；
+        // 这里用传入的本章 markers/discussions/paragraphs 预排，不能用当前章的 self 数据。
+        if !markers.isEmpty, let image = top3CommentsImage(discussions: discussions, markers: markers, paragraphs: paragraphs, width: cardWidth) {
+            let top3Paragraph = paragraphs.count
+            cardImages[top3Paragraph] = image
+            cardIdentities[top3Paragraph] = "top3:" + top3Signature(discussions: discussions)
+            append("\n\u{0003}CARD\(top3Paragraph)\u{0003}", paragraph: top3Paragraph)
+        } else if !markers.isEmpty {
+            // Top-3 卡片图没出来：这次预排的是无卡片版，别写入磁盘缓存。
+            cardsPending = true
+        }
         config.inlineCardImages = cardImages
         config.inlineCardWidth = cardWidth
         config.inlineCardKeys = cardIdentities
+        config.top3CardParagraph = paragraphs.count
         config.cardsPending = cardsPending
         _ = CurlPaginator.layout(text: body, size: size, config: config, paragraphMap: map)
     }

@@ -3,7 +3,6 @@ import UIKit
 
 enum CurlPageKind: Equatable {
     case text
-    case comments
 }
 
 /// 一页正文。页码、字符偏移都来自整章唯一的 NSLayoutManager，
@@ -14,16 +13,6 @@ struct CurlPage {
     let pageTop: CGFloat
     let start: Int
     let paragraph: Int
-
-    static func comments(start: Int, paragraph: Int) -> CurlPage {
-        CurlPage(
-            kind: .comments,
-            glyphRange: NSRange(location: 0, length: 0),
-            pageTop: 0,
-            start: start,
-            paragraph: paragraph
-        )
-    }
 }
 
 /// 整章排版结果：文字、附件、分页都共用这一份 layout manager。
@@ -193,6 +182,10 @@ struct CurlPageConfig {
     /// 段落序号 → 卡片身份（段评卡片图地址哈希 / 神评 id）：同一段的卡片内容
     /// 或图换了、高度变了，分页键必须变，否则命中旧分页、卡片按旧高度排版被裁剪。
     var inlineCardKeys: [Int: String] = [:]
+    /// 章末 Top-3 本章说卡片在 inlineCardImages 里的段号键（= 段数，恒越界）：
+    /// 该键对应的附件点按走 panghu-top3://（整卡一个动作 → 全章扁平列表），
+    /// 而不是 panghu-card://段号。nil 表示本章无 Top-3 卡片。
+    var top3CardParagraph: Int? = nil
     /// 本章还有卡片图没加载完：这次排的是无卡片版，不要写入磁盘缓存，
     /// 否则图到了之后还可能命中这份无卡片分页。
     var cardsPending: Bool = false
@@ -283,14 +276,14 @@ struct CurlPageConfig {
         return attributed
     }
 
-    static func cardAttachment(image: UIImage, width: CGFloat, paragraph: Int, maxHeight: CGFloat = 0) -> NSAttributedString? {
+    static func cardAttachment(image: UIImage, width: CGFloat, paragraph: Int, maxHeight: CGFloat = 0, link: String? = nil) -> NSAttributedString? {
         guard image.size.width > 0 else { return nil }
         let targetWidth = max(120, width)
         let height = image.size.height * targetWidth / image.size.width
         // 单张卡片高于一页时不能整行塞进一页：分页在行首不拆行、绘制又按页框裁剪，
         // 下半部分永远看不到。超高时按页高切成多片，每片单独成行，分页可在片间断页（RC-L2）。
         if maxHeight > 0, height > maxHeight,
-           let sliced = Self.slicedCardAttachment(image: image, targetWidth: targetWidth, maxHeight: maxHeight, paragraph: paragraph) {
+           let sliced = Self.slicedCardAttachment(image: image, targetWidth: targetWidth, maxHeight: maxHeight, paragraph: paragraph, link: link) {
             return sliced
         }
         let attachment = NSTextAttachment()
@@ -299,7 +292,7 @@ struct CurlPageConfig {
         let attributed = NSMutableAttributedString(attachment: attachment)
         attributed.addAttribute(
             .link,
-            value: "panghu-card://\(paragraph)",
+            value: link ?? "panghu-card://\(paragraph)",
             range: NSRange(location: 0, length: attributed.length)
         )
         return attributed
@@ -308,7 +301,7 @@ struct CurlPageConfig {
     /// 把超高卡片图按像素等分成若干片，每片高度不超过 maxHeight。
     /// 只处理 orientation 为 up 的图（ImageRenderer 产出的卡片图都是 up）：
     /// 其它朝向的像素行列与显示尺寸对不上，切片会切错方向，直接返回 nil 走单片老路。
-    private static func slicedCardAttachment(image: UIImage, targetWidth: CGFloat, maxHeight: CGFloat, paragraph: Int) -> NSAttributedString? {
+    private static func slicedCardAttachment(image: UIImage, targetWidth: CGFloat, maxHeight: CGFloat, paragraph: Int, link: String? = nil) -> NSAttributedString? {
         guard image.imageOrientation == .up,
               let cgImage = image.cgImage, cgImage.width > 0, cgImage.height > 0 else { return nil }
         let totalHeight = image.size.height * targetWidth / image.size.width
@@ -329,7 +322,7 @@ struct CurlPageConfig {
             let piece = NSMutableAttributedString(attachment: attachment)
             piece.addAttribute(
                 .link,
-                value: "panghu-card://\(paragraph)",
+                value: link ?? "panghu-card://\(paragraph)",
                 range: NSRange(location: 0, length: piece.length)
             )
             result.append(piece)
@@ -411,7 +404,7 @@ struct CurlPageConfig {
                         .paragraphStyle: cardParagraph,
                     ]
                     if let image = inlineCardImages[paragraph],
-                       let attachment = Self.cardAttachment(image: image, width: inlineCardWidth, paragraph: paragraph, maxHeight: maxCardAttachmentHeight) {
+                       let attachment = Self.cardAttachment(image: image, width: inlineCardWidth, paragraph: paragraph, maxHeight: maxCardAttachmentHeight, link: paragraph == top3CardParagraph ? "panghu-top3://" : nil) {
                         let styled = NSMutableAttributedString(attributedString: attachment)
                         styled.addAttribute(.paragraphStyle, value: cardParagraph, range: NSRange(location: 0, length: styled.length))
                         output.append(styled)
@@ -853,10 +846,6 @@ struct CurlPagerView: UIViewControllerRepresentable {
     @Binding var currentIndex: Int
     @Binding var boundaryRequest: Int
     @Binding var cancelBoundaryRequest: Int
-    /// 本章说页返回上一页的带动画翻页请求（单调递增计数，与 cancelBoundaryRequest
-    /// 同一模式）：点左区／右滑时外层 +1，updateUIViewController 在 sync 分支前
-    /// 消费一次，走 Coordinator.go/startGo，与正文点按翻页同一管线。
-    @Binding var animatedTurnRequest: Int
     let onPageChanged: (Int, Int) -> Void
     let onBoundary: (Bool) -> Void
     /// 跨章翻页触发时（问题 2-1/2-3）：外层把显示标题钉在旧章并淡出，
@@ -865,10 +854,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
     let onCenterTap: () -> Void
     let onDpTap: (Int, Int) -> Void
     let onCardTap: (Int) -> Void
-    let commentsContent: AnyView?
+    /// 章末 Top-3 卡片整卡一个动作：点任意处进全章扁平列表。
+    let onTop3Tap: () -> Void
     let onSizeChange: (CGSize) -> Void
     /// 段评/卡片/讨论数据指纹（段数、卡片数、讨论数、卡片图数）：只改讨论内容时
-    /// 正文 layout 不变、页数也不变，但章末本章说页的内容变了，同样要重建。
+    /// 正文 layout 不变、页数也不变，但章末 Top-3 卡片的内容变了，同样要重建。
     let contentRevision: String
 
     func makeCoordinator() -> Coordinator {
@@ -943,16 +933,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
             return
         }
         let target = currentIndex < 0 ? max(0, pages.count - 1) : currentIndex
-        // 本章说页返回上一页：用户主动翻页，走 go/startGo 带动画入口
-        // （turnMode == "none" 时 startGo 同样无动画，不写死 animated: true）。
-        // 放在 isWaitingForBoundary 早退之后：跨章等待期间不消费，等边界翻页
-        // 落定后再结算；若已落到新章第 0 页，go 会因 target == current 而空转。
         // 注意：不要把下面 sync(animated: false) 改成 true——sync 同时服务
         // 定位／重排恢复，那些场景一旦带动画每次重排都会无故卷一页。
-        if animatedTurnRequest != 0, animatedTurnRequest != context.coordinator.lastAnimatedTurnRequest {
-            context.coordinator.lastAnimatedTurnRequest = animatedTurnRequest
-            context.coordinator.goToPreviousPage()
-        }
         context.coordinator.sync(to: target, animated: false)
     }
 
@@ -970,8 +952,6 @@ struct CurlPagerView: UIViewControllerRepresentable {
         var isWaitingForBoundary: Bool { pendingBoundary != nil }
         var lastSize: CGSize = .zero
         var lastCancelRequest = 0
-        /// 已消费的 animatedTurnRequest 计数（水位线，与 lastCancelRequest 同一模式）。
-        var lastAnimatedTurnRequest = 0
         /// 当前已渲染布局的标识与页首序列：同一章内 layout 对象换了（段评/卡片回填改了
         /// 正文）或页首序列变了，即使页数不变也要重建，否则已访问过的页继续画旧布局。
         var layoutIdentity: ObjectIdentifier?
@@ -1020,7 +1000,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 return
             }
 
-            // current < 0 表示“落到本章最后一页”（上一章回来时定位到本章说）
+            // current < 0 表示“落到本章最后一页”（上一章回来时定位到末正文页）
             let index = current < 0 ? pages.count - 1 : min(max(0, current), pages.count - 1)
             self.current = index
             let vc = pageController(for: index)
@@ -1087,21 +1067,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private func pageController(for index: Int) -> UIViewController {
             if let existing = pageControllers[index] { return existing }
             let page = pageList[index]
-            if page.kind == .comments {
-                let vc = CurlCommentsController(
-                    page: page,
-                    content: parent.commentsContent ?? AnyView(EmptyView()),
-                    background: parent.layout.theme.background,
-                    backgroundImage: parent.layout.backgroundImage,
-                    backgroundDim: parent.layout.backgroundDim,
-                    theme: parent.layout.theme
-                )
-                pageControllers[index] = vc
-                return vc
-            }
             let vc = CurlTextPageController(layout: parent.layout, page: page)
             vc.onDpTap = parent.onDpTap
             vc.onCardTap = parent.onCardTap
+            vc.onTop3Tap = parent.onTop3Tap
             vc.onTap = { [weak self] x in
                 guard let self else { return }
                 let width = self.controller?.view.bounds.width ?? 1
@@ -1122,17 +1091,6 @@ struct CurlPagerView: UIViewControllerRepresentable {
 
         private func index(of viewController: UIViewController) -> Int? {
             pageControllers.first(where: { $0.value === viewController })?.key
-        }
-
-        /// 本章说页返回上一页：与正文点按翻页同一入口（go/startGo），
-        /// animated 由 turnMode != "none" 决定。本章说页恒为序列最后一页，
-        /// current - 1 ≥ 0，章内翻页，不走跨章的 boundaryRequest。
-        /// go 自带 turning/isWaitingForBoundary 排队（queuedTarget）。
-        /// 目标按 queuedTarget ?? current 算（与正文页 onTap 左区同款），
-        /// 翻页动画进行中快速连点时逐次追翻，不丢点击。
-        func goToPreviousPage() {
-            let logical = queuedTarget ?? current
-            go(to: logical - 1)
         }
 
         private func go(to index: Int) {
@@ -1302,6 +1260,8 @@ private final class CurlTextPageController: UIViewController {
     var onTap: ((CGFloat) -> Void)?
     var onDpTap: ((Int, Int) -> Void)?
     var onCardTap: ((Int) -> Void)?
+    /// 章末 Top-3 卡片整卡一个动作：点任意处进全章扁平列表。
+    var onTop3Tap: (() -> Void)?
 
     init(layout: CurlChapterLayout, page: CurlPage) {
         self.layout = layout
@@ -1339,6 +1299,10 @@ private final class CurlTextPageController: UIViewController {
                 let charIndex = layout.layoutManager.characterIndexForGlyph(at: glyphIndex)
                 if charIndex < layout.storage.length,
                    let link = layout.storage.attribute(.link, at: charIndex, effectiveRange: nil) as? String {
+                    if link == "panghu-top3://" {
+                        onTop3Tap?()
+                        return
+                    }
                     if link.hasPrefix("panghu-dp://") {
                         let payload = link.replacingOccurrences(of: "panghu-dp://", with: "")
                         let parts = payload.split(separator: "/")
@@ -1358,102 +1322,5 @@ private final class CurlTextPageController: UIViewController {
         }
 
         onTap?(point.x)
-    }
-}
-
-/// 跨章节翻页用的静态页：系统 pageCurl 翻到当前页快照，动画结束后外层再加载相邻章节。
-/// 卷页模式最后一页：章末本章说，直接铺卡片。
-private final class CurlCommentsController: UIViewController {    let page: CurlPage
-    private let content: AnyView
-    private let background: Color
-    private let backgroundImage: UIImage?
-    private let backgroundDim: Double
-    private let theme: ReaderTheme
-    private var imageView: UIImageView?
-
-    init(page: CurlPage, content: AnyView, background: Color, backgroundImage: UIImage?, backgroundDim: Double, theme: ReaderTheme) {
-        self.page = page
-        self.content = content
-        self.background = background
-        self.backgroundImage = backgroundImage
-        self.backgroundDim = backgroundDim
-        self.theme = theme
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    /// 与正文页（CurlTextPageView.draw）同一背景策略（TH-L9）：
-    /// 自定义图与横屏用 aspectFill 裁切，山水主题始终 aspectFill，
-    /// 其余竖屏主题图拉伸满铺。
-    private var resolvedContentMode: UIView.ContentMode {
-        if theme.backgroundImage == nil || theme == .landscape || view.bounds.width > view.bounds.height {
-            return .scaleAspectFill
-        }
-        return .scaleToFill
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        // 旋转后重算：竖屏拉伸、横屏裁切，与正文页一致。
-        if let imageView { imageView.contentMode = resolvedContentMode }
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = UIColor(background)
-        if let image = backgroundImage {
-            if theme == .kraft {
-                // 牛皮纸与正文页一样原图平铺，不拉伸（TH-M7）。
-                let tile = UIView()
-                tile.backgroundColor = UIColor(patternImage: image)
-                tile.translatesAutoresizingMaskIntoConstraints = false
-                view.addSubview(tile)
-                NSLayoutConstraint.activate([
-                    tile.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                    tile.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                    tile.topAnchor.constraint(equalTo: view.topAnchor),
-                    tile.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-                ])
-            } else {
-                let imageView = UIImageView(image: image)
-                imageView.contentMode = resolvedContentMode
-                imageView.clipsToBounds = true
-                imageView.translatesAutoresizingMaskIntoConstraints = false
-                view.addSubview(imageView)
-                NSLayoutConstraint.activate([
-                    imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                    imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                    imageView.topAnchor.constraint(equalTo: view.topAnchor),
-                    imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-                ])
-                self.imageView = imageView
-            }
-            if backgroundDim > 0 {
-                let dim = UIView()
-                dim.backgroundColor = UIColor.black.withAlphaComponent(backgroundDim)
-                dim.translatesAutoresizingMaskIntoConstraints = false
-                view.addSubview(dim)
-                NSLayoutConstraint.activate([
-                    dim.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                    dim.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                    dim.topAnchor.constraint(equalTo: view.topAnchor),
-                    dim.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-                ])
-            }
-        }
-
-        let host = UIHostingController(rootView: content)
-        host.view.backgroundColor = .clear
-        host.view.translatesAutoresizingMaskIntoConstraints = false
-        addChild(host)
-        view.addSubview(host.view)
-        NSLayoutConstraint.activate([
-            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            host.view.topAnchor.constraint(equalTo: view.topAnchor),
-            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-        host.didMove(toParent: self)
     }
 }
