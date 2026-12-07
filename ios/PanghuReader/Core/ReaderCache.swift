@@ -151,6 +151,8 @@ enum ReaderCache {
                     object: ChapterBox(title: title, text: text))
         ioQueue.async {
             ensureFolder()
+            let target = file([bookUrl, "chapter", String(index)])
+            let existed = FileManager.default.fileExists(atPath: target.path)
             let payload: [String: Any] = [
                 "bookUrl": bookUrl,
                 "title": title,
@@ -158,7 +160,8 @@ enum ReaderCache {
                 "savedAt": Date().timeIntervalSince1970,
             ]
             guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-            try? data.write(to: file([bookUrl, "chapter", String(index)]), options: .atomic)
+            try? data.write(to: target, options: .atomic)
+            if !existed { noteChapterCountChanged(bookUrl: bookUrl, by: 1) }
             AppCache.enforceLimitIfNeeded()
         }
     }
@@ -259,7 +262,10 @@ enum ReaderCache {
         forgetKey(dpKey(bookUrl: bookUrl, index: index))
         forgetKey(discussionsKey(bookUrl: bookUrl, index: index))
         let suffix = String(index)
-        try? FileManager.default.removeItem(at: file([bookUrl, "chapter", suffix]))
+        let chapterTarget = file([bookUrl, "chapter", suffix])
+        let hadChapter = FileManager.default.fileExists(atPath: chapterTarget.path)
+        try? FileManager.default.removeItem(at: chapterTarget)
+        if hadChapter { noteChapterCountChanged(bookUrl: bookUrl, by: -1) }
         try? FileManager.default.removeItem(at: file([bookUrl, "raw", suffix]))
         try? FileManager.default.removeItem(at: file([bookUrl, "dp", suffix]))
         try? FileManager.default.removeItem(at: file([bookUrl, "comments", suffix]))
@@ -404,6 +410,7 @@ enum ReaderCache {
             return Set(list.map { $0.title })
         }()
         forgetKeys(forBook: bookUrl)
+        noteBookCountsCleared(bookUrl: bookUrl)
         clearTOC(bookUrl: bookUrl)
         guard let names = try? FileManager.default.contentsOfDirectory(
             at: root,
@@ -467,12 +474,95 @@ enum ReaderCache {
 
     static func clear() {
         forgetAllMemory()
+        invalidateCountsIndex()
         try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: - PF-15 chapterCounts 内存缓存 + 轻量索引
+    //
+    // 注意：缓存文件以 bookUrl 的 SHA-256 哈希命名（见 file()），文件名里
+    // 没有任何类型/书名前缀，“按文件名前缀分组计数、零读盘”与源码实际
+    // 不符，做不到。改用内存缓存 + 轻量索引文件：首次调用全量扫描一次
+    // 建索引，之后写/删缓存时增量维护，调用方都是 O(1) 查缓存。
+    // 索引文件用隐藏名（.chapter-counts.json），files()/classifiedBytes()
+    // 的目录枚举（.skipsHiddenFiles）会跳过它，不影响用量统计。
+
+    private final class CountsStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cached: [String: Int]?
+        func get() -> [String: Int]? {
+            lock.lock(); defer { lock.unlock() }
+            return cached
+        }
+        func set(_ value: [String: Int]?) {
+            lock.lock(); defer { lock.unlock() }
+            cached = value
+        }
+        func adjust(bookUrl: String, by delta: Int) {
+            lock.lock(); defer { lock.unlock() }
+            guard var map = cached else { return }
+            let next = (map[bookUrl] ?? 0) + delta
+            if next <= 0 { map.removeValue(forKey: bookUrl) } else { map[bookUrl] = next }
+            cached = map
+        }
+        func removeBook(_ bookUrl: String) {
+            lock.lock(); defer { lock.unlock() }
+            cached?.removeValue(forKey: bookUrl)
+        }
+    }
+    private static let countsStore = CountsStore()
+    private static var countsIndexURL: URL { root.appendingPathComponent(".chapter-counts.json") }
+
+    private static func persistCountsIndex() {
+        guard let counts = countsStore.get(),
+              let data = try? JSONEncoder().encode(counts) else { return }
+        try? data.write(to: countsIndexURL, options: .atomic)
+    }
+
+    private static func invalidateCountsIndex() {
+        countsStore.set(nil)
+        try? FileManager.default.removeItem(at: countsIndexURL)
+    }
+
+    /// 章节增删时增量维护计数：内存有缓存就地改，内存没有但索引文件在
+    /// 就改索引文件；两者都没有时下次 chapterCounts() 全量扫描重建。
+    private static func noteChapterCountChanged(bookUrl: String, by delta: Int) {
+        if countsStore.get() != nil {
+            countsStore.adjust(bookUrl: bookUrl, by: delta)
+            persistCountsIndex()
+            return
+        }
+        if let data = try? Data(contentsOf: countsIndexURL),
+           var index = try? JSONDecoder().decode([String: Int].self, from: data) {
+            let next = (index[bookUrl] ?? 0) + delta
+            if next <= 0 { index.removeValue(forKey: bookUrl) } else { index[bookUrl] = next }
+            countsStore.set(index)
+            persistCountsIndex()
+        }
+    }
+
+    private static func noteBookCountsCleared(bookUrl: String) {
+        countsStore.removeBook(bookUrl)
+        persistCountsIndex()
     }
 
     /// 本机已缓存正文的章节数，按 bookUrl 汇总。
     /// 只统计带正文的章节文件；段评、目录等附属文件不算。
     static func chapterCounts() -> [String: Int] {
+        if let cached = countsStore.get() { return cached }
+        if let data = try? Data(contentsOf: countsIndexURL),
+           let index = try? JSONDecoder().decode([String: Int].self, from: data) {
+            countsStore.set(index)
+            return index
+        }
+        // 首次：全量扫描一次建索引，之后不再全量读盘。
+        let counts = scanChapterCounts()
+        countsStore.set(counts)
+        persistCountsIndex()
+        return counts
+    }
+
+    private static func scanChapterCounts() -> [String: Int] {
         guard let names = try? FileManager.default.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: nil,
@@ -567,6 +657,8 @@ enum ReaderCache {
                 /* 单个文件失败不影响后续 */
             }
         }
+        // 不知道哪些书被逐出章节：计数索引失效，下次调用重建。
+        if freed > 0 { invalidateCountsIndex() }
         return freed
     }
 }

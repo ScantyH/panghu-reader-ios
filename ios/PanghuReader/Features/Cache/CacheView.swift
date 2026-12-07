@@ -206,7 +206,7 @@ struct CacheView: View {
             let snapshot = ShelfBridge.snapshot()
             books = snapshot.books
             groups = snapshot.groups
-            counts = ReaderCache.chapterCounts()
+            counts = await Task.detached(priority: .userInitiated) { ReaderCache.chapterCounts() }.value
             loading = false
             return
         }
@@ -222,7 +222,7 @@ struct CacheView: View {
             scope: ShelfBridge.orderScope(session: session),
             local: false
         )
-        counts = ReaderCache.chapterCounts()
+        counts = await Task.detached(priority: .userInitiated) { ReaderCache.chapterCounts() }.value
         loading = false
     }
 
@@ -246,18 +246,19 @@ struct CacheView: View {
                 done += 1
             } catch {
                 busy = nil
-                counts = ReaderCache.chapterCounts()
+                counts = await Task.detached(priority: .userInitiated) { ReaderCache.chapterCounts() }.value
                 message = "缓存中断：\(error.localizedDescription)（已完成 \(done) 章）"
                 return
             }
         }
-        counts = ReaderCache.chapterCounts()
+        counts = await Task.detached(priority: .userInitiated) { ReaderCache.chapterCounts() }.value
         busy = nil
         message = "已缓存 \(done) 章到本机"
     }
 
     private func clear(_ book: Book) {
         ReaderCache.clear(bookUrl: book.bookUrl)
+        // 同步函数：chapterCounts() 已是 O(1) 内存命中，不包 detached。
         counts = ReaderCache.chapterCounts()
         message = "已清除《\(book.name)》的本机缓存"
     }

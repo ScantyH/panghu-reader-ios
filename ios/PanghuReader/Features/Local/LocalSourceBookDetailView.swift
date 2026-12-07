@@ -9,16 +9,14 @@ struct LocalSourceBookDetailView: View {
     @State private var showReader = false
     @State private var showDelete = false
     @State private var message: String?
+    /// PF-15：本机缓存章节数，只在出现/缓存变化时刷新一次，不再每次 body 求值全量扫盘。
+    @State private var cachedChapters = 0
 
     init(book: LocalSourceBook) {
         _book = State(initialValue: book)
     }
 
     private var coverURL: URL? { LocalSourceShelf.shared.coverURL(for: book) }
-
-    private var cachedChapters: Int {
-        ReaderCache.chapterCounts()[book.bookUrl] ?? 0
-    }
 
     private var progress: Double {
         guard book.chapterCount > 0 else { return 0 }
@@ -244,5 +242,6 @@ struct LocalSourceBookDetailView: View {
         if let updated = shelf.book(byUrl: book.bookUrl) {
             book = updated
         }
+        cachedChapters = ReaderCache.chapterCounts()[book.bookUrl] ?? 0
     }
 }
