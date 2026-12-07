@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import CryptoKit
 
 /// 用户从相册选择的阅读背景图，只保存在本机。
 @MainActor
@@ -9,6 +10,15 @@ final class ReaderBackgroundStore: ObservableObject {
     @Published private(set) var image: UIImage?
     /// 自定义背景图是否偏暗（平均亮度 < 0.45）：偏暗时正文自动用浅色字。
     @Published private(set) var isDark = false
+    /// 自定义背景图的稳定身份（TH-L5）：文件内容 SHA-256 前 16 位十六进制。
+    /// 旧实现用 UIImage.hashValue（对象标识、重启后变化），重启必致缓存失效重排；
+    /// 内容哈希只在图真正换了时才变。无图时为 "custom-none"。
+    @Published private(set) var stableKey = "custom-none"
+
+    /// 文件内容哈希：取 SHA-256 前 16 位十六进制，足够区分不同图片。
+    nonisolated static func stableKey(for data: Data) -> String {
+        "custom-" + SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
 
     /// 背景文件按格式分名存放（TH-L4：质量优先，原图原格式保存，不转 JPEG、不缩放）。
     private static let fileNames = ["background.png", "background.jpg", "background.heic"]
@@ -45,6 +55,7 @@ final class ReaderBackgroundStore: ObservableObject {
         if let url = storedFileURL, let data = try? Data(contentsOf: url) {
             image = UIImage(data: data)
             isDark = image.map(Self.isDarkImage) ?? false
+            stableKey = Self.stableKey(for: data)
         }
     }
 
@@ -87,12 +98,14 @@ final class ReaderBackgroundStore: ObservableObject {
         }
         self.image = image
         self.isDark = Self.isDarkImage(image)
+        self.stableKey = Self.stableKey(for: data)
         return true
     }
 
     func remove() {
         image = nil
         isDark = false
+        stableKey = "custom-none"
         for name in Self.fileNames {
             try? FileManager.default.removeItem(at: folderURL.appendingPathComponent(name))
         }

@@ -653,7 +653,7 @@ struct ReaderView: View {
             theme.background.ignoresSafeArea()
         }
         }
-        .id("\(themeRaw)-\(customBackground)-\(customBackgrounds.image?.hashValue ?? 0)")
+        .id("\(themeRaw)-\(customBackground)-\(customBackgrounds.stableKey)")
     }
 
     // MARK: - 屏幕设置
@@ -2021,8 +2021,10 @@ struct ReaderView: View {
     }
 
     private var readerBackgroundKey: String {
-        if customBackground, let image = customBackgrounds.image {
-            return "custom-\(image.hashValue)"
+        // TH-L5：自定义图用文件内容哈希作 key（ReaderBackgroundStore.stableKey），
+        // 不用 UIImage.hashValue——后者是对象标识，重启后变化、必致磁盘分页缓存失效。
+        if customBackground, customBackgrounds.image != nil {
+            return customBackgrounds.stableKey
         }
         if let name = theme.backgroundImage { return "theme-\(name)" }
         return "color-\(theme.rawValue)"
