@@ -1685,11 +1685,19 @@ struct ReaderView: View {
                     // 问题 2-3：跨章卷页时标题先淡出、落点后再淡入；只作用在标题文字上，
                     // 返回箭头（overlay）不受影响，控制条动画（showChrome）也互不叠乘。
                     .opacity(displayedTitleOpacity)
+                    // 问题 2-2：大→小不再只换字体，旧标题淡出、新标题淡入（交叉淡化）。
+                    .id("title-big")
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else if showChapterHUD, smallChapterTitleVisible {
                 chapterHUD
                     .opacity(displayedTitleOpacity)
+                    .id("title-small")
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
+        // 问题 2-2：大小标题切换用 0.2s 缓动交叉淡化（卷页与滚动共用，
+        // bigChapterTitleVisible 在滚动模式下即 !titleScrolledOut）。
+        .animation(.easeInOut(duration: 0.2), value: bigChapterTitleVisible)
         .overlay(alignment: .leading) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
