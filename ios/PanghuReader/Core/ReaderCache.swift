@@ -472,6 +472,19 @@ enum ReaderCache {
         try? Data(contentsOf: cardImageFile(for: key))
     }
 
+    /// 需求 2：去白规则变了，旧的已洗卡片图（磁盘 cardimg-*.png）全部失效，
+    /// 一次性删掉，之后按新规则重新下载/清洗；内存层随 key 的 v3 前缀一起失效。
+    static func clearAllCardImages() {
+        ioQueue.async {
+            guard let files = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil
+            ) else { return }
+            for url in files where url.lastPathComponent.hasPrefix("cardimg-") {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
     struct CachedDpPanel: Codable {
         let bookUrl: String
         let comments: [DpComment]

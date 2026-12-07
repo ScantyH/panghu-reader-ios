@@ -86,6 +86,28 @@ final class ReaderBackgroundStore: ObservableObject {
         return total / 256 < 0.45
     }
 
+    /// 平均色：与 isDarkImage 同一套 16×16 下采样，只多算 RGB 均值。
+    /// 玻璃 tint 与卷页位图卡片取样底色的来源；调用方一律走 GlassTintCache
+    /// 后台算好再缓存，不得逐卡片在主线程调这里。
+    nonisolated static func averageColor(of image: UIImage) -> UIColor {
+        guard let cg = image.cgImage else { return .white }
+        guard let context = CGContext(
+            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16 * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return .white }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+        guard let data = context.data else { return .white }
+        let pixels = data.assumingMemoryBound(to: UInt8.self)
+        var r: Double = 0, g: Double = 0, b: Double = 0
+        for i in 0..<256 {
+            r += Double(pixels[i * 4]) / 255
+            g += Double(pixels[i * 4 + 1]) / 255
+            b += Double(pixels[i * 4 + 2]) / 255
+        }
+        return UIColor(red: r / 256, green: g / 256, blue: b / 256, alpha: 1)
+    }
+
     /// 保存自定义背景图；成功返回 true，图片损坏或写盘失败返回 false（TH-M5，
     /// 调用方据此提示用户，失败时不发布半截状态：旧图仍在，不静默丢图）。
     /// TH-L4：原图原数据保存（不转 JPEG、不缩放、不改格式），主人已明确质量优先。

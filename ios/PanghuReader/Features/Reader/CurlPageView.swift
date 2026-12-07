@@ -181,6 +181,9 @@ struct CurlPageConfig {
     var firstPageTitleReserve: CGFloat = 0
     var backgroundImage: UIImage? = nil
     var backgroundDim: Double = 0
+    /// 背景身份（ReaderView.readerBackgroundKey，与 GlassTintCache 共用）：
+    /// 卷页气泡/卡片取样底色的缓存 key；只进位图颜色，不进分页几何。
+    var backgroundKey: String = ""
     /// 段落序号 → 神评论卡片图（卷页模式把卡片渲染成附件插在正文里）
     var inlineCardImages: [Int: UIImage] = [:]
     /// 单张卡片附件的高度上限（pt）：超过就按页高切成多片（RC-L2）。
@@ -208,7 +211,26 @@ struct CurlPageConfig {
         UIColor(theme.text)
     }
 
-    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, maxHeight: CGFloat = 26) -> NSAttributedString? {
+    /// 卷页段评气泡的近似底色（不是真玻璃）：位图里没有 compositor 背景可采样，
+    /// 只能用取样色/主题底色加深后的实色模拟玻璃色调；取样色按 backgroundKey
+    /// 缓存、后台算好，未算好时用主题底色兜底。自定义图切图后、主题切换后，
+    /// 下次重排即用新色（背景单变不重排，见 TH-L1）。
+    var artFill: UIColor {
+        let base: Color
+        if !backgroundKey.isEmpty, let avg = GlassTintCache.averageColor(forKey: backgroundKey) {
+            base = avg
+        } else {
+            base = theme.tintBaseColor
+        }
+        return UIColor(base.mixed(toward: theme.text, amount: theme.isDark ? 0.10 : 0.06))
+    }
+
+    /// 卷页段评气泡的描边：文字色 35%。
+    var artStroke: UIColor {
+        textColor.withAlphaComponent(0.35)
+    }
+
+    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26) -> NSAttributedString? {
         let label = "\(count)"
         let height = max(14, min(26, maxHeight))
         let font = UIFont.systemFont(ofSize: min(12, height * 0.46), weight: .semibold)
@@ -218,8 +240,13 @@ struct CurlPageConfig {
         let image = renderer.image { _ in
             let rect = CGRect(x: 0, y: 0, width: width, height: height)
             let path = UIBezierPath(roundedRect: rect, cornerRadius: height / 2)
-            color.withAlphaComponent(0.10).setFill()
+            // 需求 2：近似玻璃——实色取样底 + 描边，不是真玻璃
+            //（位图经 NSTextAttachment 进 TextKit，没有 backdrop 可采样）。
+            fill.setFill()
             path.fill()
+            stroke.setStroke()
+            path.lineWidth = 1
+            path.stroke()
             if let symbol = UIImage(systemName: "text.bubble")?.withTintColor(color.withAlphaComponent(0.65), renderingMode: .alwaysOriginal) {
                 symbol.draw(in: CGRect(x: 9, y: (height - 12) / 2, width: 12, height: 12))
             }
@@ -339,6 +366,8 @@ struct CurlPageConfig {
                         count: count,
                         paragraph: paragraph,
                         color: textColor,
+                        fill: artFill,
+                        stroke: artStroke,
                         maxHeight: font.lineHeight
                     ) {
                         output.append(attachment)

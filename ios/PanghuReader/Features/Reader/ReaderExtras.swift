@@ -225,6 +225,9 @@ struct InlineDpCardStack: View {
     let theme: ReaderTheme
     let width: CGFloat
     var targetHeight: CGFloat? = nil
+    /// 卷页位图底色：不透明取样色（需求 2 方案 ①），nil 时用主题派生值；
+    /// 不是真玻璃——ImageRenderer 离线渲染执行不了 backdrop 采样。
+    var fill: Color? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -247,7 +250,7 @@ struct InlineDpCardStack: View {
                 .frame(width: width, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(theme.text.opacity(0.06))
+                        .fill(fill ?? theme.artCardFill)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -270,6 +273,10 @@ struct ChapterCommentsSection: View {
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
     var suppressTap = false
+    /// 真玻璃的 tint：nil 时用 theme.glassTint；调用方传自定义背景取样色时走这里。
+    var tint: Color? = nil
+
+    private var resolvedTint: Color? { tint ?? theme.glassTint }
 
     private struct Item: Identifiable {
         let marker: DpMarker
@@ -363,13 +370,19 @@ struct ChapterCommentsSection: View {
                     .buttonStyle(.plain)
                 }
             } else {
-                ForEach(items) { item in
-                    Button {
-                        if !suppressTap { onOpen(item.marker) }
-                    } label: {
-                        chapterCommentCard(item)
+                // 需求 2：相邻多条玻璃卡片包一层 GlassEffectContainer 合并采样，
+                // 控制滚动 GPU 负担；只加 tint、不重排结构（重排是需求 3 的事）。
+                GlassEffectContainer {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(items) { item in
+                            Button {
+                                if !suppressTap { onOpen(item.marker) }
+                            } label: {
+                                chapterCommentCard(item)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -430,7 +443,7 @@ struct ChapterCommentsSection: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .panghuGlass(cornerRadius: 16)
+        .panghuGlass(cornerRadius: 16, tint: resolvedTint)
     }
 }
 
@@ -564,6 +577,8 @@ struct QuoteOriginalCard: View {
 struct GodCommentCard: View {
     let comment: DpComment
     let theme: ReaderTheme
+    /// 真玻璃的 tint：nil 时用 theme.glassTint。
+    var tint: Color? = nil
     let onTap: () -> Void
 
     var body: some View {
@@ -607,7 +622,7 @@ struct GodCommentCard: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .panghuGlass(cornerRadius: 18)
+            .panghuGlass(cornerRadius: 18, tint: tint ?? theme.glassTint)
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -620,6 +635,9 @@ struct GodCommentArtCard: View {
     let theme: ReaderTheme
     let width: CGFloat
     var targetHeight: CGFloat? = nil
+    /// 卷页位图底色：不透明取样色（需求 2 方案 ①），nil 时用主题派生值；
+    /// 不是真玻璃——ImageRenderer 离线渲染执行不了 backdrop 采样。
+    var fill: Color? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -661,7 +679,7 @@ struct GodCommentArtCard: View {
         .frame(width: width, height: targetHeight, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(theme.text.opacity(0.06))
+                .fill(fill ?? theme.artCardFill)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)

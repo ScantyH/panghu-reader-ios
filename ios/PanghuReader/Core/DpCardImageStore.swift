@@ -23,7 +23,17 @@ final class DpCardImageStore {
         return cache
     }()
 
-    private init() {}
+    private init() {
+        // 需求 2：去白规则改了，首次使用时一次性删掉磁盘旧卡片图，
+        // 之后按新规则重新下载/清洗；UserDefaults 标志保证只删一次。
+        if !UserDefaults.standard.bool(forKey: Self.diskVersionKey) {
+            UserDefaults.standard.set(true, forKey: Self.diskVersionKey)
+            ReaderCache.clearAllCardImages()
+        }
+    }
+
+    /// 磁盘卡片图版本：去白规则变了就 bump，旧 key 永远不再命中。
+    private static let diskVersionKey = "DpCardImageStore.diskVersion.v3"
 
     /// 像素数：NSCache cost 按像素数计。
     private static func pixelCost(of image: UIImage) -> Int {
@@ -37,9 +47,10 @@ final class DpCardImageStore {
     /// 这里对整个 src 字符串哈希——src 本身就是内容）。普通 URL 本来就短，
     /// 直接用原 src。set/image 两侧共用同一换算，调用方不用改。
     private static func storeKey(for src: String) -> String {
-        guard src.hasPrefix("data:") else { return src }
+        // 需求 2：key 加 v3 前缀，旧内存/磁盘条目（旧去白规则洗的图）不再命中。
+        guard src.hasPrefix("data:") else { return "v3|" + src }
         let digest = SHA256.hash(data: Data(src.utf8))
-        return "data-sha256:" + digest.map { String(format: "%02x", $0) }.joined()
+        return "v3|data-sha256:" + digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// 内存命中即返回；未命中时同步读一次磁盘（ReaderCache 文件层，

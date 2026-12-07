@@ -295,6 +295,9 @@ struct ReaderView: View {
 
     // MARK: - 屏幕设置（对应设置 → 屏幕）
     @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderOrientation.system.rawValue
+    /// 需求 2：背景图平均色在后台算好后 bump 一次，触发 body 重算，
+    /// 滚动模式的真玻璃与下次排版的位图卡片即用取样色；该值本身不参与显示。
+    @State private var glassTintRevision = 0
     @AppStorage("reader.screen.keepAwake") private var keepScreenAwake = false
     @AppStorage("reader.screen.hideHomeIndicator") private var hideReaderHomeIndicator = false
     @AppStorage("reader.screen.hideStatusBar") private var hideReaderStatusBar = false
@@ -826,6 +829,13 @@ struct ReaderView: View {
             // PF-35：背景出现/切换时即在后台解码 + 下采样进缓存，
             // 后续排版直接取位图；首帧仍用原图，不等解码。
             warmCurrentBackgroundBitmap()
+            // 需求 2：玻璃 tint / 位图卡片取样色在后台算好进缓存，算好后
+            // bump glassTintRevision 刷新一次；未算好前各处用 theme.background 兜底。
+            if let image = readerBackgroundImage {
+                GlassTintCache.warmAverageColor(for: image, key: readerBackgroundKey) {
+                    glassTintRevision += 1
+                }
+            }
         }
     }
 
@@ -942,7 +952,8 @@ struct ReaderView: View {
             titleFontSize: fontSize * titleScale,
             firstPageTitleReserve: chapterTitle.isEmpty ? 0 : bigTitleReserve,
             backgroundImage: readerBackgroundImage,
-            backgroundDim: readerBackgroundDim
+            backgroundDim: readerBackgroundDim,
+            backgroundKey: readerBackgroundKey
         )
     }
 
@@ -1308,8 +1319,10 @@ struct ReaderView: View {
 
     private func cleanedCardImage(_ data: Data) async -> UIImage? {
         guard let raw = UIImage(data: data) else { return nil }
+        // 需求 2：去白时把当前主题底色也当背景判（偏紫/偏暖白底才洗得掉）。
+        let background = UIColor(theme.background)
         return await Task.detached(priority: .utility) {
-            raw.removingNearWhiteBackground()
+            raw.removingNearWhiteBackground(backgroundColor: background)
         }.value
     }
 
@@ -1318,15 +1331,21 @@ struct ReaderView: View {
         guard width > 0,
               !cards.isEmpty,
               cards.allSatisfy({ sourceImages[$0.src] != nil }) else { return nil }
-        let key = "dpcard|\(cards.map(\.src).joined(separator: "|"))|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)|glassv2" as NSString
+        // 需求 2：缓存键 glassv2→glassv3，并加背景标识——tint/底色变了旧白图
+        // 必须失效，否则内存缓存命中旧图、改动看似没生效。
+        let key = "dpcard|\(cards.map(\.src).joined(separator: "|"))|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)|glassv3|\(readerBackgroundKey)" as NSString
         if let cached = GodCommentImageCache.shared.object(forKey: key) { return cached }
         let base = ImageRenderer(content: InlineDpCardStack(
             cards: cards,
             images: sourceImages,
             theme: theme,
-            width: width
+            width: width,
+            fill: cardArtFill
         ))
         base.scale = UIScreen.main.scale
+        // 需求 2：isOpaque=false，圆角外透明区不再烤白；卡片内底色本身是
+        // 不透明取样色（方案 ①），不依赖 alpha 合成。
+        base.isOpaque = false
         guard let natural = base.uiImage else { return nil }
 
         let font = fontName.isEmpty
@@ -1340,9 +1359,11 @@ struct ReaderView: View {
             images: sourceImages,
             theme: theme,
             width: width,
-            targetHeight: targetHeight
+            targetHeight: targetHeight,
+            fill: cardArtFill
         ))
         renderer.scale = UIScreen.main.scale
+        renderer.isOpaque = false
         let result = renderer.uiImage ?? natural
         GodCommentImageCache.shared.setObject(result, forKey: key, cost: GodCommentImageCache.cost(of: result))
         return result
@@ -1350,10 +1371,14 @@ struct ReaderView: View {
 
     private func godCommentImage(_ comment: DpComment, width: CGFloat) -> UIImage? {
         guard width > 0 else { return nil }
-        let cacheKey = "\(comment.id)|\(comment.content.prefix(24))|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)" as NSString
+        // 需求 2：缓存键加 glassv3 + 背景标识，tint/底色变了旧白图必须失效。
+        let cacheKey = "\(comment.id)|\(comment.content.prefix(24))|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)|glassv3|\(readerBackgroundKey)" as NSString
         if let cached = GodCommentImageCache.shared.object(forKey: cacheKey) { return cached }
-        let base = ImageRenderer(content: GodCommentArtCard(comment: comment, theme: theme, width: width))
+        let base = ImageRenderer(content: GodCommentArtCard(comment: comment, theme: theme, width: width, fill: cardArtFill))
         base.scale = UIScreen.main.scale
+        // 需求 2：isOpaque=false，圆角外透明区不再烤白；卡片内底色本身是
+        // 不透明取样色（方案 ①），不依赖 alpha 合成。
+        base.isOpaque = false
         guard let natural = base.uiImage else { return nil }
 
         // 固定行数分页：把卡片高度向上取整到行高整数倍，卡片后面的文字才能回到同一基线。
@@ -1368,9 +1393,11 @@ struct ReaderView: View {
             comment: comment,
             theme: theme,
             width: width,
-            targetHeight: targetHeight
+            targetHeight: targetHeight,
+            fill: cardArtFill
         ))
         renderer.scale = UIScreen.main.scale
+        renderer.isOpaque = false
         let result = renderer.uiImage ?? natural
         GodCommentImageCache.shared.setObject(result, forKey: cacheKey, cost: GodCommentImageCache.cost(of: result))
         return result
@@ -1456,7 +1483,8 @@ struct ReaderView: View {
                                     .foregroundStyle(theme.text.opacity(0.8))
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 8)
-                                    .background(theme.text.opacity(0.08), in: Capsule())
+                                    // 需求 2：滚动模式是真玻璃，tint 跟随当前阅读背景。
+                                    .panghuGlassCapsule(tint: glassTint)
                                     .overlay(Capsule().strokeBorder(theme.text.opacity(0.10)))
                                 }
                                 .buttonStyle(.plain)
@@ -1471,11 +1499,11 @@ struct ReaderView: View {
                                 .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                             }
                             ForEach(cardMap[offset] ?? []) { card in
-                                DpCardView(card: card, theme: theme, provider: provider, onRetry: { refreshParagraphComments() })
+                                DpCardView(card: card, theme: theme, provider: provider, tint: glassTint, onRetry: { refreshParagraphComments() })
                             }
                             if let discussion = discussionMap[offset],
                                let hot = discussion.hot {
-                                GodCommentCard(comment: hot, theme: theme) {
+                                GodCommentCard(comment: hot, theme: theme, tint: glassTint) {
                                     openDpPanel(discussion.marker)
                                 }
                                 .padding(.top, 2)
@@ -1512,7 +1540,8 @@ struct ReaderView: View {
                             theme: theme,
                             provider: provider,
                             onOpen: { marker in openDpPanel(marker) },
-                            onOpenAll: { showDpSheet = true }
+                            onOpenAll: { showDpSheet = true },
+                            tint: glassTint
                         )
                         .padding(.top, 10)
                     }
@@ -2474,6 +2503,29 @@ struct ReaderView: View {
         }
         if let name = theme.backgroundImage { return "theme-\(name)" }
         return "color-\(theme.rawValue)"
+    }
+
+    /// 当前生效的玻璃 tint（需求 2，集中管线）：自定义背景图时用图的平均色，
+    /// 未算好先用主题 tint 兜底；偏暗自定义图返回 nil，靠 .regular 自适应。
+    /// 需求 3 会把本章说重排为一大玻璃卡，届时同样走这里，不在各卡片里写死。
+    private var glassTint: Color? {
+        if customBackground, customBackgrounds.image != nil {
+            if customBackgrounds.isDark { return nil }
+            if let avg = GlassTintCache.averageColor(forKey: customBackgrounds.stableKey) {
+                return avg.opacity(0.35)
+            }
+        }
+        return theme.glassTint
+    }
+
+    /// 卷页位图卡片的底色（需求 2，集中管线）：自定义背景图时用图的平均色加深，
+    /// 未算好先用主题派生值兜底；与 glassTint 共用同一取样缓存。
+    private var cardArtFill: Color {
+        if customBackground, customBackgrounds.image != nil,
+           let avg = GlassTintCache.averageColor(forKey: customBackgrounds.stableKey) {
+            return avg.mixed(toward: theme.text, amount: theme.isDark ? 0.10 : 0.06)
+        }
+        return theme.artCardFill
     }
 
     /// 把 A 系段号换算成分页用的 plain 系偏移（UTF-16 坐标，与 CurlPaginator.makeAttributed 的 plainMap 同系）。
@@ -3494,7 +3546,8 @@ struct ReaderView: View {
             titleFontSize: fontSize * titleScale,
             firstPageTitleReserve: title.isEmpty ? 0 : bigTitleReserve,
             backgroundImage: readerBackgroundImage,
-            backgroundDim: readerBackgroundDim
+            backgroundDim: readerBackgroundDim,
+            backgroundKey: readerBackgroundKey
         )
         let paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -4298,6 +4351,32 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     }
 
     var isDark: Bool { self == .dark || self == .blackboard }
+
+    /// 玻璃 tint 的底色来源：图片主题用背景图平均色（GlassTintCache 后台算好，
+    /// 未算好时用 theme.background 兜底），纯色主题直接用 theme.background。
+    /// 19 个主题共用这一处派生，任何卡片都不写死颜色。
+    var tintBaseColor: Color {
+        if let name = backgroundImage,
+           let avg = GlassTintCache.averageColor(forKey: "theme-\(name)") {
+            return avg
+        }
+        return background
+    }
+
+    /// 真玻璃的 tint：跟随当前阅读背景自适应（紫色就紫色、淡黄就淡黄、
+    /// 羊皮纸就羊皮纸、蓝色就蓝色）；深色主题返回 nil，靠 .regular 玻璃
+    /// 自适应变暗，不用亮 tint 糊底。具体不透明度（0.35）需真机调。
+    var glassTint: Color? {
+        guard !isDark else { return nil }
+        return tintBaseColor.opacity(0.35)
+    }
+
+    /// 卷页位图卡片的近似底色（不是真玻璃）：取样色/主题底色朝文字色
+    /// 混 6%（淡紫约加深 3–5%）；深色主题朝浅色字混 10% 微微提亮。
+    /// 发白修复选方案 ①：卡片内填这个不透明底色，不依赖 alpha 合成。
+    var artCardFill: Color {
+        tintBaseColor.mixed(toward: text, amount: isDark ? 0.10 : 0.06)
+    }
 
     var hex: String {
         switch self {

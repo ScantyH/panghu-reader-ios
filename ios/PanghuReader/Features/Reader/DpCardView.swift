@@ -9,6 +9,8 @@ struct DpCardView: View {
     let card: DpCard
     let theme: ReaderTheme
     let provider: (any ReaderDataProvider)?
+    /// 真玻璃的 tint：nil 时用 theme.glassTint。
+    var tint: Color? = nil
     var onRetry: (() -> Void)? = nil
 
     @State private var image: UIImage?
@@ -38,10 +40,8 @@ struct DpCardView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(theme.text.opacity(0.06))
-        )
+        // 需求 2：滚动模式是 live SwiftUI，直接上真玻璃，tint 跟随阅读背景。
+        .panghuGlass(cornerRadius: 14, tint: tint ?? theme.glassTint)
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(theme.text.opacity(0.12))
@@ -103,9 +103,11 @@ struct DpCardView: View {
 
     private func apply(_ data: Data) {
         if let image = UIImage(data: data) {
+            // 需求 2：去白时把当前主题底色也当背景判（偏紫/偏暖白底才洗得掉）。
+            let background = UIColor(theme.background)
             Task {
                 let cleaned = await Task.detached(priority: .utility) {
-                    image.removingNearWhiteBackground()
+                    image.removingNearWhiteBackground(backgroundColor: background)
                 }.value
                 DpCardImageStore.shared.set(cleaned, for: card.src)
                 self.image = cleaned
