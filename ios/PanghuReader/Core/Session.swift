@@ -64,12 +64,17 @@ final class Session: ObservableObject {
         let remember = defaults.object(forKey: "rememberPassword") as? Bool ?? true
         let local = defaults.bool(forKey: "localMode")
 
+        // PF-42：启动只读一次 Keychain（readAll 一次 IPC），token/安装标识/
+        // 旧凭据都在这次读到的字典里查；清掉残留后字典同步清空，不复活旧 token。
+        var keychainValues = Keychain.readAll()
+
         // UserDefaults 被清除（重装/清数据）时，Keychain 仍可能保留旧 token 和密码。
         // 没有本次安装标识就一律当作旧安装的残留清掉。
         if let existing = defaults.string(forKey: Self.installIDKey), !existing.isEmpty {
             installID = existing
-            if let owner = Keychain.read(Self.keychainOwnerKey), owner != existing {
+            if let owner = keychainValues[Self.keychainOwnerKey], owner != existing {
                 Self.purgeKeychainCredentials()
+                keychainValues.removeAll()
             }
         } else if defaults.string(forKey: "instance") != nil
                     || defaults.string(forKey: "username") != nil
@@ -82,6 +87,7 @@ final class Session: ObservableObject {
         } else {
             // 全新安装/数据被清除：旧 Keychain 是上一次安装的残留，一律清掉。
             Self.purgeKeychainCredentials()
+            keychainValues.removeAll()
             let fresh = UUID().uuidString
             installID = fresh
             defaults.set(fresh, forKey: Self.installIDKey)
@@ -89,14 +95,14 @@ final class Session: ObservableObject {
 
         // 旧版本把账号密码明文存在 UserDefaults：Keychain 缺失时迁入 Keychain，
         // 迁完删掉 UserDefaults 旧值；全新安装时两边都是空的，不会误迁。
-        Self.migrateLegacyCredential(keychainKey: "password", defaultsKey: "savedPassword", from: defaults)
-        Self.migrateLegacyCredential(keychainKey: "savedUsername", defaultsKey: "savedUsername", from: defaults)
+        Self.migrateLegacyCredential(keychainKey: "password", defaultsKey: "savedPassword", from: defaults, keychainValues: keychainValues)
+        Self.migrateLegacyCredential(keychainKey: "savedUsername", defaultsKey: "savedUsername", from: defaults, keychainValues: keychainValues)
 
         instance = storedInstance
         keepSignedIn = keep
         rememberPassword = remember
         localMode = local
-        token = keep ? (Keychain.read("token") ?? "") : ""
+        token = keep ? (keychainValues["token"] ?? "") : ""
         username = defaults.string(forKey: "username") ?? ""
         signedIn = keep && defaults.bool(forKey: "signedIn")
         if local {
@@ -118,8 +124,9 @@ final class Session: ObservableObject {
 
     /// 旧版本把账号密码明文存在 UserDefaults；Keychain 缺失时迁入，迁完删旧值。
     /// Keychain 已有值时直接删旧值；迁入失败则保留旧值，下次启动再试。
-    private static func migrateLegacyCredential(keychainKey: String, defaultsKey: String, from defaults: UserDefaults) {
-        if Keychain.read(keychainKey) != nil {
+    /// PF-42：值从启动时一次读全的字典里查，不再单独发一次 IPC。
+    private static func migrateLegacyCredential(keychainKey: String, defaultsKey: String, from defaults: UserDefaults, keychainValues: [String: String]) {
+        if keychainValues[keychainKey] != nil {
             defaults.removeObject(forKey: defaultsKey)
             return
         }
@@ -224,12 +231,27 @@ final class Session: ObservableObject {
         signIn(instance: url.absoluteString, username: payload.username, token: payload.token)
     }
 
+    /// PF-42：userInfo 节流——成功后 5 分钟内不再重复请求（回前台、启动
+    /// .task 都会调这里）；进行中的请求直接复用，不重复发。失败不记时间，
+    /// 下次回前台可重试；token 服务端吊销仍由书架请求的 NEED_LOGIN 发现，
+    /// 与原来一致。
+    private var lastUserInfoSuccessAt: Date?
+    private var userInfoInFlight: Task<Void, Never>?
+
     func refreshUserInfo() async {
         guard let client else { return }
-        if let info = try? await client.userInfo() {
-            if !info.username.isEmpty { username = info.username }
-            authEnabled = info.authEnabled
+        if userInfoInFlight != nil { return }
+        if let last = lastUserInfoSuccessAt, Date().timeIntervalSince(last) < 300 { return }
+        let task = Task {
+            defer { userInfoInFlight = nil }
+            if let info = try? await client.userInfo() {
+                if !info.username.isEmpty { username = info.username }
+                authEnabled = info.authEnabled
+                lastUserInfoSuccessAt = Date()
+            }
         }
+        userInfoInFlight = task
+        await task.value
     }
 
     func signOutRemotely() async {
