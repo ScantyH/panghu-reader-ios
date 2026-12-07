@@ -619,7 +619,11 @@ struct SourcesView: View {
     // MARK: - 行为
 
     private func load() async {
-        guard let client = session.client else { return }
+        guard let client = session.client else {
+            loading = false
+            error = "未连接后端"
+            return
+        }
         loading = true
         error = nil
         do {
