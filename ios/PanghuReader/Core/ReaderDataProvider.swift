@@ -235,7 +235,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                                forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult {
         _ = forceRefresh
         _ = priority // 后端面板本身不走本地 raw 缓存，强制刷新由调用方清展示缓存。
-        try await client.paragraphCommentPanel(
+        return try await client.paragraphCommentPanel(
             book: book,
             index: index,
             paragraph: paragraph,
