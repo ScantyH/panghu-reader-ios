@@ -69,11 +69,12 @@ final class CurlChapterLayout {
         return lines
     }
 
-    func lineGapExtra(for page: CurlPage, boundsHeight: CGFloat) -> CGFloat {
+    /// 行间距均摊量：调用方把已枚举好的行列表传进来（PF-38），不要在这里
+    /// 再枚举一次——draw 原来每页对同一字形范围枚举两次。
+    func lineGapExtra(for page: CurlPage, lines: [RenderedLine], boundsHeight: CGFloat) -> CGFloat {
         // 本章最后一页正文保持顶部自然排列，底部可以留白；
         // 否则只有几行时会被拉成整页分散对齐。
         if isLastTextPage(page) { return 0 }
-        let lines = renderedLines(for: page)
         guard lines.count > 1,
               let first = lines.first,
               let last = lines.last else { return 0 }
@@ -105,7 +106,7 @@ final class CurlChapterLayout {
         guard let first = lines.first else {
             return CGPoint(x: point.x - left, y: point.y - top)
         }
-        let gap = lineGapExtra(for: page, boundsHeight: boundsHeight)
+        let gap = lineGapExtra(for: page, lines: lines, boundsHeight: boundsHeight)
         let contentTop = first.rect.minY
         for (offset, line) in lines.enumerated() {
             let minY = top + (line.rect.minY - contentTop) + CGFloat(offset) * gap
@@ -1181,7 +1182,7 @@ private final class CurlTextPageView: UIView {
         )
         context.clip(to: textRect)
         let lines = layout.renderedLines(for: page)
-        let gap = layout.lineGapExtra(for: page, boundsHeight: bounds.height)
+        let gap = layout.lineGapExtra(for: page, lines: lines, boundsHeight: bounds.height)
         guard let first = lines.first else {
             context.restoreGState()
             return
