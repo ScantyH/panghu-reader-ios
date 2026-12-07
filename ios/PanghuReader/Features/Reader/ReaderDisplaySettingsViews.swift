@@ -190,11 +190,23 @@ struct ReaderDisplayPanel: View {
                             ZStack(alignment: .topTrailing) {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .fill(theme.background)
-                                    .frame(height: 68)
+                                    // TH-L8：缩略图定宽 52×68，不再由布局推导；
+                                    // 与正文同一拉伸策略：竖屏主题图拉伸满铺，
+                                    // 山水与正文一样用 aspectFill 裁切（TH-H4/TH-H5 定策）。
+                                    .frame(width: 52, height: 68)
                                     .overlay {
                                         if let imageName = theme.backgroundImage {
-                                            Image(imageName)
-                                                .resizable()
+                                            if theme == .landscape {
+                                                Image(imageName)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .frame(width: 52, height: 68)
+                                                    .clipped()
+                                            } else {
+                                                Image(imageName)
+                                                    .resizable()
+                                                    .frame(width: 52, height: 68)
+                                            }
                                         }
                                     }
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -207,9 +219,11 @@ struct ReaderDisplayPanel: View {
                                 }
                                 Text(theme.name)
                                     .font(.caption2)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                                     .foregroundStyle(theme.text)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                                    .padding(8)
+                                    .padding(6)
                             }
                         }
                         .buttonStyle(.plain)
