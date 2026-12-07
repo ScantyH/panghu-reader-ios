@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// 分页边界落盘缓存。只存页范围，不存 NSLayoutManager；
@@ -34,6 +35,13 @@ enum CurlLayoutDiskCache {
             hash &*= 1099511628211
         }
         return String(hash, radix: 16)
+    }
+
+    /// 分页键里的正文哈希：64 位 FNV-1a 理论碰撞会取到另一章的分页，
+    /// 改用 SHA-256（RC-L3）。磁盘文件名仍用 FNV-1a，文件名碰撞时
+    /// 快照内的 layoutKey 全量比对可兜底。
+    static func sha256Hex(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     static func pages(for layoutKey: String) -> [CurlPage]? {

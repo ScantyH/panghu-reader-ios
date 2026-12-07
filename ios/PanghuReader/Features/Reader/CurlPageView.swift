@@ -434,7 +434,8 @@ enum CurlPaginator {
         // v4：对齐由两态改为三态，旧缓存里 leading 被排成 justified，必须失效。
         // v5：超高卡片按页高切片（RC-L2），CARD 标记在富文本里由 1 字符变成多字符，
         //     旧缓存的 glyphRange 对不上新富文本，必须失效。
-        let key = "v5|\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
+        // v6：正文哈希由 64 位 FNV-1a 改为 SHA-256（RC-L3），旧 key 整体失效。
+        let key = "v6|\(CurlLayoutDiskCache.sha256Hex(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
         // 切片上限：单片必须连第一页（容量最小、要扣标题预留）都放得下，
         // 再留两行余量给段距与取整误差；超过就按此高度切片。
@@ -458,6 +459,28 @@ enum CurlPaginator {
         return result
     }
 
+    /// 落盘快照的页边界校验：每页 glyphRange 必须在当前排版内、从 0 起连续、
+    /// 覆盖到章尾，pageTop 非负且单调。任一不满足就丢弃快照、重新分页（RC-L3）。
+    /// 快照只存范围不存排版对象，key 本应随文本/参数变化而失效；校验是
+    /// 最后一道防线，避免错页或把页锚到章首。
+    private static func validCachedPages(_ pages: [CurlPage], glyphCount: Int) -> Bool {
+        guard glyphCount > 0 else { return pages.isEmpty }
+        guard !pages.isEmpty else { return false }
+        var expectedStart = 0
+        var previousTop: CGFloat?
+        for page in pages {
+            let range = page.glyphRange
+            guard range.location == expectedStart,
+                  range.length > 0,
+                  NSMaxRange(range) <= glyphCount,
+                  page.pageTop >= 0 else { return false }
+            if let previousTop, page.pageTop < previousTop { return false }
+            previousTop = page.pageTop
+            expectedStart = NSMaxRange(range)
+        }
+        return expectedStart == glyphCount
+    }
+
     @MainActor
     private static func buildLayout(
         text: String,
@@ -478,7 +501,8 @@ enum CurlPaginator {
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
         layoutManager.ensureLayout(for: container)
-        if let cachedPages {
+        let glyphCount = layoutManager.numberOfGlyphs
+        if let cachedPages, validCachedPages(cachedPages, glyphCount: glyphCount) {
             return CurlChapterLayout(
                 storage: storage,
                 layoutManager: layoutManager,
@@ -492,7 +516,6 @@ enum CurlPaginator {
             )
         }
 
-        let glyphCount = layoutManager.numberOfGlyphs
         // 统一给底部留一行行高：分页与绘制使用同一块正文矩形，
         // 避免上一页刚好切在段尾、下一页却多塞一行贴到底部。
         let limit = max(1, size.height - config.font.lineHeight - 0.5)
@@ -589,7 +612,8 @@ enum CurlPaginator {
         storage.addLayoutManager(layoutManager)
         layoutManager.ensureLayout(for: container)
 
-        if let cachedPages {
+        let glyphCount = layoutManager.numberOfGlyphs
+        if let cachedPages, validCachedPages(cachedPages, glyphCount: glyphCount) {
             return CurlChapterLayout(
                 storage: storage,
                 layoutManager: layoutManager,
@@ -603,7 +627,6 @@ enum CurlPaginator {
             )
         }
 
-        let glyphCount = layoutManager.numberOfGlyphs
         var pages: [CurlPage] = []
 
         var pageOpen = false
