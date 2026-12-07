@@ -134,6 +134,10 @@ struct ReaderView: View {
     @State private var appearanceKeySnapshot: String?
     /// 外观面板打开时所在的段落，滚动模式改完外观后按它恢复位置。
     @State private var appearanceScrollAnchor = 0
+    /// 滚动模式 ScrollView 的精确滚动位置（内容坐标），随滚动实时更新（TH-M8）。
+    @State private var scrollPositionPoint: CGPoint?
+    /// 外观面板打开时的滚动位置快照；为 nil（从未滚动过）时退回段锚点恢复。
+    @State private var appearanceScrollPoint: CGPoint?
     /// 设置面板打开时「会影响排版几何的屏幕设置」快照 key（方向/状态栏）。
     @State private var screenLayoutKeySnapshot: String?
     @State private var chapterPage = 1
@@ -356,6 +360,7 @@ struct ReaderView: View {
             if presented {
                 appearanceKeySnapshot = appearanceLayoutKey
                 appearanceScrollAnchor = topParagraph
+                appearanceScrollPoint = scrollPositionPoint
             }
         }
         .onChange(of: showSettings) { presented in
@@ -1224,6 +1229,9 @@ struct ReaderView: View {
                 .padding(.bottom, CGFloat(bottomPadding) + windowSafeAreaInsets.bottom + scrollHUDReservedBottom)
             }
             .coordinateSpace(name: "reader")
+            // 精确滚动位置绑定（TH-M8）：面板关闭时按打开时的偏移精确恢复，
+            // 并供重试核对；平时它只是跟随实际位置，不干预滚动。
+            .scrollPosition(point: $scrollPositionPoint)
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
                 updateTopParagraph(values)
             }
@@ -1268,6 +1276,14 @@ struct ReaderView: View {
                         proxy.scrollTo("title", anchor: .top)
                     } else {
                         proxy.scrollTo(target, anchor: .top)
+                        // LazyVStack 懒加载下目标段未布局时 scrollTo 会静默失败（TH-M8）：
+                        // 0.3 秒后核对一次，目标段仍未布局就再滚一次（仅一次）。
+                        // 已布局但位置有偏差时不重试，避免与用户手动滚动抢位置。
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            if offsetsBox.values[target] == nil {
+                                proxy.scrollTo(target, anchor: .top)
+                            }
+                        }
                     }
                     restoreTarget = nil
                 }
@@ -1995,8 +2011,21 @@ struct ReaderView: View {
         appearanceKeySnapshot = key
         if turnMode == "scroll" {
             refreshPageStats()
-            // 滚动模式没有分页器可重建：回到打开面板前停留的段落，别让重排把位置带走。
-            restoreTarget = appearanceScrollAnchor
+            // 滚动模式没有分页器可重建：按打开面板时的精确滚动偏移恢复（TH-M8）。
+            // 段首贴顶会让只露一半的段被顶到顶部、位置偏移可达一段高度；精确偏移
+            // 让同一行文字回到同一屏幕位置。scrollPosition 尚未有值（从未滚动过）
+            // 时退回段锚点恢复。
+            if let target = appearanceScrollPoint {
+                scrollPositionPoint = target
+                // 布局未稳定时设置可能被钳制：0.35 秒后核对一次，偏差仍大就再设一次（仅一次）。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    if let current = scrollPositionPoint, abs(current.y - target.y) > 2 {
+                        scrollPositionPoint = target
+                    }
+                }
+            } else {
+                restoreTarget = appearanceScrollAnchor
+            }
         } else {
             styleRevision += 1
             refreshPageStats()
