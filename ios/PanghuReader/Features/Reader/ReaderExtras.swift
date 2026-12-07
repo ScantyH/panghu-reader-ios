@@ -520,7 +520,8 @@ struct ChapterDiscussSheet: View {
 }
 
 /// 一个段落的段评聚合；神评论取点赞最高的一条。
-struct ParagraphDiscussion: Identifiable, Codable {
+/// PF-19：加 Equatable，后台刷新后只有内容确实变化时才赋值，避免重排。
+struct ParagraphDiscussion: Identifiable, Codable, Equatable {
     let marker: DpMarker
     let comments: [DpComment]
     var id: Int { marker.paragraph }

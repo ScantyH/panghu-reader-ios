@@ -38,7 +38,12 @@ enum ReaderCache {
     }
     private final class DiscussionsBox {
         let discussions: [ParagraphDiscussion]
-        init(_ discussions: [ParagraphDiscussion]) { self.discussions = discussions }
+        /// 写入时间（Unix 秒）：内存层与磁盘层的过期判断用同一值。
+        let savedAt: TimeInterval
+        init(_ discussions: [ParagraphDiscussion], savedAt: TimeInterval) {
+            self.discussions = discussions
+            self.savedAt = savedAt
+        }
     }
     private final class PanelBox {
         let panel: CachedDpPanel
@@ -381,6 +386,8 @@ enum ReaderCache {
         ) else { return }
         var removedBytes = 0
         for url in names {
+            // PF-19：卡片原图是 .png，不参与 JSON 缓存扫描。
+            guard url.pathExtension == "json" else { continue }
             guard let data = try? Data(contentsOf: url),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   object["bookUrl"] as? String == bookUrl,
@@ -394,15 +401,19 @@ enum ReaderCache {
     private struct DiscussionsPayload: Codable {
         let bookUrl: String
         let discussions: [ParagraphDiscussion]
+        /// 写入时间（Unix 秒）：旧缓存无此字段时为 nil，视为已过期。
+        let savedAt: TimeInterval?
     }
 
     /// 段评/神评论/本章说内容也落本机缓存：读过一次后，回上一章本章说不用再等网络。
+    /// PF-19：带 savedAt，24h TTL，过期后后台静默刷新、先显示旧缓存。
     static func saveDiscussions(bookUrl: String, index: Int, discussions: [ParagraphDiscussion]) {
+        let savedAt = Date().timeIntervalSince1970
         rememberKey(discussionsKey(bookUrl: bookUrl, index: index),
-                    cost: discussions.count * 512, object: DiscussionsBox(discussions))
+                    cost: discussions.count * 512, object: DiscussionsBox(discussions, savedAt: savedAt))
         ioQueue.async {
             ensureFolder()
-            let payload = DiscussionsPayload(bookUrl: bookUrl, discussions: discussions)
+            let payload = DiscussionsPayload(bookUrl: bookUrl, discussions: discussions, savedAt: savedAt)
             guard let data = try? JSONEncoder().encode(payload) else { return }
             let target = file([bookUrl, "comments", String(index)])
             let oldSize = fileSize(at: target)
@@ -412,17 +423,53 @@ enum ReaderCache {
         }
     }
 
-    static func loadDiscussions(bookUrl: String, index: Int) -> [ParagraphDiscussion]? {
+    static func loadDiscussions(bookUrl: String, index: Int) -> DiscussionsCacheEntry? {
         let key = discussionsKey(bookUrl: bookUrl, index: index)
         if let box = memoryCache.object(forKey: key as NSString) as? DiscussionsBox {
-            return box.discussions
+            return DiscussionsCacheEntry(discussions: box.discussions, savedAt: box.savedAt)
         }
         let target = file([bookUrl, "comments", String(index)])
         guard let data = try? Data(contentsOf: target),
               let payload = try? JSONDecoder().decode(DiscussionsPayload.self, from: data) else { return nil }
+        // 旧版本缓存没有 savedAt：退回文件修改时间；都拿不到视为已过期
+        //（savedAt = 0，下次进章静默刷新），不直接丢弃旧内容。
+        var savedAt = payload.savedAt
+        if savedAt == nil,
+           let mtime = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date {
+            savedAt = mtime.timeIntervalSince1970
+        }
+        let entry = DiscussionsCacheEntry(discussions: payload.discussions, savedAt: savedAt ?? 0)
         rememberKey(key, cost: payload.discussions.count * 512,
-                    object: DiscussionsBox(payload.discussions))
-        return payload.discussions
+                    object: DiscussionsBox(payload.discussions, savedAt: entry.savedAt))
+        return entry
+    }
+
+    // MARK: - PF-19 卡片原图磁盘缓存
+    //
+    // 卡片原图按 store key 的 SHA-256 命名，与 JSON 缓存同目录，共用
+    // AppCache.enforceLimitIfNeeded 的总量清理（evictOldest 按修改时间
+    // 逐出，不区分文件类型）。清理某本书的缓存时不删：原图按内容寻址、
+    // 跨书共享，删书缓存不应连带删图；clear() 清全部缓存时随目录一起删。
+
+    private static func cardImageFile(for key: String) -> URL {
+        root.appendingPathComponent("cardimg-" + hash([key]) + ".png")
+    }
+
+    /// 卡片原图落盘（调用方已在后台队列编码好 PNG 数据；写盘仍走 ioQueue，
+    /// 与其他缓存写串行）。写后报字节增量，参与总量清理。
+    static func saveCardImageData(key: String, data: Data) {
+        ioQueue.async {
+            ensureFolder()
+            let target = cardImageFile(for: key)
+            let oldSize = fileSize(at: target)
+            try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
+            AppCache.enforceLimitIfNeeded()
+        }
+    }
+
+    static func loadCardImageData(key: String) -> Data? {
+        try? Data(contentsOf: cardImageFile(for: key))
     }
 
     struct CachedDpPanel: Codable {
@@ -492,6 +539,8 @@ enum ReaderCache {
             options: [.skipsHiddenFiles]
         ) else { return false }
         for url in names {
+            // PF-19：卡片原图是 .png，不参与 JSON 缓存扫描。
+            guard url.pathExtension == "json" else { continue }
             guard let data = try? Data(contentsOf: url),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             if let owner = object["bookUrl"] as? String, owner == bookUrl {
@@ -526,6 +575,8 @@ enum ReaderCache {
         // 旧版本缓存没有 bookUrl；用目录里的章节标题认领旧正文缓存。
         var removedBytes = 0
         for url in names {
+            // PF-19：卡片原图是 .png，不参与 JSON 缓存扫描。
+            guard url.pathExtension == "json" else { continue }
             guard let data = try? Data(contentsOf: url),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             let owner = object["bookUrl"] as? String
@@ -686,6 +737,8 @@ enum ReaderCache {
         ) else { return [:] }
         var counts: [String: Int] = [:]
         for url in names {
+            // PF-19：卡片原图是 .png，不参与 JSON 缓存扫描。
+            guard url.pathExtension == "json" else { continue }
             guard let data = try? Data(contentsOf: url),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let owner = object["bookUrl"] as? String,

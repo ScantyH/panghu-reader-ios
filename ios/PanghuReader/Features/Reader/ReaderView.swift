@@ -1312,7 +1312,7 @@ struct ReaderView: View {
         ))
         renderer.scale = UIScreen.main.scale
         let result = renderer.uiImage ?? natural
-        GodCommentImageCache.shared.setObject(result, forKey: key)
+        GodCommentImageCache.shared.setObject(result, forKey: key, cost: GodCommentImageCache.cost(of: result))
         return result
     }
 
@@ -1340,7 +1340,7 @@ struct ReaderView: View {
         ))
         renderer.scale = UIScreen.main.scale
         let result = renderer.uiImage ?? natural
-        GodCommentImageCache.shared.setObject(result, forKey: cacheKey)
+        GodCommentImageCache.shared.setObject(result, forKey: cacheKey, cost: GodCommentImageCache.cost(of: result))
         return result
     }
 
@@ -2959,12 +2959,14 @@ struct ReaderView: View {
     /// 取本章评论最多的 3 段，分别拉热门评论：
     /// 点赞最高的一条作为「神评论」贴在对应段落后面，其余汇总到章末「本章说」。
     private func fetchChapterComments(_ markers: [DpMarker], force: Bool = false) {
-        // 先读本机缓存：读过一次的章节，回本章说不再等网络
+        // PF-19：先读本机缓存。缓存新鲜且非空 → 直接显示，不发网络；
+        // 过期 → 先显示旧缓存，再走下面的网络静默刷新；刷新后只有内容
+        // 确实变化时才赋值，避免用户正在阅读时因刷新触发重排。
         if discussions.isEmpty,
            let cached = ReaderCache.loadDiscussions(bookUrl: book.bookUrl, index: index) {
-            discussions = cached
+            discussions = cached.discussions
             discussionsLoadedChapter = index
-            if !force, !cached.isEmpty {
+            if !force, !cached.discussions.isEmpty, cached.isFresh() {
                 // 已经预加载/读过的评论直接显示，不再让用户等网络。
                 discussionsFetchedChapter = index
                 return
@@ -3033,14 +3035,22 @@ struct ReaderView: View {
                 return collected
             }
             if chapter == index {
-                discussions = results.sorted { $0.marker.paragraph < $1.marker.paragraph }
-                discussionsLoadedChapter = chapter
+                let newDiscussions = results.sorted { $0.marker.paragraph < $1.marker.paragraph }
                 if !results.isEmpty {
+                    // PF-19：后台刷新只在内容确实变化时才赋值，避免重排；
+                    // 无论是否变化都重写缓存，刷新 TTL。
+                    if newDiscussions != discussions {
+                        discussions = newDiscussions
+                    }
+                    discussionsLoadedChapter = chapter
                     // 只在成功拿到非空结果后才算取到：开章瞬间网络抖动失败，
                     // 不再像以前那样直接锁死本章，下次触发重试一次（RC-L5）。
                     discussionsFetchedChapter = chapter
-                    ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: chapter, discussions: discussions)
+                    ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: chapter, discussions: newDiscussions)
                 } else {
+                    // 空结果：保留已显示的旧缓存（若有），不清空；失败标记
+                    // 按 RC-L5，下次触发重试一次。
+                    discussionsLoadedChapter = chapter
                     discussionsFetchFailedChapter = chapter
                 }
             }
@@ -3617,7 +3627,7 @@ struct ReaderView: View {
             title: title,
             markers: dpResult?.markers ?? [],
             cards: dpResult?.cards ?? [],
-            discussions: ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) ?? [],
+            discussions: ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target)?.discussions ?? [],
             provider: provider
         )
         if let localHashKey, let localHash, !Task.isCancelled {
@@ -3642,7 +3652,8 @@ struct ReaderView: View {
         guard provider.hasNativeComments else { return }
         guard let dp = ReaderCache.loadDP(bookUrl: currentBook.bookUrl, index: target),
               !dp.markers.isEmpty else { return }
-        if ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) == nil {
+        // PF-19：讨论缓存新鲜才跳过；过期时重新拉取、静默刷新。
+        if ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target)?.isFresh() != true {
             let discussions = await loadDiscussions(
                 for: target,
                 markers: dp.markers,
@@ -4000,7 +4011,18 @@ private final class OffsetsBox {
 }
 
 private final class GodCommentImageCache {
-    static let shared = NSCache<NSString, UIImage>()
+    static let shared: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        // PF-19：渲染后的合成图按字节计 cost，上限 30MB；无上限时改字号/
+        // 主题后旧图常驻内存。注意 setObject 必须带 cost，否则上限不生效。
+        cache.totalCostLimit = 30 * 1024 * 1024
+        return cache
+    }()
+
+    /// 字节 cost：RGBA 每像素 4 字节。
+    static func cost(of image: UIImage) -> Int {
+        max(1, Int(image.size.width * image.scale) * Int(image.size.height * image.scale) * 4)
+    }
 }
 
 /// curlLayoutBody 的结果缓存（PF-06）：只在指纹变化时重算。
