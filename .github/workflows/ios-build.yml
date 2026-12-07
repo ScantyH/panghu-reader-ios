@@ -27,7 +27,12 @@ jobs:
 
       - name: Install XcodeGen
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          # 钉死 XcodeGen 版本（与 codemagic.yaml 一致，见该文件注释）。
+          XCODEGEN_VERSION=2.49.0
+          curl -L -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          ditto -xk /tmp/xcodegen.zip /tmp/xcodegen
+          sudo mkdir -p /usr/local/bin
+          sudo cp /tmp/xcodegen/xcodegen /usr/local/bin/xcodegen
           xcodegen --version
 
       - name: Generate Xcode project
