@@ -835,7 +835,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
         }
 
         func sync(to index: Int, animated: Bool) {
-            queuedTarget = nil
+            // 注意：这里不要清 queuedTarget——翻页动画还没结束时用户的点按
+            // 已经排队在这里，updateUIViewController 的每次状态更新都会调 sync，
+            // 一清就把排队中的翻页丢了。只在真正消费时清（startGo 完成回调 /
+            // didFinishAnimating），或在 go(to:) 被新的点按意图取代时清。
             guard !turning, !pageList.isEmpty, index != current else { return }
             guard let controller else { turning = false; return }
             let target = min(max(0, index), pageList.count - 1)
@@ -902,6 +905,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 queuedTarget = target
                 return
             }
+            // 动画没在跑：之前排队的目标所等的动画已经结束/被取消，不再有效，
+            // 新的点按意图优先，丢弃旧排队目标，避免 startGo 完成回调又跳回旧目标。
+            queuedTarget = nil
             startGo(to: target)
         }
 
@@ -949,10 +955,16 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard completed,
                   let vc = pageViewController.viewControllers?.first,
                   let index = index(of: vc) else { return }
-            queuedTarget = nil
             current = index
             parent.currentIndex = index
             parent.onPageChanged(index, pageList[index].start)
+            // 手势翻页完成：排队中的点按目标在这里消费（startGo 的完成回调只覆盖
+            // 程序翻页，手势动画不走 startGo）；只消费一次，取完就清。
+            let next = queuedTarget
+            queuedTarget = nil
+            if let next, next != index {
+                startGo(to: next)
+            }
         }
 
         func pageViewController(
