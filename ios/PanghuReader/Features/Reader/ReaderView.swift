@@ -282,7 +282,7 @@ struct ReaderView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chapterTitleRowAlignment)
                     .safeAreaPadding(.top, 2)
                     .zIndex(3)
-                if turnMode != "scroll", showPageHUD {
+                if showPageHUD {
                     pageHUD
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(pageHUDAlign))
                         .safeAreaPadding(.bottom, 2)
@@ -1312,7 +1312,7 @@ struct ReaderView: View {
     }
 
     private var scrollHUDReservedBottom: CGFloat {
-        guard turnMode == "scroll", showPercentHUD, !showChrome else { return 0 }
+        guard turnMode == "scroll", showPercentHUD || showPageHUD, !showChrome else { return 0 }
         return 24
     }
 
@@ -1417,11 +1417,20 @@ struct ReaderView: View {
     }
 
     private var pageHUD: some View {
-        Text("\(displayedPage)/\(max(1, chapterPageCount))")
+        // 滚动模式没有“页”的概念：开关不再是摆设，显示段进度（TH-M10）。
+        Text(pageHUDText)
             .font(.caption2.monospacedDigit())
             .foregroundStyle(theme.text.opacity(0.55))
             .padding(.horizontal, 16)
             .allowsHitTesting(false)
+    }
+
+    private var pageHUDText: String {
+        if turnMode == "scroll" {
+            guard !paragraphs.isEmpty else { return "第 1 段/共 1 段" }
+            return "第 \(min(topParagraph + 1, paragraphs.count)) 段/共 \(paragraphs.count) 段"
+        }
+        return "\(displayedPage)/\(max(1, chapterPageCount))"
     }
 
     private var percentHUD: some View {
