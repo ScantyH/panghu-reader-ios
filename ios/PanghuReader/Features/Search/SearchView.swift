@@ -69,7 +69,10 @@ struct SearchView: View {
                     Task { await loadBundles() }
                 }
             }
-            .onDisappear { stream.stop() }
+            .onDisappear {
+                stream.stop()
+                searching = false
+            }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
             .sheet(isPresented: $showSourcePicker) {
                 BackendSearchSourcePicker(
