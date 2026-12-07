@@ -69,11 +69,12 @@ final class CurlChapterLayout {
         return lines
     }
 
-    func lineGapExtra(for page: CurlPage, boundsHeight: CGFloat) -> CGFloat {
+    /// 行间距均摊量：调用方把已枚举好的行列表传进来（PF-38），不要在这里
+    /// 再枚举一次——draw 原来每页对同一字形范围枚举两次。
+    func lineGapExtra(for page: CurlPage, lines: [RenderedLine], boundsHeight: CGFloat) -> CGFloat {
         // 本章最后一页正文保持顶部自然排列，底部可以留白；
         // 否则只有几行时会被拉成整页分散对齐。
         if isLastTextPage(page) { return 0 }
-        let lines = renderedLines(for: page)
         guard lines.count > 1,
               let first = lines.first,
               let last = lines.last else { return 0 }
@@ -105,7 +106,7 @@ final class CurlChapterLayout {
         guard let first = lines.first else {
             return CGPoint(x: point.x - left, y: point.y - top)
         }
-        let gap = lineGapExtra(for: page, boundsHeight: boundsHeight)
+        let gap = lineGapExtra(for: page, lines: lines, boundsHeight: boundsHeight)
         let contentTop = first.rect.minY
         for (offset, line) in lines.enumerated() {
             let minY = top + (line.rect.minY - contentTop) + CGFloat(offset) * gap
@@ -118,6 +119,22 @@ final class CurlChapterLayout {
             }
         }
         return CGPoint(x: point.x - left, y: point.y - top)
+    }
+
+    /// 背景只影响绘制、不影响分页（PF-09）：同一份排版换背景时，
+    /// 复用同一份 storage/layoutManager/textContainer/pages，只换背景字段，不重新分页。
+    func withBackground(image: UIImage?, dim: Double) -> CurlChapterLayout {
+        CurlChapterLayout(
+            storage: storage,
+            layoutManager: layoutManager,
+            textContainer: textContainer,
+            textInsets: textInsets,
+            theme: theme,
+            backgroundImage: image,
+            backgroundDim: dim,
+            pages: pages,
+            firstPageTitleReserve: firstPageTitleReserve
+        )
     }
 
     init(
@@ -164,7 +181,6 @@ struct CurlPageConfig {
     var firstPageTitleReserve: CGFloat = 0
     var backgroundImage: UIImage? = nil
     var backgroundDim: Double = 0
-    var backgroundKey: String = ""
     /// 段落序号 → 神评论卡片图（卷页模式把卡片渲染成附件插在正文里）
     var inlineCardImages: [Int: UIImage] = [:]
     /// 单张卡片附件的高度上限（pt）：超过就按页高切成多片（RC-L2）。
@@ -421,7 +437,10 @@ enum CurlPaginator {
         size: CGSize,
         config: CurlPageConfig,
         paragraphMap: [Int] = [],
-        storeInMemoryCache: Bool = true
+        storeInMemoryCache: Bool = true,
+        /// 正文哈希（PF-39）：调用方在正文缓存里已算好时传进来，不再每次全文 SHA-256；
+        /// 传 nil 时这里现算（预热等一次性路径）。
+        textHash: String? = nil
     ) -> CurlChapterLayout {
         // 卡片签名 = 段号 + 卡片身份 + 图片尺寸：只拼段号时，同一段的神评内容变化、
         // 卡片图重新生成高度变化（或图片缓存淘汰后重建尺寸不同），只要段号与文本不变
@@ -435,8 +454,24 @@ enum CurlPaginator {
         // v5：超高卡片按页高切片（RC-L2），CARD 标记在富文本里由 1 字符变成多字符，
         //     旧缓存的 glyphRange 对不上新富文本，必须失效。
         // v6：正文哈希由 64 位 FNV-1a 改为 SHA-256（RC-L3），旧 key 整体失效。
-        let key = "v6|\(CurlLayoutDiskCache.sha256Hex(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
-        if let cached = CurlLayoutCache.shared.get(key) { return cached }
+        // v7：背景移出分页 key（PF-09）——背景只影响绘制，不影响断行/行高/页数；
+        // 换背景不再整章重分页、重写磁盘缓存，只重绘。theme.rawValue 保留，
+        // 字色等主题属性确实影响排版。背景字段仍经 withBackground 换进布局对象。
+        // 注意：磁盘快照只存页范围（CurlLayoutDiskCache.PageRecord），不存位图，
+        // key 里去掉背景不会让旧背景 baked 进缓存页；旧 v6 快照因 key 全量
+        // 比对不上直接失效，不会串背景。
+        let key = "v7|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)"
+        if let cached = CurlLayoutCache.shared.get(key) {
+            // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
+            // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。
+            if !Self.sameBackgroundImage(cached.backgroundImage, config.backgroundImage)
+                || cached.backgroundDim != config.backgroundDim {
+                let updated = cached.withBackground(image: config.backgroundImage, dim: config.backgroundDim)
+                CurlLayoutCache.shared.set(key, updated)
+                return updated
+            }
+            return cached
+        }
         // 切片上限：单片必须连第一页（容量最小、要扣标题预留）都放得下，
         // 再留两行余量给段距与取整误差；超过就按此高度切片。
         var effectiveConfig = config
@@ -457,6 +492,16 @@ enum CurlPaginator {
             CurlLayoutDiskCache.save(pages: result.pages, layoutKey: key)
         }
         return result
+    }
+
+    /// 两张背景图是否同一份：UIImage(named:) 与位图缓存返回的都是同一实例，
+    /// 用实例同一性比较；自定义图换了会是新实例。
+    private static func sameBackgroundImage(_ a: UIImage?, _ b: UIImage?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (x?, y?): return x === y
+        default: return false
+        }
     }
 
     /// 落盘快照的页边界校验：每页 glyphRange 必须在当前排版内、从 0 起连续、
@@ -500,7 +545,12 @@ enum CurlPaginator {
         container.widthTracksTextView = false
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
-        layoutManager.ensureLayout(for: container)
+        // PF-39：磁盘缓存命中时跳过全章 ensureLayout——页范围直接取自快照；
+        // 绘制时 TextKit 对可见页按需布局（drawGlyphs / enumerateLineFragments
+        // 会对所取字形范围做懒布局），不需要事先排完整章。快照无效或未命中
+        // 时仍全章排版。numberOfGlyphs 只触发字形生成，不做行布局。
+        // 须真机验证：首帧与各页必须正常出字（懒布局是 TextKit 的标准行为，
+        // 但本工程首次依赖它，见 PF-39 汇报）。
         let glyphCount = layoutManager.numberOfGlyphs
         if let cachedPages, validCachedPages(cachedPages, glyphCount: glyphCount) {
             return CurlChapterLayout(
@@ -515,6 +565,7 @@ enum CurlPaginator {
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
         }
+        layoutManager.ensureLayout(for: container)
 
         // 统一给底部留一行行高：分页与绘制使用同一块正文矩形，
         // 避免上一页刚好切在段尾、下一页却多塞一行贴到底部。
@@ -610,8 +661,8 @@ enum CurlPaginator {
         container.widthTracksTextView = false
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
-        layoutManager.ensureLayout(for: container)
-
+        // PF-39：与 buildLayout 同理，磁盘缓存命中时跳过全章 ensureLayout，
+        // 页范围直接取自快照，绘制时按需布局；快照无效或未命中时仍全章排版。
         let glyphCount = layoutManager.numberOfGlyphs
         if let cachedPages, validCachedPages(cachedPages, glyphCount: glyphCount) {
             return CurlChapterLayout(
@@ -626,6 +677,7 @@ enum CurlPaginator {
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
         }
+        layoutManager.ensureLayout(for: container)
 
         var pages: [CurlPage] = []
 
@@ -1140,7 +1192,7 @@ private final class CurlTextPageView: UIView {
         )
         context.clip(to: textRect)
         let lines = layout.renderedLines(for: page)
-        let gap = layout.lineGapExtra(for: page, boundsHeight: bounds.height)
+        let gap = layout.lineGapExtra(for: page, lines: lines, boundsHeight: bounds.height)
         guard let first = lines.first else {
             context.restoreGState()
             return

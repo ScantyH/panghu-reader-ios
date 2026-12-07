@@ -105,6 +105,17 @@ struct ReaderView: View {
     @State private var syncBanner: String?
     @State private var bannerTask: Task<Void, Never>?
     @State private var dpMarkers: [DpMarker] = []
+    /// sortedMarkers 的缓存盒子（PF-07）：盒子是引用类型，@State 只存引用，
+    /// 缓存在结构体反复重建的 body 求值之间保持有效。
+    @State private var sortedMarkersBox = SortedMarkersBox()
+    /// curlLayoutBody 的结果缓存盒子（PF-06）：盒子是引用类型，@State 只存引用。
+    @State private var layoutBodyCacheBox = LayoutBodyCacheBox()
+    /// 当前章节正文的内容哈希（PF-06）：applyContent 时对原始正文算一次，
+    /// 供分页正文缓存指纹用；正文只在 applyContent 里变，不用每次 body 求值重算。
+    @State private var layoutBodyParagraphsHash = ""
+    /// 当前章节正文总字数（UTF-16 计，与 plainOffset 同系，PF-06）：
+    /// applyContent 时算一次，progressFraction 不再每次全章 String.count 求和。
+    @State private var cachedTotalChars = 0
     @State private var dpCards: [DpCard] = []
     @State private var dpCardImages: [String: UIImage] = [:]
     @State private var dpBubbleFrames: [Int: CGRect] = [:]
@@ -163,6 +174,11 @@ struct ReaderView: View {
     @State private var scrollDownAccum: CGFloat = 0
     @State private var scrollUpAccum: CGFloat = 0
     @State private var lastScrollAt = Date.distantPast
+    /// 滚动顶段更新的节流窗口（PF-36）：onPreferenceChange 在滚动中高频触发，
+    /// 顶段 @State 写入 100ms 合批一次；段落位置盒子（不参与渲染）仍每次都写。
+    @State private var topParagraphThrottleDeadline = Date.distantPast
+    @State private var pendingTopParagraphValues: [Int: CGFloat]?
+    @State private var topParagraphFlushTask: Task<Void, Never>?
     /// 本地最后一次保存进度的时间戳（毫秒，与 Progress.updatedAt 同单位）：
     /// 跨设备同步只跟随比它新的进度，旧进度不能把正在读的人拉走。
     @State private var lastLocalSaveAtMs = 0
@@ -203,6 +219,20 @@ struct ReaderView: View {
     @State private var appearanceScrollAnchor = 0
     /// 滚动模式 ScrollView 的精确滚动位置（内容坐标），随滚动实时更新（TH-M8）。
     @State private var scrollPosition = ScrollPosition()
+    /// 旋转恢复锚点（PF-37）：旋转前顶段 + 段内 UTF-16 偏移；布局就绪后一次
+    /// ScrollPosition 替换恢复，不再定时器盲等。锚点过期（2s）则丢弃。
+    @State private var rotationAnchorParagraph: Int?
+    @State private var rotationAnchorUTF16Offset = 0
+    @State private var rotationAnchorArmedAt = Date.distantPast
+    /// 待恢复的段落目标（PF-37）：目标段未布局时不盲等定时器，等
+    /// onPreferenceChange 收到该段偏移后再一次定位；2s 过期兜底。
+    @State private var pendingRestoreTarget: Int?
+    @State private var pendingRestoreTargetArmedAt = Date.distantPast
+    /// 最近一次旋转恢复已应用到的段落（PF-37）：偏好更新可能先于 onChange
+    /// 到达，旋转锚点已被提前应用过；onChange 再看到同一目标时跳过段首
+    /// 定位，不抵消段内偏移。2s 后过期，换章时清掉。
+    @State private var rotationAppliedParagraph: Int?
+    @State private var rotationAppliedAt = Date.distantPast
     /// 外观面板打开时的滚动位置快照；为 nil（从未滚动过）时退回段锚点恢复。
     @State private var appearanceScrollPoint: CGPoint?
     /// 设置面板打开时「会影响排版几何的屏幕设置」快照 key（方向/状态栏）。
@@ -281,25 +311,33 @@ struct ReaderView: View {
     }
 
     /// 段评标记去重并按段落顺序排好，气泡/章末/全部段评都用它，避免重复段落导致顺序乱。
-    private var sortedMarkers: [DpMarker] {
-        var counts: [Int: Int] = [:]
-        for marker in dpMarkers {
-            counts[marker.paragraph, default: 0] += marker.count
-        }
-        return counts
-            .map { entry in
-                DpMarker(
-                    paragraph: entry.key,
-                    count: entry.value,
-                    url: dpMarkers.first { $0.paragraph == entry.key }?.url
-                )
-            }
-            .sorted { $0.paragraph < $1.paragraph }
+    /// PF-07：结果缓存进盒子——dpMarkers 只在段评回包/清章时变，访问却极频
+    ///（curlLayoutBody、plainOffset 每段一次）。盒子用数组 == 做失效判断
+    ///（DpMarker 是 Hashable，逐元素比较 O(M) 且常量极小），命中直接返回，
+    /// 不再每访问一次就重建 dict + 线性扫 + 排序。
+    private var sortedMarkers: [DpMarker] { sortedMarkersBox.markers(for: dpMarkers) }
+
+    /// 段号 → marker / 卡片组 / 讨论：每轮循环只建一次、循环内 O(1) 查（PF-07）。
+    /// 注意它们是计算属性，每次访问都重建——调用方每轮只取一次，不要每段取一次。
+    private var markerByParagraph: [Int: DpMarker] {
+        Dictionary(uniqueKeysWithValues: sortedMarkers.map { ($0.paragraph, $0) })
+    }
+    private var cardsByParagraph: [Int: [DpCard]] {
+        Dictionary(grouping: dpCards, by: \.paragraph)
+    }
+    private var discussionByParagraph: [Int: ParagraphDiscussion] {
+        Dictionary(uniqueKeysWithValues: discussions.map { ($0.marker.paragraph, $0) })
     }
     private var progressFraction: Double {
         guard !chapters.isEmpty else { return 0 }
-        let chars = paragraphs.reduce(0) { $0 + $1.count }
-        let read = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
+        // PF-06：总字数在 applyContent 时已算好存起来；已读字数用 (NSString).length
+        //（UTF-16 长度，O(1)，与 plainOffset 同系），不再对全章段落做两次
+        // String.count 字素簇计数求和。
+        let chars = cachedTotalChars
+        var read = 0
+        for paragraph in paragraphs.prefix(topParagraph) {
+            read += (paragraph as NSString).length
+        }
         let chapterRatio = chars > 0 ? Double(read) / Double(chars) : 0
         return min(1, (Double(index) + chapterRatio) / Double(chapters.count))
     }
@@ -517,6 +555,8 @@ struct ReaderView: View {
             dpRefreshTask?.cancel()
             dpCardImagesTask?.cancel()
             openProgressTask?.cancel()
+            // PF-36：退出阅读器时取消待处理的顶段节流刷新任务。
+            topParagraphFlushTask?.cancel()
             tts.stop()
             restoreScreenSettings()
         }
@@ -759,6 +799,11 @@ struct ReaderView: View {
         }
         }
         .id("\(themeRaw)-\(customBackground)-\(customBackgrounds.stableKey)")
+        .task(id: readerBackgroundKey) {
+            // PF-35：背景出现/切换时即在后台解码 + 下采样进缓存，
+            // 后续排版直接取位图；首帧仍用原图，不等解码。
+            warmCurrentBackgroundBitmap()
+        }
     }
 
     // MARK: - 屏幕设置
@@ -874,8 +919,7 @@ struct ReaderView: View {
             titleFontSize: fontSize * titleScale,
             firstPageTitleReserve: chapterTitle.isEmpty ? 0 : bigTitleReserve,
             backgroundImage: readerBackgroundImage,
-            backgroundDim: readerBackgroundDim,
-            backgroundKey: readerBackgroundKey
+            backgroundDim: readerBackgroundDim
         )
     }
 
@@ -893,7 +937,37 @@ struct ReaderView: View {
     /// 与 curlPager 完全相同的分页正文（含段评气泡、神评卡片）：
     /// 滚动模式的页码统计也要按这份正文分页，否则页数与翻页模式对不上。
     /// 同时返回卡片身份与“图未加载完”标记，供分页缓存键（RC-M9）使用。
-    private func curlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool) {
+    /// PF-06：结果缓存——指纹命中时直接返回，不再逐段拼全文、逐 UTF-16
+    /// 建 paragraphMap、反复渲染卡片图；指纹见 layoutBodyFingerprint。
+    /// textHash 随正文只算一次，供分页键复用（PF-39），不再每次全文 SHA-256。
+    private func curlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, textHash: String) {
+        let key = layoutBodyFingerprint(size: size)
+        if layoutBodyCacheBox.key == key, let cached = layoutBodyCacheBox.body {
+            return cached
+        }
+        let built = buildCurlLayoutBody(size: size)
+        let result = (built.text, built.paragraphMap, built.cardImages, built.cardWidth, built.cardIdentities, built.cardsPending, CurlLayoutDiskCache.sha256Hex(built.text))
+        layoutBodyCacheBox.key = key
+        layoutBodyCacheBox.body = result
+        return result
+    }
+
+    /// 分页正文缓存的失效指纹（PF-06）：必须覆盖全部输入，漏任何一项都会
+    /// 沿用旧正文/旧分页——段落（内容哈希，applyContent 时算好）、标记
+    ///（段号:条数）、卡片（段号:原图字节数）、讨论（段号:神评 id）、卡片图
+    ///（每张原图是否已到，按 dpCards 顺序的就绪位图）、尺寸（卡片宽随之变）、
+    /// 卡片渲染参数（主题/字号/行距/字体，inlineDpCardImage 与 godCommentImage
+    /// 的缓存键就含这四项）。dpCardImages 本身不进指纹：同一 src 恒对应
+    /// 同一张图，就绪与否已由位图覆盖；跨章时正文哈希一定变，不会串章。
+    private func layoutBodyFingerprint(size: CGSize) -> String {
+        let markers = sortedMarkers.map { "\($0.paragraph):\($0.count)" }.joined(separator: ",")
+        let cards = dpCards.map { "\($0.paragraph):\(( $0.src as NSString).length)" }.sorted().joined(separator: ",")
+        let discussions = discussions.map { "\($0.marker.paragraph):\($0.hot?.id ?? "-")" }.sorted().joined(separator: ",")
+        let images = dpCards.map { dpCardImages[$0.src] != nil ? "1" : "0" }.joined()
+        return "\(layoutBodyParagraphsHash)|\(markers)|\(cards)|\(discussions)|\(images)|\(Int(size.width))x\(Int(size.height))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)"
+    }
+
+    private func buildCurlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool) {
         var bodyText = ""
         var paragraphMap: [Int] = []
         var cardImages: [Int: UIImage] = [:]
@@ -910,24 +984,30 @@ struct ReaderView: View {
             }
         }
 
+        // PF-07：三张表每轮只建一次，循环内 O(1) 查；原来每段各做一次
+        // first(where:)/filter 线性扫，是 O(P·M) 起步的重复计算。
+        let markers = markerByParagraph
+        let cards = cardsByParagraph
+        let discussionsByParagraph = discussionByParagraph
+
         for (offset, paragraph) in paragraphs.enumerated() {
             appendText(paragraph, paragraph: offset)
-            if let marker = sortedMarkers.first(where: { $0.paragraph == offset }) {
+            if let marker = markers[offset] {
                 appendText(" 💬\(marker.count)/\(offset)", paragraph: offset)
             }
-            let paragraphCards = dpCards.filter { $0.paragraph == offset }
+            let paragraphCards = cards[offset] ?? []
             if let image = inlineDpCardImage(paragraphCards, width: cardWidth) {
                 cardImages[offset] = image
                 cardIdentities[offset] = "dp:" + CurlLayoutDiskCache.stableHash(paragraphCards.map(\.src).joined(separator: "|"))
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
-            } else if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
+            } else if let discussion = discussionsByParagraph[offset],
                       let hot = discussion.hot,
                       let image = godCommentImage(hot, width: cardWidth) {
                 cardImages[offset] = image
                 cardIdentities[offset] = "god:\(hot.id)"
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             } else if !paragraphCards.isEmpty
-                        || discussions.contains(where: { $0.marker.paragraph == offset && $0.hot != nil }) {
+                        || discussionsByParagraph[offset]?.hot != nil {
                 // 有卡片数据但图还没出来：这次排的是无卡片版，别写入磁盘缓存。
                 cardsPending = true
             }
@@ -946,7 +1026,7 @@ struct ReaderView: View {
         config.cardsPending = body.cardsPending
         let text = body.text
         let textLength = (text as NSString).length
-        let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap)
+        let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap, textHash: body.textHash)
         var pages = layout.pages
         if !sortedMarkers.isEmpty, !pages.isEmpty {
             pages.append(.comments(start: textLength, paragraph: max(0, paragraphs.count - 1)))
@@ -1289,7 +1369,12 @@ struct ReaderView: View {
     // MARK: - 正文
 
     private var content: some View {
-        ScrollViewReader { proxy in
+        // PF-36：段评查表每轮只建一次（复用 PF-07 的字典），滚动行里不再每段
+        // first(where:)/filter 线性扫。
+        let markerMap = markerByParagraph
+        let cardMap = cardsByParagraph
+        let discussionMap = discussionByParagraph
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: max(0, fontSize * paragraphSpacing)) {
                     Color.clear
@@ -1325,7 +1410,7 @@ struct ReaderView: View {
                                 color: UIColor(theme.text)
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            if let marker = dpMarkers.first(where: { $0.paragraph == offset }) {
+                            if let marker = markerMap[offset] {
                                 Button {
                                     lastDPTap = Date()
                                     dpPanelQuote = paragraph
@@ -1353,10 +1438,10 @@ struct ReaderView: View {
                                 )
                                 .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                             }
-                            ForEach(dpCards.filter { $0.paragraph == offset }) { card in
+                            ForEach(cardMap[offset] ?? []) { card in
                                 DpCardView(card: card, theme: theme, provider: provider, onRetry: { refreshParagraphComments() })
                             }
-                            if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
+                            if let discussion = discussionMap[offset],
                                let hot = discussion.hot {
                                 GodCommentCard(comment: hot, theme: theme) {
                                     openDpPanel(discussion.marker)
@@ -1427,7 +1512,7 @@ struct ReaderView: View {
             // 并供重试核对；平时它只是跟随实际位置，不干预滚动。
             .scrollPosition($scrollPosition)
             .onPreferenceChange(ParagraphOffsetKey.self) { values in
-                updateTopParagraph(values)
+                updateTopParagraphThrottled(values)
             }
             .onPreferenceChange(ScrollOffsetKey.self) { y in
                 handleScroll(y)
@@ -1465,22 +1550,36 @@ struct ReaderView: View {
             )
             .onChange(of: restoreTarget) { target in
                 guard let target else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    if target < 0 {
-                        proxy.scrollTo("title", anchor: .top)
-                    } else {
-                        proxy.scrollTo(target, anchor: .top)
-                        // LazyVStack 懒加载下目标段未布局时 scrollTo 会静默失败（TH-M8）：
-                        // 0.3 秒后核对一次，目标段仍未布局就再滚一次（仅一次）。
-                        // 已布局但位置有偏差时不重试，避免与用户手动滚动抢位置。
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            if offsetsBox.values[target] == nil {
-                                proxy.scrollTo(target, anchor: .top)
-                            }
-                        }
-                    }
-                    restoreTarget = nil
+                // PF-37：滚动恢复统一为单次 ScrollPosition 替换，不再 0.12s + 0.3s
+                // 两段定时器盲等。目标段已布局时直接按内容坐标一次定位；
+                // 未布局时 scrollTo 一次触发布局，布局就绪后由 updateTopParagraph
+                // 的待恢复分支一次定位（带 2s 过期兜底，不一直挂起）。
+                // 旋转恢复走待恢复分支：它要按段内 UTF-16 偏移定位，不能先按
+                // 段首贴顶，这里只 scrollTo 让锚点段布局。
+                restoreTarget = nil
+                // PF-37：旋转恢复若已被 updateTopParagraph 提前应用过（偏好更新
+                // 先于 onChange 到达），不再按段首重定位，避免抵消段内偏移。
+                if rotationAppliedParagraph == target,
+                   Date().timeIntervalSince(rotationAppliedAt) < 2 {
+                    return
                 }
+                if target < 0 {
+                    pendingRestoreTarget = nil
+                    proxy.scrollTo("title", anchor: .top)
+                    return
+                }
+                if rotationAnchorParagraph == target {
+                    proxy.scrollTo(target, anchor: .top)
+                    return
+                }
+                if let minY = offsetsBox.values[target], let point = scrollPosition.point {
+                    // 段落内容坐标 = 当前滚动偏移 + 视口相对位置（minY）。
+                    scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + minY))
+                    return
+                }
+                pendingRestoreTarget = target
+                pendingRestoreTargetArmedAt = Date()
+                proxy.scrollTo(target, anchor: .top)
             }
         }
     }
@@ -1682,9 +1781,18 @@ struct ReaderView: View {
             size: size,
             config: config,
             paragraphMap: body.paragraphMap,
-            // 只取页首列表：不写入共享内存缓存，避免统计布局挤占预热布局（RC-L1）。
-            // 命中缓存时仍直接复用；未命中时磁盘快照可兜底，只是不常驻内存。
-            storeInMemoryCache: false
+            // PF-02：卷页模式下统计布局写入共享内存缓存——applyContent 里的
+            // 这次排版与随后 body 求值的 curlPager 用完全相同的尺寸/配置/正文，
+            // key 相同，curlPager 直接命中，不再排第二遍，开章只排一次版。
+            // 选“进缓存”而不是“卷页模式跳过 refreshPageStats”：跳过会让
+            // chapterPageCount 在 displayPages 为空的过渡态停留在旧章数值，
+            // 底栏/HUD 数字闪变一帧；进缓存则页码统计仍在 applyContent 内
+            // 同步更新，无闪变。卷页模式下写缓存不额外占槽——curlPager 本来
+            // 就要把同一 key 存进来。滚动模式没有分页器会复用它，且段评回填
+            // 的每次统计 key 都不同，仍保持不写入（RC-L1），避免挤占预热布局。
+            storeInMemoryCache: turnMode != "scroll",
+            // PF-39：正文哈希随正文缓存只算一次，不再每次全文 SHA-256。
+            textHash: body.textHash
         )
         pageStarts = layout.pages.map(\.start)
         chapterPageCount = max(1, layout.pages.count)
@@ -2086,9 +2194,46 @@ struct ReaderView: View {
         if let snapshot { playTurn(snapshot, forward: false) }
     }
 
+    /// 滚动时段落位置偏好的节流入口（PF-36）：offsetsBox 立即写（不参与渲染，
+    /// 无 body 求值）；顶段计算与 @State 写入 100ms 合批——窗口内只记最新值，
+    /// 窗口结束时补处理一次，避免滚动每帧都触发 body 求值与全章扫描。
+    private func updateTopParagraphThrottled(_ values: [Int: CGFloat]) {
+        offsetsBox.values = values
+        let now = Date()
+        guard now < topParagraphThrottleDeadline else {
+            topParagraphThrottleDeadline = now.addingTimeInterval(0.1)
+            updateTopParagraph(values)
+            return
+        }
+        pendingTopParagraphValues = values
+        guard topParagraphFlushTask == nil else { return }
+        topParagraphFlushTask = Task {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            topParagraphFlushTask = nil
+            if let pending = pendingTopParagraphValues {
+                pendingTopParagraphValues = nil
+                updateTopParagraph(pending)
+            }
+        }
+    }
+
     private func updateTopParagraph(_ values: [Int: CGFloat]) {
         // 段落位置只存进不参与渲染的盒子：每次滚动都写 @State 会让整个正文重新求值
         offsetsBox.values = values
+        // PF-37：待恢复分支——布局就绪后一次定位。放在顶段守卫之前：
+        // 恢复定位时顶段往往没变，走不到后面的守卫后逻辑。
+        if let pending = pendingRestoreTarget {
+            if Date().timeIntervalSince(pendingRestoreTargetArmedAt) > 2 {
+                pendingRestoreTarget = nil
+                rotationAnchorParagraph = nil
+            } else if rotationAnchorParagraph == pending {
+                if applyRotationAnchor() { pendingRestoreTarget = nil }
+            } else if let minY = values[pending], let point = scrollPosition.point {
+                scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + minY))
+                pendingRestoreTarget = nil
+            }
+            // 目标段仍未布局：等下一次偏好更新，不盲等定时器。
+        }
         let visible = values.filter { $0.value <= 140 && $0.value > -500 }
         let candidate = visible.max { $0.value < $1.value }?.key ?? values.min { $0.value < $1.value }?.key
         guard let candidate, candidate != topParagraph else { return }
@@ -2103,6 +2248,32 @@ struct ReaderView: View {
             curlPageStartOffset = plainOffset(ofParagraph: candidate)
         }
         scheduleSave()
+    }
+
+    /// 旋转恢复：把锚点段按段内 UTF-16 偏移一次定位（PF-37）。
+    /// 段内点数 =（段内偏移 / 段长）× 新布局下的段高；目标内容坐标 =
+    /// 锚点段顶（当前滚动偏移 + 视口相对位置）+ 段内点数。
+    /// 锚点段未布局、段高算不出或锚点过期时返回 false，调用方等下一次
+    /// 偏好更新再试；过期时清掉锚点，待恢复分支退回段首定位。
+    private func applyRotationAnchor() -> Bool {
+        guard let anchor = rotationAnchorParagraph else { return false }
+        guard Date().timeIntervalSince(rotationAnchorArmedAt) <= 2 else {
+            rotationAnchorParagraph = nil
+            return false
+        }
+        guard let anchorTop = offsetsBox.values[anchor],
+              let nextTop = offsetsBox.values.filter({ $0.key > anchor }).values.min(),
+              nextTop > anchorTop,
+              paragraphs.indices.contains(anchor),
+              let point = scrollPosition.point else { return false }
+        let paragraphLength = max(1, (paragraphs[anchor] as NSString).length)
+        let yInto = CGFloat(rotationAnchorUTF16Offset) / CGFloat(paragraphLength) * (nextTop - anchorTop)
+        scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + anchorTop + yInto))
+        rotationAnchorParagraph = nil
+        // PF-37：记下已应用到的段落，供 onChange 跳过重复的段首定位（见上）。
+        rotationAppliedParagraph = anchor
+        rotationAppliedAt = Date()
+        return true
     }
 
     private func scheduleSave() {
@@ -2168,9 +2339,32 @@ struct ReaderView: View {
     }
 
     private var readerBackgroundImage: UIImage? {
-        if customBackground, let image = customBackgrounds.image { return image }
-        if let name = theme.backgroundImage { return UIImage(named: name) }
+        if customBackground, let image = customBackgrounds.image {
+            return downsampledBackground(image, identity: customBackgrounds.stableKey)
+        }
+        if let name = theme.backgroundImage, let image = UIImage(named: name) {
+            // 牛皮纸是原图平铺（patternImage），不下采样（PF-35）。
+            if theme == .kraft { return image }
+            return downsampledBackground(image, identity: "theme-\(name)")
+        }
         return nil
+    }
+
+    /// 背景位图（PF-35）：缓存命中用下采样位图，draw 时直接复用已解码的位图，
+    /// 不再每页重新解码/缩放；未命中返回原图保证正确，同时后台预热进缓存。
+    private func downsampledBackground(_ image: UIImage, identity: String) -> UIImage {
+        let target = UIScreen.main.bounds.size
+        if let cached = ReaderBackgroundBitmapCache.bitmap(for: image, identity: identity, targetPoints: target) {
+            return cached
+        }
+        ReaderBackgroundBitmapCache.warmBitmap(for: image, identity: identity, targetPoints: target)
+        return image
+    }
+
+    /// 后台预热当前背景的下采样位图（PF-35）：出现/切换时即预热，
+    /// 后续排版直接取位图；首帧仍用原图，不等解码。
+    private func warmCurrentBackgroundBitmap() {
+        _ = readerBackgroundImage
     }
 
     /// 主题图不加遮罩（TH-L3 实测结论，2026-12-07）：6 张新主题图平均亮度
@@ -2197,38 +2391,38 @@ struct ReaderView: View {
     /// 两段之间出现（章末没有）；段评气泡按实际拼入的 " 💬{count}/{段号}" 全长计
     /// （6–12 个 UTF-16 单位，随数字位数变，不是固定 2）；神评卡片按实际拼入的
     /// "\n\u{0003}CARD{段号}\u{0003}" 全长计（8–11 个单位，不是固定 2）。
-    /// 卡片只在图真正能渲染时才进正文（见 hasInlineCardMarker）：图未到时
-    /// curlLayoutBody 不拼 CARD 标记，这里也不计长度，否则锚点偏大。
-    /// 只做恢复/保存的换算，不参与排版。
+    /// 卡片只在图真正能渲染时才进正文：图未到时 curlLayoutBody 不拼 CARD 标记，
+    /// 这里也不计长度，否则锚点偏大。只做恢复/保存的换算，不参与排版。
     private func plainOffset(ofParagraph paragraph: Int) -> Int {
         let p = max(0, min(paragraph, paragraphs.count))
+        // PF-07：查表一次建好再循环——原来每段调一次 sortedMarkers（全量重建）
+        // 加一次逐段扫 dpCards 的卡片入版判断，是 O(P·M) 的重复计算。
+        let markers = markerByParagraph
+        // 与 curlLayoutBody 完全一致的卡片入版判断：只有卡片图真正能渲染出来，
+        // 正文里才有 CARD 标记。段评卡片要求全部原图已在 dpCardImages 里
+        //（inlineDpCardImage 的放行条件）；神评卡片是本地渲染、无需等图，
+        // 有 hot 讨论即入版。
+        var cardParagraphs = Set<Int>()
+        for (paragraph, cards) in cardsByParagraph where !cards.isEmpty {
+            if cards.allSatisfy({ dpCardImages[$0.src] != nil }) {
+                cardParagraphs.insert(paragraph)
+            }
+        }
+        for discussion in discussions where discussion.hot != nil {
+            cardParagraphs.insert(discussion.marker.paragraph)
+        }
         var offset = 0
         for i in 0..<p {
             offset += (paragraphs[i] as NSString).length
-            if let marker = sortedMarkers.first(where: { $0.paragraph == i }) {
+            if let marker = markers[i] {
                 offset += (" 💬\(marker.count)/\(i)" as NSString).length
             }
-            if hasInlineCardMarker(at: i) {
+            if cardParagraphs.contains(i) {
                 offset += ("\n\u{0003}CARD\(i)\u{0003}" as NSString).length
             }
             if i + 1 < paragraphs.count { offset += 1 } // 段间 "\n"
         }
         return offset
-    }
-
-    /// 与 curlLayoutBody 完全一致的卡片入版判断：只有卡片图真正能渲染出来，
-    /// 正文里才有 CARD 标记。段评卡片要求全部原图已在 dpCardImages 里
-    /// （inlineDpCardImage 的放行条件）；神评卡片是本地渲染、无需等图，
-    /// 有 hot 讨论即入版。图还没到时正文里没有标记，这里也不计长度。
-    private func hasInlineCardMarker(at paragraph: Int) -> Bool {
-        var hasCards = false
-        var allImagesReady = true
-        for card in dpCards where card.paragraph == paragraph {
-            hasCards = true
-            if dpCardImages[card.src] == nil { allImagesReady = false }
-        }
-        if hasCards, allImagesReady { return true }
-        return discussions.contains(where: { $0.marker.paragraph == paragraph && $0.hot != nil })
     }
 
     /// 旋转/分屏导致阅读区尺寸变化：滚动模式按顶段恢复（分页模式走分页器的
@@ -2237,7 +2431,28 @@ struct ReaderView: View {
         guard turnMode == "scroll",
               oldSize != .zero, newSize != .zero,
               abs(newSize.width - oldSize.width) > 1 || abs(newSize.height - oldSize.height) > 1 else { return }
-        restoreTarget = topParagraph
+        // PF-37：旋转前先记段内偏移——顶段在视口内的已滚过点数占段高的比例，
+        // 换算成段内 UTF-16 偏移存起来；只存段号会丢段内位置（旧行为）。
+        // 段高取下一段顶减本段顶（offsetsBox 里都是视口相对坐标，差值即段高）；
+        // 下一段未布局时退回 0（按段首恢复，与旧行为一致）。
+        // 待恢复目标在这里直接立起来：restoreTarget 可能与旧值相同而不触发
+        // onChange，恢复不能只依赖 onChange。
+        let anchor = topParagraph
+        var utf16Offset = 0
+        if let anchorTop = offsetsBox.values[anchor],
+           let nextTop = offsetsBox.values.filter({ $0.key > anchor }).values.min(),
+           nextTop > anchorTop,
+           paragraphs.indices.contains(anchor) {
+            let yInto = max(0, -anchorTop)
+            let fraction = min(1, yInto / (nextTop - anchorTop))
+            utf16Offset = Int(fraction * Double((paragraphs[anchor] as NSString).length))
+        }
+        rotationAnchorParagraph = anchor
+        rotationAnchorUTF16Offset = utf16Offset
+        rotationAnchorArmedAt = Date()
+        pendingRestoreTarget = anchor
+        pendingRestoreTargetArmedAt = Date()
+        restoreTarget = anchor
         // 旋转/分屏后页码统计也要按新尺寸重算，否则底栏数字继续沿用旧尺寸。
         refreshPageStats()
     }
@@ -2704,6 +2919,14 @@ struct ReaderView: View {
         paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        // PF-37：换章后旧章的待恢复目标与旋转锚点失效，不能带到新章。
+        pendingRestoreTarget = nil
+        rotationAnchorParagraph = nil
+        rotationAppliedParagraph = nil
+        // PF-06：正文内容哈希与总字数只在这里算一次（正文只在这里变），
+        // 供分页正文缓存指纹与进度条复用；不放在每次 body 求值里重算。
+        layoutBodyParagraphsHash = CurlLayoutDiskCache.sha256Hex(text)
+        cachedTotalChars = paragraphs.reduce(0) { $0 + ($1 as NSString).length }
         dpMarkers = []
         dpCards = []
         discussions = []
@@ -3093,8 +3316,7 @@ struct ReaderView: View {
             titleFontSize: fontSize * titleScale,
             firstPageTitleReserve: title.isEmpty ? 0 : bigTitleReserve,
             backgroundImage: readerBackgroundImage,
-            backgroundDim: readerBackgroundDim,
-            backgroundKey: readerBackgroundKey
+            backgroundDim: readerBackgroundDim
         )
         let paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -3716,6 +3938,8 @@ struct ReaderView: View {
             book = provider.book
             chapters = []
             paragraphs = []
+            layoutBodyParagraphsHash = ""
+            cachedTotalChars = 0
             index = 0
             loadedBookUrl = ""
             loadedIndex = nil
@@ -3739,6 +3963,42 @@ private final class OffsetsBox {
 
 private final class GodCommentImageCache {
     static let shared = NSCache<NSString, UIImage>()
+}
+
+/// curlLayoutBody 的结果缓存（PF-06）：只在指纹变化时重算。
+private final class LayoutBodyCacheBox {
+    var key: String?
+    var body: (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, textHash: String)?
+}
+
+/// sortedMarkers 的缓存盒子（PF-07）：重建逻辑与旧计算属性完全一致
+///（去重计数 + 取每段第一个 marker 的 url + 按段号排序），只是重建时机
+/// 从“每次访问”改为“dpMarkers 变化时”。
+private final class SortedMarkersBox {
+    private var source: [DpMarker] = []
+    private var result: [DpMarker] = []
+    private var valid = false
+
+    func markers(for dpMarkers: [DpMarker]) -> [DpMarker] {
+        if valid, source == dpMarkers { return result }
+        var counts: [Int: Int] = [:]
+        for marker in dpMarkers {
+            counts[marker.paragraph, default: 0] += marker.count
+        }
+        let built = counts
+            .map { entry in
+                DpMarker(
+                    paragraph: entry.key,
+                    count: entry.value,
+                    url: dpMarkers.first { $0.paragraph == entry.key }?.url
+                )
+            }
+            .sorted { $0.paragraph < $1.paragraph }
+        source = dpMarkers
+        result = built
+        valid = true
+        return built
+    }
 }
 
 private struct ScrollOffsetKey: PreferenceKey {
