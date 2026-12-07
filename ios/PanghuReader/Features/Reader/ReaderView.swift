@@ -95,6 +95,13 @@ struct ReaderView: View {
     @State private var restoreTarget: Int?
     @State private var saveTask: Task<Void, Never>?
     @State private var preloadTask: Task<Void, Never>?
+    /// PF-03：loadChapter 发起正文的同时并行发出的段评请求句柄；
+    /// refreshParagraphComments 优先消费它，不再等正文回来才发段评。
+    @State private var dpFetchTask: Task<DpCommentsResult?, Never>?
+    @State private var dpFetchChapter = -1
+    /// PF-27：段评刷新任务句柄，切章/重复触发时取消旧任务，
+    /// 避免旧任务的 1.2s 等待空转。
+    @State private var dpRefreshTask: Task<Void, Never>?
     @State private var pollTask: Task<Void, Never>?
     @StateObject private var tts = TTSController()
     @State private var showTTS = false
@@ -2383,6 +2390,9 @@ struct ReaderView: View {
         }
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
+        // PF-03：段评请求与正文并行发出（仅服务端书源；本地书源的段评
+        // 是本地解析、依赖缓存正文，不并行）。
+        startDpPrefetch(for: next)
         let expectedTitle = chapters.indices.contains(next) ? chapters[next].title : ""
         if !ignoringCache, localFileBook == nil, convertMode.isEmpty,
            let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next),
@@ -2684,6 +2694,23 @@ struct ReaderView: View {
         }
     }
 
+    /// PF-03：loadChapter 发起正文的同时，并行发出本章段评请求。
+    /// 只对服务端书源（hasNativeComments）：段评入参只有 bookUrl + index，
+    /// 不依赖正文内容；本地书源的段评是本地解析（读缓存正文），不并行。
+    /// 缓存命中时不发网络，由 refreshParagraphComments 同步回填。
+    private func startDpPrefetch(for chapter: Int) {
+        dpFetchTask?.cancel()
+        dpFetchChapter = -1
+        guard let provider, provider.hasNativeComments else { return }
+        let bookUrl = book.bookUrl
+        dpFetchChapter = chapter
+        dpFetchTask = Task {
+            if ReaderCache.loadDP(bookUrl: bookUrl, index: chapter) != nil { return nil }
+            guard !Task.isCancelled else { return nil }
+            return try? await provider.paragraphComments(index: chapter)
+        }
+    }
+
     private func refreshParagraphComments() {
         guard let provider else {
             discussionsLoadedChapter = index
@@ -2703,8 +2730,28 @@ struct ReaderView: View {
                 return
             }
         }
-        Task {
-            let result = (try? await provider.paragraphComments(index: chapter))
+        // PF-27：上一章残留的段评任务先取消，再开本章的。
+        dpRefreshTask?.cancel()
+        dpRefreshTask = Task {
+            // PF-03：优先消费 loadChapter 已并行发出的段评结果；无预取
+            // （本地书源、或预取已被消费）时再自己发一次。
+            // 预取失败返回 nil 时不再补发，与原有“失败不重试”一致。
+            var result: DpCommentsResult?
+            var consumedPrefetch = false
+            if let task = dpFetchTask, dpFetchChapter == chapter {
+                result = await task.value
+                consumedPrefetch = true
+                // 只有仍是本章的预取任务时才清句柄；期间若 loadChapter 已为
+                // 新章建了新任务，不误删新句柄。
+                if dpFetchChapter == chapter {
+                    dpFetchTask = nil
+                    dpFetchChapter = -1
+                }
+            }
+            if result == nil, !consumedPrefetch {
+                result = try? await provider.paragraphComments(index: chapter)
+            }
+            if Task.isCancelled { return }
             if chapter == index, let result {
                 if !result.markers.isEmpty || !result.cards.isEmpty {
                     dpMarkers = result.markers
@@ -2717,6 +2764,7 @@ struct ReaderView: View {
                     // 后端段评有时是异步生成的，稍等再取一次；本地书源没有这个必要。
                     if provider.kind == .server {
                         try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        if Task.isCancelled { return }
                         if chapter == index,
                            let retry = try? await provider.paragraphComments(index: chapter),
                            !retry.markers.isEmpty || !retry.cards.isEmpty {
