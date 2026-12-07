@@ -418,7 +418,9 @@ struct ReaderView: View {
             restoreScreenSettings()
         }
         .sheet(isPresented: $showTOC) {
-            ChapterListView(chapters: chapters, current: index) { target in
+            ChapterListView(chapters: chapters, current: index, onRefresh: {
+                await refreshTOCUserInitiated()
+            }) { target in
                 showTOC = false
                 Task { await loadChapter(target) }
             }
@@ -2187,20 +2189,26 @@ struct ReaderView: View {
     /// 前缀不符时不再直接丢弃：目录超过 7 天没刷新、或差异只在小范围（≤5 处）时，
     /// 以下载的新目录为准，按标题重定位当前章，并使标题/地址变化的章节正文缓存失效；
     /// 差异大且目录未过期时仍沿用旧目录，避免一次异常目录把正在读的位置打乱。
-    private func refreshServerTOCIfNeeded() async {
+    /// CT-B05：后台复核目录时用 refreshChapters() 绕过后端缓存，否则书源端目录
+    /// 改名/增删章节后，后端永远返回旧缓存，复核等于白做。手动下拉刷新时
+    /// announceIfUnchanged 为真，目录无变化也给一句“已是最新”，避免用户以为没反应。
+    private func refreshServerTOCIfNeeded(announceIfUnchanged: Bool = false) async {
         guard let provider, provider.kind == .server else { return }
         let bookUrl = book.bookUrl
         let cached = chapters
         guard !cached.isEmpty else { return }
-        guard let fresh = try? await provider.chapters(), !fresh.isEmpty else { return }
+        guard let fresh = try? await provider.refreshChapters(), !fresh.isEmpty else { return }
         guard book.bookUrl == bookUrl, provider.book.bookUrl == bookUrl else { return }
         let common = min(cached.count, fresh.count)
         let prefixMatches = (0..<common).allSatisfy {
             cached[$0].title == fresh[$0].title && cached[$0].url == fresh[$0].url
         }
         guard prefixMatches, fresh.count > cached.count else {
-            // 内容完全一致：什么都不做，也别弹“目录已更新”。
-            if prefixMatches, fresh.count == cached.count { return }
+            // 内容完全一致：什么都不做；手动刷新时告诉用户已是最新。
+            if prefixMatches, fresh.count == cached.count {
+                if announceIfUnchanged { notice = "目录已是最新，共 \(fresh.count) 章" }
+                return
+            }
             // 不是“前缀一致 + 末尾新增”：只有目录过期或差异很小时才采纳新目录。
             let tocExpired = ReaderCache.tocModifiedAt(bookUrl: bookUrl)
                 .map { Date().timeIntervalSince($0) > ReaderCache.staleAfter } ?? true
@@ -2230,6 +2238,23 @@ struct ReaderView: View {
         chapters = fresh
         ReaderCache.saveTOC(bookUrl: bookUrl, chapters: fresh)
         notice = "目录已更新，新增 \(fresh.count - cached.count) 章"
+    }
+
+    /// CT-B05：目录页下拉刷新的入口。后端模式走 refreshServerTOCIfNeeded（带 refresh），
+    /// 本地模式本来每次都现拉目录，直接重拉一次即可。
+    private func refreshTOCUserInitiated() async {
+        guard let provider else { return }
+        if provider.kind == .server {
+            await refreshServerTOCIfNeeded(announceIfUnchanged: true)
+            return
+        }
+        guard let fresh = try? await provider.chapters(), !fresh.isEmpty else {
+            notice = "重新拉取目录失败"
+            return
+        }
+        chapters = fresh
+        ReaderCache.saveTOC(bookUrl: book.bookUrl, chapters: fresh)
+        notice = "目录已刷新，共 \(fresh.count) 章"
     }
 
     private func lowestPaced(_ value: Int, _ count: Int) -> Int {
@@ -3339,6 +3364,8 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
 private struct ChapterListView: View {
     let chapters: [Chapter]
     let current: Int
+    /// CT-B05：目录页下拉刷新回调（由阅读器接 refreshTOCUserInitiated）。
+    let onRefresh: (() async -> Void)?
     let select: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -3386,6 +3413,9 @@ private struct ChapterListView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .refreshable {
+                    if let onRefresh { await onRefresh() }
+                }
                 .toolbarBackground(.hidden, for: .navigationBar)
                 .background {
                     Rectangle().fill(.clear)

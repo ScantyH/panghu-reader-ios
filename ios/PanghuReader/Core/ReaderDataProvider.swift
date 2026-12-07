@@ -15,6 +15,9 @@ protocol ReaderDataProvider: AnyObject {
     var commentsUnavailableMessage: String { get }
 
     func chapters() async throws -> [Chapter]
+    /// CT-B05：绕过后端目录缓存强制重抓（目录页下拉刷新、后台目录复核时用）。
+    /// 默认实现就是 chapters()，后端模式见 BackendReaderDataProvider。
+    func refreshChapters() async throws -> [Chapter]
     func content(index: Int, convert: String?) async throws -> String
     func progress() async -> Progress?
     func saveProgress(index: Int, position: Int, chapterTitle: String) async
@@ -42,6 +45,12 @@ protocol ReaderDataProvider: AnyObject {
 enum ReaderProviderKind: Equatable {
     case server
     case local
+}
+
+extension ReaderDataProvider {
+    func refreshChapters() async throws -> [Chapter] {
+        try await chapters()
+    }
 }
 
 enum ReaderKeyPrompt {
@@ -84,6 +93,10 @@ final class BackendReaderDataProvider: ReaderDataProvider {
 
     func chapters() async throws -> [Chapter] {
         try await client.chapters(book: book)
+    }
+
+    func refreshChapters() async throws -> [Chapter] {
+        try await client.chapters(book: book, refresh: true)
     }
 
     func content(index: Int, convert: String?) async throws -> String {

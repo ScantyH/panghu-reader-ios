@@ -211,10 +211,13 @@ struct APIClient {
         try await get("reader3/getBookGroups")
     }
 
-    func chapters(book: Book) async throws -> [Chapter] {
+    /// CT-B05：后端 getChapterList 认 refresh，有缓存直接返回；以前 iOS 从不传，
+    /// 书源端目录改名/增删章节后只能等“清除本书缓存”才能看到新目录。
+    func chapters(book: Book, refresh: Bool = false) async throws -> [Chapter] {
         var body: [String: Any] = ["bookUrl": book.bookUrl]
         if !book.tocUrl.isEmpty { body["tocUrl"] = book.tocUrl }
         if !book.origin.isEmpty { body["bookSourceUrl"] = book.origin }
+        if refresh { body["refresh"] = true }
         return try await post("reader3/getChapterList", body: body)
     }
 
@@ -230,9 +233,11 @@ struct APIClient {
         return (old, new)
     }
 
-    func content(book: Book, index: Int, convert: String? = nil) async throws -> String {
+    /// CT-B05：与 chapters 相同，后端 getBookContent 也认 refresh，强制重抓正文时用。
+    func content(book: Book, index: Int, convert: String? = nil, refresh: Bool = false) async throws -> String {
         var body: [String: Any] = ["bookUrl": book.bookUrl, "index": index]
         if let convert, !convert.isEmpty { body["convert"] = convert }
+        if refresh { body["refresh"] = true }
         return try await post("reader3/getBookContent", body: body)
     }
 
