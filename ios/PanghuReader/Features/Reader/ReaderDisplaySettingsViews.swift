@@ -149,13 +149,15 @@ struct ReaderDisplayPanel: View {
 
             Divider().overlay(Color.primary.opacity(0.08))
 
+            // 两端对齐在滚动与翻页模式下都生效（TH-M9，TH-H3 已修好渲染映射）：
+            // 滚动模式用 UILabel 的 .justified，翻页模式走分页器的 alignment，
+            // 不再禁用、文案也不再暗示只在翻页模式有效。
             Toggle(isOn: justified) {
-                Text(turnMode == "scroll" ? "两端对齐（翻页模式）" : "两端对齐")
+                Text("两端对齐")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             .tint(Color(red: 0.32, green: 0.78, blue: 0.38))
-            .disabled(turnMode == "scroll")
         }
     }
 
