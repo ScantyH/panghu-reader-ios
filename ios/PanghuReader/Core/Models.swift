@@ -481,6 +481,23 @@ struct RssArticle: Identifiable, Decodable, Hashable {
         pubDate = container.flexString(.pubDate) ?? ""
         sourceName = container.flexString(.sourceName) ?? ""
     }
+
+    /// CT-B07：后端 getRssArticles 永不返回 sourceName（rss.js 的 parseFeed
+    /// 只给 title/link/description/pubDate）。iOS 本地有订阅源名时补上，
+    /// 否则文章详情里的来源永远空白；后端按订阅源补 sourceName 才是彻底修法。
+    func fillingSourceName(_ name: String) -> RssArticle {
+        guard sourceName.isEmpty, !name.isEmpty else { return self }
+        return RssArticle(title: title, link: link, description: description,
+                          pubDate: pubDate, sourceName: name)
+    }
+
+    init(title: String, link: String, description: String, pubDate: String, sourceName: String) {
+        self.title = title
+        self.link = link
+        self.description = description
+        self.pubDate = pubDate
+        self.sourceName = sourceName
+    }
 }
 
 struct RssFeed: Decodable {

@@ -370,7 +370,9 @@ struct RssArticlesView: View {
         loading = true
         error = nil
         do {
-            articles = try await client.rssArticles(sourceUrl: source.sourceUrl, refresh: refresh)
+            // CT-B07：后端不返回 sourceName，用本地已知的订阅源名补上。
+            let list = try await client.rssArticles(sourceUrl: source.sourceUrl, refresh: refresh)
+            articles = list.map { $0.fillingSourceName(source.sourceName) }
         } catch {
             self.error = error.localizedDescription
         }
@@ -392,6 +394,9 @@ struct RssArticleView: View {
                 Text(article.title)
                     .font(.title3.weight(.semibold))
                 HStack(spacing: 8) {
+                    if !article.sourceName.isEmpty {
+                        Text(article.sourceName).font(.caption).foregroundStyle(.secondary)
+                    }
                     if !article.pubDate.isEmpty {
                         Text(article.pubDate).font(.caption).foregroundStyle(.secondary)
                     }
