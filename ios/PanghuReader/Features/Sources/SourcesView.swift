@@ -43,15 +43,24 @@ struct SourcesView: View {
     /// 慢请求回包不再覆盖后拨动的状态。
     @State private var toggleTasks: [String: Task<Void, Never>] = [:]
 
-    private var groups: [String] {
-        Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
+    /// PF-41：分组/过滤/启用数的缓存值，只在 sources/query/groupFilter
+    /// 变化时重算，不再每次 body 求值全量分组 + 两次字符串排序。
+    @State private var cachedGroups: [String] = []
+    @State private var cachedFiltered: [BookSourceRow] = []
+    @State private var cachedGrouped: [(String, [BookSourceRow])] = []
+    @State private var cachedEnabledCount = 0
 
-    private var filtered: [BookSourceRow] {
+    private var groups: [String] { cachedGroups }
+    private var filtered: [BookSourceRow] { cachedFiltered }
+    private var grouped: [(String, [BookSourceRow])] { cachedGrouped }
+    private var enabledCount: Int { cachedEnabledCount }
+
+    private func recomputeSources() {
+        cachedGroups = Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let group = groupFilter
-        return sources.filter { source in
+        cachedFiltered = sources.filter { source in
             if group != "全部", source.displayGroup != group { return false }
             guard !key.isEmpty else { return true }
             return source.bookSourceName.localizedCaseInsensitiveContains(key)
@@ -59,15 +68,11 @@ struct SourcesView: View {
                 || source.bookSourceGroup.localizedCaseInsensitiveContains(key)
                 || source.bundle.localizedCaseInsensitiveContains(key)
         }
-    }
-
-    private var grouped: [(String, [BookSourceRow])] {
-        Dictionary(grouping: filtered, by: { $0.displayGroup })
+        cachedGrouped = Dictionary(grouping: cachedFiltered, by: { $0.displayGroup })
             .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
             .map { ($0.key, $0.value.sorted { $0.bookSourceName.localizedStandardCompare($1.bookSourceName) == .orderedAscending }) }
+        cachedEnabledCount = sources.filter(\.enabled).count
     }
-
-    private var enabledCount: Int { sources.filter(\.enabled).count }
 
     var body: some View {
         Group {
@@ -84,6 +89,9 @@ struct SourcesView: View {
         .toolbar { toolbar }
         .task { await load() }
         .refreshable { await load() }
+        .onChange(of: sources) { _, _ in recomputeSources() }
+        .onChange(of: query) { _, _ in recomputeSources() }
+        .onChange(of: groupFilter) { _, _ in recomputeSources() }
         .sheet(isPresented: $showURLImport) { urlImportSheet }
         .sheet(isPresented: $showQRImport) {
             QRCodeImportView { code in

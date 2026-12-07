@@ -118,9 +118,14 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
 
     // MARK: - 笔记
 
+    /// PF-41：笔记内存缓存，读盘只做一次，增删后随 saveNotes 更新。
+    private var notesCache: [ChapterNote]?
+
     func chapterNotes() async throws -> [ChapterNote] {
+        if let cached = notesCache { return cached }
         if let data = UserDefaults.standard.data(forKey: notesKey),
            let list = try? JSONDecoder().decode([ChapterNote].self, from: data) {
+            notesCache = list
             return list
         }
         return []
@@ -141,6 +146,7 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
     }
 
     private func saveNotes(_ list: [ChapterNote]) {
+        notesCache = list
         guard let data = try? JSONEncoder().encode(list) else { return }
         UserDefaults.standard.set(data, forKey: notesKey)
     }

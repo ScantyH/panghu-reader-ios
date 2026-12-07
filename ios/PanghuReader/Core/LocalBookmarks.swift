@@ -14,7 +14,12 @@ struct LocalBookmark: Codable, Identifiable, Hashable {
 final class LocalBookmarksStore: ObservableObject {
     static let shared = LocalBookmarksStore()
 
-    @Published private(set) var bookmarks: [LocalBookmark] = []
+    @Published private(set) var bookmarks: [LocalBookmark] = [] {
+        didSet { byBookCache = nil }
+    }
+
+    /// PF-41：bookID -> 书签的懒建字典，forBook/isBookmarked 不再每次全量 filter。
+    private var byBookCache: [String: [LocalBookmark]]?
 
     private let key = "local.bookmarks"
 
@@ -25,13 +30,26 @@ final class LocalBookmarksStore: ObservableObject {
         }
     }
 
+    private func groupedByBook() -> [String: [LocalBookmark]] {
+        if let cached = byBookCache { return cached }
+        var map: [String: [LocalBookmark]] = [:]
+        for mark in bookmarks {
+            map[mark.bookID, default: []].append(mark)
+        }
+        for key in map.keys {
+            map[key]?.sort { $0.createdAt > $1.createdAt }
+        }
+        byBookCache = map
+        return map
+    }
+
     func forBook(_ bookID: String) -> [LocalBookmark] {
-        bookmarks.filter { $0.bookID == bookID }.sorted { $0.createdAt > $1.createdAt }
+        groupedByBook()[bookID] ?? []
     }
 
     func isBookmarked(bookID: String, chapterIndex: Int, paragraph: Int) -> Bool {
-        bookmarks.contains {
-            $0.bookID == bookID && $0.chapterIndex == chapterIndex && $0.paragraph == paragraph
+        (groupedByBook()[bookID] ?? []).contains {
+            $0.chapterIndex == chapterIndex && $0.paragraph == paragraph
         }
     }
 
