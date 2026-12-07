@@ -252,6 +252,9 @@ struct ReaderView: View {
     /// 等待期钉住旧章标题，loadChapter 换 index 时不立即跟随，只在
     /// onPageChanged 按实际落点页结算后才切到新章。
     @State private var displayedChapterTitle: String?
+    /// 标题行显示标题的不透明度（问题 2-3）：跨章卷页触发时先降到 0，
+    /// 落点确认后再淡回 1；只作用在标题文字上，不碰返回箭头与控制条动画。
+    @State private var displayedTitleOpacity = 1.0
     @State private var discussions: [ParagraphDiscussion] = []
     @State private var discussionsFetchedChapter = -1
     /// 神评拉取进行中的章节：旧实现启动前就置 discussionsFetchedChapter，
@@ -1623,20 +1626,28 @@ struct ReaderView: View {
     /// 跨章卷页触发时（问题 2-1/2-3）：把显示标题钉在旧章上，翻页动画完成前
     /// 不跟随新 index；落点确认后由 settleDisplayedTitle() 切到新章。
     /// 触发时 index 仍是旧章，chapterTitle 就是旧章标题，直接钉住即可。
+    /// 同时把显示标题先淡出（turnMode == "none" 时跨章是瞬切，无动画可配合，不淡出）。
     private func beginBoundaryTitleTransition() {
         displayedChapterTitle = chapterTitle
+        guard turnMode != "none" else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 0 }
     }
 
     /// 以实际落点页结算显示标题（问题 2-1）：onPageChanged 在翻页动画完成后
     /// 才调到，此时 index 已是落点章节；章内翻页时标题不变，这行是空操作。
+    /// 落点确认后把淡出的标题淡回（问题 2-3）；未淡出时不产生多余动画事务。
     private func settleDisplayedTitle() {
         displayedChapterTitle = chapterTitle
+        guard displayedTitleOpacity < 1 else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 1 }
     }
 
     /// 跨章加载失败/取消（问题 2-1）：显示标题回到跟随当前章节，
-    /// 不残留新章标题。
+    /// 不残留新章标题；若触发时已淡出，一并淡回（问题 2-3）。
     private func restoreDisplayedTitleAfterCancelledBoundary() {
         displayedChapterTitle = nil
+        guard displayedTitleOpacity < 1 else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 1 }
     }
 
     private var scrollHUDReservedBottom: CGFloat {
@@ -1671,8 +1682,12 @@ struct ReaderView: View {
                 .allowsHitTesting(false)
             if bigChapterTitleVisible {
                 bigChapterTitle
+                    // 问题 2-3：跨章卷页时标题先淡出、落点后再淡入；只作用在标题文字上，
+                    // 返回箭头（overlay）不受影响，控制条动画（showChrome）也互不叠乘。
+                    .opacity(displayedTitleOpacity)
             } else if showChapterHUD, smallChapterTitleVisible {
                 chapterHUD
+                    .opacity(displayedTitleOpacity)
             }
         }
         .overlay(alignment: .leading) {

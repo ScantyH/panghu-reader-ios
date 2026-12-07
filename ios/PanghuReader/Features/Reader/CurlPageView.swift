@@ -982,8 +982,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard !boundaryTurning, !turning, !isWaitingForBoundary, controller != nil else { return }
             boundaryTurning = true
             pendingBoundary = forward ? 1 : -1
-            // 问题 2-1/2-3：触发时先把显示标题钉在旧章（淡出在 2-3 里做），
-            // 新标题只在 rebuild 落点回调（onPageChanged）后才出现。
+            // 问题 2-1/2-3：触发时先把显示标题钉在旧章并淡出，
+            // 新标题只在 rebuild 落点回调（onPageChanged）后才淡入。
             parent.onBoundaryTurnStarted()
             parent.onBoundary(forward)
             // 外层加载失败/没有相邻章节时，别把整个分页器卡死在等待状态。
