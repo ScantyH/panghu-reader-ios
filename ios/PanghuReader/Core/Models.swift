@@ -12,18 +12,43 @@ struct APIError: LocalizedError {
 }
 
 extension KeyedDecodingContainer {
+    /// Double 转 Int 的安全入口：NaN/无穷直接视为无值，超大数钳制到 Int
+    /// 范围内，避免异常书源/后端数据让解码过程 trap。
+    static func safeInt(_ value: Double) -> Int? {
+        guard value.isFinite else { return nil }
+        if value >= Double(Int.max) { return Int.max }
+        if value <= Double(Int.min) { return Int.min }
+        return Int(value)
+    }
+
+    /// Date 转毫秒时间戳的安全入口，远未来/远过去日期不溢出。
+    static func safeMilliseconds(_ date: Date) -> Int? {
+        safeInt(date.timeIntervalSince1970 * 1000)
+    }
+
     /// 后端有些字段可能是数字也可能是字符串（历史数据），统一宽容解析。
     func flexInt(_ key: Key) -> Int? {
         if let value = try? decodeIfPresent(Int.self, forKey: key) { return value }
-        if let value = try? decodeIfPresent(Double.self, forKey: key) { return Int(value) }
-        if let value = try? decodeIfPresent(String.self, forKey: key) { return Int(value) }
+        if let value = try? decodeIfPresent(Double.self, forKey: key) {
+            return Self.safeInt(value)
+        }
+        if let value = try? decodeIfPresent(String.self, forKey: key) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let int = Int(trimmed) { return int }
+            if let double = Double(trimmed) { return Self.safeInt(double) }
+        }
         return nil
     }
 
     func flexString(_ key: Key) -> String? {
         if let value = try? decodeIfPresent(String.self, forKey: key) { return value }
         if let value = try? decodeIfPresent(Int.self, forKey: key) { return String(value) }
-        if let value = try? decodeIfPresent(Double.self, forKey: key) { return String(value) }
+        if let value = try? decodeIfPresent(Double.self, forKey: key), value.isFinite {
+            if value.rounded() == value, let int = Self.safeInt(value) {
+                return String(int)
+            }
+            return String(value)
+        }
         return nil
     }
 
@@ -47,7 +72,7 @@ extension KeyedDecodingContainer {
         }
         // ISO 8601（如 2024-01-02T03:04:05Z 或带时区偏移）。
         if let date = ISO8601DateFormatter().date(from: trimmed) {
-            return Int(date.timeIntervalSince1970 * 1000)
+            return Self.safeMilliseconds(date)
         }
         // 常见日期字符串：yyyy-MM-dd HH:mm:ss / yyyy-MM-dd。
         for format in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"] {
@@ -55,7 +80,7 @@ extension KeyedDecodingContainer {
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = format
             if let date = formatter.date(from: trimmed) {
-                return Int(date.timeIntervalSince1970 * 1000)
+                return Self.safeMilliseconds(date)
             }
         }
         return nil
@@ -787,20 +812,32 @@ struct DpComment: Identifiable, Codable, Hashable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = container.flexString(.id) ?? UUID().uuidString
-        user = container.flexString(.user) ?? "书友"
-        avatar = container.flexString(.avatar) ?? ""
-        content = container.flexString(.content) ?? ""
-        quote = container.flexString(.quote) ?? ""
+        let decodedUser = container.flexString(.user) ?? "书友"
+        let decodedAvatar = container.flexString(.avatar) ?? ""
+        let decodedContent = container.flexString(.content) ?? ""
+        let decodedQuote = container.flexString(.quote) ?? ""
+        let decodedTime = min(max(0, container.flexTime(.time) ?? 0), 253_402_300_799_000)
+        let decodedImages = (try? container.decodeIfPresent([String].self, forKey: .images)) ?? []
+        let decodedAudio = container.flexString(.audio) ?? ""
+        let decodedFloor = max(0, container.flexInt(.floor) ?? 0)
+        let decodedID = container.flexString(.id)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        id = decodedID.isEmpty
+            ? Self.stableID(user: decodedUser, content: decodedContent, time: decodedTime,
+                            floor: decodedFloor, images: decodedImages, audio: decodedAudio)
+            : decodedID
+        user = decodedUser
+        avatar = decodedAvatar
+        content = decodedContent
+        quote = decodedQuote
         agree = container.flexInt(.agree) ?? 0
-        disagree = container.flexInt(.disagree) ?? 0
+        disagree = max(0, container.flexInt(.disagree) ?? 0)
         ip = container.flexString(.ip) ?? ""
-        time = container.flexTime(.time) ?? 0
-        images = (try? container.decodeIfPresent([String].self, forKey: .images)) ?? []
-        audio = container.flexString(.audio) ?? ""
-        audioTime = container.flexInt(.audioTime) ?? 0
-        floor = container.flexInt(.floor) ?? 0
-        replyCount = container.flexInt(.replyCount) ?? 0
+        time = decodedTime
+        images = decodedImages
+        audio = decodedAudio
+        audioTime = max(0, container.flexInt(.audioTime) ?? 0)
+        floor = decodedFloor
+        replyCount = max(0, container.flexInt(.replyCount) ?? 0)
         titles = (try? container.decodeIfPresent([String].self, forKey: .titles)) ?? []
     }
 
@@ -909,14 +946,24 @@ struct DpReply: Identifiable, Decodable, Hashable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = container.flexString(.id) ?? UUID().uuidString
-        user = container.flexString(.user) ?? "书友"
-        avatar = container.flexString(.avatar) ?? ""
-        content = container.flexString(.content) ?? ""
-        quote = container.flexString(.quote) ?? ""
+        let decodedUser = container.flexString(.user) ?? "书友"
+        let decodedAvatar = container.flexString(.avatar) ?? ""
+        let decodedContent = container.flexString(.content) ?? ""
+        let decodedQuote = container.flexString(.quote) ?? ""
+        let decodedTime = min(max(0, container.flexTime(.time) ?? 0), 253_402_300_799_000)
+        let decodedFloor = max(0, container.flexInt(.floor) ?? 0)
+        let decodedID = container.flexString(.id)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        id = decodedID.isEmpty
+            ? DpComment.stableID(user: decodedUser, content: decodedContent, time: decodedTime,
+                                 floor: decodedFloor, images: [], audio: "")
+            : decodedID
+        user = decodedUser
+        avatar = decodedAvatar
+        content = decodedContent
+        quote = decodedQuote
         agree = container.flexInt(.agree) ?? 0
-        time = container.flexTime(.time) ?? 0
-        floor = container.flexInt(.floor) ?? 0
+        time = decodedTime
+        floor = decodedFloor
         titles = (try? container.decodeIfPresent([String].self, forKey: .titles)) ?? []
     }
 }
@@ -939,6 +986,183 @@ struct DpRepliesResult: Decodable {
         self.replies = replies
         self.total = total
         self.hasMore = hasMore
+    }
+}
+
+
+// MARK: - 段评数据规范化
+
+extension DpMarker {
+    /// 所有入口统一规范化：精确重复先去掉；同段同 URL 取最大条数，
+    /// 同段多个不同面板 URL 才把各面板条数相加。结果按段号升序，
+    /// 标题段固定为 -1，条数不为负。预加载、缓存、后端与本地解析
+    /// 都走这里，避免重复 marker 保存后在字典构建时崩溃或把条数翻倍。
+    static func normalized(_ markers: [DpMarker]) -> [DpMarker] {
+        var exact = Set<DpMarker>()
+        var byParagraph: [Int: [DpMarker]] = [:]
+        for marker in markers {
+            let clean = DpMarker(
+                paragraph: max(-1, marker.paragraph),
+                count: max(0, marker.count),
+                url: marker.url?.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            let normalizedURL = (clean.url?.isEmpty == true) ? nil : clean.url
+            let value = DpMarker(paragraph: clean.paragraph, count: clean.count, url: normalizedURL)
+            guard exact.insert(value).inserted else { continue }
+            byParagraph[value.paragraph, default: []].append(value)
+        }
+        return byParagraph.keys.sorted().map { paragraph in
+            let group = byParagraph[paragraph] ?? []
+            var maxByURL: [String: Int] = [:]
+            for marker in group {
+                let key = marker.url ?? ""
+                maxByURL[key] = max(maxByURL[key] ?? 0, marker.count)
+            }
+            let distinctURLs = maxByURL.keys.filter { !$0.isEmpty }
+            let count: Int
+            if distinctURLs.count > 1 {
+                count = distinctURLs.reduce(0) { $0 + (maxByURL[$1] ?? 0) }
+            } else {
+                count = maxByURL.values.max() ?? 0
+            }
+            let url = distinctURLs.max { (maxByURL[$0] ?? 0) < (maxByURL[$1] ?? 0) }
+            return DpMarker(paragraph: paragraph, count: count, url: url)
+        }
+    }
+}
+
+extension DpCard {
+    /// 卡片去重：同段同图只留一张，alt 取较完整的一份。
+    static func normalized(_ cards: [DpCard]) -> [DpCard] {
+        var order: [String] = []
+        var byKey: [String: DpCard] = [:]
+        for card in cards {
+            let paragraph = max(-1, card.paragraph)
+            let key = "\(paragraph)|\(card.src)"
+            if let existing = byKey[key] {
+                if card.alt.count > existing.alt.count {
+                    byKey[key] = DpCard(paragraph: paragraph, src: card.src, alt: card.alt)
+                }
+            } else {
+                order.append(key)
+                byKey[key] = DpCard(paragraph: paragraph, src: card.src, alt: card.alt)
+            }
+        }
+        return order.compactMap { byKey[$0] }
+    }
+
+    init(paragraph: Int, src: String, alt: String) {
+        self.paragraph = paragraph
+        self.src = src
+        self.alt = alt
+    }
+}
+
+extension DpCommentsResult {
+    var normalized: DpCommentsResult {
+        DpCommentsResult(markers: DpMarker.normalized(markers), cards: DpCard.normalized(cards))
+    }
+}
+
+extension DpComment {
+    /// 缺失 ID 时的确定性 ID：同一条评论重复拉取/进缓存后 ID 不变，
+    /// 不再每次生成 UUID 导致去重失效、ForEach 身份漂移。
+    static func stableID(user: String, content: String, time: Int, floor: Int,
+                         images: [String], audio: String) -> String {
+        let seed = [user, content, String(time), String(floor), images.joined(separator: ","), audio]
+            .joined(separator: "\u{1f}")
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in seed.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return "stable-\(String(hash, radix: 16))"
+    }
+
+    func withStableIDIfNeeded() -> DpComment {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty else { return self }
+        return DpComment(
+            id: Self.stableID(user: user, content: content, time: time, floor: floor,
+                              images: images, audio: audio),
+            user: user, avatar: avatar, content: content, quote: quote,
+            agree: agree, disagree: disagree, ip: ip, time: time,
+            images: images, audio: audio, audioTime: audioTime, floor: floor,
+            replyCount: replyCount, titles: titles
+        )
+    }
+
+    /// 纯图片/纯音频/空正文评论也是有效评论，Top-3 与查看全部不得丢弃。
+    var displayText: String {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if !images.isEmpty && !audio.isEmpty { return "[图片 · 语音]" }
+        if !images.isEmpty { return "[图片]" }
+        if !audio.isEmpty { return "[语音]" }
+        return "[空评论]"
+    }
+
+    var hasMedia: Bool { !images.isEmpty || !audio.isEmpty }
+
+    /// 同 ID 合并字段并保留首次出现顺序；不同段的同 ID 由调用方在
+    /// 段维度上再区分（见 AllChapterCommentsSheet 的条目身份）。
+    static func normalized(_ comments: [DpComment]) -> [DpComment] {
+        var order: [String] = []
+        var byID: [String: DpComment] = [:]
+        for raw in comments {
+            let comment = raw.withStableIDIfNeeded()
+            if let existing = byID[comment.id] {
+                byID[comment.id] = existing.merged(with: comment)
+            } else {
+                order.append(comment.id)
+                byID[comment.id] = comment
+            }
+        }
+        return order.compactMap { byID[$0] }
+    }
+
+    func merged(with other: DpComment) -> DpComment {
+        func richer(_ a: String, _ b: String) -> String { b.count > a.count ? b : a }
+        var images = self.images
+        for image in other.images where !images.contains(image) { images.append(image) }
+        var titles = self.titles
+        for title in other.titles where !titles.contains(title) { titles.append(title) }
+        return DpComment(
+            id: id,
+            user: richer(user, other.user),
+            avatar: avatar.isEmpty ? other.avatar : avatar,
+            content: richer(content, other.content),
+            quote: richer(quote, other.quote),
+            agree: max(agree, other.agree),
+            disagree: max(disagree, other.disagree),
+            ip: ip.isEmpty ? other.ip : ip,
+            time: max(time, other.time),
+            images: images,
+            audio: audio.isEmpty ? other.audio : audio,
+            audioTime: max(audioTime, other.audioTime),
+            floor: max(floor, other.floor),
+            replyCount: max(replyCount, other.replyCount),
+            titles: titles
+        )
+    }
+}
+
+extension DpReply {
+    static func normalized(_ replies: [DpReply]) -> [DpReply] {
+        var seen = Set<String>()
+        return replies.filter { reply in
+            let key = reply.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? DpComment.stableID(user: reply.user, content: reply.content, time: reply.time,
+                                     floor: reply.floor, images: [], audio: "")
+                : reply.id
+            return seen.insert(key).inserted
+        }
+    }
+}
+
+extension DpCounts {
+    var normalized: DpCounts {
+        DpCounts(all: max(0, all), img: max(0, img), audio: max(0, audio))
     }
 }
 

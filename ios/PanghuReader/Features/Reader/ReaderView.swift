@@ -346,13 +346,21 @@ struct ReaderView: View {
     /// 段号 → marker / 卡片组 / 讨论：每轮循环只建一次、循环内 O(1) 查（PF-07）。
     /// 注意它们是计算属性，每次访问都重建——调用方每轮只取一次，不要每段取一次。
     private var markerByParagraph: [Int: DpMarker] {
-        Dictionary(uniqueKeysWithValues: sortedMarkers.map { ($0.paragraph, $0) })
+        // sortedMarkers 已规范化；这里仍用合并构建防御任何旧缓存/异常入口，
+        // 绝不因重复段号在 Dictionary(uniqueKeysWithValues:) 里 trap。
+        Dictionary(
+            DpMarker.normalized(sortedMarkers).map { ($0.paragraph, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
     }
     private var cardsByParagraph: [Int: [DpCard]] {
-        Dictionary(grouping: dpCards, by: \.paragraph)
+        Dictionary(grouping: DpCard.normalized(dpCards), by: \.paragraph)
     }
     private var discussionByParagraph: [Int: ParagraphDiscussion] {
-        Dictionary(uniqueKeysWithValues: discussions.map { ($0.marker.paragraph, $0) })
+        Dictionary(
+            ParagraphDiscussion.normalized(discussions).map { ($0.marker.paragraph, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
     }
     private var progressFraction: Double {
         guard !chapters.isEmpty else { return 0 }
@@ -1027,9 +1035,9 @@ struct ReaderView: View {
     private func layoutBodyFingerprint(size: CGSize) -> String {
         let markers = sortedMarkers.map { "\($0.paragraph):\($0.count)" }.joined(separator: ",")
         let cards = dpCards.map { "\($0.paragraph):\(( $0.src as NSString).length)" }.sorted().joined(separator: ",")
-        let discussions = discussions.map { "\($0.marker.paragraph):\($0.hot?.id ?? "-")" }.sorted().joined(separator: ",")
+        let discussionSignature = discussions.map { "\($0.marker.paragraph):\($0.hot?.id ?? "-")" }.sorted().joined(separator: ",")
         let images = dpCards.map { dpCardImages[$0.src] != nil ? "1" : "0" }.joined()
-        return "\(layoutBodyParagraphsHash)|\(markers)|\(cards)|\(discussions)|\(images)|\(Int(size.width))x\(Int(size.height))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)|top3:\(top3Signature(discussions: discussions))"
+        return "\(layoutBodyParagraphsHash)|\(markers)|\(cards)|\(discussionSignature)|\(images)|\(Int(size.width))x\(Int(size.height))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)|top3:\(top3Signature(discussions: discussions))"
     }
 
     /// 本章说 Top-3：拍平全部 discussions 的非空评论，按 agree 倒序（并列按 time
@@ -4381,19 +4389,8 @@ private final class SortedMarkersBox {
 
     func markers(for dpMarkers: [DpMarker]) -> [DpMarker] {
         if valid, source == dpMarkers { return result }
-        var counts: [Int: Int] = [:]
-        for marker in dpMarkers {
-            counts[marker.paragraph, default: 0] += marker.count
-        }
-        let built = counts
-            .map { entry in
-                DpMarker(
-                    paragraph: entry.key,
-                    count: entry.value,
-                    url: dpMarkers.first { $0.paragraph == entry.key }?.url
-                )
-            }
-            .sorted { $0.paragraph < $1.paragraph }
+        // 精确重复不重复计数；同段同 URL 取最大值，多个不同面板才相加。
+        let built = DpMarker.normalized(dpMarkers)
         source = dpMarkers
         result = built
         valid = true

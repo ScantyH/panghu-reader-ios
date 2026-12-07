@@ -40,12 +40,23 @@ extension View {
 /// 段评气泡形状：胶囊 + 左下小尾巴（需求 4，对齐截图）。
 /// 尾巴占 shape 底部 tailHeight，调用方给内容加等量 bottom padding，
 /// 让文字居中在胶囊体内；tailTipX 是尾巴尖的横坐标。
-struct DpBubbleShape: Shape {
+struct DpBubbleShape: InsettableShape {
     var tailHeight: CGFloat = 6
     var tailWidth: CGFloat = 12
     var tailTipX: CGFloat = 26
+    private var insetAmount: CGFloat = 0
 
-    func path(in rect: CGRect) -> Path {
+    func inset(by amount: CGFloat) -> DpBubbleShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
+    func path(in inputRect: CGRect) -> Path {
+        // strokeBorder 会先 inset(by: lineWidth / 2) 再描边；这里真正把
+        // 轮廓向内收，描边才不会被玻璃形状边缘裁掉一半。
+        let rect = inputRect.insetBy(dx: insetAmount, dy: insetAmount)
+        guard rect.width > 0, rect.height > 0 else { return Path() }
         let bodyHeight = max(0, rect.height - tailHeight)
         let r = max(0, min(bodyHeight, rect.width) / 2)
         let w = rect.width
@@ -74,7 +85,7 @@ struct DpBubbleShape: Shape {
         bezier.addLine(to: CGPoint(x: 0, y: r))
         bezier.addArc(withCenter: CGPoint(x: r, y: r), radius: r, startAngle: .pi, endAngle: .pi * 1.5, clockwise: true)
         bezier.close()
-        return Path(bezier.cgPath)
+        return Path(bezier.cgPath).offsetBy(dx: rect.minX, dy: rect.minY)
     }
 }
 

@@ -290,7 +290,9 @@ enum ReaderCache {
 
     /// PF-18：空结果也写缓存（带时间戳，见 dpEmptyTTL），下次进章命中
     /// 新鲜空缓存时直接跳过网络；TTL 到期后由调用方静默刷新。
-    static func saveDP(bookUrl: String, index: Int, markers: [DpMarker], cards: [DpCard]) {
+    static func saveDP(bookUrl: String, index: Int, markers rawMarkers: [DpMarker], cards rawCards: [DpCard]) {
+        let markers = DpMarker.normalized(rawMarkers)
+        let cards = DpCard.normalized(rawCards)
         let savedAt = Date().timeIntervalSince1970
         rememberKey(dpKey(bookUrl: bookUrl, index: index), cost: markers.count * 64 + cards.count * 256,
                     object: DPBox(markers: markers, cards: cards, savedAt: savedAt))
@@ -330,9 +332,9 @@ enum ReaderCache {
            let mtime = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date {
             savedAt = mtime.timeIntervalSince1970
         }
-        let entry = DPCacheEntry(markers: markers, cards: cards, savedAt: savedAt ?? 0)
+        let entry = DPCacheEntry(markers: DpMarker.normalized(markers), cards: DpCard.normalized(cards), savedAt: savedAt ?? 0)
         rememberKey(key, cost: markers.count * 64 + cards.count * 256,
-                    object: DPBox(markers: markers, cards: cards, savedAt: entry.savedAt))
+                    object: DPBox(markers: entry.markers, cards: entry.cards, savedAt: entry.savedAt))
         return entry
     }
 
@@ -407,7 +409,8 @@ enum ReaderCache {
 
     /// 段评/神评论/本章说内容也落本机缓存：读过一次后，回上一章本章说不用再等网络。
     /// PF-19：带 savedAt，24h TTL，过期后后台静默刷新、先显示旧缓存。
-    static func saveDiscussions(bookUrl: String, index: Int, discussions: [ParagraphDiscussion]) {
+    static func saveDiscussions(bookUrl: String, index: Int, discussions rawDiscussions: [ParagraphDiscussion]) {
+        let discussions = ParagraphDiscussion.normalized(rawDiscussions)
         let savedAt = Date().timeIntervalSince1970
         rememberKey(discussionsKey(bookUrl: bookUrl, index: index),
                     cost: discussions.count * 512, object: DiscussionsBox(discussions, savedAt: savedAt))
@@ -438,9 +441,9 @@ enum ReaderCache {
            let mtime = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date {
             savedAt = mtime.timeIntervalSince1970
         }
-        let entry = DiscussionsCacheEntry(discussions: payload.discussions, savedAt: savedAt ?? 0)
+        let entry = DiscussionsCacheEntry(discussions: ParagraphDiscussion.normalized(payload.discussions), savedAt: savedAt ?? 0)
         rememberKey(key, cost: payload.discussions.count * 512,
-                    object: DiscussionsBox(payload.discussions, savedAt: entry.savedAt))
+                    object: DiscussionsBox(entry.discussions, savedAt: entry.savedAt))
         return entry
     }
 
@@ -502,7 +505,7 @@ enum ReaderCache {
         ensureFolder()
         let payload = CachedDpPanel(
             bookUrl: bookUrl,
-            comments: comments,
+            comments: DpComment.normalized(comments),
             total: total,
             all: counts.all,
             img: counts.img,
@@ -525,15 +528,18 @@ enum ReaderCache {
                             tab: String, sort: String) -> CachedDpPanel? {
         let key = panelKey(bookUrl: bookUrl, index: index, paragraph: paragraph, tab: tab, sort: sort)
         if let box = memoryCache.object(forKey: key as NSString) as? PanelBox {
-            return box.panel
+            var panel = box.panel
+            panel = CachedDpPanel(bookUrl: panel.bookUrl, comments: DpComment.normalized(panel.comments), total: panel.total, all: panel.all, img: panel.img, audio: panel.audio, hasMore: panel.hasMore)
+            return panel
         }
         let target = file([bookUrl, "panel", String(index), String(paragraph), tab, sort])
         guard let data = try? Data(contentsOf: target),
               let payload = try? JSONDecoder().decode(CachedDpPanel.self, from: data),
               payload.bookUrl == bookUrl,
               !payload.comments.isEmpty else { return nil }
-        rememberKey(key, cost: data.count, object: PanelBox(payload))
-        return payload
+        let normalized = CachedDpPanel(bookUrl: payload.bookUrl, comments: DpComment.normalized(payload.comments), total: payload.total, all: payload.all, img: payload.img, audio: payload.audio, hasMore: payload.hasMore)
+        rememberKey(key, cost: data.count, object: PanelBox(normalized))
+        return normalized
     }
 
     /// 这本书是否还有本机缓存（用于清理后校验）。

@@ -714,7 +714,41 @@ struct ParagraphDiscussion: Identifiable, Codable, Equatable {
     var id: Int { marker.paragraph }
 
     var hot: DpComment? {
-        comments.max { $0.agree < $1.agree }
+        // 纯图片/纯音频/空正文也参与热评；并列时按时间、再按 ID
+        // 确定性取舍，避免同一数据每次渲染换一条。
+        DpComment.normalized(comments).max {
+            if $0.agree != $1.agree { return $0.agree < $1.agree }
+            if $0.time != $1.time { return $0.time < $1.time }
+            return $0.id < $1.id
+        }
+    }
+
+    /// 同段 discussions 合并、评论去重、marker 规范化。所有缓存与
+    /// 网络入口都应先过这里，重复段号不再让字典/ForEach 崩溃或冲突。
+    static func normalized(_ discussions: [ParagraphDiscussion]) -> [ParagraphDiscussion] {
+        var markers: [Int: DpMarker] = [:]
+        var commentsByParagraph: [Int: [DpComment]] = [:]
+        for discussion in discussions {
+            let paragraph = max(-1, discussion.marker.paragraph)
+            let marker = DpMarker(
+                paragraph: paragraph,
+                count: max(0, discussion.marker.count),
+                url: discussion.marker.url
+            )
+            if let existing = markers[paragraph] {
+                markers[paragraph] = DpMarker.normalized([existing, marker]).first ?? existing
+            } else {
+                markers[paragraph] = marker
+            }
+            commentsByParagraph[paragraph, default: []].append(contentsOf: discussion.comments)
+        }
+        return markers.keys.sorted().compactMap { paragraph in
+            guard let marker = markers[paragraph] else { return nil }
+            return ParagraphDiscussion(
+                marker: marker,
+                comments: DpComment.normalized(commentsByParagraph[paragraph] ?? [])
+            )
+        }
     }
 }
 
