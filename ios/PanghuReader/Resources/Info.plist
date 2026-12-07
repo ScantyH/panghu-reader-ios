@@ -61,6 +61,13 @@
 			<key>CFBundleTypeExtensions</key>
 			<array>
 				<string>json</string>
+				<string>txt</string>
+				<string>epub</string>
+				<string>pdf</string>
+				<string>docx</string>
+				<string>mobi</string>
+				<string>azw3</string>
+				<string>azw</string>
 			</array>
 		</dict>
 	</array>
