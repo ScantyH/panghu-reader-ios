@@ -966,9 +966,10 @@ private final class CurlTextPageView: UIView {
             let bounds = self.bounds
             // 横屏下 9:16 竖图拉伸约 285% 会严重变形，改 aspectFill 裁切；
             // 自定义图在滚动模式已是 aspectFill，这里保持一致；
-            // 竖屏主题图仍拉伸满铺（TH-H5 只对山水单独处理）。
+            // 山水图是风景照片（750×1334），竖屏拉伸约 22% 也看得出变形，同样裁切；
+            // 其余竖屏主题图仍拉伸满铺。
             let isThemeImage = layout.theme.backgroundImage != nil
-            if (bounds.width > bounds.height || !isThemeImage)
+            if (layout.theme == .landscape || bounds.width > bounds.height || !isThemeImage)
                 && image.size.width > 0 && image.size.height > 0 {
                 let scale = max(bounds.width / image.size.width, bounds.height / image.size.height)
                 let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)

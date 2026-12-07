@@ -595,9 +595,10 @@ struct ReaderView: View {
             .ignoresSafeArea()
         } else if let name = theme.backgroundImage {
             // 背景图拉伸满铺：整图铺满全屏，不裁切、不留白（纹理图拉伸无感）。
-            // 横屏时 9:16 竖图横向拉伸约 285% 会严重变形，改 aspectFill 裁切。
+            // 横屏时 9:16 竖图横向拉伸约 285% 会严重变形，改 aspectFill 裁切；
+            // 山水图是风景照片（750×1334），竖屏拉伸约 22% 也看得出变形，同样裁切。
             GeometryReader { geometry in
-                if geometry.size.width > geometry.size.height {
+                if theme == .landscape || geometry.size.width > geometry.size.height {
                     Image(name)
                         .resizable()
                         .scaledToFill()
