@@ -308,15 +308,20 @@ struct SearchHit: Identifiable, Hashable, Decodable {
     let bookUrl: String
     let name: String
     let author: String
+    /// 后端搜索返回的分类（toSearchBook 有 kind，以前这里丢掉了，详情页分类为空）。
+    let kind: String
     let coverUrl: String
     let origin: String
     let originName: String
     let intro: String
+    /// 后端搜索不返回章节数（toSearchBook 无 totalChapterNum），恒为 0；
+    /// 详情页无章节数时不显示该行（BookDetailView 已是此行为），
+    /// 不要把 0 当成“共 0 章”显示出来。
     let totalChapterNum: Int
     var id: String { bookUrl + origin }
 
     enum CodingKeys: String, CodingKey {
-        case bookUrl, name, author, coverUrl, origin, originName, intro, totalChapterNum
+        case bookUrl, name, author, kind, coverUrl, origin, originName, intro, totalChapterNum
     }
 
     init(from decoder: Decoder) throws {
@@ -324,6 +329,7 @@ struct SearchHit: Identifiable, Hashable, Decodable {
         bookUrl = container.flexString(.bookUrl) ?? ""
         name = container.flexString(.name) ?? ""
         author = container.flexString(.author) ?? ""
+        kind = container.flexString(.kind) ?? ""
         coverUrl = container.flexString(.coverUrl) ?? ""
         origin = container.flexString(.origin) ?? ""
         originName = container.flexString(.originName) ?? ""
@@ -332,7 +338,7 @@ struct SearchHit: Identifiable, Hashable, Decodable {
     }
 
     var asBook: Book {
-        Book(bookUrl: bookUrl, name: name, author: author, intro: intro, coverUrl: coverUrl,
+        Book(bookUrl: bookUrl, name: name, author: author, kind: kind, intro: intro, coverUrl: coverUrl,
              origin: origin, originName: originName, totalChapterNum: totalChapterNum)
     }
 }

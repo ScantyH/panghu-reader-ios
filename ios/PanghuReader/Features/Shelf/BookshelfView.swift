@@ -910,7 +910,7 @@ private struct BookRow: View {
                 Text(book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Text(book.durChapterTime > 0
                      ? "已读：\(book.durChapterTitle.isEmpty ? "第 \(book.durChapterIndex + 1) 章" : book.durChapterTitle)"
-                     : "共 \(book.totalChapterNum) 章")
+                     : (book.totalChapterNum > 0 ? "共 \(book.totalChapterNum) 章" : "章节数待同步"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
