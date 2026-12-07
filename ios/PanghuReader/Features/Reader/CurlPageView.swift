@@ -234,7 +234,7 @@ struct CurlPageConfig {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = max(0, fontSize * (lineHeight - 1))
         paragraph.paragraphSpacing = max(0, fontSize * paragraphSpacing)
-        paragraph.alignment = alignment == "center" ? .center : .justified
+        paragraph.alignment = alignment == "center" ? .center : (alignment == "justify" ? .justified : .left)
         paragraph.firstLineHeadIndent = max(0, firstLineIndent) * fontSize
         let baseAttributes: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -364,7 +364,8 @@ enum CurlPaginator {
         paragraphMap: [Int] = []
     ) -> CurlChapterLayout {
         let cardSignature = config.inlineCardImages.keys.sorted().map { String($0) }.joined(separator: ",")
-        let key = "v3|\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
+        // v4：对齐由两态改为三态，旧缓存里 leading 被排成 justified，必须失效。
+        let key = "v4|\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
         if let persisted = CurlLayoutDiskCache.pages(for: key) {
             let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap, cachedPages: persisted)

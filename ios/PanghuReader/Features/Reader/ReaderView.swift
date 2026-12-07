@@ -1090,7 +1090,7 @@ struct ReaderView: View {
                                 fontSize: CGFloat(fontSize),
                                 lineHeight: CGFloat(lineHeight),
                                 letterSpacing: CGFloat(letterSpacing),
-                                alignment: textAlignment == "center" ? .center : .justified,
+                                alignment: textAlignment == "center" ? .center : (textAlignment == "justify" ? .justified : .left),
                                 color: UIColor(theme.text)
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
