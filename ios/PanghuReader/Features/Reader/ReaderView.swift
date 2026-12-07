@@ -3013,7 +3013,8 @@ struct ReaderView: View {
             let results: [ParagraphDiscussion] = await withTaskGroup(of: ParagraphDiscussion?.self) { group in
                 for marker in list {
                     group.addTask {
-                        guard chapter == self.index else { return nil }
+                        let current = await MainActor.run { self.index }
+                        guard chapter == current else { return nil }
                         guard let panel = try? await provider.paragraphCommentPanel(
                             index: chapter,
                             paragraph: marker.paragraph,
