@@ -1629,9 +1629,16 @@ struct ReaderView: View {
             size: size,
             config: config,
             paragraphMap: body.paragraphMap,
-            // 只取页首列表：不写入共享内存缓存，避免统计布局挤占预热布局（RC-L1）。
-            // 命中缓存时仍直接复用；未命中时磁盘快照可兜底，只是不常驻内存。
-            storeInMemoryCache: false
+            // PF-02：卷页模式下统计布局写入共享内存缓存——applyContent 里的
+            // 这次排版与随后 body 求值的 curlPager 用完全相同的尺寸/配置/正文，
+            // key 相同，curlPager 直接命中，不再排第二遍，开章只排一次版。
+            // 选“进缓存”而不是“卷页模式跳过 refreshPageStats”：跳过会让
+            // chapterPageCount 在 displayPages 为空的过渡态停留在旧章数值，
+            // 底栏/HUD 数字闪变一帧；进缓存则页码统计仍在 applyContent 内
+            // 同步更新，无闪变。卷页模式下写缓存不额外占槽——curlPager 本来
+            // 就要把同一 key 存进来。滚动模式没有分页器会复用它，且段评回填
+            // 的每次统计 key 都不同，仍保持不写入（RC-L1），避免挤占预热布局。
+            storeInMemoryCache: turnMode != "scroll"
         )
         pageStarts = layout.pages.map(\.start)
         chapterPageCount = max(1, layout.pages.count)
