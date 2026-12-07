@@ -248,6 +248,12 @@ struct ReaderView: View {
     @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
     @State private var showingCache = false
     @State private var titleScrolledOut = false
+    /// 滚动恢复期间标题切换的暂缓窗口（问题 2-5）：restoreTarget /
+    /// pendingRestoreTarget / 旋转锚点生效时，handleScroll 只记下最新 y，
+    /// 不立即切换 titleScrolledOut；窗口结束后按最终 y 结算一次。
+    @State private var titleSwitchSuppressUntil = Date.distantPast
+    @State private var titleSettlePendingY: CGFloat?
+    @State private var titleSettleTask: Task<Void, Never>?
     /// 标题行显示用的章节名（问题 2-1）：nil 时跟随 chapterTitle；跨章卷页
     /// 等待期钉住旧章标题，loadChapter 换 index 时不立即跟随，只在
     /// onPageChanged 按实际落点页结算后才切到新章。
@@ -1569,6 +1575,9 @@ struct ReaderView: View {
             )
             .onChange(of: restoreTarget) { target in
                 guard let target else { return }
+                // 问题 2-5：滚动复位（翻章/续读/搜索跳转/旋转恢复）期间暂缓标题切换，
+                // 待 scrollTo / ScrollPosition 落稳后再按最终 y 结算一次。
+                suppressTitleSwitch()
                 // PF-37：滚动恢复统一为单次 ScrollPosition 替换，不再 0.12s + 0.3s
                 // 两段定时器盲等。目标段已布局时直接按内容坐标一次定位；
                 // 未布局时 scrollTo 一次触发布局，布局就绪后由 updateTopParagraph
@@ -2285,10 +2294,16 @@ struct ReaderView: View {
                 pendingRestoreTarget = nil
                 rotationAnchorParagraph = nil
             } else if rotationAnchorParagraph == pending {
-                if applyRotationAnchor() { pendingRestoreTarget = nil }
+                if applyRotationAnchor() {
+                    pendingRestoreTarget = nil
+                    // 问题 2-5：旋转锚点定位会再次改写滚动位置，暂缓标题切换，落稳后结算。
+                    suppressTitleSwitch()
+                }
             } else if let minY = values[pending], let point = scrollPosition.point {
                 scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + minY))
                 pendingRestoreTarget = nil
+                // 问题 2-5：待恢复目标定位会再次改写滚动位置，暂缓标题切换，落稳后结算。
+                suppressTitleSwitch()
             }
             // 目标段仍未布局：等下一次偏好更新，不盲等定时器。
         }
@@ -2511,6 +2526,9 @@ struct ReaderView: View {
         pendingRestoreTarget = anchor
         pendingRestoreTargetArmedAt = Date()
         restoreTarget = anchor
+        // 问题 2-5：旋转恢复期间暂缓标题切换（restoreTarget 与旧值相同时
+        // onChange 不触发，这里直接暂缓）；待锚点定位落稳后再按最终 y 结算一次。
+        suppressTitleSwitch()
         // 旋转/分屏后页码统计也要按新尺寸重算，否则底栏数字继续沿用旧尺寸。
         refreshPageStats()
     }
@@ -3136,13 +3154,40 @@ struct ReaderView: View {
         }
     }
 
+    /// 暂缓标题切换（问题 2-5）：恢复/旋转引发的滚动复位期间，标题不跟随
+    /// 中间位置反复横跳；0.35s 后按抑制期内最后一次 y 结算一次。
+    /// 只暂缓标题，控制条自动收起/展开不受影响。
+    private func suppressTitleSwitch() {
+        titleSwitchSuppressUntil = Date().addingTimeInterval(0.35)
+        titleSettleTask?.cancel()
+        titleSettleTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            titleSettleTask = nil
+            settleTitleSwitch()
+        }
+    }
+
+    /// 恢复期结束：按抑制期内最后一次滚动位置结算标题（问题 2-5）。
+    /// 期间没有收到滚动位置时不做任何事，标题保持原状。
+    private func settleTitleSwitch() {
+        guard let y = titleSettlePendingY else { return }
+        titleSettlePendingY = nil
+        applyTitleScrollHysteresis(y: y)
+    }
+
     /// 向下滚动累积到一定距离就收起控制条，往上滑再出现；点屏幕中间也能手动切换。
     private func handleScroll(_ y: CGFloat) {
         defer { lastScrollY = y }
         lastScrollAt = Date()
         // 滚过标题占位高度（与流内占位、分页预留共用 bigTitleReserve）就算标题滚出：
         // 浮层大标题隐藏，切回同位置的小章节名 HUD。默认字号下约 40pt。
-        applyTitleScrollHysteresis(y: y)
+        if Date() < titleSwitchSuppressUntil {
+            // 问题 2-5：恢复/旋转复位期间暂缓切换，只记最新位置，落稳后结算一次。
+            titleSettlePendingY = y
+        } else {
+            applyTitleScrollHysteresis(y: y)
+        }
         guard lastScrollY != 0 else { return }
         let delta = y - lastScrollY
         if delta < -6 {
