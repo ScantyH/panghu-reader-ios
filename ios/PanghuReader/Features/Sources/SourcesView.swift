@@ -157,8 +157,30 @@ struct SourcesView: View {
             MultiDocumentPicker { urls in
                 showFileImport = false
                 Task {
+                    // 多个文件合并成一次预览：以前每个文件各约 0.4 秒后写 pendingImport，
+                    // 后面的会覆盖前面的，用户最终只看到最后一个文件，前面静默丢失。
+                    var allItems: [Any] = []
+                    var labels: [String] = []
+                    var failed: [String] = []
                     for url in urls {
-                        await importFromFile(url)
+                        do {
+                            let items = try parseImportFile(url)
+                            allItems.append(contentsOf: items)
+                            labels.append(url.lastPathComponent)
+                        } catch {
+                            failed.append(url.lastPathComponent)
+                        }
+                    }
+                    if !allItems.isEmpty {
+                        let label = labels.count == 1
+                            ? labels[0]
+                            : "\(labels.count) 个文件，共 \(allItems.count) 个书源"
+                        pendingImport = SourceImportPayload(items: allItems, label: label)
+                    }
+                    if !failed.isEmpty {
+                        message = "以下文件没有解析出书源，已跳过：\(failed.joined(separator: "、"))"
+                    } else if allItems.isEmpty {
+                        message = "所选文件里没有可导入的书源"
                     }
                 }
             } onCancel: {
@@ -614,26 +636,20 @@ struct SourcesView: View {
         }
     }
 
-    private func importFromFile(_ url: URL) async {
+    /// 解析单个书源文件（只解析、不弹预览），供多文件合并预览共用。
+    private func parseImportFile(_ url: URL) throws -> [Any] {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try Data(contentsOf: url)
-            guard let normalizedData = SourceImportSupport.normalized(data),
-                  let json = try? JSONSerialization.jsonObject(with: normalizedData) else {
-                throw LocalLibraryError.message("不是有效的书源 JSON（gzip/zip 备份请先在文件 App 解压）")
-            }
-            let normalized = Self.normalizeSources(json)
-            guard !normalized.isEmpty else {
-                throw LocalLibraryError.message("文件里没有可导入的书源")
-            }
-            let payload = SourceImportPayload(items: normalized, label: url.lastPathComponent)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                pendingImport = payload
-            }
-        } catch {
-            message = error.localizedDescription
+        let data = try Data(contentsOf: url)
+        guard let normalizedData = SourceImportSupport.normalized(data),
+              let json = try? JSONSerialization.jsonObject(with: normalizedData) else {
+            throw LocalLibraryError.message("不是有效的书源 JSON（gzip/zip 备份请先在文件 App 解压）")
         }
+        let normalized = Self.normalizeSources(json)
+        guard !normalized.isEmpty else {
+            throw LocalLibraryError.message("文件里没有可导入的书源")
+        }
+        return normalized
     }
     private func importFromClipboard() async {
         guard let text = UIPasteboard.general.string,
@@ -665,7 +681,9 @@ struct SourcesView: View {
             }
             showQRImport = false
             let payload = SourceImportPayload(items: normalized, label: "扫码 / 相册")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            // 直接赋值：0.4 秒延迟曾让连续导入互相覆盖；只留一次主线程派发，
+            // 避开“扫码页正在关闭时弹预览”的 SwiftUI 时序问题。
+            DispatchQueue.main.async {
                 pendingImport = payload
             }
         } catch {
@@ -879,7 +897,9 @@ struct SourcesView: View {
             }
             showURLImport = false
             let payload = SourceImportPayload(items: items, label: text)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            // 直接赋值：0.4 秒延迟曾让连续导入互相覆盖；只留一次主线程派发，
+            // 避开“导入页正在关闭时弹预览”的 SwiftUI 时序问题。
+            DispatchQueue.main.async {
                 pendingImport = payload
             }
         } catch {
