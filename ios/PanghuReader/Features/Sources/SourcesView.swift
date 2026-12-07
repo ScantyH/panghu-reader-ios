@@ -42,6 +42,10 @@ struct SourcesView: View {
     /// 每个书源地址上未完成的开关请求：新拨动先取消旧请求，
     /// 慢请求回包不再覆盖后拨动的状态。
     @State private var toggleTasks: [String: Task<Void, Never>] = [:]
+    /// PF-14：load() 进行中任务复用与 generation 令牌（复用 SearchStream
+    /// 的思路）：并发的 load() 只拉一次，旧响应不覆盖新状态。
+    @State private var loadTask: Task<Void, Never>?
+    @State private var loadGeneration = 0
 
     private var groups: [String] {
         Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
@@ -74,7 +78,7 @@ struct SourcesView: View {
             if loading && sources.isEmpty {
                 ProgressView()
             } else if let error, sources.isEmpty {
-                ErrorState(message: error) { Task { await load() } }
+                ErrorState(message: error) { Task { await load(force: true) } }
             } else {
                 list
             }
@@ -83,7 +87,7 @@ struct SourcesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .task { await load() }
-        .refreshable { await load() }
+        .refreshable { await load(force: true) }
         .sheet(isPresented: $showURLImport) { urlImportSheet }
         .sheet(isPresented: $showQRImport) {
             QRCodeImportView { code in
@@ -116,7 +120,7 @@ struct SourcesView: View {
                     Task {
                         if let client = session.client {
                             try? await client.setSourceKey(url: source.bookSourceUrl, key: key)
-                            await load()
+                            await load(force: true)
                         }
                         keyPromptSource = nil
                     }
@@ -125,7 +129,7 @@ struct SourcesView: View {
                     Task {
                         if let client = session.client {
                             try? await client.setSourceEnabled(url: source.bookSourceUrl, enabled: false)
-                            await load()
+                            replaceSource(source.bookSourceUrl, enabled: false)
                         }
                         message = "《\(source.bookSourceName)》未填写密钥，已停用"
                         keyPromptSource = nil
@@ -134,16 +138,16 @@ struct SourcesView: View {
             )
         }
         .sheet(isPresented: $showNewSource) {
-            NewSourceView { await load() }
+            NewSourceView { await load(force: true) }
         }
         .sheet(isPresented: $showOrder) {
-            SourceOrderView(sources: sources) { await load() }
+            SourceOrderView(sources: sources) { await load(force: true) }
         }
         .sheet(isPresented: $showBundleManager) {
             SourceBundleManagerView(
                 bundles: Array(Set(sources.map { $0.bundle.isEmpty ? "未归类" : $0.bundle })).sorted(),
                 count: { name in sources.filter { ($0.bundle.isEmpty ? "未归类" : $0.bundle) == name }.count },
-                onChanged: { await load() }
+                onChanged: { await load(force: true) }
             )
         }
         .confirmationDialog("删除全部书源？", isPresented: $showDeleteAll, titleVisibility: .visible) {
@@ -618,20 +622,64 @@ struct SourcesView: View {
 
     // MARK: - 行为
 
-    private func load() async {
+    /// PF-14：内存缓存 + load(force:)。非强制且已有列表时直接用缓存，
+    /// 不再全量重拉；仅下拉刷新、首次进入、导入/删源/密钥检测等明确
+    /// 需要新鲜数据的调用方传 force: true。开关与批量操作成功后只做
+    /// 本地增量更新（见各操作函数），失败时回滚并提示。
+    private func load(force: Bool = false) async {
+        if !force, !sources.isEmpty { return }
+        if let task = loadTask {
+            await task.value
+            return
+        }
+        let task = Task { await performLoad() }
+        loadTask = task
+        await task.value
+        loadTask = nil
+    }
+
+    private func performLoad() async {
         guard let client = session.client else {
             loading = false
             error = "未连接后端"
             return
         }
+        loadGeneration += 1
+        let generation = loadGeneration
         loading = true
         error = nil
         do {
-            sources = try await client.sourceList()
+            let fetched = try await client.sourceList()
+            guard generation == loadGeneration else { return }
+            sources = fetched
         } catch {
-            self.error = error.localizedDescription
+            guard generation == loadGeneration else { return }
+            if sources.isEmpty {
+                self.error = error.localizedDescription
+            } else {
+                // 已有列表时保留旧列表，只提示一次，不整页弹错。
+                message = error.localizedDescription
+            }
         }
-        loading = false
+        if generation == loadGeneration { loading = false }
+    }
+
+    /// 本地增量更新：BookSourceRow 除 enabled 外都是 let，改分组等字段
+    /// 时整体替换该行。失败回滚时用同一方法拨回原值。
+    private func replaceSource(_ url: String, group: String? = nil, enabled: Bool? = nil) {
+        guard let index = sources.firstIndex(where: { $0.bookSourceUrl == url }) else { return }
+        let old = sources[index]
+        sources[index] = BookSourceRow(
+            bookSourceUrl: old.bookSourceUrl,
+            bookSourceName: old.bookSourceName,
+            bookSourceGroup: group ?? old.bookSourceGroup,
+            bundle: old.bundle,
+            enabled: enabled ?? old.enabled,
+            type: old.type,
+            invalid: old.invalid,
+            hasKey: old.hasKey,
+            requiresKey: old.requiresKey
+        )
     }
 
     private func toggle(_ source: BookSourceRow, _ value: Bool) {
@@ -738,7 +786,7 @@ struct SourcesView: View {
         busy = true
         do {
             try await client.importSources(json: items)
-            await load()
+            await load(force: true)
             showURLImport = false
             message = "已导入 \(items.count) 个书源"
             promptForMissingKeys()
@@ -783,15 +831,22 @@ struct SourcesView: View {
         busy = true
         var succeeded = 0
         var failed = 0
+        // PF-14：先本地改整组状态，失败的单项再拨回原值；成功不再全量重拉。
+        let previousEnabled = Dictionary(uniqueKeysWithValues: targets.map { ($0.bookSourceUrl, $0.enabled) })
+        for source in targets { replaceSource(source.bookSourceUrl, enabled: enabled) }
+        var failedURLs: Set<String> = []
         for source in targets {
             do {
                 try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: enabled)
                 succeeded += 1
             } catch {
                 failed += 1
+                failedURLs.insert(source.bookSourceUrl)
             }
         }
-        await load()
+        for url in failedURLs {
+            replaceSource(url, enabled: previousEnabled[url] ?? !enabled)
+        }
         if failed == 0 {
             selection.removeAll()
             editMode = .inactive
@@ -813,18 +868,25 @@ struct SourcesView: View {
         busy = true
         var succeeded = 0
         var failed = 0
+        // PF-14：先本地改分组，失败的单项拨回原分组；成功不再全量重拉。
+        let previousGroups = Dictionary(uniqueKeysWithValues: targets.map { ($0.bookSourceUrl, $0.bookSourceGroup) })
+        for source in targets { replaceSource(source.bookSourceUrl, group: group) }
+        var failedURLs: Set<String> = []
         for source in targets {
             do {
                 let raw = try await client.bookSourceRaw(url: source.bookSourceUrl)
-                guard var dict = raw as? [String: Any] else { failed += 1; continue }
+                guard var dict = raw as? [String: Any] else { failed += 1; failedURLs.insert(source.bookSourceUrl); continue }
                 dict["bookSourceGroup"] = group
                 try await client.saveBookSourceRaw(json: dict)
                 succeeded += 1
             } catch {
                 failed += 1
+                failedURLs.insert(source.bookSourceUrl)
             }
         }
-        await load()
+        for url in failedURLs {
+            replaceSource(url, group: previousGroups[url] ?? "")
+        }
         if failed == 0 {
             selection.removeAll()
             editMode = .inactive
@@ -851,7 +913,7 @@ struct SourcesView: View {
         }
         do {
             try await client.checkSourceKeys()
-            await load()
+            await load(force: true)
             message = "密钥检测完成，书源状态已刷新"
         } catch {
             message = error.localizedDescription
@@ -873,7 +935,7 @@ struct SourcesView: View {
         busy = true
         do {
             try await client.deleteAllBookSources()
-            await load()
+            await load(force: true)
             message = "已删除全部书源"
         } catch {
             message = error.localizedDescription
@@ -884,13 +946,21 @@ struct SourcesView: View {
     private func renameGroup(_ old: String, to new: String) async {
         guard let client = session.client else { return }
         busy = true
-        for source in sources where source.bookSourceGroup == old {
+        // PF-14：先本地改分组名，失败的单项拨回原分组；成功不再全量重拉。
+        let targets = sources.filter { $0.bookSourceGroup == old }
+        for source in targets { replaceSource(source.bookSourceUrl, group: new) }
+        var failedURLs: Set<String> = []
+        for source in targets {
             guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl),
-                  var dict = raw as? [String: Any] else { continue }
+                  var dict = raw as? [String: Any] else { failedURLs.insert(source.bookSourceUrl); continue }
             dict["bookSourceGroup"] = new
-            try? await client.saveBookSourceRaw(json: dict)
+            do {
+                try await client.saveBookSourceRaw(json: dict)
+            } catch {
+                failedURLs.insert(source.bookSourceUrl)
+            }
         }
-        await load()
+        for url in failedURLs { replaceSource(url, group: old) }
         busy = false
         message = new.isEmpty ? "已删除分组「\(old)」" : "已重命名为「\(new)」"
     }
@@ -906,15 +976,18 @@ struct SourcesView: View {
         busy = true
         var succeeded = 0
         var failed = 0
+        var deletedURLs: Set<String> = []
         for source in targets {
             do {
                 try await client.deleteSource(url: source.bookSourceUrl)
                 succeeded += 1
+                deletedURLs.insert(source.bookSourceUrl)
             } catch {
                 failed += 1
             }
         }
-        await load()
+        // PF-14：删成功的直接本地移除，失败的保留；不再全量重拉。
+        sources.removeAll { deletedURLs.contains($0.bookSourceUrl) }
         if failed == 0 {
             selection.removeAll()
             editMode = .inactive
@@ -944,7 +1017,7 @@ struct SourcesView: View {
         guard let client = session.client else { return }
         do {
             try await client.deleteInvalidSources()
-            await load()
+            await load(force: true)
             message = "已清理失效书源"
         } catch {
             message = error.localizedDescription
