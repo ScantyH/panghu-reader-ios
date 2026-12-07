@@ -47,9 +47,14 @@ extension APIClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 120
         if !token.isEmpty { request.setValue(token, forHTTPHeaderField: "x-auth-token") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        // PF-43 流式下载：响应先落临时文件，不再整包进内存。
+        let (tempURL, response) = try await URLSession.shared.download(for: request)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw LocalLibraryError.message("导出失败（HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)）")
+        }
+        guard let data = try? Data(contentsOf: tempURL) else {
+            throw LocalLibraryError.message("导出失败（无法读取下载文件）")
         }
         return data
     }

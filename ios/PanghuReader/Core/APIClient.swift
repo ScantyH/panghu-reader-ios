@@ -85,26 +85,32 @@ struct APIClient {
         return request
     }
 
+    /// 信封解析（perform 与流式上传共用）：isSuccess=false 时按 errorMsg
+    /// 抛错，NEED_LOGIN 照常发通知。
+    private func decodeEnvelope<T: Decodable>(data: Data, response: URLResponse) throws -> T {
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError(message: "没有收到 HTTP 响应")
+        }
+        if let envelope = try? JSONDecoder().decode(APIEnvelope<T>.self, from: data) {
+            if envelope.isSuccess == false {
+                if envelope.errorMsg == "NEED_LOGIN" {
+                    NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+                }
+                throw APIError(message: envelope.errorMsg ?? "请求失败")
+            }
+            guard let value = envelope.data else {
+                throw APIError(message: "服务端返回空数据（HTTP \(http.statusCode)）")
+            }
+            return value
+        }
+        let text = String(data: data, encoding: .utf8) ?? ""
+        throw APIError(message: "响应格式不对（HTTP \(http.statusCode)）\(text.prefix(80))")
+    }
+
     private func perform<T: Decodable>(_ request: URLRequest) async throws -> T {
         do {
             let (data, response) = try await APIClient.session.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw APIError(message: "没有收到 HTTP 响应")
-            }
-            if let envelope = try? JSONDecoder().decode(APIEnvelope<T>.self, from: data) {
-                if envelope.isSuccess == false {
-                    if envelope.errorMsg == "NEED_LOGIN" {
-                        NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
-                    }
-                    throw APIError(message: envelope.errorMsg ?? "请求失败")
-                }
-                guard let value = envelope.data else {
-                    throw APIError(message: "服务端返回空数据（HTTP \(http.statusCode)）")
-                }
-                return value
-            }
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw APIError(message: "响应格式不对（HTTP \(http.statusCode)）\(text.prefix(80))")
+            return try decodeEnvelope(data: data, response: response)
         } catch let error as APIError {
             logFailure(request, error.message)
             throw error
@@ -492,13 +498,17 @@ struct APIClient {
     // MARK: - 本地书与分组
 
     private func uploadFile<T: Decodable>(path: String, query: [String: String] = [:], fileURL: URL) async throws -> T {
-        let fileData: Data
-        do {
-            fileData = try Data(contentsOf: fileURL)
-        } catch {
-            throw APIError(message: "读取文件失败：\(error.localizedDescription)")
+        // PF-43 流式上传：以前整文件读进 Data 再拼 multipart body
+        //（文件本身 + body 两份大内存）。现在 multipart 体先流式写到临时文件
+        //（64KB 分块拷），再用 uploadTask(with:fromFile:) 从文件上传；
+        // 临时文件用完即删，内存里不再留整文件。
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            throw APIError(message: "读取文件失败：文件不存在")
         }
-        guard !fileData.isEmpty else { throw APIError(message: "文件是空的") }
+        let fileSize = (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.size] as? NSNumber
+        guard let size = fileSize?.int64Value, size > 0 else {
+            throw APIError(message: "文件是空的")
+        }
 
         var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
         if !query.isEmpty {
@@ -513,15 +523,75 @@ struct APIClient {
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty { request.setValue(token, forHTTPHeaderField: "x-auth-token") }
 
-        var body = Data()
-        body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileURL.lastPathComponent)\"\r\n".utf8))
-        body.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
-        body.append(fileData)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-        request.httpBody = body
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("panghu-upload-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        do {
+            try Self.writeMultipartBody(to: tempURL, boundary: boundary, fileURL: fileURL)
+        } catch let error as APIError {
+            throw error
+        } catch {
+            throw APIError(message: "读取文件失败：\(error.localizedDescription)")
+        }
 
-        return try await perform(request)
+        // 与 perform 同款错误处理：APIError 记日志原样抛，其他错误
+        //（含 URLError）记日志后包成 APIError，调用方行为与原来一致。
+        do {
+            let (data, response) = try await APIClient.session.upload(for: request, fromFile: tempURL)
+            return try decodeEnvelope(data: data, response: response)
+        } catch let error as APIError {
+            logFailure(request, error.message)
+            throw error
+        } catch let error as DecodingError {
+            logFailure(request, "解析失败：\(error.localizedDescription)")
+            throw APIError(message: "解析失败：\(error.localizedDescription)")
+        } catch {
+            logFailure(request, error.localizedDescription)
+            throw APIError(message: error.localizedDescription)
+        }
+    }
+
+    /// multipart 体流式写临时文件：头 + 64KB 分块拷文件 + 尾，不进内存。
+    private nonisolated static func writeMultipartBody(to tempURL: URL, boundary: String, fileURL: URL) throws {
+        guard let output = OutputStream(url: tempURL, append: false) else {
+            throw APIError(message: "创建临时文件失败")
+        }
+        output.open()
+        defer { output.close() }
+        func writeData(_ data: Data) throws {
+            guard !data.isEmpty else { return }
+            var offset = 0
+            while offset < data.count {
+                let written = data.withUnsafeBytes { ptr in
+                    output.write(
+                        ptr.baseAddress!.assumingMemoryBound(to: UInt8.self) + offset,
+                        maxLength: data.count - offset
+                    )
+                }
+                guard written > 0 else { throw APIError(message: "写临时文件失败") }
+                offset += written
+            }
+        }
+        func writeString(_ string: String) throws {
+            guard let data = string.data(using: .utf8) else { return }
+            try writeData(data)
+        }
+        try writeString("--\(boundary)\r\n")
+        try writeString("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileURL.lastPathComponent)\"\r\n")
+        try writeString("Content-Type: application/octet-stream\r\n\r\n")
+        guard let input = InputStream(url: fileURL) else {
+            throw APIError(message: "读取文件失败")
+        }
+        input.open()
+        defer { input.close() }
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while input.hasBytesAvailable {
+            let read = input.read(&buffer, maxLength: buffer.count)
+            guard read >= 0 else { throw APIError(message: "读取文件失败") }
+            if read == 0 { break }
+            try writeData(Data(buffer.prefix(read)))
+        }
+        try writeString("\r\n--\(boundary)--\r\n")
     }
 
     func uploadBook(fileURL: URL) async throws -> Book {
@@ -847,9 +917,15 @@ struct APIClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 120
         if !token.isEmpty { request.setValue(token, forHTTPHeaderField: "x-auth-token") }
-        let (data, response) = try await APIClient.session.data(for: request)
+        // PF-43 流式下载：响应先落临时文件，不再整包进内存；返回的 Data
+        // 仍是调用方要写盘的那一份（调用方随即写文件），峰值约减半。
+        let (tempURL, response) = try await APIClient.session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw APIError(message: "导出失败（HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)）")
+        }
+        guard let data = try? Data(contentsOf: tempURL) else {
+            throw APIError(message: "导出失败（无法读取下载文件）")
         }
         return data
     }
@@ -874,9 +950,14 @@ struct APIClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 120
         if !token.isEmpty { request.setValue(token, forHTTPHeaderField: "x-auth-token") }
-        let (data, response) = try await APIClient.session.data(for: request)
+        // PF-43 流式下载：同 exportBackupData。
+        let (tempURL, response) = try await APIClient.session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw APIError(message: "导出书源失败")
+        }
+        guard let data = try? Data(contentsOf: tempURL) else {
+            throw APIError(message: "导出书源失败（无法读取下载文件）")
         }
         return data
     }
