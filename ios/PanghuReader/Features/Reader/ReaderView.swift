@@ -102,6 +102,12 @@ struct ReaderView: View {
     /// PF-27：段评刷新任务句柄，切章/重复触发时取消旧任务，
     /// 避免旧任务的 1.2s 等待空转。
     @State private var dpRefreshTask: Task<Void, Never>?
+    /// PF-08：卡片图批量下载任务句柄，切章时取消，半成品不回填旧章。
+    @State private var dpCardImagesTask: Task<Void, Never>?
+    /// PF-08：预加载阶段下载失败的卡片图（key 为“章#src”），本章预热不再
+    /// 反复请求；只约束预加载，当前章打开时 loadDpCardImages 仍会重试一次，
+    /// 避免一次偶发失败让卡片永久缺席；换书时清空。
+    @State private var failedDpCardImages: Set<String> = []
     @State private var pollTask: Task<Void, Never>?
     @StateObject private var tts = TTSController()
     @State private var showTTS = false
@@ -1057,16 +1063,38 @@ struct ReaderView: View {
                 dpCardImages[card.src] = cached
             }
         }
-        Task {
-            for card in cards where !card.src.isEmpty && dpCardImages[card.src] == nil {
-                if let cached = DpCardImageStore.shared.image(for: card.src) {
-                    dpCardImages[card.src] = cached
-                    continue
+        let chapter = index
+        let pending = cards.filter { !$0.src.isEmpty && dpCardImages[$0.src] == nil }
+        guard !pending.isEmpty else { return }
+        // PF-27：切章时旧的下载任务取消，半成品不回填旧章。
+        dpCardImagesTask?.cancel()
+        dpCardImagesTask = Task {
+            // PF-08：并行下载、全部到齐后一次性回填 dpCardImages，
+            // 只触发一次重排；单张慢图不再拖住整章（每张请求 15s 上限，
+            // 见 loadDpCardImage）。500ms 防抖窗口未采用：到齐即回填已把
+            // N 次重排压成 1 次，窗口还要另做竞速，收益有限。
+            let results = await withTaskGroup(of: (String, UIImage?).self) { group in
+                for card in pending {
+                    group.addTask { (card.src, await self.loadDpCardImage(card)) }
                 }
-                if let image = await loadDpCardImage(card) {
-                    DpCardImageStore.shared.set(image, for: card.src)
-                    dpCardImages[card.src] = image
+                var collected: [(String, UIImage?)] = []
+                for await item in group {
+                    collected.append(item)
                 }
+                return collected
+            }
+            if Task.isCancelled { return }
+            guard chapter == index else { return }
+            var filled: [String: UIImage] = [:]
+            for (src, image) in results {
+                if let image {
+                    DpCardImageStore.shared.set(image, for: src)
+                    filled[src] = image
+                }
+            }
+            // 一次性赋值：dpLayoutFingerprint 只变一次，只触发一次全章重排。
+            if !filled.isEmpty {
+                dpCardImages.merge(filled) { _, new in new }
             }
         }
     }
@@ -1088,7 +1116,11 @@ struct ReaderView: View {
             return await cleanedCardImage(data)
         }
         guard let provider, let url = provider.mediaURL(card.src) else { return nil }
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
+        // PF-08：单张图 15s 上限，避免一张慢图拖住整批回填
+        //（原来走 URLSession 默认超时，可达 60s+）。
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
               (((response as? HTTPURLResponse)?.statusCode) ?? 200) < 400 else { return nil }
         return await cleanedCardImage(data)
     }
@@ -3156,7 +3188,11 @@ struct ReaderView: View {
                 sourceImages[card.src] = cached
             }
         }
-        let missing = cards.filter { sourceImages[$0.src] == nil }
+        let missing = cards.filter {
+            sourceImages[$0.src] == nil
+                // PF-08：失败过的图本章预热不再反复请求（key 为“章#src”，换书时清空）。
+                && !failedDpCardImages.contains("\(index)#\($0.src)")
+        }
         if !missing.isEmpty {
             await withTaskGroup(of: (String, UIImage?).self) { group in
                 for card in missing {
@@ -3166,7 +3202,10 @@ struct ReaderView: View {
                     }
                 }
                 for await (src, image) in group {
-                    guard let image else { continue }
+                    guard let image else {
+                        failedDpCardImages.insert("\(index)#\(src)")
+                        continue
+                    }
                     DpCardImageStore.shared.set(image, for: src)
                     sourceImages[src] = image
                 }
@@ -3370,6 +3409,8 @@ struct ReaderView: View {
         preloadTask?.cancel()
         pollTask?.cancel()
         saveTask?.cancel()
+        // PF-08：换书后预加载的卡片图失败标记失效，清空。
+        failedDpCardImages.removeAll()
         pendingChapter = nil
         loadGeneration += 1
         loadedBookUrl = ""
