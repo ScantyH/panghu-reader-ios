@@ -155,7 +155,7 @@ struct LocalBooksView: View {
         importing = true
         if session.localMode {
             do {
-                let book = try library.importFile(url: url)
+                let book = try await library.importFile(url: url)
                 message = "《\(book.title)》导入成功，共 \(book.chapters.count) 章"
             } catch {
                 message = error.localizedDescription

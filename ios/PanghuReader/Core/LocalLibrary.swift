@@ -44,6 +44,10 @@ final class LocalLibrary: ObservableObject {
     /// 上次读取因损坏失败、且内存里没书：save() 必须跳过，
     /// 绝不能用空数组覆盖损坏文件。
     private var corruptLoadFailed = false
+    /// 所有写盘操作共用一条串行队列：同步 save() 与后台进度保存不会互相覆盖。
+    private let diskQueue = DispatchQueue(label: "panghu.localLibrary.disk", qos: .utility)
+    /// 节流后的进度保存任务：连续阅读时只在停顿 0.8 秒后写一次盘。
+    private var progressSaveTask: Task<Void, Never>?
 
     private let groupsKey = "local.bookGroups"
     private let folderName = "LocalLibrary"
@@ -97,7 +101,14 @@ final class LocalLibrary: ObservableObject {
     private func save() {
         // 上次读取因损坏失败、且内存里没书：跳过写盘，等用户处理。
         guard !(corruptLoadFailed && books.isEmpty) else { return }
-        Self.writeLibrary(books, main: libraryFile, backup: backupFile)
+        // 编码 + 写盘都在磁盘队列上做（主线程只等结果），且与后台进度保存串行，
+        // 不会出现“后台写了旧快照、覆盖刚保存的新数据”。
+        let snapshot = books
+        let main = libraryFile
+        let backup = backupFile
+        diskQueue.sync {
+            Self.writeLibrary(snapshot, main: main, backup: backup)
+        }
         corruptLoadFailed = false
     }
 
@@ -142,63 +153,83 @@ final class LocalLibrary: ObservableObject {
     }
 
     @discardableResult
-    func importTxt(url: URL) throws -> LocalBook {
-        let needsStop = url.startAccessingSecurityScopedResource()
-        defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
+    /// 解析结果：书 + 封面（EPUB/DOCX 是原始封面数据，PDF 是首页缩略图；
+    /// 封面写盘在主线程提交时做）。
+    private struct ParsedLocalBook {
+        var book: LocalBook
+        var coverData: Data? = nil
+        var coverImage: UIImage? = nil
+    }
 
-        let data = try Data(contentsOf: url)
-        guard let text = Self.decodeText(data), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw LocalLibraryError.message("读不出文本内容，可能不是 TXT 或编码不受支持")
+    @discardableResult
+    func importFile(url: URL) async throws -> LocalBook {
+        // 解析在后台线程做，只把结果回主线程提交，避免几十 MB 的文件导入卡住界面。
+        let parsed = try await Task.detached(priority: .userInitiated) {
+            try Self.parseFile(url: url)
+        }.value
+        var book = parsed.book
+        if let coverData = parsed.coverData, !coverData.isEmpty,
+           let name = saveCoverData(coverData) {
+            book.coverFile = name
+        } else if let coverImage = parsed.coverImage,
+                  let jpeg = UserAvatarStore.resizedJPEG(coverImage, maxSide: 1200, quality: 0.86),
+                  let name = saveCoverData(jpeg) {
+            book.coverFile = name
         }
-        let name = url.deletingPathExtension().lastPathComponent
-        let book = Self.makeBook(title: name, text: text)
         books.insert(book, at: 0)
         save()
         return book
     }
 
-    @discardableResult
-    func importEpub(url: URL) throws -> LocalBook {
+    /// 后台解析入口：文件读取、解码、分章都在调用线程做，不碰 @MainActor 状态；
+    /// 安全域访问也在同一任务内开关。
+    private nonisolated static func parseFile(url: URL) throws -> ParsedLocalBook {
         let needsStop = url.startAccessingSecurityScopedResource()
         defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
+        switch url.pathExtension.lowercased() {
+        case "epub":
+            return try parseEpub(url: url)
+        case "docx":
+            return try parseDocx(url: url)
+        case "pdf":
+            return try parsePdf(url: url)
+        case "mobi", "azw3", "azw":
+            return try parseMobi(url: url)
+        default:
+            return try parseTxt(url: url)
+        }
+    }
 
+    private nonisolated static func parseTxt(url: URL) throws -> ParsedLocalBook {
+        let data = try Data(contentsOf: url)
+        guard let text = Self.decodeText(data), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw LocalLibraryError.message("读不出文本内容，可能不是 TXT 或编码不受支持")
+        }
+        let name = url.deletingPathExtension().lastPathComponent
+        return ParsedLocalBook(book: Self.makeBook(title: name, text: text))
+    }
+
+    private nonisolated static func parseEpub(url: URL) throws -> ParsedLocalBook {
         let data = try Data(contentsOf: url)
         let parsed = try EpubParser.parse(data: data)
         let chapters = parsed.chapters.enumerated().map { offset, entry in
             LocalChapter(index: offset, title: entry.title, content: entry.text)
-        }
-        var coverFile: String?
-        if let cover = parsed.coverData, !cover.isEmpty {
-            let name = UUID().uuidString + ".img"
-            let target = coversFolder.appendingPathComponent(name)
-            do {
-                try cover.write(to: target, options: .atomic)
-                coverFile = name
-            } catch {
-                coverFile = nil
-            }
         }
         let book = LocalBook(
             id: UUID().uuidString,
             title: parsed.title,
             author: parsed.author,
             intro: chapters.first?.content.prefix(120).description ?? "",
-            coverFile: coverFile,
+            coverFile: nil,
             chapters: chapters,
             progressIndex: 0,
             progressChars: 0,
             createdAt: Date().timeIntervalSince1970
         )
-        books.insert(book, at: 0)
-        save()
-        return book
+        return ParsedLocalBook(book: book, coverData: parsed.coverData)
     }
 
-    @discardableResult
-    func importDocx(url: URL) throws -> LocalBook {
-        let needsStop = url.startAccessingSecurityScopedResource()
-        defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
-
+    private nonisolated static func parseDocx(url: URL) throws -> ParsedLocalBook {
         let data = try Data(contentsOf: url)
         let parsed = try DocxParser.parse(data: data)
         let chapters = Self.splitChapters(parsed.text)
@@ -211,22 +242,16 @@ final class LocalLibrary: ObservableObject {
             title: parsed.title.isEmpty ? fallback : parsed.title,
             author: parsed.author,
             intro: String(parsed.text.prefix(120)),
-            coverFile: parsed.cover.flatMap { saveCoverData($0) },
+            coverFile: nil,
             chapters: chapters,
             progressIndex: 0,
             progressChars: 0,
             createdAt: Date().timeIntervalSince1970
         )
-        books.insert(book, at: 0)
-        save()
-        return book
+        return ParsedLocalBook(book: book, coverData: parsed.cover)
     }
 
-    @discardableResult
-    func importPdf(url: URL) throws -> LocalBook {
-        let needsStop = url.startAccessingSecurityScopedResource()
-        defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
-
+    private nonisolated static func parsePdf(url: URL) throws -> ParsedLocalBook {
         guard let document = PDFDocument(url: url) else {
             throw LocalLibraryError.message("PDF 打不开或文件损坏")
         }
@@ -249,35 +274,23 @@ final class LocalLibrary: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let author = (attributes?[PDFDocumentAttribute.authorAttribute] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        var coverFile: String?
-        if let page = document.page(at: 0) {
-            let image = page.thumbnail(of: CGSize(width: 480, height: 640), for: .cropBox)
-            if let jpeg = UserAvatarStore.resizedJPEG(image, maxSide: 1200, quality: 0.86) {
-                coverFile = saveCoverData(jpeg)
-            }
-        }
+        let coverImage = document.page(at: 0)?.thumbnail(of: CGSize(width: 480, height: 640), for: .cropBox)
         let fallback = url.deletingPathExtension().lastPathComponent
         let book = LocalBook(
             id: UUID().uuidString,
             title: (title?.isEmpty == false) ? title! : fallback,
             author: author ?? "",
             intro: String(text.prefix(120)),
-            coverFile: coverFile,
+            coverFile: nil,
             chapters: chapters,
             progressIndex: 0,
             progressChars: 0,
             createdAt: Date().timeIntervalSince1970
         )
-        books.insert(book, at: 0)
-        save()
-        return book
+        return ParsedLocalBook(book: book, coverImage: coverImage)
     }
 
-    @discardableResult
-    func importMobi(url: URL) throws -> LocalBook {
-        let needsStop = url.startAccessingSecurityScopedResource()
-        defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
-
+    private nonisolated static func parseMobi(url: URL) throws -> ParsedLocalBook {
         let data = try Data(contentsOf: url)
         let parsed = try MobiParser.parse(data: data)
         let chapters = Self.splitChapters(parsed.text)
@@ -296,9 +309,7 @@ final class LocalLibrary: ObservableObject {
             progressChars: 0,
             createdAt: Date().timeIntervalSince1970
         )
-        books.insert(book, at: 0)
-        save()
-        return book
+        return ParsedLocalBook(book: book)
     }
 
     private func saveCoverData(_ data: Data) -> String? {
@@ -309,22 +320,6 @@ final class LocalLibrary: ObservableObject {
             return name
         } catch {
             return nil
-        }
-    }
-
-    @discardableResult
-    func importFile(url: URL) throws -> LocalBook {
-        switch url.pathExtension.lowercased() {
-        case "epub":
-            return try importEpub(url: url)
-        case "docx":
-            return try importDocx(url: url)
-        case "pdf":
-            return try importPdf(url: url)
-        case "mobi", "azw3", "azw":
-            return try importMobi(url: url)
-        default:
-            return try importTxt(url: url)
         }
     }
 
@@ -376,10 +371,31 @@ final class LocalLibrary: ObservableObject {
         books[position].progressChars = max(0, chars)
         books[position].progressParagraph = max(0, paragraph)
         books[position].lastReadAt = Date().timeIntervalSince1970
-        save()
+        // 进度只改内存、节流写盘：阅读中这里每 1.2 秒调一次，
+        // 以前每次都在主线程全量编码 + 写盘，书大时会掉帧。
+        scheduleProgressSave()
+    }
+
+    /// 停顿 0.8 秒后在后台写一次盘；连续阅读时反复推迟，只写最后一次。
+    private func scheduleProgressSave() {
+        progressSaveTask?.cancel()
+        progressSaveTask = Task {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            let snapshot = books
+            let main = libraryFile
+            let backup = backupFile
+            diskQueue.async {
+                Self.writeLibrary(snapshot, main: main, backup: backup)
+            }
+        }
     }
 
     func reload() {
+        // 先把待写入的进度落盘再读文件，否则会读到旧文件、覆盖内存里的新进度。
+        progressSaveTask?.cancel()
+        progressSaveTask = nil
+        save()
         load()
     }
 
@@ -507,7 +523,7 @@ final class LocalLibrary: ObservableObject {
 
     // MARK: - 解析
 
-    private static func makeBook(title: String, text: String) -> LocalBook {
+    private nonisolated static func makeBook(title: String, text: String) -> LocalBook {
         let chapters = splitChapters(text)
         return LocalBook(
             id: UUID().uuidString,
@@ -522,7 +538,7 @@ final class LocalLibrary: ObservableObject {
         )
     }
 
-    static func splitChapters(_ text: String) -> [LocalChapter] {
+    nonisolated static func splitChapters(_ text: String) -> [LocalChapter] {
         ChapterRecognizer.split(text)
     }
 
@@ -545,7 +561,7 @@ final class LocalLibrary: ObservableObject {
         return chapters
     }
 
-    static func decodeText(_ data: Data) -> String? {
+    nonisolated static func decodeText(_ data: Data) -> String? {
         // 先用严格 UTF-8：大多数网页 / JSON 都是 UTF-8。
         if let utf8 = String(data: data, encoding: .utf8), !utf8.contains("\u{FFFD}") { return utf8 }
         // UTF-8 里夹了少量坏字节时，不要整页回退 GBK（会把正常中文解成“鎒戫…”），
