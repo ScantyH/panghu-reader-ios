@@ -20,6 +20,12 @@ struct LoginView: View {
         return "\(short) (\(build))"
     }
 
+    /// 地址是否走 http 明文：登录凭据会明文传输，仅可信局域网可接受。
+    private func isHTTPAddress(_ raw: String) -> Bool {
+        guard let url = APIClient.normalizeBase(raw) else { return false }
+        return url.scheme?.lowercased() == "http"
+    }
+
     var body: some View {
         ZStack {
             background
@@ -29,6 +35,12 @@ struct LoginView: View {
                     brand
                     welcome
                     addressRow
+                    if isHTTPAddress(session.instance) {
+                        Text("当前地址使用 http 明文连接，账号密码会以明文传输。仅建议在可信局域网内使用；如有条件，请改用 https 地址。")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     fields
                     toggles
                     loginButton
@@ -74,6 +86,13 @@ struct LoginView: View {
                         Text("服务地址")
                     } footer: {
                         Text("填你的 reader-panghu 服务地址，例如 服务器地址:端口。也可以留空使用本地模式。")
+                    }
+                    if isHTTPAddress(instance) {
+                        Section {
+                            Text("当前地址使用 http 明文连接，账号密码会以明文传输。仅建议在可信局域网内使用；如有条件，请改用 https 地址。")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
                     }
                     if !addressError.isEmpty {
                         Section {

@@ -17,6 +17,12 @@ struct ConnectView: View {
         return "\(short) (\(build))"
     }
 
+    /// 当前填的地址是否走 http 明文：登录凭据会明文传输，仅可信局域网可接受。
+    private var isHTTPAddress: Bool {
+        guard let url = APIClient.normalizeBase(instance) else { return false }
+        return url.scheme?.lowercased() == "http"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -31,6 +37,12 @@ struct ConnectView: View {
                         .autocorrectionDisabled(true)
                         .keyboardType(.URL)
                         .textFieldStyle(.roundedBorder)
+                    if isHTTPAddress {
+                        Text("当前地址使用 http 明文连接，账号密码会以明文传输。仅建议在可信局域网内使用；如有条件，请改用 https 地址。")
+                            .font(.footnote)
+                            .foregroundColor(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 8) {

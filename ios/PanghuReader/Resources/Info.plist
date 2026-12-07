@@ -68,6 +68,10 @@
 	<true/>
 	<key>UISupportsDocumentBrowser</key>
 	<false/>
+	<!-- NSAllowsArbitraryLoads 保持开启的原因：书源地址由用户或第三方提供，可能是任意 http 源；
+	     自建后端也可能用局域网 http 地址（如 NAS 内网 IP），无法用 ATS 例外逐一列出。
+	     带凭据的请求不靠 ATS 兜底：登录页（ConnectView / LoginView）会对 http 地址显示明文风险提示，
+	     提醒用户密码将明文传输、建议改用 https；局域网 http 仍可继续使用。 -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
