@@ -167,6 +167,12 @@ struct CurlPageConfig {
     var backgroundKey: String = ""
     /// 段落序号 → 神评论卡片图（卷页模式把卡片渲染成附件插在正文里）
     var inlineCardImages: [Int: UIImage] = [:]
+    /// 段落序号 → 卡片身份（段评卡片图地址哈希 / 神评 id）：同一段的卡片内容
+    /// 或图换了、高度变了，分页键必须变，否则命中旧分页、卡片按旧高度排版被裁剪。
+    var inlineCardKeys: [Int: String] = [:]
+    /// 本章还有卡片图没加载完：这次排的是无卡片版，不要写入磁盘缓存，
+    /// 否则图到了之后还可能命中这份无卡片分页。
+    var cardsPending: Bool = false
     var inlineCardWidth: CGFloat = 0
     /// 固定行数分页：按行高把每页切成相同行数，保证每页首/末行在同一基线。
     var fixedLineCount: Bool = true
@@ -363,7 +369,14 @@ enum CurlPaginator {
         config: CurlPageConfig,
         paragraphMap: [Int] = []
     ) -> CurlChapterLayout {
-        let cardSignature = config.inlineCardImages.keys.sorted().map { String($0) }.joined(separator: ",")
+        // 卡片签名 = 段号 + 卡片身份 + 图片尺寸：只拼段号时，同一段的神评内容变化、
+        // 卡片图重新生成高度变化（或图片缓存淘汰后重建尺寸不同），只要段号与文本不变
+        // 就命中旧分页，卡片被按旧高度排版、底部裁剪或留出错误空白。
+        // 尺寸取 0.01pt 精度：同图不同渲染高度必须区分；身份用调用方给的哈希/id。
+        let cardSignature = config.inlineCardImages
+            .sorted(by: { $0.key < $1.key })
+            .map { "\( $0.key):\(config.inlineCardKeys[$0.key] ?? "-"):\(Int($0.value.size.width * 100))x\(Int($0.value.size.height * 100))" }
+            .joined(separator: ",")
         // v4：对齐由两态改为三态，旧缓存里 leading 被排成 justified，必须失效。
         let key = "v4|\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
@@ -374,7 +387,11 @@ enum CurlPaginator {
         }
         let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
         CurlLayoutCache.shared.set(key, result)
-        CurlLayoutDiskCache.save(pages: result.pages, layoutKey: key)
+        // 卡片图还没加载完时不要把无卡片版写入磁盘：图到了会换新 key，
+        // 但旧的无卡片版会一直占着磁盘，下次图又没加载完时又被命中。
+        if !config.cardsPending {
+            CurlLayoutDiskCache.save(pages: result.pages, layoutKey: key)
+        }
         return result
     }
 
@@ -654,6 +671,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
     let onCardTap: (Int) -> Void
     let commentsContent: AnyView?
     let onSizeChange: (CGSize) -> Void
+    /// 段评/卡片/讨论数据指纹（段数、卡片数、讨论数、卡片图数）：只改讨论内容时
+    /// 正文 layout 不变、页数也不变，但章末本章说页的内容变了，同样要重建。
+    let contentRevision: String
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -715,6 +735,17 @@ struct CurlPagerView: UIViewControllerRepresentable {
             return
         }
         if context.coordinator.isWaitingForBoundary { return }
+        if context.coordinator.layoutIdentity != ObjectIdentifier(parent.layout)
+            || context.coordinator.layoutPageStarts != pages.map(\.start)
+            || context.coordinator.contentRevision != contentRevision {
+            // 页数不变不等于布局没变：段评/卡片回填可能只改了页内内容（气泡、卡片图），
+            // 旧的 CurlTextPageController 还拿着创建时捕获的旧 layout，会一直画旧页。
+            // 布局标识、页首序列、内容指纹任一变化就重建，让已访问过的页也用新布局。
+            // 注意：这支必须放在 isWaitingForBoundary 判断之后——跨章等待期间重建
+            // 会走 rebuild 的 pending 分支，用旧章页面做一次假翻页。
+            context.coordinator.rebuild(pages: pages, current: currentIndex, chapterKey: chapterKey)
+            return
+        }
         let target = currentIndex < 0 ? max(0, pages.count - 1) : currentIndex
         context.coordinator.sync(to: target, animated: false)
     }
@@ -733,6 +764,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
         var isWaitingForBoundary: Bool { pendingBoundary != nil }
         var lastSize: CGSize = .zero
         var lastCancelRequest = 0
+        /// 当前已渲染布局的标识与页首序列：同一章内 layout 对象换了（段评/卡片回填改了
+        /// 正文）或页首序列变了，即使页数不变也要重建，否则已访问过的页继续画旧布局。
+        var layoutIdentity: ObjectIdentifier?
+        var layoutPageStarts: [Int] = []
+        var contentRevision = ""
 
         var pageCount: Int { pageList.count }
 
@@ -747,6 +783,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
             queuedTarget = nil
             boundaryTurning = false
             self.chapterKey = incomingKey
+            self.layoutIdentity = ObjectIdentifier(parent.layout)
+            self.layoutPageStarts = pages.map(\.start)
+            self.contentRevision = parent.contentRevision
             pageList = pages
             pageControllers.removeAll()
             guard let controller, !pages.isEmpty else { return }
@@ -813,7 +852,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
         }
 
         func sync(to index: Int, animated: Bool) {
-            queuedTarget = nil
+            // 注意：这里不要清 queuedTarget——翻页动画还没结束时用户的点按
+            // 已经排队在这里，updateUIViewController 的每次状态更新都会调 sync，
+            // 一清就把排队中的翻页丢了。只在真正消费时清（startGo 完成回调 /
+            // didFinishAnimating），或在 go(to:) 被新的点按意图取代时清。
             guard !turning, !pageList.isEmpty, index != current else { return }
             guard let controller else { turning = false; return }
             let target = min(max(0, index), pageList.count - 1)
@@ -880,6 +922,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 queuedTarget = target
                 return
             }
+            // 动画没在跑：之前排队的目标所等的动画已经结束/被取消，不再有效，
+            // 新的点按意图优先，丢弃旧排队目标，避免 startGo 完成回调又跳回旧目标。
+            queuedTarget = nil
             startGo(to: target)
         }
 
@@ -927,10 +972,16 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard completed,
                   let vc = pageViewController.viewControllers?.first,
                   let index = index(of: vc) else { return }
-            queuedTarget = nil
             current = index
             parent.currentIndex = index
             parent.onPageChanged(index, pageList[index].start)
+            // 手势翻页完成：排队中的点按目标在这里消费（startGo 的完成回调只覆盖
+            // 程序翻页，手势动画不走 startGo）；只消费一次，取完就清。
+            let next = queuedTarget
+            queuedTarget = nil
+            if let next, next != index {
+                startGo(to: next)
+            }
         }
 
         func pageViewController(

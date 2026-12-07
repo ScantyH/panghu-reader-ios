@@ -4,6 +4,10 @@ import CryptoKit
 /// 本地章节缓存：服务端缓存负责“书源不必重抓”，这里负责“断网也能继续读”。
 /// 只缓存已经读过的章节，避免无谓占空间。
 enum ReaderCache {
+    /// 正文/目录缓存的有效期：超过 7 天视为过期，下次打开重新拉网络。
+    /// 书源修订章节内容、纠错、重排后标题不变也可能换正文，没有 TTL 会永久读旧文。
+    static let staleAfter: TimeInterval = 7 * 24 * 3600
+
     private static let folderName = "ReaderCache"
 
     private static var root: URL {
@@ -28,7 +32,12 @@ enum ReaderCache {
 
     static func saveChapter(bookUrl: String, index: Int, title: String, text: String) {
         ensureFolder()
-        let payload: [String: String] = ["bookUrl": bookUrl, "title": title, "text": text]
+        let payload: [String: Any] = [
+            "bookUrl": bookUrl,
+            "title": title,
+            "text": text,
+            "savedAt": Date().timeIntervalSince1970,
+        ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
         try? data.write(to: file([bookUrl, "chapter", String(index)]), options: .atomic)
         AppCache.enforceLimitIfNeeded()
@@ -54,9 +63,20 @@ enum ReaderCache {
     static func loadChapter(bookUrl: String, index: Int) -> (title: String, text: String)? {
         let target = file([bookUrl, "chapter", String(index)])
         guard let data = try? Data(contentsOf: target),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-              let text = object["text"], !text.isEmpty else { return nil }
-        return (object["title"] ?? "", text)
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let text = object["text"] as? String, !text.isEmpty else { return nil }
+        // 写入时间超过 7 天即过期：书源可能已修订正文（标题不变），不能永久读旧文。
+        // 旧版本缓存没有 savedAt，退回文件修改时间判断；都拿不到才视为有效。
+        var savedAt = object["savedAt"] as? TimeInterval
+        if savedAt == nil,
+           let mtime = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date {
+            savedAt = mtime.timeIntervalSince1970
+        }
+        if let savedAt, Date().timeIntervalSince1970 - savedAt > staleAfter {
+            try? FileManager.default.removeItem(at: target)
+            return nil
+        }
+        return (object["title"] as? String ?? "", text)
     }
 
     static func saveDP(bookUrl: String, index: Int, markers: [DpMarker], cards: [DpCard]) {
@@ -232,6 +252,12 @@ enum ReaderCache {
 
     static func clearTOC(bookUrl: String) {
         try? FileManager.default.removeItem(at: file([bookUrl, "toc"]))
+    }
+
+    /// 目录缓存文件的最后修改时间（用于目录 TTL：过期强制拉新）。
+    static func tocModifiedAt(bookUrl: String) -> Date? {
+        let target = file([bookUrl, "toc"])
+        return (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date
     }
 
     static func saveTOC(bookUrl: String, chapters: [Chapter]) {        ensureFolder()

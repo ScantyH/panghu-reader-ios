@@ -108,6 +108,11 @@ struct ReaderView: View {
     @State private var scrollDownAccum: CGFloat = 0
     @State private var scrollUpAccum: CGFloat = 0
     @State private var lastScrollAt = Date.distantPast
+    /// 本地最后一次保存进度的时间戳（毫秒，与 Progress.updatedAt 同单位）：
+    /// 跨设备同步只跟随比它新的进度，旧进度不能把正在读的人拉走。
+    @State private var lastLocalSaveAtMs = 0
+    /// 最后一次接受的远程同步进度的时间戳（毫秒）：已跟随过的进度不再重复跟随。
+    @State private var lastAcceptedAtMs = 0
     @State private var loadingChapter = false
     @State private var turnSnapshot: UIImage?
     @State private var turnOffset: CGFloat = 0
@@ -367,6 +372,11 @@ struct ReaderView: View {
             if presented {
                 screenLayoutKeySnapshot = screenLayoutKey
             }
+        }
+        .onChange(of: dpLayoutFingerprint) { _ in
+            // 段评/卡片回填改变了排版：滚动模式没有分页器替它重算页码，
+            // 这里按新正文重算一次；翻页模式由分页器/syncCurlPage 负责，不重复算。
+            if turnMode == "scroll" { refreshPageStats() }
         }
         .task {
             ensureProvider()
@@ -728,8 +738,10 @@ struct ReaderView: View {
     }
 
     // MARK: - 仿真卷页
-    private var curlPager: some View {
-        let screen = UIScreen.main.bounds.size
+
+    /// 与 curlPager 完全相同的分页配置（边距、标题预留、背景、字号行距……）：
+    /// 滚动模式的页码统计必须用同一份配置，否则页码是按假想几何算的。
+    private func curlLayoutConfig() -> CurlPageConfig {
         // 上下左右边距全部独立，并且都是相对屏幕物理边缘的绝对值：
         // 0 = 贴边，100 = 离边 100pt。
         let topInset = max(CGFloat(topPadding), windowSafeAreaInsets.top)
@@ -737,7 +749,7 @@ struct ReaderView: View {
         // 再加 2pt 给字体 descender，避免最后一行被裁或跟 HUD 重叠。
         let hudBottomReserve: CGFloat = (showPageHUD || showPercentHUD) ? 20 : 0
         let bottomInset = max(CGFloat(bottomPadding), windowSafeAreaInsets.bottom) + hudBottomReserve + 2
-        var config = CurlPageConfig(
+        return CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
             paragraphSpacing: paragraphSpacing,
@@ -756,15 +768,28 @@ struct ReaderView: View {
             backgroundDim: readerBackgroundDim,
             backgroundKey: readerBackgroundKey
         )
-        let size = CGSize(
+    }
+
+    /// 与 curlPager 完全相同的分页尺寸：用分页控制器实际量到的页高，
+    /// 还没量到时退回屏幕尺寸。
+    private func curlLayoutSize(config: CurlPageConfig) -> CGSize {
+        let screen = UIScreen.main.bounds.size
+        return CGSize(
             width: max(120, (curlViewSize.width > 1 ? curlViewSize.width : screen.width) - config.textInsets.left - config.textInsets.right),
             // 用分页控制器实际量到的页高来分页。
             height: max(160, (curlViewSize.height > 1 ? curlViewSize.height : screen.height) - config.textInsets.top - config.textInsets.bottom)
         )
+    }
 
+    /// 与 curlPager 完全相同的分页正文（含段评气泡、神评卡片）：
+    /// 滚动模式的页码统计也要按这份正文分页，否则页数与翻页模式对不上。
+    /// 同时返回卡片身份与“图未加载完”标记，供分页缓存键（RC-M9）使用。
+    private func curlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool) {
         var bodyText = ""
         var paragraphMap: [Int] = []
         var cardImages: [Int: UIImage] = [:]
+        var cardIdentities: [Int: String] = [:]
+        var cardsPending = false
         // 神评论卡片单独占一行，左右铺满正文宽度
         let cardWidth = max(140, size.width)
 
@@ -784,20 +809,35 @@ struct ReaderView: View {
             let paragraphCards = dpCards.filter { $0.paragraph == offset }
             if let image = inlineDpCardImage(paragraphCards, width: cardWidth) {
                 cardImages[offset] = image
+                cardIdentities[offset] = "dp:" + CurlLayoutDiskCache.stableHash(paragraphCards.map(\.src).joined(separator: "|"))
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             } else if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
                       let hot = discussion.hot,
                       let image = godCommentImage(hot, width: cardWidth) {
                 cardImages[offset] = image
+                cardIdentities[offset] = "god:\(hot.id)"
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
+            } else if !paragraphCards.isEmpty
+                        || discussions.contains(where: { $0.marker.paragraph == offset && $0.hot != nil }) {
+                // 有卡片数据但图还没出来：这次排的是无卡片版，别写入磁盘缓存。
+                cardsPending = true
             }
             if offset + 1 < paragraphs.count { appendText("\n", paragraph: offset) }
         }
-        config.inlineCardImages = cardImages
-        config.inlineCardWidth = cardWidth
-        let text = bodyText
+        return (bodyText, paragraphMap, cardImages, cardWidth, cardIdentities, cardsPending)
+    }
+
+    private var curlPager: some View {
+        var config = curlLayoutConfig()
+        let size = curlLayoutSize(config: config)
+        let body = curlLayoutBody(size: size)
+        config.inlineCardImages = body.cardImages
+        config.inlineCardWidth = body.cardWidth
+        config.inlineCardKeys = body.cardIdentities
+        config.cardsPending = body.cardsPending
+        let text = body.text
         let textLength = (text as NSString).length
-        let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: paragraphMap)
+        let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap)
         var pages = layout.pages
         if !sortedMarkers.isEmpty, !pages.isEmpty {
             pages.append(.comments(start: textLength, paragraph: max(0, paragraphs.count - 1)))
@@ -910,7 +950,8 @@ struct ReaderView: View {
                             lastCurlChapter = -1
                             curlReflowRevision += 1
                         }
-                    }
+                    },
+                    contentRevision: dpLayoutFingerprint
                 )
                 .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)-\(styleRevision)") {
                     // task id 显式加入 styleRevision（TH-M1）：外观/设置改动触发重排时，
@@ -931,7 +972,7 @@ struct ReaderView: View {
                         // 而不是沿用旧页码；初次定位时 lastCurlChapter == -1，不走这支。
                         resetCurlAnchorForReflow()
                     }
-                    syncCurlPage(displayPages)
+                    syncCurlPage(displayPages, includeComments: wantsLastPage)
                 }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 40).onEnded { value in
@@ -1075,13 +1116,16 @@ struct ReaderView: View {
         return result
     }
 
-    private func syncCurlPage(_ pages: [CurlPage]) {
+    private func syncCurlPage(_ pages: [CurlPage], includeComments: Bool = false) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
         // 正文已无标题前缀，curlTargetOffset 与 page.start 同为正文坐标，直接比对。
         let target = curlTargetOffset
-        let textPages = pages.enumerated().filter { $0.element.kind == .text }
-        guard let match = textPages.last(where: { $0.element.start <= target }) ?? textPages.first else { return }
+        // 回上一章末尾（wantsLastPage）时要落到 displayPages 最后一页（含本章说）；
+        // 普通定位只在正文页里找，避免把本章说页当成正文页首。
+        // 注意：enumerated 在过滤前做，match.offset 才是页在 pages 里的真实下标。
+        let candidates = pages.enumerated().filter { includeComments || $0.element.kind == .text }
+        guard let match = candidates.last(where: { $0.element.start <= target }) ?? candidates.first else { return }
         let page = match.offset
         curlPageIndex = page
         chapterPage = page + 1
@@ -1460,14 +1504,11 @@ struct ReaderView: View {
     private var displayedPage: Int {
         if turnMode != "scroll" { return min(max(1, chapterPage), max(1, chapterPageCount)) }
         guard !pageStarts.isEmpty else { return 1 }
-        let offset = joinedOffset(ofParagraph: topParagraph)
+        // pageStarts 是 plain 系页首（与 curlPager 同一份布局），用 plainOffset 换算才对得上；
+        // 旧的 joinedOffset 不含气泡/卡片字符，页码会系统性偏小。
+        let offset = plainOffset(ofParagraph: topParagraph)
         let page = pageStarts.lastIndex(where: { $0 <= offset }) ?? 0
         return min(pageStarts.count, page + 1)
-    }
-
-    private func joinedOffset(ofParagraph paragraph: Int) -> Int {
-        let count = max(0, min(paragraph, paragraphs.count))
-        return paragraphs.prefix(count).reduce(0) { $0 + $1.count } + max(0, count - 1)
     }
 
     private func refreshPageStats() {
@@ -1476,22 +1517,21 @@ struct ReaderView: View {
             chapterPageCount = 1
             return
         }
-        let config = CurlPageConfig(
-            fontSize: fontSize,
-            lineHeight: lineHeight,
-            paragraphSpacing: paragraphSpacing,
-            firstLineIndent: firstLineIndent,
-            alignment: textAlignment,
-            fontName: fontName,
-            letterSpacing: letterSpacing,
-            theme: theme
-        )
-        let width = max(160, UIScreen.main.bounds.width - leftPadding - rightPadding - 8)
-        let height = max(200, UIScreen.main.bounds.height - 250)
+        // 与 curlPager 同一份尺寸、配置与正文（含气泡/卡片）：滚动模式底栏的
+        // x/y 与百分比按真实分页算，不再按“屏幕高 − 250、默认边距、无标题预留、
+        // 无气泡卡片”的假想分页算。同 key 会命中分页内存缓存，不重复排版。
+        var config = curlLayoutConfig()
+        let size = curlLayoutSize(config: config)
+        let body = curlLayoutBody(size: size)
+        config.inlineCardImages = body.cardImages
+        config.inlineCardWidth = body.cardWidth
+        config.inlineCardKeys = body.cardIdentities
+        config.cardsPending = body.cardsPending
         let layout = CurlPaginator.layout(
-            text: paragraphs.joined(separator: "\n"),
-            size: CGSize(width: width, height: height),
-            config: config
+            text: body.text,
+            size: size,
+            config: config,
+            paragraphMap: body.paragraphMap
         )
         pageStarts = layout.pages.map(\.start)
         chapterPageCount = max(1, layout.pages.count)
@@ -1913,21 +1953,49 @@ struct ReaderView: View {
         }
     }
 
+    /// 远程进度水位：只有 updatedAt 比它新的进度才值得跟随。
+    /// book.durChapterTime 只是打开时的书架快照，本地保存成功后不会更新，
+    /// 所以还要和本地最后一次保存/接受同步的时间戳取最大。
+    /// 注意：updatedAt 是服务端毫秒时间戳，本地时间戳是设备时间；设备时钟
+    /// 落后服务端时水位偏低，仍可能跟随一份旧进度（见 CT-B01 的时钟问题）。
+    private var remoteProgressWatermarkMs: Int {
+        max(book.durChapterTime, lastLocalSaveAtMs, lastAcceptedAtMs)
+    }
+
+    /// force = 立即保存（切后台/退出时用）：取消 1.2 秒防抖等待，马上发出去，
+    /// 并用后台任务兜底——切后台后系统随时可能挂起进程，裸 Task 的网络保存
+    /// 可能没发出去就被中断。普通防抖保存不需要后台任务。
     private func saveProgress(force: Bool = false) {
         guard let provider,
               !chapters.isEmpty,
               !paragraphs.isEmpty,
               loadedBookUrl == book.bookUrl,
               loadedIndex == index else { return }
+        if force {
+            saveTask?.cancel()
+            saveTask = nil
+        }
         let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
         // 捕获当前章节：异步 Task 真正执行时 index 可能已经被翻页改掉。
         let chapterIndex = index
         let title = chapterTitle
         let bookUrl = book.bookUrl
         Task {
+            // 后台任务只在 force 时申请；过期后系统会挂起进程，defer 负责收尾。
+            // 本地不另存一份进度快照：进度以服务端为准，force 保存本身就是立即发出。
+            let backgroundTask: UIBackgroundTaskIdentifier = force
+                ? UIApplication.shared.beginBackgroundTask()
+                : .invalid
+            defer {
+                if backgroundTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(backgroundTask)
+                }
+            }
             // 换源/切线路会把 loadedBookUrl 清空，旧书进度不能再写到新书上。
             guard loadedBookUrl == bookUrl else { return }
             await provider.saveProgress(index: chapterIndex, position: position, chapterTitle: title)
+            // 保存发出后刷新本地水位：之后到达的、比这次保存旧的远程进度不再跟随。
+            lastLocalSaveAtMs = Int(Date().timeIntervalSince1970 * 1000)
         }
     }
 
@@ -1981,6 +2049,8 @@ struct ReaderView: View {
               oldSize != .zero, newSize != .zero,
               abs(newSize.width - oldSize.width) > 1 || abs(newSize.height - oldSize.height) > 1 else { return }
         restoreTarget = topParagraph
+        // 旋转/分屏后页码统计也要按新尺寸重算，否则底栏数字继续沿用旧尺寸。
+        refreshPageStats()
     }
 
     /// 外观/字号变化后重新分页时，按当前页的真实页首重新定位，而不是沿用旧的页码数字。
@@ -2079,6 +2149,7 @@ struct ReaderView: View {
             } else if let latest = await provider.progress(),
                       latest.index != target || latest.position != book.durChapterPos {
                 // 打开时先以最新进度为准（另一台设备可能刚读过）
+                lastAcceptedAtMs = latest.updatedAt
                 target = lowestPaced(latest.index, chapters.count)
                 await loadChapter(target, restorePosition: latest.position, restoring: true)
                 if latest.index != book.durChapterIndex {
@@ -2109,6 +2180,9 @@ struct ReaderView: View {
 
     /// 后端目录缓存先显示，再后台对一次；只接受“前缀完全一致、末尾新增”的更新，
     /// 避免目录重排时把当前阅读位置挪到别的章。
+    /// 前缀不符时不再直接丢弃：目录超过 7 天没刷新、或差异只在小范围（≤5 处）时，
+    /// 以下载的新目录为准，按标题重定位当前章，并使标题/地址变化的章节正文缓存失效；
+    /// 差异大且目录未过期时仍沿用旧目录，避免一次异常目录把正在读的位置打乱。
     private func refreshServerTOCIfNeeded() async {
         guard let provider, provider.kind == .server else { return }
         let bookUrl = book.bookUrl
@@ -2120,7 +2194,35 @@ struct ReaderView: View {
         let prefixMatches = (0..<common).allSatisfy {
             cached[$0].title == fresh[$0].title && cached[$0].url == fresh[$0].url
         }
-        guard prefixMatches, fresh.count > cached.count else { return }
+        guard prefixMatches, fresh.count > cached.count else {
+            // 内容完全一致：什么都不做，也别弹“目录已更新”。
+            if prefixMatches, fresh.count == cached.count { return }
+            // 不是“前缀一致 + 末尾新增”：只有目录过期或差异很小时才采纳新目录。
+            let tocExpired = ReaderCache.tocModifiedAt(bookUrl: bookUrl)
+                .map { Date().timeIntervalSince($0) > ReaderCache.staleAfter } ?? true
+            let differing = (0..<common).filter {
+                cached[$0].title != fresh[$0].title || cached[$0].url != fresh[$0].url
+            }
+            guard tocExpired || differing.count <= 5 else { return }
+            // 当前章必须在新目录里按标题找得到，否则不擅自换目录。
+            let currentTitle = chapters.indices.contains(index) ? chapters[index].title : ""
+            guard !currentTitle.isEmpty,
+                  let newIndex = fresh.firstIndex(where: { $0.title == currentTitle }) else { return }
+            // 标题/地址变化的章节正文缓存失效：旧正文可能是换源/纠错前的版本。
+            for i in differing {
+                ReaderCache.clearChapter(bookUrl: bookUrl, index: i)
+            }
+            chapters = fresh
+            ReaderCache.saveTOC(bookUrl: bookUrl, chapters: fresh)
+            if newIndex != index {
+                let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
+                notice = "目录已更新，当前章节已按标题重定位"
+                await loadChapter(newIndex, restorePosition: position, restoring: true)
+            } else {
+                notice = "目录已更新"
+            }
+            return
+        }
         chapters = fresh
         ReaderCache.saveTOC(bookUrl: bookUrl, chapters: fresh)
         notice = "目录已更新，新增 \(fresh.count - cached.count) 章"
@@ -2301,12 +2403,14 @@ struct ReaderView: View {
         paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        refreshPageStats()
         dpMarkers = []
         dpCards = []
         discussions = []
         discussionsFetchedChapter = -1
         discussionsLoadedChapter = -1
+        // 先清掉上一章的段评再算页码统计：统计用的正文含气泡/卡片，
+        // 用旧章的段评数据会算错本章页数。
+        refreshPageStats()
         refreshParagraphComments()
         if paragraphs.isEmpty {
             notice = "本章内容为空，可能是书源没有返回正文"
@@ -2480,7 +2584,9 @@ struct ReaderView: View {
                 guard !Task.isCancelled else { return }
                 if let latest = await provider.progress(),
                    latest.index != index,
-                   latest.updatedAt > book.durChapterTime {
+                   latest.updatedAt > remoteProgressWatermarkMs,
+                   Date().timeIntervalSince(lastScrollAt) > 3 {
+                    lastAcceptedAtMs = latest.updatedAt
                     await loadChapter(latest.index, restorePosition: latest.position, restoring: true)
                 }
                 // SSE 断了就借轮询顺手重连，保证网页端进度仍能实时推过来
@@ -2502,9 +2608,14 @@ struct ReaderView: View {
     private func handleRemote(_ progress: Progress) {
         guard progress.bookUrl == book.bookUrl else { return }
         guard progress.device != "app:ios" else { return }
+        // 只跟随比本地水位新的进度：SSE 重连/轮询重发旧进度时不再把人拉走。
+        guard progress.updatedAt > remoteProgressWatermarkMs else { return }
         let label = progress.device.hasPrefix("app") ? "手机端" : "网页端"
         Diagnostics.shared.record("SYNC", "收到\(label)进度 index=\(progress.index) pos=\(progress.position)")
         if progress.index != index {
+            // 跨章跟随同样要等用户停手几秒，否则正在读的人会被突然拽走。
+            guard Date().timeIntervalSince(lastScrollAt) > 3 else { return }
+            lastAcceptedAtMs = progress.updatedAt
             showSyncBanner("已同步\(label)进度：第 \(progress.index + 1) 章")
             Task { await loadChapter(progress.index, restorePosition: progress.position, restoring: true) }
             return
@@ -2513,6 +2624,7 @@ struct ReaderView: View {
         guard Date().timeIntervalSince(lastScrollAt) > 3 else { return }
         let target = paragraphIndex(for: progress.position)
         guard target != topParagraph else { return }
+        lastAcceptedAtMs = progress.updatedAt
         showSyncBanner("已同步\(label)阅读位置")
         restoreTarget = target
     }
@@ -2620,6 +2732,8 @@ struct ReaderView: View {
         }
         let cardWidth = max(140, size.width)
         var cardImages: [Int: UIImage] = [:]
+        var cardIdentities: [Int: String] = [:]
+        var cardsPending = false
         for (offset, paragraph) in paragraphs.enumerated() {
             append(paragraph, paragraph: offset)
             if let marker = markers.first(where: { $0.paragraph == offset }) {
@@ -2628,17 +2742,25 @@ struct ReaderView: View {
             let paragraphCards = cards.filter { $0.paragraph == offset }
             if let image = inlineDpCardImage(paragraphCards, width: cardWidth, images: sourceImages) {
                 cardImages[offset] = image
+                cardIdentities[offset] = "dp:" + CurlLayoutDiskCache.stableHash(paragraphCards.map(\.src).joined(separator: "|"))
                 append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             } else if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
                       let hot = discussion.hot,
                       let image = godCommentImage(hot, width: cardWidth) {
                 cardImages[offset] = image
+                cardIdentities[offset] = "god:\(hot.id)"
                 append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
+            } else if !paragraphCards.isEmpty
+                        || discussions.contains(where: { $0.marker.paragraph == offset && $0.hot != nil }) {
+                // 有卡片数据但图还没出来：这次预排的是无卡片版，别写入磁盘缓存。
+                cardsPending = true
             }
             if offset + 1 < paragraphs.count { append("\n", paragraph: offset) }
         }
         config.inlineCardImages = cardImages
         config.inlineCardWidth = cardWidth
+        config.inlineCardKeys = cardIdentities
+        config.cardsPending = cardsPending
         _ = CurlPaginator.layout(text: body, size: size, config: config, paragraphMap: map)
     }
 
