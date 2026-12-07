@@ -2608,25 +2608,38 @@ struct ReaderView: View {
         let list = Array(targets)
         Task {
             defer { if discussionsFetchingChapter == chapter { discussionsFetchingChapter = -1 } }
-            var results: [ParagraphDiscussion] = []
-            for marker in list {
-                guard chapter == index else { return }
-                guard let panel = try? await provider.paragraphCommentPanel(
-                    index: chapter,
-                    paragraph: marker.paragraph,
-                    offset: 0,
-                    limit: 6,
-                    tab: "all",
-                    sort: "hot",
-                    panelURLHint: nil
-                ) else { continue }
-                let comments = panel.comments.filter { !$0.content.isEmpty }
-                guard !comments.isEmpty else { continue }
-                results.append(ParagraphDiscussion(marker: marker, comments: comments))
-                guard chapter == index else { return }
-                discussions = results.sorted { $0.marker.paragraph < $1.marker.paragraph }
+            // PF-04/PF-22：3 段 hot 面板并行拉取（withTaskGroup），汇总后一次性赋值，
+            // 只触发一次重排；单段失败跳过该段、不阻塞其他段。
+            // PF-22 复用说明：hot 与 default 是两种上游排序（后端把 sort 透传给
+            // 书源 qddp API：hot→sort=1，default→默认排序），返回的评论集合
+            // 不保证一致，hot 第 1 名未必在 default 前 10 条里，且后端没有
+            // “一次返回两种排序”的接口，故不做跨排序复用，只做并行化。
+            let results: [ParagraphDiscussion] = await withTaskGroup(of: ParagraphDiscussion?.self) { group in
+                for marker in list {
+                    group.addTask {
+                        guard chapter == self.index else { return nil }
+                        guard let panel = try? await provider.paragraphCommentPanel(
+                            index: chapter,
+                            paragraph: marker.paragraph,
+                            offset: 0,
+                            limit: 6,
+                            tab: "all",
+                            sort: "hot",
+                            panelURLHint: nil
+                        ) else { return nil }
+                        let comments = panel.comments.filter { !$0.content.isEmpty }
+                        guard !comments.isEmpty else { return nil }
+                        return ParagraphDiscussion(marker: marker, comments: comments)
+                    }
+                }
+                var collected: [ParagraphDiscussion] = []
+                for await item in group {
+                    if let item { collected.append(item) }
+                }
+                return collected
             }
             if chapter == index {
+                discussions = results.sorted { $0.marker.paragraph < $1.marker.paragraph }
                 discussionsLoadedChapter = chapter
                 if !results.isEmpty {
                     // 只在成功拿到非空结果后才算取到：开章瞬间网络抖动失败，
@@ -3134,24 +3147,43 @@ struct ReaderView: View {
             .filter { $0.paragraph >= 0 }
             .sorted { $0.count > $1.count }
             .prefix(3)
-        for marker in targets {
-            if Task.isCancelled { return }
-            if ReaderCache.loadDpPanel(
+        // 已有缓存的段不再拉取：先过滤出缺失的段，再并行补（PF-04）。
+        let missing = targets.filter {
+            ReaderCache.loadDpPanel(
                 bookUrl: currentBook.bookUrl,
                 index: chapter,
-                paragraph: marker.paragraph,
+                paragraph: $0.paragraph,
                 tab: "all",
                 sort: "default"
-            ) != nil { continue }
-            guard let panel = try? await provider.paragraphCommentPanel(
-                index: chapter,
-                paragraph: marker.paragraph,
-                offset: 0,
-                limit: 10,
-                tab: "all",
-                sort: "default",
-                panelURLHint: marker.url
-            ), !panel.comments.isEmpty else { continue }
+            ) == nil
+        }
+        guard !missing.isEmpty else { return }
+        // PF-04/PF-22：3 段 default 面板并行拉取，到齐后一次性写缓存。
+        // 与 hot 面板不复用：两种排序返回的评论集合不一致（见 fetchChapterComments）。
+        let fetched: [(DpMarker, DpPanelResult)] = await withTaskGroup(of: (DpMarker, DpPanelResult)?.self) { group in
+            for marker in missing {
+                group.addTask {
+                    guard !Task.isCancelled else { return nil }
+                    guard let panel = try? await provider.paragraphCommentPanel(
+                        index: chapter,
+                        paragraph: marker.paragraph,
+                        offset: 0,
+                        limit: 10,
+                        tab: "all",
+                        sort: "default",
+                        panelURLHint: marker.url
+                    ), !panel.comments.isEmpty else { return nil }
+                    return (marker, panel)
+                }
+            }
+            var collected: [(DpMarker, DpPanelResult)] = []
+            for await item in group {
+                if let item { collected.append(item) }
+            }
+            return collected
+        }
+        // 取消时已到齐的面板仍写缓存（与原来逐段保存一致），只写磁盘、不动界面状态。
+        for (marker, panel) in fetched {
             ReaderCache.saveDpPanel(
                 bookUrl: currentBook.bookUrl,
                 index: chapter,
@@ -3199,21 +3231,30 @@ struct ReaderView: View {
             .prefix(3)
             .sorted { $0.paragraph < $1.paragraph }
         guard !targets.isEmpty else { return [] }
-        var results: [ParagraphDiscussion] = []
-        for marker in targets {
-            guard !Task.isCancelled else { return results }
-            guard let panel = try? await provider.paragraphCommentPanel(
-                index: chapter,
-                paragraph: marker.paragraph,
-                offset: 0,
-                limit: 6,
-                tab: "all",
-                sort: "hot",
-                panelURLHint: nil
-            ) else { continue }
-            let comments = panel.comments.filter { !$0.content.isEmpty }
-            guard !comments.isEmpty else { continue }
-            results.append(ParagraphDiscussion(marker: marker, comments: comments))
+        // PF-04：3 段 hot 面板并行拉取，汇总后一次返回；单段失败跳过该段、不阻塞其他段。
+        let results: [ParagraphDiscussion] = await withTaskGroup(of: ParagraphDiscussion?.self) { group in
+            for marker in targets {
+                group.addTask {
+                    guard !Task.isCancelled else { return nil }
+                    guard let panel = try? await provider.paragraphCommentPanel(
+                        index: chapter,
+                        paragraph: marker.paragraph,
+                        offset: 0,
+                        limit: 6,
+                        tab: "all",
+                        sort: "hot",
+                        panelURLHint: nil
+                    ) else { return nil }
+                    let comments = panel.comments.filter { !$0.content.isEmpty }
+                    guard !comments.isEmpty else { return nil }
+                    return ParagraphDiscussion(marker: marker, comments: comments)
+                }
+            }
+            var collected: [ParagraphDiscussion] = []
+            for await item in group {
+                if let item { collected.append(item) }
+            }
+            return collected
         }
         return results.sorted { $0.marker.paragraph < $1.marker.paragraph }
     }
