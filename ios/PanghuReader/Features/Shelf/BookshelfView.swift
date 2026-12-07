@@ -16,6 +16,8 @@ struct BookshelfView: View {
     @State private var shelfQuery = ""
     @State private var showShelfSearch = false
     @State private var error: String?
+    /// error 是否来自书架加载失败（是则横幅写“显示的是缓存”，否则原样展示）。
+    @State private var errorFromLoad = false
     @State private var selecting = false
     @State private var selected = Set<String>()
     @State private var updateChecking = false
@@ -142,6 +144,24 @@ struct BookshelfView: View {
                     }
                     .padding(10)
                     .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                if let error, !books.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(errorFromLoad ? "加载失败，显示的是缓存：\(error)" : error)
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("重试") { Task { await load() } }
+                            .font(.footnote)
+                        Button { self.error = nil } label: {
+                            Image(systemName: "xmark").font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 if showShelfSearch {
                     HStack(spacing: 8) {
@@ -549,7 +569,13 @@ struct BookshelfView: View {
                 }
             }
         } else if let client = session.client {
-            try? await client.deleteBooks(targets)
+            do {
+                try await client.deleteBooks(targets)
+            } catch {
+                // 批量删除失败：书还留在书架上（随后 load() 会刷新确认），用横幅提示。
+                self.error = "删除失败：\(error.localizedDescription)"
+                errorFromLoad = false
+            }
         }
         selected.removeAll()
         selecting = false
@@ -571,7 +597,9 @@ struct BookshelfView: View {
             try await client.deleteBooks([book])
             books.removeAll { $0.bookUrl == book.bookUrl }
         } catch {
-            self.error = error.localizedDescription
+            // 删除失败：原书保留在书架上，用横幅提示，而不是静默以为删掉了。
+            self.error = "删除《\(book.name)》失败：\(error.localizedDescription)"
+            errorFromLoad = false
         }
     }
 
@@ -729,6 +757,7 @@ struct BookshelfView: View {
         } catch {
             guard !Task.isCancelled, generation == loadGeneration else { return }
             self.error = error.localizedDescription
+            errorFromLoad = true
             loading = false
         }
     }
