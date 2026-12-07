@@ -350,12 +350,15 @@ struct APIClient {
 
     /// CT-B05：后端 getChapterList 认 refresh，有缓存直接返回；以前 iOS 从不传，
     /// 书源端目录改名/增删章节后只能等“清除本书缓存”才能看到新目录。
-    func chapters(book: Book, refresh: Bool = false) async throws -> [Chapter] {
+    /// PF-24：正文/目录默认 15 秒（首屏档）。后台预加载调用方如需更宽松
+    /// 可传 timeout: 30；目前预加载与首屏共用同一入口，先统一 15 秒，
+    /// 慢速局域网 NAS 靠 PF-23 的幂等重试再给一次机会。
+    func chapters(book: Book, refresh: Bool = false, timeout: TimeInterval? = nil) async throws -> [Chapter] {
         var body: [String: Any] = ["bookUrl": book.bookUrl]
         if !book.tocUrl.isEmpty { body["tocUrl"] = book.tocUrl }
         if !book.origin.isEmpty { body["bookSourceUrl"] = book.origin }
         if refresh { body["refresh"] = true }
-        return try await post("reader3/getChapterList", body: body, idempotent: true)
+        return try await post("reader3/getChapterList", body: body, timeout: timeout, idempotent: true)
     }
 
     /// 让后端重新识别一本本地上传书的目录，返回新旧章节数。
@@ -371,11 +374,11 @@ struct APIClient {
     }
 
     /// CT-B05：与 chapters 相同，后端 getBookContent 也认 refresh，强制重抓正文时用。
-    func content(book: Book, index: Int, convert: String? = nil, refresh: Bool = false) async throws -> String {
+    func content(book: Book, index: Int, convert: String? = nil, refresh: Bool = false, timeout: TimeInterval? = nil) async throws -> String {
         var body: [String: Any] = ["bookUrl": book.bookUrl, "index": index]
         if let convert, !convert.isEmpty { body["convert"] = convert }
         if refresh { body["refresh"] = true }
-        return try await post("reader3/getBookContent", body: body, idempotent: true)
+        return try await post("reader3/getBookContent", body: body, timeout: timeout, idempotent: true)
     }
 
     func availableSources(name: String, author: String, origin: String, limit: Int = 10) async throws -> [SwitchCandidate] {
@@ -807,7 +810,7 @@ struct APIClient {
             "bookSourceUrls": [url],
             "keyword": keyword,
             "markInvalid": markInvalid,
-        ])
+        ], timeout: 15)
         return (result as? [String: Any]) ?? [:]
     }
 
