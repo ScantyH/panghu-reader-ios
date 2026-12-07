@@ -557,8 +557,14 @@ struct ReaderScreenPanel: View {
                 }
 
                 Section {
-                    LabeledContent("网络小说", value: preloadCount == 0 ? "已关闭预加载" : "自动预加载后 \(preloadCount) 章 + 上一章")
-                    LabeledContent("本地小说", value: preloadCount == 0 ? "已关闭预加载" : "自动预加载后 \(preloadCount) 章 + 上一章")
+                    // TH-L13：预加载数在这里可直接调，与“我的—网络缓存”
+                    // 用同一设置项（reader.preloadCount，0...20）。
+                    Stepper(value: $preloadCount, in: 0...20) {
+                        Text("自动预加载后 \(preloadCount) 章")
+                    }
+                    Text(preloadCount == 0 ? "已关闭自动预加载" : "网络与本地小说都会向后预加载 \(preloadCount) 章，并额外预加载上一章")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     LabeledContent("段评", value: "预加载标记与本章说")
                 } header: {
                     Text("预加载")
