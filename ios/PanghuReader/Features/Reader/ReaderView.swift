@@ -137,6 +137,10 @@ struct ReaderView: View {
     }
     /// 外观面板打开时的排版参数快照 key；关闭时与当前 key 比较，没变就不重排。
     @State private var appearanceKeySnapshot: String?
+    /// 外观面板打开时的背景快照 key（TH-L1）：背景变化不影响排版几何，
+    /// 单独记、单独比，避免“只换背景”被当成排版变化触发无谓重排，
+    /// 也避免只换背景时被当成“没变化”漏记快照。
+    @State private var appearanceBackgroundSnapshot: String?
     /// 外观面板打开时所在的段落，滚动模式改完外观后按它恢复位置。
     @State private var appearanceScrollAnchor = 0
     /// 滚动模式 ScrollView 的精确滚动位置（内容坐标），随滚动实时更新（TH-M8）。
@@ -369,6 +373,7 @@ struct ReaderView: View {
             // 外观面板打开瞬间存排版快照和滚动锚点，关闭时靠它判断有没有真改动。
             if presented {
                 appearanceKeySnapshot = appearanceLayoutKey
+                appearanceBackgroundSnapshot = readerBackgroundKey
                 appearanceScrollAnchor = topParagraph
                 appearanceScrollPoint = scrollPositionPoint
             }
@@ -2095,10 +2100,17 @@ struct ReaderView: View {
     /// 两处都调这里，靠快照 key 去重——onApply 处理过的同一组设置，onDismiss 比较时
     /// 显示无变化、直接跳过，不会重复重排；什么都没改时同样跳过，
     /// 分页器不重建、滚动视图不刷新统计，关面板后位置自然不动。
+    /// TH-L1：背景（customBackground / 背景图）不影响排版几何，单独比对：
+    /// 只有背景变了时只更新快照就返回，不重排——背景视图靠 .id（themeBackground、
+    /// curl 分页器）自己换新；排版值变了才走下面的重排。
     private func applyAppearanceIfChanged() {
         let key = appearanceLayoutKey
-        guard key != appearanceKeySnapshot else { return }
+        let backgroundKey = readerBackgroundKey
+        let layoutChanged = key != appearanceKeySnapshot
+        guard layoutChanged || backgroundKey != appearanceBackgroundSnapshot else { return }
         appearanceKeySnapshot = key
+        appearanceBackgroundSnapshot = backgroundKey
+        guard layoutChanged else { return }
         if turnMode == "scroll" {
             refreshPageStats()
             // 滚动模式没有分页器可重建：按打开面板时的精确滚动偏移恢复（TH-M8）。
