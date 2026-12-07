@@ -12,6 +12,8 @@ final class SearchStream: NSObject {
     private var onSourceError: ((String) -> Void)?
     private var onError: ((String) -> Void)?
     private var finished = false
+    /// 上次收到 SSE 数据的时间（主线程更新），供 90 秒无数据超时判断。
+    private var lastDataAt = Date()
     /// 每次 start()/stop() 都 +1：旧会话晚到的回调（取消、end 帧、主线程派发）
     /// 拿到的 generation 已过期，直接丢弃，绝不能结束/污染新搜索。
     private var generation = 0
@@ -78,6 +80,8 @@ final class SearchStream: NSObject {
         let task = session.dataTask(with: request)
         self.task = task
         task.resume()
+        lastDataAt = Date()
+        scheduleTimeoutCheck()
     }
 
     func stop() {
@@ -106,10 +110,28 @@ final class SearchStream: NSObject {
         }
         task?.cancel()
     }
+
+    /// 客户端超时：SSE 会话本身设了 30 分钟，服务端流挂起不结束时搜索
+    /// 会转圈半小时。这里按“90 秒无任何数据”停流并报错；有数据就顺延。
+    /// 用 generation 过期即丢弃，旧搜索的延时检查不会误杀新搜索。
+    private func scheduleTimeoutCheck() {
+        let generationAtStart = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+            guard let self, self.generation == generationAtStart, !self.finished else { return }
+            if Date().timeIntervalSince(self.lastDataAt) < 90 {
+                self.scheduleTimeoutCheck()
+                return
+            }
+            let onError = self.onError
+            self.stop()
+            onError?("搜索超时（90 秒无响应），请稍后重试")
+        }
+    }
 }
 
 extension SearchStream: URLSessionDataDelegate {
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        DispatchQueue.main.async { [weak self] in self?.lastDataAt = Date() }
         buffer.append(data)
         let separator = Data("\n\n".utf8)
         while let range = buffer.range(of: separator) {

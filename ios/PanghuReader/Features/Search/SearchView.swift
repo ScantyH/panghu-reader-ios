@@ -21,7 +21,6 @@ struct SearchView: View {
     @State private var searched = false
     @State private var currentKey = ""
     @State private var stream = SearchStream()
-    @State private var timeoutTask: Task<Void, Never>?
 
     private let columns = [
         GridItem(.flexible(), spacing: 14, alignment: .top),
