@@ -10,16 +10,39 @@ final class ReaderBackgroundStore: ObservableObject {
     /// 自定义背景图是否偏暗（平均亮度 < 0.45）：偏暗时正文自动用浅色字。
     @Published private(set) var isDark = false
 
-    private var fileURL: URL {
+    /// 背景文件按格式分名存放（TH-L4：质量优先，原图原格式保存，不转 JPEG、不缩放）。
+    private static let fileNames = ["background.png", "background.jpg", "background.heic"]
+
+    private var folderURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         let folder = base.appendingPathComponent("ReaderBackground", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("background.jpg")
+        return folder
+    }
+
+    /// 已存的背景文件：按 png/jpg/heic 顺序找第一个存在的文件；都没有返回 nil。
+    /// 兼容旧版只存 background.jpg 的用户。
+    private var storedFileURL: URL? {
+        fileNames.map { folderURL.appendingPathComponent($0) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// 按文件头判断原格式：PNG / JPEG / HEIC；未知格式沿用旧名 background.jpg
+    ///（UIImage 仍可解码，只是扩展名不精确）。
+    private static func fileName(for data: Data) -> String {
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "background.png" }
+        if data.starts(with: [0xFF, 0xD8, 0xFF]) { return "background.jpg" }
+        if data.count > 11,
+           data[4] == 0x66, data[5] == 0x74, data[6] == 0x79, data[7] == 0x70,
+           data[8] == 0x68 || data[8] == 0x6D {
+            return "background.heic"
+        }
+        return "background.jpg"
     }
 
     private init() {
-        if let data = try? Data(contentsOf: fileURL) {
+        if let url = storedFileURL, let data = try? Data(contentsOf: url) {
             image = UIImage(data: data)
             isDark = image.map(Self.isDarkImage) ?? false
         }
@@ -48,14 +71,19 @@ final class ReaderBackgroundStore: ObservableObject {
 
     /// 保存自定义背景图；成功返回 true，图片损坏或写盘失败返回 false（TH-M5，
     /// 调用方据此提示用户，失败时不发布半截状态：旧图仍在，不静默丢图）。
+    /// TH-L4：原图原数据保存（不转 JPEG、不缩放、不改格式），主人已明确质量优先。
     @discardableResult
     func save(_ data: Data) -> Bool {
         guard let image = UIImage(data: data) else { return false }
-        let payload = UserAvatarStore.resizedJPEG(image, maxSide: 2200, quality: 0.9) ?? data
+        let target = folderURL.appendingPathComponent(Self.fileName(for: data))
         do {
-            try payload.write(to: fileURL, options: .atomic)
+            try data.write(to: target, options: .atomic)
         } catch {
             return false
+        }
+        // 只留一份：删掉其它格式的旧文件，避免多文件并存、读取歧义。
+        for name in Self.fileNames where name != target.lastPathComponent {
+            try? FileManager.default.removeItem(at: folderURL.appendingPathComponent(name))
         }
         self.image = image
         self.isDark = Self.isDarkImage(image)
@@ -65,6 +93,8 @@ final class ReaderBackgroundStore: ObservableObject {
     func remove() {
         image = nil
         isDark = false
-        try? FileManager.default.removeItem(at: fileURL)
+        for name in Self.fileNames {
+            try? FileManager.default.removeItem(at: folderURL.appendingPathComponent(name))
+        }
     }
 }
