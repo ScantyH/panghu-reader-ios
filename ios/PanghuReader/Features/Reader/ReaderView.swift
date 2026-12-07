@@ -86,6 +86,14 @@ struct ReaderView: View {
     /// sortedMarkers 的缓存盒子（PF-07）：盒子是引用类型，@State 只存引用，
     /// 缓存在结构体反复重建的 body 求值之间保持有效。
     @State private var sortedMarkersBox = SortedMarkersBox()
+    /// curlLayoutBody 的结果缓存盒子（PF-06）：盒子是引用类型，@State 只存引用。
+    @State private var layoutBodyCacheBox = LayoutBodyCacheBox()
+    /// 当前章节正文的内容哈希（PF-06）：applyContent 时对原始正文算一次，
+    /// 供分页正文缓存指纹用；正文只在 applyContent 里变，不用每次 body 求值重算。
+    @State private var layoutBodyParagraphsHash = ""
+    /// 当前章节正文总字数（UTF-16 计，与 plainOffset 同系，PF-06）：
+    /// applyContent 时算一次，progressFraction 不再每次全章 String.count 求和。
+    @State private var cachedTotalChars = 0
     @State private var dpCards: [DpCard] = []
     @State private var dpCardImages: [String: UIImage] = [:]
     @State private var dpBubbleFrames: [Int: CGRect] = [:]
@@ -248,8 +256,14 @@ struct ReaderView: View {
     }
     private var progressFraction: Double {
         guard !chapters.isEmpty else { return 0 }
-        let chars = paragraphs.reduce(0) { $0 + $1.count }
-        let read = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
+        // PF-06：总字数在 applyContent 时已算好存起来；已读字数用 (NSString).length
+        //（UTF-16 长度，O(1)，与 plainOffset 同系），不再对全章段落做两次
+        // String.count 字素簇计数求和。
+        let chars = cachedTotalChars
+        var read = 0
+        for paragraph in paragraphs.prefix(topParagraph) {
+            read += (paragraph as NSString).length
+        }
         let chapterRatio = chars > 0 ? Double(read) / Double(chars) : 0
         return min(1, (Double(index) + chapterRatio) / Double(chapters.count))
     }
@@ -826,7 +840,37 @@ struct ReaderView: View {
     /// 与 curlPager 完全相同的分页正文（含段评气泡、神评卡片）：
     /// 滚动模式的页码统计也要按这份正文分页，否则页数与翻页模式对不上。
     /// 同时返回卡片身份与“图未加载完”标记，供分页缓存键（RC-M9）使用。
-    private func curlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool) {
+    /// PF-06：结果缓存——指纹命中时直接返回，不再逐段拼全文、逐 UTF-16
+    /// 建 paragraphMap、反复渲染卡片图；指纹见 layoutBodyFingerprint。
+    /// textHash 随正文只算一次，供分页键复用（PF-39），不再每次全文 SHA-256。
+    private func curlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, textHash: String) {
+        let key = layoutBodyFingerprint(size: size)
+        if layoutBodyCacheBox.key == key, let cached = layoutBodyCacheBox.body {
+            return cached
+        }
+        let built = buildCurlLayoutBody(size: size)
+        let result = (built.text, built.paragraphMap, built.cardImages, built.cardWidth, built.cardIdentities, built.cardsPending, CurlLayoutDiskCache.sha256Hex(built.text))
+        layoutBodyCacheBox.key = key
+        layoutBodyCacheBox.body = result
+        return result
+    }
+
+    /// 分页正文缓存的失效指纹（PF-06）：必须覆盖全部输入，漏任何一项都会
+    /// 沿用旧正文/旧分页——段落（内容哈希，applyContent 时算好）、标记
+    ///（段号:条数）、卡片（段号:原图字节数）、讨论（段号:神评 id）、卡片图
+    ///（每张原图是否已到，按 dpCards 顺序的就绪位图）、尺寸（卡片宽随之变）、
+    /// 卡片渲染参数（主题/字号/行距/字体，inlineDpCardImage 与 godCommentImage
+    /// 的缓存键就含这四项）。dpCardImages 本身不进指纹：同一 src 恒对应
+    /// 同一张图，就绪与否已由位图覆盖；跨章时正文哈希一定变，不会串章。
+    private func layoutBodyFingerprint(size: CGSize) -> String {
+        let markers = sortedMarkers.map { "\($0.paragraph):\($0.count)" }.joined(separator: ",")
+        let cards = dpCards.map { "\($0.paragraph):\(( $0.src as NSString).length)" }.sorted().joined(separator: ",")
+        let discussions = discussions.map { "\($0.marker.paragraph):\($0.hot?.id ?? "-")" }.sorted().joined(separator: ",")
+        let images = dpCards.map { dpCardImages[$0.src] != nil ? "1" : "0" }.joined()
+        return "\(layoutBodyParagraphsHash)|\(markers)|\(cards)|\(discussions)|\(images)|\(Int(size.width))x\(Int(size.height))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)"
+    }
+
+    private func buildCurlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool) {
         var bodyText = ""
         var paragraphMap: [Int] = []
         var cardImages: [Int: UIImage] = [:]
@@ -2544,6 +2588,10 @@ struct ReaderView: View {
         paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        // PF-06：正文内容哈希与总字数只在这里算一次（正文只在这里变），
+        // 供分页正文缓存指纹与进度条复用；不放在每次 body 求值里重算。
+        layoutBodyParagraphsHash = CurlLayoutDiskCache.sha256Hex(text)
+        cachedTotalChars = paragraphs.reduce(0) { $0 + ($1 as NSString).length }
         dpMarkers = []
         dpCards = []
         discussions = []
@@ -3323,6 +3371,8 @@ struct ReaderView: View {
             book = provider.book
             chapters = []
             paragraphs = []
+            layoutBodyParagraphsHash = ""
+            cachedTotalChars = 0
             index = 0
             loadedBookUrl = ""
             loadedIndex = nil
@@ -3346,6 +3396,12 @@ private final class OffsetsBox {
 
 private final class GodCommentImageCache {
     static let shared = NSCache<NSString, UIImage>()
+}
+
+/// curlLayoutBody 的结果缓存（PF-06）：只在指纹变化时重算。
+private final class LayoutBodyCacheBox {
+    var key: String?
+    var body: (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, textHash: String)?
 }
 
 /// sortedMarkers 的缓存盒子（PF-07）：重建逻辑与旧计算属性完全一致
