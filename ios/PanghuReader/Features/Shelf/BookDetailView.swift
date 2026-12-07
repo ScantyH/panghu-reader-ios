@@ -267,12 +267,22 @@ struct BookDetailView: View {
             }
         } else {
             async let groupList = client.groups()
-            async let shelf = client.bookshelf()
+            // 按 bookUrl 只查这一本（新端点 getBookByUrl），不用拉全量书架。
+            // 老后端没有这个端点会返回 404：回退到全量 bookshelf() 再过滤；
+            // 其他失败（断网等）不再全量拉取，inShelf 保持 false。
+            async let single = client.bookByUrl(detail.bookUrl)
             groups = (try? await groupList) ?? []
-            if let shelfBooks = try? await shelf,
-               let existing = shelfBooks.first(where: { $0.bookUrl == detail.bookUrl }) {
-                detail = existing
+            do {
+                detail = try await single
                 inShelf = true
+            } catch let error as APIError where error.isNotFound {
+                if let shelfBooks = try? await client.bookshelf(),
+                   let existing = shelfBooks.first(where: { $0.bookUrl == detail.bookUrl }) {
+                    detail = existing
+                    inShelf = true
+                }
+            } catch {
+                // 单本查询失败：保持 inShelf = false，不再全量拉取。
             }
         }
         if detail.totalChapterNum == 0, !detail.origin.isEmpty {

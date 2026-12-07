@@ -17,7 +17,7 @@ struct DpSheet: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
 
@@ -227,6 +227,33 @@ struct AddNoteView: View {
     }
 }
 
+/// 卷页位图卡片的共用背景（ImageRenderer 渲染不了真玻璃的近似）：
+/// 不透明底色 + 顶部高光渐变 + accent 描边；配色与滚动模式的真玻璃卡
+///（panghuGlass + accent 0.55 描边）同款，只差材质本身。三个 ArtCard
+///（InlineDpCardStack / GodCommentArtCard / Top3CommentsArtCard）共用。
+private struct ArtCardBackground: View {
+    let fill: Color
+    let palette: ReaderPalette
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(fill)
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [.white.opacity(0.10), .white.opacity(0)],
+                            startPoint: .top, endPoint: .center
+                        )
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(palette.accent.opacity(0.55), lineWidth: 1)
+            )
+    }
+}
+
 /// 卷页正文里逐段内嵌的热评/本章说卡片图。先把图片预取成 UIImage，
 /// 再用 ImageRenderer 合成一张可插入 TextKit 的图片。
 @MainActor
@@ -244,7 +271,7 @@ struct InlineDpCardStack: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
 
@@ -267,14 +294,7 @@ struct InlineDpCardStack: View {
                 }
                 .padding(8)
                 .frame(width: width, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(fill ?? resolvedPalette.artFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(resolvedPalette.text.opacity(0.12))
-                )
+                .background(ArtCardBackground(fill: fill ?? resolvedPalette.artFill, palette: resolvedPalette))
             }
         }
         .frame(width: width, height: targetHeight, alignment: .leading)
@@ -301,7 +321,7 @@ struct ChapterCommentsSection: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
     private var resolvedTint: Color { tint ?? resolvedPalette.glassTint }
@@ -504,7 +524,7 @@ struct AllChapterCommentsSheet: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
     private var activeMarkers: [DpMarker] {
@@ -788,7 +808,7 @@ struct ChapterDiscussSheet: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
 
@@ -919,7 +939,7 @@ struct QuoteOriginalCard: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
 
@@ -958,7 +978,7 @@ struct CommentAvatarView: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
 
@@ -997,7 +1017,7 @@ struct GodCommentCard: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
 
@@ -1043,7 +1063,7 @@ struct GodCommentArtCard: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
 
@@ -1078,14 +1098,7 @@ struct GodCommentArtCard: View {
         .padding(.vertical, 10)
         .frame(width: width, alignment: .leading)
         .frame(width: width, height: targetHeight, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(fill ?? resolvedPalette.artFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(resolvedPalette.text.opacity(0.12))
-        )
+        .background(ArtCardBackground(fill: fill ?? resolvedPalette.artFill, palette: resolvedPalette))
     }
 }
 
@@ -1108,7 +1121,7 @@ struct Top3CommentsArtCard: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
 
@@ -1191,13 +1204,6 @@ struct Top3CommentsArtCard: View {
         .padding(14)
         .frame(width: width, alignment: .leading)
         .frame(width: width, height: targetHeight, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(fill ?? resolvedPalette.artFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(resolvedPalette.text.opacity(0.12))
-        )
+        .background(ArtCardBackground(fill: fill ?? resolvedPalette.artFill, palette: resolvedPalette))
     }
 }

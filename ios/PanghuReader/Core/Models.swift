@@ -8,7 +8,79 @@ struct APIEnvelope<T: Decodable>: Decodable {
 
 struct APIError: LocalizedError {
     let message: String
-    var errorDescription: String? { message }
+    /// 失败时对应的 HTTP 状态码（无状态码的失败为 nil）。
+    /// 回退逻辑靠它判断：新端点在老后端（2.0.15）上不存在会返回 404，
+    /// 调用方据此走旧接口。
+    let statusCode: Int?
+
+    init(message: String, statusCode: Int? = nil) {
+        self.message = message
+        self.statusCode = statusCode
+    }
+
+    /// 新端点是否“不存在于老后端”（HTTP 404），调用方据此回退到旧接口。
+    var isNotFound: Bool { statusCode == 404 }
+}
+
+/// POST /reader3/saveBookGroupIds 的返回：事务写完，moved 为成功移组的本数，
+/// notFound 为书架上找不到的 bookUrl（调用方保留这些书的选择并提示）。
+struct SaveBookGroupIdsResult: Decodable {
+    var moved: Int = 0
+    var notFound: [String] = []
+    var groupId: Int = 0
+}
+
+/// POST /reader3/getBookSourceLite 的返回：与 getBookSourceList 同款元数据，
+/// 不含 html；编辑书源仍走旧 getBookSource 拿全文。
+struct BookSourceLite: Decodable {
+    var bookSourceUrl: String = ""
+    var bookSourceName: String = ""
+    var bookSourceGroup: String?
+    var bundle: String?
+    var enabled: Bool = true
+    // 注意：后端 liteSource 里 type 是字符串（"webview"/"rule"），不是数字，
+    // 与 BookSourceRow 一致；写成 Int 会让整条解码失败。
+    var type: String = "rule"
+    var invalid: Bool = false
+    var hasKey: Bool = false
+    var keyHint: String?
+    var keyCheck: BookSourceKeyCheck?
+    var hasExplore: Bool = false
+    var requiresKey: Bool = false
+}
+
+/// 书源密钥检测结果（getBookSourceLite 里 keyCheck 的形态；
+/// 后端 _keyCheck 是 {valid, message, checkedAt: 毫秒时间戳}）。
+struct BookSourceKeyCheck: Decodable {
+    var valid: Bool = false
+    var message: String?
+    var checkedAt: Int?
+}
+
+/// POST /reader3/checkSourceKeys 的返回（新后端，分片/进度/取消）：
+/// 同步跑完才返回；runId 由客户端生成传入，用于轮询进度与取消。
+struct CheckSourceKeysResult: Decodable {
+    var runId: String?
+    var checked: Int = 0
+    var cancelled: Bool = false
+    var results: [CheckSourceKeyResult] = []
+}
+
+struct CheckSourceKeyResult: Decodable {
+    var bookSourceUrl: String = ""
+    var valid: Bool = false
+    var message: String?
+    // 后端 _keyCheck.checkedAt 是毫秒时间戳（数字），不是字符串。
+    var checkedAt: Int?
+}
+
+/// GET /reader3/checkSourceKeysProgress?runId= 的返回。
+struct CheckSourceKeysProgress: Decodable {
+    var runId: String?
+    var done: Int = 0
+    var total: Int = 0
+    var cancelled: Bool = false
+    var finished: Bool = false
 }
 
 extension KeyedDecodingContainer {

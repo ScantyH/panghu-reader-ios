@@ -160,15 +160,15 @@ struct APIClient {
                 if envelope.errorMsg == "NEED_LOGIN" {
                     NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
                 }
-                throw APIError(message: envelope.errorMsg ?? "请求失败")
+                throw APIError(message: envelope.errorMsg ?? "请求失败", statusCode: http.statusCode)
             }
             guard let value = envelope.data else {
-                throw APIError(message: "服务端返回空数据（HTTP \(http.statusCode)）")
+                throw APIError(message: "服务端返回空数据（HTTP \(http.statusCode)）", statusCode: http.statusCode)
             }
             return value
         }
         let text = String(data: data, encoding: .utf8) ?? ""
-        throw APIError(message: "响应格式不对（HTTP \(http.statusCode)）\(text.prefix(80))")
+        throw APIError(message: "响应格式不对（HTTP \(http.statusCode)）\(text.prefix(80))", statusCode: http.statusCode)
     }
 
     /// PF-23：幂等读请求（GET 与标记为 idempotent 的 POST）走去重 + 重试；
@@ -184,15 +184,15 @@ struct APIClient {
                     if envelope.errorMsg == "NEED_LOGIN" {
                         NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
                     }
-                    throw APIError(message: envelope.errorMsg ?? "请求失败")
+                    throw APIError(message: envelope.errorMsg ?? "请求失败", statusCode: statusCode)
                 }
                 guard let value = envelope.data else {
-                    throw APIError(message: "服务端返回空数据（HTTP \(statusCode)）")
+                    throw APIError(message: "服务端返回空数据（HTTP \(statusCode)）", statusCode: statusCode)
                 }
                 return value
             }
             let text = String(data: data, encoding: .utf8) ?? ""
-            throw APIError(message: "响应格式不对（HTTP \(statusCode)）\(text.prefix(80))")
+            throw APIError(message: "响应格式不对（HTTP \(statusCode)）\(text.prefix(80))", statusCode: statusCode)
         } catch let error as APIError {
             logFailure(request, error.message)
             throw error
@@ -252,7 +252,7 @@ struct APIClient {
                 let (data, response) = try await APIClient.session.data(for: request)
                 let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if (500...599).contains(statusCode) {
-                    lastError = APIError(message: "服务端错误（HTTP \(statusCode)）")
+                    lastError = APIError(message: "服务端错误（HTTP \(statusCode)）", statusCode: statusCode)
                     continue
                 }
                 return (data, statusCode)
@@ -299,7 +299,8 @@ struct APIClient {
         // 传了 timeout 的长耗时接口走 longSession：共享 session 的
         // timeoutIntervalForResource（180 秒）会先掐断请求。
         let session = timeout == nil ? APIClient.session : APIClient.longSession
-        let (data, _) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
         if let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyPayload>.self, from: data),
            envelope.isSuccess == false {
             if envelope.errorMsg == "NEED_LOGIN" {
@@ -307,7 +308,20 @@ struct APIClient {
             }
             let message = envelope.errorMsg ?? "请求失败"
             logFailure(request, message)
-            throw APIError(message: message)
+            throw APIError(message: message, statusCode: statusCode)
+        }
+        // 老后端对不存在的路由返回 404 + {"error":"not found"}（非信封体）：
+        // 以前这里直接返回 true（静默成功），新端点的回退判断全靠这个状态码，
+        // 必须抛出来，调用方才能按 isNotFound 走旧接口。
+        if statusCode == 404 {
+            let message = "接口不存在（HTTP 404）"
+            logFailure(request, message)
+            throw APIError(message: message, statusCode: 404)
+        }
+        if statusCode >= 400 {
+            let message = "请求失败（HTTP \(statusCode)）"
+            logFailure(request, message)
+            throw APIError(message: message, statusCode: statusCode)
         }
         return true
     }
@@ -320,13 +334,13 @@ struct APIClient {
         }
         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             let text = String(data: data, encoding: .utf8) ?? ""
-            throw APIError(message: "响应不是 JSON（HTTP \(http.statusCode)）\(text.prefix(80))")
+            throw APIError(message: "响应不是 JSON（HTTP \(http.statusCode)）\(text.prefix(80))", statusCode: http.statusCode)
         }
         if let success = object["isSuccess"] as? Bool, !success {
             if object["errorMsg"] as? String == "NEED_LOGIN" {
                 NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
             }
-            throw APIError(message: object["errorMsg"] as? String ?? "请求失败")
+            throw APIError(message: object["errorMsg"] as? String ?? "请求失败", statusCode: http.statusCode)
         }
         return object["data"] ?? NSNull()
     }
@@ -367,6 +381,14 @@ struct APIClient {
 
     func bookshelf() async throws -> [Book] {
         try await get("reader3/getBookshelf")
+    }
+
+    /// 按 bookUrl 查单本书（新端点，2.0.16）：只返回这一本，不拉全量书架。
+    /// 老后端（2.0.15）没有这个端点，会返回 404——调用方捕获
+    /// `APIError.isNotFound` 后回退到 bookshelf() 全量再过滤。
+    /// 幂等读：去重 + 重试。
+    func bookByUrl(_ bookUrl: String) async throws -> Book {
+        try await post("reader3/getBookByUrl", body: ["bookUrl": bookUrl], idempotent: true)
     }
 
     func groups() async throws -> [BookGroup] {
@@ -464,6 +486,16 @@ struct APIClient {
         try await postIgnoringResult("reader3/saveBookGroupId", body: ["bookUrl": bookUrl, "groupId": groupId])
     }
 
+    /// 单请求批量移组（新端点，2.0.16）：一次移完，事务写完才返回
+    /// {moved, notFound, groupId}；notFound 是书架上找不到的 bookUrl。
+    /// 老后端（2.0.15）没有这个端点，会返回 404——调用方捕获
+    /// `APIError.isNotFound` 后回退到逐个 saveBookGroupId。
+    /// 必须用 typed post（不要用 postIgnoringResult），否则拿不到
+    /// moved/notFound。
+    func saveBookGroupIds(bookUrls: [String], groupId: Int) async throws -> SaveBookGroupIdsResult {
+        try await post("reader3/saveBookGroupIds", body: ["bookUrls": bookUrls, "groupId": groupId])
+    }
+
     func sourceBundles() async throws -> [SourceBundle] {
         try await get("reader3/getSourceBundles")
     }
@@ -480,10 +512,12 @@ struct APIClient {
     }
 
     func saveBookmark(book: Book, index: Int, title: String, paragraph: Int = 0, excerpt: String = "") async throws {
-        // CT-B04：后端 saveBookmark 是纯 INSERT、无去重，同一章连点会存多条。
-        // 先查已有列表，同一章已有书签就直接返回（幂等），不再重复发请求。
-        // 列表拉不到时（断网等）仍按旧行为保存，避免离线加书签被静默吞掉；
-        // 后端按 bookUrl + chapterIndex 做 upsert 才是彻底修法。
+        // CT-B04：老后端 saveBookmark 是纯 INSERT、无去重，同一章连点会存多条，
+        // 所以先查已有列表，同一章已有书签就直接返回（幂等），不再重复发请求。
+        // 列表拉不到时（断网等）仍按旧行为保存，避免离线加书签被静默吞掉。
+        // 新后端（2.0.16）已按 bookUrl + chapterIndex 做 upsert，重复保存
+        // 不会再产生多条；这层客户端预检留作保险（老后端仍需要它），
+        // 调用方式不变，不用改。
         // PF-25：核对——审计称“加书签前先 GET 全量书架”，实际源码是先
         // GET 全量书签列表（bookmarks()），书架并不参与。改为内存缓存：
         // 同一会话内多次加书签共用一次拉取；命中缓存且已存在直接返回；
@@ -524,6 +558,16 @@ struct APIClient {
 
     func sourceList() async throws -> [BookSourceRow] {
         try await get("reader3/getBookSourceList")
+    }
+
+    /// 轻量书源详情（新端点，2.0.16）：只返回元数据（不含 html），
+    /// 比 getBookSource 少传一个 html 字段，列表/详情页展示用它就够了；
+    /// 编辑书源仍走旧 getBookSource 拿全文。
+    /// 老后端（2.0.15）没有这个端点，会返回 404——调用方捕获
+    /// `APIError.isNotFound` 后回退到 bookSourceRaw 再映射成 Lite。
+    /// 幂等读：去重 + 重试。
+    func bookSourceLite(url: String) async throws -> BookSourceLite {
+        try await post("reader3/getBookSourceLite", body: ["bookSourceUrl": url], idempotent: true)
     }
 
     func setSourceEnabled(url: String, enabled: Bool) async throws {
@@ -793,15 +837,26 @@ struct APIClient {
     /// 不补这一步组内书会成孤儿（在“全部”里可见，在“未分组”里看不到）。
     /// 返回移组失败的本数（0 表示全部成功）。
     func moveBooksToUngrouped(_ books: [Book]) async -> Int {
-        var failed = 0
-        for book in books {
-            do {
-                try await saveBookGroupId(bookUrl: book.bookUrl, groupId: 0)
-            } catch {
-                failed += 1
+        guard !books.isEmpty else { return 0 }
+        do {
+            let result = try await saveBookGroupIds(
+                bookUrls: books.map(\.bookUrl), groupId: 0
+            )
+            return books.count - result.moved
+        } catch let error as APIError where error.isNotFound {
+            // 老后端没有批量端点：逐个走旧接口。
+            var failed = 0
+            for book in books {
+                do {
+                    try await saveBookGroupId(bookUrl: book.bookUrl, groupId: 0)
+                } catch {
+                    failed += 1
+                }
             }
+            return failed
+        } catch {
+            return books.count
         }
-        return failed
     }
 
     // MARK: - RSS

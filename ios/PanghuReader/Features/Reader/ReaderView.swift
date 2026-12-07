@@ -1430,7 +1430,8 @@ struct ReaderView: View {
         for card in cards where dpCardImages[card.src] == nil {
             let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
             if let cached = DpCardImageStore.shared.cleanedImage(
-                namespace: namespace, reference: reference
+                namespace: namespace, reference: reference,
+                accent: UIColor(palette.accent)
             ) {
                 dpCardImages[card.src] = cached
                 failedDpCardNamespaces.remove(namespace)
@@ -1473,7 +1474,8 @@ struct ReaderView: View {
     private func loadDpCardImage(_ card: DpCard) async -> UIImage? {
         await DpCardImageLoader.load(
             card: card, provider: provider,
-            reference: UIColor(palette.artFill)
+            reference: UIColor(palette.artFill),
+            accent: UIColor(palette.accent)
         )
     }
 
@@ -1521,7 +1523,9 @@ struct ReaderView: View {
         parts.append(String(lineHeight))
         parts.append(fontName)
         parts.append("\(UIScreen.main.scale)")
-        return "artv5|" + ReaderArtIdentity.hash(parts)
+        // artv6：ArtCard 背景改成“底色 + 顶部高光渐变 + accent 描边”
+        //（原 artv5 是纯底色 + text 描边），旧位图必须失效重渲。
+        return "artv6|" + ReaderArtIdentity.hash(parts)
     }
 
     private func inlineDpCardImage(_ cards: [DpCard], width: CGFloat, images: [String: UIImage]? = nil) -> UIImage? {
@@ -2751,8 +2755,7 @@ struct ReaderView: View {
             base: base,
             text: text,
             isDark: isDark,
-            scrimOpacity: sample?.scrimOpacity ?? 0,
-            forcePurpleAccent: !customBackground && theme == .lilac
+            scrimOpacity: sample?.scrimOpacity ?? 0
         )
     }
 
@@ -4378,7 +4381,8 @@ struct ReaderView: View {
         for card in normalizedCards {
             let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
             if let cached = DpCardImageStore.shared.cleanedImage(
-                namespace: namespace, reference: reference
+                namespace: namespace, reference: reference,
+                accent: UIColor(palette.accent)
             ) {
                 sourceImages[card.src] = cached
             }
@@ -4823,11 +4827,8 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         return tintBaseColor.opacity(0.35)
     }
 
-    /// 标题/徽标用的紫色（需求 3「本章说 96」标题、需求 4「热评」徽标共用）：
-    /// 截图里的紫色文字，不是玻璃 tint，不走 glassTint 管线；深色主题提亮一档。
-    var accentPurple: Color { // legacy fallback; new UI uses ReaderPalette.accent
-        isDark ? Color(red: 0.72, green: 0.55, blue: 0.95) : Color(red: 0.55, green: 0.35, blue: 0.85)
-    }
+    /// 标题/徽标色一律走 ReaderPalette.accent（从当前背景派生），
+    /// 不再保留写死紫色的 legacy fallback。
 
     /// 卷页位图卡片的近似底色（不是真玻璃）：取样色/主题底色朝文字色
     /// 混 6%（淡紫约加深 3–5%）；深色主题朝浅色字混 10% 微微提亮。

@@ -127,4 +127,115 @@ extension UIImage {
         guard let output = context.makeImage() else { return source }
         return UIImage(cgImage: output, scale: source.scale, orientation: source.imageOrientation)
     }
+
+    /// 把卡片图里高饱和的红/绿徽标像素重映射到当前主题强调色色相。
+    /// 后端下发的卡片图自带红「神评」/绿「本章讨论」徽标：去白只能去底色、
+    /// 改不了徽标色；这里按色相替换（明度不变，饱和度取两者较小值），
+    /// 让徽标跟随阅读背景走——紫底变紫、黄底变黄，绝不写死紫色。
+    /// 安全门：只有“白底/透明占比 > 50% 且候选像素 < 不透明像素 20%”
+    /// 的图才处理（典型卡片图），否则原图返回，避免误伤图内彩色插画；
+    /// 半透明像素（alpha < 200）不动，避免 premultiplied 颜色失真。
+    func recoloringBadgePixels(accent: UIColor) -> UIImage {
+        let maxDimension: CGFloat = 1600
+        let source: UIImage
+        if max(size.width * scale, size.height * scale) > maxDimension {
+            let ratio = maxDimension / max(size.width * scale, size.height * scale)
+            let target = CGSize(width: size.width * ratio, height: size.height * ratio)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            format.opaque = false
+            source = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                draw(in: CGRect(origin: .zero, size: target))
+            }
+        } else {
+            source = self
+        }
+        guard let cgImage = source.cgImage else { return source }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0, width * height <= 4_000_000 else { return source }
+
+        var accentHue: CGFloat = 0, accentSaturation: CGFloat = 0
+        var accentBrightness: CGFloat = 0, accentAlpha: CGFloat = 0
+        guard accent.getHue(&accentHue, saturation: &accentSaturation,
+                            brightness: &accentBrightness, alpha: &accentAlpha) else { return source }
+
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        guard let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return source }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        func hueOf(r: CGFloat, g: CGFloat, b: CGFloat) -> (hue: CGFloat, saturation: CGFloat, value: CGFloat) {
+            let maxV = max(r, max(g, b))
+            let minV = min(r, min(g, b))
+            let delta = maxV - minV
+            let saturation: CGFloat = maxV == 0 ? 0 : delta / maxV
+            var hue: CGFloat = 0
+            if delta > 0 {
+                if maxV == r { hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6) }
+                else if maxV == g { hue = (b - r) / delta + 2 }
+                else { hue = (r - g) / delta + 4 }
+                hue /= 6
+                if hue < 0 { hue += 1 }
+            }
+            return (hue, saturation, maxV)
+        }
+
+        func isBadgePixel(r: CGFloat, g: CGFloat, b: CGFloat, a: UInt8) -> Bool {
+            guard a >= 200 else { return false }
+            let (hue, saturation, _) = hueOf(r: r, g: g, b: b)
+            guard saturation > 0.35 else { return false }
+            let isRed = hue >= 0.95 || hue < 0.08
+            let isGreen = hue >= 0.25 && hue < 0.45
+            return isRed || isGreen
+        }
+
+        // 先计数：白底/透明占比与候选像素占比，决定是否启用重映射。
+        var opaqueCount = 0
+        var whiteCount = 0
+        var candidateCount = 0
+        for index in 0..<(width * height) {
+            let offset = index * 4
+            let a = pixels[offset + 3]
+            if a < 8 { whiteCount += 1; continue }
+            opaqueCount += 1
+            let r = CGFloat(pixels[offset]) / 255
+            let g = CGFloat(pixels[offset + 1]) / 255
+            let b = CGFloat(pixels[offset + 2]) / 255
+            if r >= 0.9 && g >= 0.9 && b >= 0.9 { whiteCount += 1 }
+            if isBadgePixel(r: r, g: g, b: b, a: a) { candidateCount += 1 }
+        }
+        guard opaqueCount > 0,
+              Double(whiteCount) / Double(width * height) > 0.5,
+              Double(candidateCount) / Double(opaqueCount) < 0.2 else { return source }
+
+        for index in 0..<(width * height) {
+            let offset = index * 4
+            let a = pixels[offset + 3]
+            guard a >= 200 else { continue }
+            let r = CGFloat(pixels[offset]) / 255
+            let g = CGFloat(pixels[offset + 1]) / 255
+            let b = CGFloat(pixels[offset + 2]) / 255
+            guard isBadgePixel(r: r, g: g, b: b, a: a) else { continue }
+            let (_, saturation, value) = hueOf(r: r, g: g, b: b)
+            let newSaturation = min(saturation, accentSaturation)
+            let color = UIColor(hue: accentHue, saturation: newSaturation, brightness: value, alpha: 1)
+            var nr: CGFloat = 0, ng: CGFloat = 0, nb: CGFloat = 0, na: CGFloat = 0
+            guard color.getRed(&nr, green: &ng, blue: &nb, alpha: &na) else { continue }
+            pixels[offset] = UInt8((nr * 255).rounded())
+            pixels[offset + 1] = UInt8((ng * 255).rounded())
+            pixels[offset + 2] = UInt8((nb * 255).rounded())
+        }
+
+        guard let output = context.makeImage() else { return source }
+        return UIImage(cgImage: output, scale: source.scale, orientation: source.imageOrientation)
+    }
 }

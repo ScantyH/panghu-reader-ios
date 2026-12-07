@@ -20,7 +20,7 @@ struct DpPanelView: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
 
@@ -471,7 +471,7 @@ struct DpCommentCard: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+            scrimOpacity: 0
         )
     }
 

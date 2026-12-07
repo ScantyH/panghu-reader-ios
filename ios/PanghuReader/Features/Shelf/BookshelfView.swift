@@ -597,6 +597,11 @@ struct BookshelfView: View {
 
     private func moveSelected(to groupId: Int) async {
         let targets = books.filter { selected.contains($0.bookUrl) }
+        guard !targets.isEmpty else {
+            selected.removeAll()
+            selecting = false
+            return
+        }
         if session.localMode {
             let name = groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil
             for book in targets {
@@ -607,8 +612,31 @@ struct BookshelfView: View {
                 }
             }
         } else if let client = session.client {
-            for book in targets {
-                try? await client.saveBookGroupId(bookUrl: book.bookUrl, groupId: groupId)
+            do {
+                let result = try await client.saveBookGroupIds(
+                    bookUrls: targets.map(\.bookUrl), groupId: groupId
+                )
+                if !result.notFound.isEmpty {
+                    // 批量移组只写了其中一部分：书架上找不到的书没动过，
+                    // 保留它们的选择并提示，不退出选择模式，方便用户重试。
+                    selected = Set(result.notFound)
+                    self.error = "\(result.notFound.count) 本不在书架上，未移动"
+                    errorFromLoad = false
+                    await load()
+                    return
+                }
+            } catch let error as APIError where error.isNotFound {
+                // 老后端（2.0.15）没有批量端点：逐个走旧接口。
+                for book in targets {
+                    try? await client.saveBookGroupId(bookUrl: book.bookUrl, groupId: groupId)
+                }
+            } catch {
+                // 批量移组整体失败：书没动过（随后 load() 会刷新确认），
+                // 用横幅提示，并且不清空选择、不退出选择模式，方便用户重试。
+                self.error = "移组失败：\(error.localizedDescription)"
+                errorFromLoad = false
+                await load()
+                return
             }
         }
         selected.removeAll()

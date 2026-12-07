@@ -19,8 +19,7 @@ struct DpCardView: View {
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text,
-            isDark: theme.isDark, scrimOpacity: 0,
-            forcePurpleAccent: theme == .lilac
+            isDark: theme.isDark, scrimOpacity: 0
         )
     }
 
@@ -42,9 +41,9 @@ struct DpCardView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(8)
-        .panghuGlass(cornerRadius: 14, tint: tint ?? resolvedPalette.glassTint)
+        .panghuGlass(cornerRadius: 18, tint: tint ?? resolvedPalette.glassTint)
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(resolvedPalette.text.opacity(0.12))
         )
         .task(id: "\(card.src)|\(resolvedPalette.signature)|\(attempt)") { await load() }
@@ -80,7 +79,8 @@ struct DpCardView: View {
         image = await DpCardImageLoader.load(
             card: card,
             provider: provider,
-            reference: UIColor(resolvedPalette.artFill)
+            reference: UIColor(resolvedPalette.artFill),
+            accent: UIColor(resolvedPalette.accent)
         )
     }
 }

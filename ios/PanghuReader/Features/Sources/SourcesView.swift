@@ -1009,34 +1009,67 @@ struct SourcesView: View {
         }
     }
 
-    /// PF-29：密钥检测加取消与进度。取消会传导到 URLSessionTask
-    /// （Task 取消 → data(for:) 取消），半成品状态随 defer 清理；
-    /// 服务端已开始的检测仍会继续跑（客户端拦不住），文案会说明。
-    /// 分片说明：后端 checkSourceKeys 不接受书源子集参数（核对
-    /// reader-panghu reader3.js：每次全量检测带密钥的源），iOS 侧
-    /// 无法真分片；只能给总数 + 用时 + 取消。真分片需后端支持
-    /// bookSourceUrls 参数（见汇报）。
+    /// PF-29：密钥检测加取消与进度。新后端（2.0.16）：POST 带 runId
+    ///（concurrency 默认 5）同步跑完，客户端把 POST 放在后台 Task，
+    /// 同时每 2 秒轮询进度端点刷新 done/total；取消按钮取消本地 Task
+    /// 后还会调 cancel 端点，让服务端停掉本次检测（老后端没有取消端点，
+    /// 404 时忽略；老后端检测仍会跑完，下次刷新可见结果）。
+    /// 老后端识别：同路径老接口只返回 {checked, results}、不返回 runId——
+    /// 响应里没有 runId 就是老后端，本次检测已跑完，直接刷新列表，
+    /// 绝不能再调一次旧阻塞接口。
+    /// 分片：后端现已接受 bookSourceUrls/shardIndex/shardCount/concurrency，
+    /// 本页先做单 run 全量 + 轮询 + 真取消；只测选中源/多客户端分摊的
+    /// 分片调用后续再接。
     private func checkKeys() async {
         guard let client = session.client else { return }
         guard !busy else { return }
         busy = true
         keyCheckTotal = sources.filter(\.hasKey).count
         keyCheckStartedAt = Date()
+        let runId = UUID().uuidString
         // 文案与实际行为一致：这是同步等结果的检测，不是“提交后稍后看”。
         busyMessage = "正在逐个检测书源密钥（共 \(keyCheckTotal) 个带密钥书源），请稍候"
+        // 进度轮询：每 2 秒问一次服务端 done/total；POST 跑完或取消即停。
+        // 老后端没有进度端点，第一次轮询 404 就停（检测本身还在跑，等 POST 返回）。
+        let poller = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled else { break }
+                do {
+                    let progress = try await client.checkSourceKeysProgress(runId: runId)
+                    if progress.total > 0 {
+                        keyCheckTotal = progress.total
+                        busyMessage = "正在检测书源密钥 \(progress.done)/\(progress.total)…"
+                    }
+                    if progress.finished || progress.cancelled { break }
+                } catch let error as APIError where error.isNotFound {
+                    break
+                } catch {
+                    // 进度查询失败不中断检测（POST 还在跑），下次再问。
+                }
+            }
+        }
         defer {
+            poller.cancel()
             busy = false
             busyMessage = nil
             keyCheckStartedAt = nil
             checkKeysTask = nil
         }
         do {
-            try await client.checkSourceKeys()
-            await load(force: true)
-            message = "密钥检测完成，书源状态已刷新"
+            let result = try await client.startCheckSourceKeys(runId: runId)
+            if result.cancelled {
+                message = "已取消密钥检测"
+            } else {
+                // 新后端返回 runId、老后端不返回：两种都已跑完，直接刷新列表。
+                await load(force: true)
+                message = "密钥检测完成，书源状态已刷新"
+            }
         } catch {
             if Task.isCancelled {
-                message = "已取消密钥检测，服务端已开始的检测仍会继续跑，下次刷新可见结果"
+                // 真取消：通知服务端停掉本次检测（老后端没有取消端点，404 忽略）。
+                Task { try? await client.cancelCheckSourceKeys(runId: runId) }
+                message = "已取消密钥检测，服务端正在停掉本次检测"
             } else {
                 message = error.localizedDescription
             }

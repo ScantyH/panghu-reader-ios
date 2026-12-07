@@ -14,28 +14,32 @@ enum DpCardImageLoader {
         )
     }
 
+    /// accent：当前主题派生的强调色（ReaderPalette.accent），用于把后端卡片图
+    /// 里自带的红/绿徽标重映射到主题色；nil 时只去白、不重映射。
+    /// 滚动与卷页共用同一 cleaned 结果，一次改两处生效。
     static func load(
         card: DpCard,
         provider: (any ReaderDataProvider)?,
         reference: UIColor,
+        accent: UIColor? = nil,
         targetWidth: CGFloat = 390
     ) async -> UIImage? {
         let namespace = namespace(card: card, provider: provider)
         if let cleaned = DpCardImageStore.shared.cleanedImage(
-            namespace: namespace, reference: reference
+            namespace: namespace, reference: reference, accent: accent
         ) {
             return cleaned
         }
         if let raw = DpCardImageStore.shared.rawImage(namespace: namespace) {
-            let cleaned = await clean(raw, reference: reference)
-            DpCardImageStore.shared.setCleaned(cleaned, namespace: namespace, reference: reference)
+            let cleaned = await clean(raw, reference: reference, accent: accent)
+            DpCardImageStore.shared.setCleaned(cleaned, namespace: namespace, reference: reference, accent: accent)
             return cleaned
         }
         guard let data = await fetchData(card: card, provider: provider) else { return nil }
         if let raw = UIImage(data: data) {
             DpCardImageStore.shared.setRaw(raw, namespace: namespace)
-            let cleaned = await clean(raw, reference: reference)
-            DpCardImageStore.shared.setCleaned(cleaned, namespace: namespace, reference: reference)
+            let cleaned = await clean(raw, reference: reference, accent: accent)
+            DpCardImageStore.shared.setCleaned(cleaned, namespace: namespace, reference: reference, accent: accent)
             return cleaned
         }
         if let svg = String(data: data, encoding: .utf8), svg.contains("<svg") {
@@ -43,16 +47,18 @@ enum DpCardImageLoader {
                 svg: svg, targetWidth: targetWidth
             ) else { return nil }
             DpCardImageStore.shared.setRaw(raster, namespace: namespace)
-            let cleaned = await clean(raster, reference: reference)
-            DpCardImageStore.shared.setCleaned(cleaned, namespace: namespace, reference: reference)
+            let cleaned = await clean(raster, reference: reference, accent: accent)
+            DpCardImageStore.shared.setCleaned(cleaned, namespace: namespace, reference: reference, accent: accent)
             return cleaned
         }
         return nil
     }
 
-    private static func clean(_ image: UIImage, reference: UIColor) async -> UIImage {
+    private static func clean(_ image: UIImage, reference: UIColor, accent: UIColor? = nil) async -> UIImage {
         await Task.detached(priority: .utility) {
-            image.removingNearWhiteBackground(backgroundColor: reference)
+            let dewhitened = image.removingNearWhiteBackground(backgroundColor: reference)
+            guard let accent else { return dewhitened }
+            return dewhitened.recoloringBadgePixels(accent: accent)
         }.value
     }
 

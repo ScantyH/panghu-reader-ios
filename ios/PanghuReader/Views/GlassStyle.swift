@@ -174,8 +174,11 @@ struct ReaderPalette: Equatable {
         ].joined(separator: "|")
     }
 
+    /// 强调色一律从当前阅读背景派生（见 derivedAccent：取背景主色色相，
+    /// 近无色底才 fallback 到紫色相）；绝不在任何主题写死紫色——淡紫主题
+    /// 的 accent 本来就是紫色系，因为 lilac 背景色相本身约 0.78。
     static func make(base: Color, text: Color, isDark: Bool,
-                     scrimOpacity: Double, forcePurpleAccent: Bool = false) -> ReaderPalette {
+                     scrimOpacity: Double) -> ReaderPalette {
         let dimmedBase = scrimOpacity > 0
             ? base.mixed(toward: .black, amount: CGFloat(scrimOpacity))
             : base
@@ -184,8 +187,7 @@ struct ReaderPalette: Equatable {
             toward: isDark ? .black : .white, amount: isDark ? 0.18 : 0.10
         )
         let accent = Self.derivedAccent(
-            base: dimmedBase, artFill: artFill, isDark: isDark,
-            forcePurple: forcePurpleAccent
+            base: dimmedBase, artFill: artFill, isDark: isDark
         )
         let onAccent = accent.contrastRatio(with: .white) >= accent.contrastRatio(with: .black)
             ? Color.white : Color.black
@@ -204,12 +206,7 @@ struct ReaderPalette: Equatable {
     }
 
     private static func derivedAccent(base: Color, artFill: Color,
-                                      isDark: Bool, forcePurple: Bool) -> Color {
-        if forcePurple {
-            return isDark
-                ? Color(red: 0.72, green: 0.55, blue: 0.95)
-                : Color(red: 0.55, green: 0.35, blue: 0.85)
-        }
+                                      isDark: Bool) -> Color {
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
         _ = UIColor(base).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
         if saturation < 0.08 {

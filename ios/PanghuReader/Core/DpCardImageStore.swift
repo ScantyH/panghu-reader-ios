@@ -2,13 +2,16 @@ import UIKit
 import CryptoKit
 
 /// 段评卡片图缓存：raw 原图与 cleaned 清洗图两层。
-/// cleaned key 含清洗版本 + palette artFill 参考色，换主题/背景不串旧色；
-/// raw key 含来源 namespace（resolved URL 去 token 后 hash / data 内容 hash），
-/// 换主题优先用 raw 本地重洗，不重新下载。内存按字节计 cost。
+/// cleaned key 含清洗版本 + palette artFill 参考色 + accent 强调色，
+/// 换主题/背景不串旧色；raw key 含来源 namespace（resolved URL 去 token
+/// 后 hash / data 内容 hash），换主题优先用 raw 本地重洗，不重新下载。
+/// 内存按字节计 cost。
 @MainActor
 final class DpCardImageStore {
     static let shared = DpCardImageStore()
-    static let cleaningVersion = "clean-v4"
+    // clean-v5：清洗链新增徽标重映射（红/绿徽标 → 主题 accent 色相），
+    // 旧 cleaned 图必须失效，否则红绿徽标继续显示。
+    static let cleaningVersion = "clean-v5"
 
     private let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -18,7 +21,7 @@ final class DpCardImageStore {
     }()
 
     private init() {
-        // v4：旧 v3 清洗图不带主题隔离，首次使用时清掉磁盘旧图；
+        // v5：清洗链改了（新增徽标重映射），首次使用时清掉磁盘旧图；
         // 标志在清理完成后才置位，清理失败下次重试。
         if !UserDefaults.standard.bool(forKey: Self.diskVersionKey) {
             if ReaderCache.clearAllCardImages() {
@@ -27,7 +30,7 @@ final class DpCardImageStore {
         }
     }
 
-    private static let diskVersionKey = "DpCardImageStore.diskVersion.v4"
+    private static let diskVersionKey = "DpCardImageStore.diskVersion.v5"
 
     private static func byteCost(of image: UIImage) -> Int {
         let width = Int(image.size.width * image.scale)
@@ -59,22 +62,31 @@ final class DpCardImageStore {
     }
 
     static func rawKey(namespace: String) -> String { "v4|raw|\(namespace)" }
-    static func cleanedKey(namespace: String, reference: UIColor) -> String {
+    static func cleanedKey(namespace: String, reference: UIColor, accent: UIColor? = nil) -> String {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         _ = reference.getRed(&r, green: &g, blue: &b, alpha: &a)
         let rgb = [r, g, b].map { String(Int(($0 * 255).rounded())) }.joined(separator: ",")
-        return "v4|cleaned|\(cleaningVersion)|\(rgb)|\(namespace)"
+        // accent 参与清洗结果（徽标重映射），必须进 key，否则换主题会串色。
+        let accentRgb: String
+        if let accent {
+            var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 0
+            _ = accent.getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
+            accentRgb = [ar, ag, ab].map { String(Int(($0 * 255).rounded())) }.joined(separator: ",")
+        } else {
+            accentRgb = "-"
+        }
+        return "v5|cleaned|\(cleaningVersion)|\(rgb)|\(accentRgb)|\(namespace)"
     }
 
     func rawImage(namespace: String) -> UIImage? { image(forKey: Self.rawKey(namespace: namespace)) }
-    func cleanedImage(namespace: String, reference: UIColor) -> UIImage? {
-        image(forKey: Self.cleanedKey(namespace: namespace, reference: reference))
+    func cleanedImage(namespace: String, reference: UIColor, accent: UIColor? = nil) -> UIImage? {
+        image(forKey: Self.cleanedKey(namespace: namespace, reference: reference, accent: accent))
     }
     func setRaw(_ image: UIImage, namespace: String) {
         set(image, forKey: Self.rawKey(namespace: namespace))
     }
-    func setCleaned(_ image: UIImage, namespace: String, reference: UIColor) {
-        set(image, forKey: Self.cleanedKey(namespace: namespace, reference: reference))
+    func setCleaned(_ image: UIImage, namespace: String, reference: UIColor, accent: UIColor? = nil) {
+        set(image, forKey: Self.cleanedKey(namespace: namespace, reference: reference, accent: accent))
     }
 
     private func image(forKey key: String) -> UIImage? {
