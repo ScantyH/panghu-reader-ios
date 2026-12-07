@@ -645,6 +645,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
     let turnMode: String
     @Binding var currentIndex: Int
     @Binding var boundaryRequest: Int
+    @Binding var cancelBoundaryRequest: Int
     let onPageChanged: (Int, Int) -> Void
     let onBoundary: (Bool) -> Void
     let onCenterTap: () -> Void
@@ -695,6 +696,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 context.coordinator.performBoundaryTurn(forward: forward)
             }
         }
+        // 取消请求必须在 isWaitingForBoundary 早退之前处理，否则等待中永远收不到。
+        if cancelBoundaryRequest != 0, cancelBoundaryRequest != context.coordinator.lastCancelRequest {
+            context.coordinator.lastCancelRequest = cancelBoundaryRequest
+            context.coordinator.cancelBoundary()
+        }
         let size = controller.view.bounds.size
         if size.width > 1, size.height > 1, size != context.coordinator.lastSize {
             context.coordinator.lastSize = size
@@ -725,6 +731,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         var chapterKey = ""
         var isWaitingForBoundary: Bool { pendingBoundary != nil }
         var lastSize: CGSize = .zero
+        var lastCancelRequest = 0
 
         var pageCount: Int { pageList.count }
 
@@ -780,6 +787,13 @@ struct CurlPagerView: UIViewControllerRepresentable {
             }
         }
 
+        /// 外层确认跨章加载失败（章节未切换）：取消挂起的边界翻页，
+        /// 让分页器立即恢复响应，不要等超时。
+        func cancelBoundary() {
+            pendingBoundary = nil
+            boundaryTurning = false
+        }
+
         /// 跨章节翻页：先让外层加载相邻章节，等真实页面准备好后由 `rebuild` 用系统分页动画翻过去。
         /// 旧实现先翻当前页快照、再加载章节，会在快照和真实页之间闪一下。
         func performBoundaryTurn(forward: Bool) {
@@ -789,8 +803,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
             pendingBoundary = forward ? 1 : -1
             parent.onBoundary(forward)
             // 外层加载失败/没有相邻章节时，别把整个分页器卡死在等待状态。
-            // 20 秒足够覆盖慢网络；预加载完成时通常 1 秒内就会重建。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            // 5 秒足够覆盖慢网络；预加载完成时通常 1 秒内就会重建。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
                 guard let self, self.pendingBoundary != nil else { return }
                 self.pendingBoundary = nil
                 self.boundaryTurning = false

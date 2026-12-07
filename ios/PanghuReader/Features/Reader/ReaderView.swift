@@ -118,6 +118,7 @@ struct ReaderView: View {
     @State private var curlViewSize: CGSize = .zero
     @State private var discussionsLoadedChapter = -1
     @State private var boundaryRequest = 0
+    @State private var cancelBoundaryRequest = 0
     @State private var curlTargetOffset = 0
     @State private var lastCurlChapter = -1
     /// 当前页的真实页首偏移（正文坐标，不含标题前缀，与 curlTargetOffset 同一坐标系）。
@@ -779,6 +780,7 @@ struct ReaderView: View {
                     turnMode: turnMode,
                     currentIndex: $curlPageIndex,
                     boundaryRequest: $boundaryRequest,
+                    cancelBoundaryRequest: $cancelBoundaryRequest,
                     onPageChanged: { page, _ in
                         if wantsLastPage, page < displayPages.count - 1 {
                             wantsLastPage = false
@@ -802,8 +804,15 @@ struct ReaderView: View {
                         guard chapters.indices.contains(target), boundaryLoadTarget == nil else { return }
                         boundaryLoadTarget = target
                         Task {
+                            let fromIndex = index
                             await loadChapter(target, startAtEnd: !forward)
                             boundaryLoadTarget = nil
+                            // 加载失败章节未切换：取消挂起的边界翻页，分页器立即恢复响应，
+                            // 并提示用户；成功切换时 rebuild 已处理 pendingBoundary，不取消。
+                            if index == fromIndex {
+                                cancelBoundaryRequest += 1
+                                if let message = error, !message.isEmpty { notice = message }
+                            }
                         }
                     },
                     onCenterTap: {
