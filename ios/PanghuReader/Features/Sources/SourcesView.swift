@@ -52,6 +52,8 @@ struct SourcesView: View {
     @State private var checkKeysTask: Task<Void, Never>?
     @State private var keyCheckTotal = 0
     @State private var keyCheckStartedAt: Date?
+    /// PF-30：导入任务句柄（取消用）。
+    @State private var importTask: Task<Void, Never>?
 
     private var groups: [String] {
         Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
@@ -106,7 +108,7 @@ struct SourcesView: View {
                 existingURLs: Set(sources.map(\.bookSourceUrl)),
                 sourceLabel: payload.label
             ) { chosen in
-                Task { await performImport(chosen) }
+                importTask = Task { await performImport(chosen) }
             }
         }
         .sheet(item: $editingSource) { source in
@@ -174,20 +176,26 @@ struct SourcesView: View {
             MultiDocumentPicker { urls in
                 showFileImport = false
                 Task {
+                    // PF-30：解析移到后台线程（Task.detached），主线程只接
+                    // 结果弹预览。大文件/多文件不再卡界面。
                     // 多个文件合并成一次预览：以前每个文件各约 0.4 秒后写 pendingImport，
                     // 后面的会覆盖前面的，用户最终只看到最后一个文件，前面静默丢失。
-                    var allItems: [Any] = []
-                    var labels: [String] = []
-                    var failed: [String] = []
-                    for url in urls {
-                        do {
-                            let items = try parseImportFile(url)
-                            allItems.append(contentsOf: items)
-                            labels.append(url.lastPathComponent)
-                        } catch {
-                            failed.append(url.lastPathComponent)
+                    let parsed = await Task.detached(priority: .userInitiated) {
+                        var allItems: [Any] = []
+                        var labels: [String] = []
+                        var failed: [String] = []
+                        for url in urls {
+                            do {
+                                let items = try Self.parseImportFile(url)
+                                allItems.append(contentsOf: items)
+                                labels.append(url.lastPathComponent)
+                            } catch {
+                                failed.append(url.lastPathComponent)
+                            }
                         }
-                    }
+                        return (allItems, labels, failed)
+                    }.value
+                    let (allItems, labels, failed) = parsed
                     if !allItems.isEmpty {
                         let label = labels.count == 1
                             ? labels[0]
@@ -400,9 +408,10 @@ struct SourcesView: View {
                                 .foregroundStyle(.tertiary)
                         }
                     }
-                    if checkKeysTask != nil {
-                        Button("取消检测", role: .destructive) {
+                    if checkKeysTask != nil || importTask != nil {
+                        Button("取消", role: .destructive) {
                             checkKeysTask?.cancel()
+                            importTask?.cancel()
                         }
                         .font(.footnote)
                     }
@@ -762,7 +771,8 @@ struct SourcesView: View {
     }
 
     /// 解析单个书源文件（只解析、不弹预览），供多文件合并预览共用。
-    private func parseImportFile(_ url: URL) throws -> [Any] {
+    /// PF-30：nonisolated，后台解析任务可直接调用，不触主线程。
+    private nonisolated static func parseImportFile(_ url: URL) throws -> [Any] {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
@@ -816,20 +826,46 @@ struct SourcesView: View {
         }
     }
 
+    /// PF-30：分片 POST（每批 50 个源），逐批回包更新进度；取消或某批
+    /// 失败时停下，已导入的批次保留（后端 saveBookSources 按批 upsert，
+    /// 重试只重发剩余部分即可）。核对：后端 saveBookSources 接受数组
+    /// body、无需新接口，前端循环调单条批量导入即可。
     private func performImport(_ items: [Any]) async {
         guard let client = session.client else { return }
         guard !items.isEmpty else { return }
         busy = true
-        do {
-            try await client.importSources(json: items)
-            await load(force: true)
-            showURLImport = false
+        busyMessage = "正在导入 0/\(items.count)…"
+        defer {
+            busy = false
+            busyMessage = nil
+            importTask = nil
+        }
+        var imported = 0
+        var failedBatch = false
+        var index = 0
+        while index < items.count {
+            if Task.isCancelled { break }
+            let chunk = Array(items[index..<min(index + 50, items.count)])
+            index += chunk.count
+            do {
+                try await client.importSources(json: chunk)
+                imported += chunk.count
+                busyMessage = "正在导入 \(imported)/\(items.count)…"
+            } catch {
+                failedBatch = true
+                break
+            }
+        }
+        await load(force: true)
+        showURLImport = false
+        if Task.isCancelled {
+            message = "已取消导入，已导入 \(imported) 个、剩余 \(items.count - imported) 个未导入"
+        } else if failedBatch {
+            message = "已导入 \(imported) 个，第 \(imported + 1) 个起的批次导入失败，可重试剩余部分"
+        } else {
             message = "已导入 \(items.count) 个书源"
             promptForMissingKeys()
-        } catch {
-            message = error.localizedDescription
         }
-        busy = false
     }
 
     private func resolveSourceCode(_ code: String, client: APIClient) async throws -> [Any] {
@@ -1110,7 +1146,7 @@ struct SourcesView: View {
     }
 
     /// 和后端一致：数组、{sources:[…]}、单个书源对象都接受。
-    private static func normalizeSources(_ json: Any) -> [Any] {
+    private nonisolated static func normalizeSources(_ json: Any) -> [Any] {
         SourceImportSupport.objects(json).filter { $0 is [String: Any] }
     }
 
