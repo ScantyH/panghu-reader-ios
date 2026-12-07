@@ -69,8 +69,9 @@ final class CoverCache {
         if let image = cached(url) { return image }
         let key = Self.cacheKey(for: url)
         if let existing = inFlight[key] { return await existing.value }
-        let task = Task<UIImage?, Never> {
-            await Self.fetch(url: url, key: key, folder: self.folder)
+        let folder = folder
+        let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+            await Self.fetch(url: url, key: key, folder: folder)
         }
         inFlight[key] = task
         let image = await task.value
