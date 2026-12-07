@@ -904,7 +904,7 @@ struct ReaderView: View {
                         // 而不是沿用旧页码；初次定位时 lastCurlChapter == -1，不走这支。
                         resetCurlAnchorForReflow()
                     }
-                    syncCurlPage(displayPages)
+                    syncCurlPage(displayPages, includeComments: wantsLastPage)
                 }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 40).onEnded { value in
@@ -1048,13 +1048,16 @@ struct ReaderView: View {
         return result
     }
 
-    private func syncCurlPage(_ pages: [CurlPage]) {
+    private func syncCurlPage(_ pages: [CurlPage], includeComments: Bool = false) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
         // 正文已无标题前缀，curlTargetOffset 与 page.start 同为正文坐标，直接比对。
         let target = curlTargetOffset
-        let textPages = pages.enumerated().filter { $0.element.kind == .text }
-        guard let match = textPages.last(where: { $0.element.start <= target }) ?? textPages.first else { return }
+        // 回上一章末尾（wantsLastPage）时要落到 displayPages 最后一页（含本章说）；
+        // 普通定位只在正文页里找，避免把本章说页当成正文页首。
+        // 注意：enumerated 在过滤前做，match.offset 才是页在 pages 里的真实下标。
+        let candidates = pages.enumerated().filter { includeComments || $0.element.kind == .text }
+        guard let match = candidates.last(where: { $0.element.start <= target }) ?? candidates.first else { return }
         let page = match.offset
         curlPageIndex = page
         chapterPage = page + 1
