@@ -150,7 +150,6 @@ final class LocalLibrary: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    @discardableResult
     /// 解析结果：书 + 封面（EPUB/DOCX 是原始封面数据，PDF 是首页缩略图；
     /// 封面写盘在主线程提交时做）。
     private struct ParsedLocalBook {

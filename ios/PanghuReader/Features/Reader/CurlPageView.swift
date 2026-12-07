@@ -821,7 +821,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             return
         }
         if context.coordinator.isWaitingForBoundary { return }
-        if context.coordinator.layoutIdentity != ObjectIdentifier(parent.layout)
+        if context.coordinator.layoutIdentity != ObjectIdentifier(self.layout)
             || context.coordinator.layoutPageStarts != pages.map(\.start)
             || context.coordinator.contentRevision != contentRevision {
             // 页数不变不等于布局没变：段评/卡片回填可能只改了页内内容（气泡、卡片图），
