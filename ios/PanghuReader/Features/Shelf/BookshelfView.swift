@@ -121,6 +121,24 @@ struct BookshelfView: View {
                     viewModeBar
                 }
                 .padding(.top, 2)
+                if session.localMode, let libraryError = library.loadError {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(libraryError)
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("重新加载") { library.reload() }
+                            .font(.footnote)
+                        Button { library.clearLoadError() } label: {
+                            Image(systemName: "xmark").font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
                 if showShelfSearch {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)

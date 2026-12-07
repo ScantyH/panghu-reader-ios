@@ -39,6 +39,11 @@ final class LocalLibrary: ObservableObject {
 
     @Published private(set) var books: [LocalBook] = []
     @Published private(set) var groups: [String] = []
+    /// 上次读取 library.json 失败时的说明（损坏/已从备份恢复），书架用来弹错。
+    @Published private(set) var loadError: String?
+    /// 上次读取因损坏失败、且内存里没书：save() 必须跳过，
+    /// 绝不能用空数组覆盖损坏文件。
+    private var corruptLoadFailed = false
 
     private let groupsKey = "local.bookGroups"
     private let folderName = "LocalLibrary"
@@ -50,6 +55,7 @@ final class LocalLibrary: ObservableObject {
     }
 
     private var libraryFile: URL { root.appendingPathComponent("library.json") }
+    private var backupFile: URL { root.appendingPathComponent("library.json.bak") }
     private var coversFolder: URL { root.appendingPathComponent("covers", isDirectory: true) }
 
     private init() {
@@ -63,17 +69,70 @@ final class LocalLibrary: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: libraryFile),
-              let list = try? JSONDecoder().decode([LocalBook].self, from: data) else {
-            books = []
+        loadError = nil
+        corruptLoadFailed = false
+        guard FileManager.default.fileExists(atPath: libraryFile.path) else {
+            // 还没有书库文件（首次启动）：不是损坏，内存保持原样。
             return
         }
-        books = list
+        if let data = try? Data(contentsOf: libraryFile),
+           let list = try? JSONDecoder().decode([LocalBook].self, from: data) {
+            books = list
+            return
+        }
+        // 主文件损坏：先把损坏文件另存，再试备份；内存里已有的书一律保留，
+        // 绝不能像以前那样直接 books = []。
+        preserveCorruptCopy()
+        if let backupData = try? Data(contentsOf: backupFile),
+           let backupList = try? JSONDecoder().decode([LocalBook].self, from: backupData) {
+            books = backupList
+            loadError = "本地书库主文件已损坏，已从备份恢复 \(backupList.count) 本；损坏文件已另存，请检查书是否齐全。"
+            return
+        }
+        loadError = "本地书库文件已损坏，书暂时无法读取；损坏文件已另存（library.json.corrupt-*），请勿删除。"
+        // 内存为空时绝不能让接下来的 save() 用空数组覆盖损坏文件。
+        corruptLoadFailed = books.isEmpty
     }
 
     private func save() {
+        // 上次读取因损坏失败、且内存里没书：跳过写盘，等用户处理。
+        guard !(corruptLoadFailed && books.isEmpty) else { return }
+        Self.writeLibrary(books, main: libraryFile, backup: backupFile)
+        corruptLoadFailed = false
+    }
+
+    /// 写盘前先备份：只有当前主文件还能正常解码时才刷新备份，
+    /// 损坏的主文件绝不能覆盖掉好的备份。
+    static func writeLibrary(_ books: [LocalBook], main: URL, backup: URL) {
+        if let current = try? Data(contentsOf: main),
+           (try? JSONDecoder().decode([LocalBook].self, from: current)) != nil {
+            try? FileManager.default.removeItem(at: backup)
+            try? FileManager.default.copyItem(at: main, to: backup)
+        }
         guard let data = try? JSONEncoder().encode(books) else { return }
-        try? data.write(to: libraryFile, options: .atomic)
+        try? data.write(to: main, options: .atomic)
+    }
+
+    /// 把损坏的主文件另存一份（library.json.corrupt-<时间>），只留最近 3 份。
+    private func preserveCorruptCopy() {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let target = root.appendingPathComponent("library.json.corrupt-\(formatter.string(from: Date()))")
+        try? FileManager.default.copyItem(at: libraryFile, to: target)
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return }
+        let corrupt = urls
+            .filter { $0.lastPathComponent.hasPrefix("library.json.corrupt-") }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for url in corrupt.dropLast(3) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// 用户在书架横幅上点“知道了”后清掉损坏提示。
+    func clearLoadError() {
+        loadError = nil
     }
 
     func coverURL(for book: LocalBook) -> URL? {
