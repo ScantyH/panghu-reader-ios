@@ -35,6 +35,9 @@ struct SourcesView: View {
     @State private var showNewSource = false
     @State private var keyPromptSource: BookSourceRow?
     @State private var keyQueue: [BookSourceRow] = []
+    /// 每个书源地址上未完成的开关请求：新拨动先取消旧请求，
+    /// 慢请求回包不再覆盖后拨动的状态。
+    @State private var toggleTasks: [String: Task<Void, Never>] = [:]
 
     private var groups: [String] {
         Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
@@ -604,17 +607,26 @@ struct SourcesView: View {
 
     private func toggle(_ source: BookSourceRow, _ value: Bool) {
         guard let client = session.client else { return }
+        // 同一书源快速连点：取消前一次未完成的请求，只保留最新一次；
+        // 完成（无论成功失败）后都重载列表，以服务端状态为准。
+        toggleTasks[source.bookSourceUrl]?.cancel()
         if let index = sources.firstIndex(where: { $0.bookSourceUrl == source.bookSourceUrl }) {
             sources[index].enabled = value
         }
-        Task {
+        let url = source.bookSourceUrl
+        let task = Task {
             do {
-                try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: value)
+                try await client.setSourceEnabled(url: url, enabled: value)
+                guard !Task.isCancelled else { return }
+                await load()
             } catch {
+                // 被新拨动取消的旧请求不报错、不回滚。
+                guard !Task.isCancelled else { return }
                 self.message = error.localizedDescription
                 await load()
             }
         }
+        toggleTasks[url] = task
     }
 
     private func allEnabled(_ items: [BookSourceRow]) -> Bool {
