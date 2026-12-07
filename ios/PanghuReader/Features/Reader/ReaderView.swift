@@ -2077,22 +2077,44 @@ struct ReaderView: View {
         return "color-\(theme.rawValue)"
     }
 
-    /// 把 A 系段号换算成分页用的 plain 系偏移（段长和 + 段间换行 + 标记）。
-    /// plain 坐标是 CurlPaginator.makeAttributed 的 plainMap 坐标：
-    /// 每段之间一个 "\n"（1 字符）；每处段评气泡占 2 字符（前导空格 + 附件）；
-    /// 每处神评论卡片占 2 字符（前导换行 + 附件）。卡片按“有图”计：
-    /// 图未加载时实际少 1 字符，误差在页内可忽略。只做恢复/保存的换算，不参与排版。
+    /// 把 A 系段号换算成分页用的 plain 系偏移（UTF-16 坐标，与 CurlPaginator.makeAttributed 的 plainMap 同系）。
+    /// 与 curlLayoutBody 逐项对齐：每段按 (NSString).length 计长（不用 String.count，
+    /// 字素簇会把 💬/emoji 这类代理对算成 1，plain 系是 UTF-16）；段间 "\n" 只在
+    /// 两段之间出现（章末没有）；段评气泡按实际拼入的 " 💬{count}/{段号}" 全长计
+    /// （6–12 个 UTF-16 单位，随数字位数变，不是固定 2）；神评卡片按实际拼入的
+    /// "\n\u{0003}CARD{段号}\u{0003}" 全长计（8–11 个单位，不是固定 2）。
+    /// 卡片只在图真正能渲染时才进正文（见 hasInlineCardMarker）：图未到时
+    /// curlLayoutBody 不拼 CARD 标记，这里也不计长度，否则锚点偏大。
+    /// 只做恢复/保存的换算，不参与排版。
     private func plainOffset(ofParagraph paragraph: Int) -> Int {
         let p = max(0, min(paragraph, paragraphs.count))
-        var offset = paragraphs.prefix(p).reduce(0) { $0 + $1.count }
-        offset += p // 每段之间一个 "\n" 换行
+        var offset = 0
         for i in 0..<p {
-            if sortedMarkers.contains(where: { $0.paragraph == i }) { offset += 2 }
-            let hasCard = dpCards.contains(where: { $0.paragraph == i })
-                || discussions.contains(where: { $0.marker.paragraph == i && $0.hot != nil })
-            if hasCard { offset += 2 }
+            offset += (paragraphs[i] as NSString).length
+            if let marker = sortedMarkers.first(where: { $0.paragraph == i }) {
+                offset += (" 💬\(marker.count)/\(i)" as NSString).length
+            }
+            if hasInlineCardMarker(at: i) {
+                offset += ("\n\u{0003}CARD\(i)\u{0003}" as NSString).length
+            }
+            if i + 1 < paragraphs.count { offset += 1 } // 段间 "\n"
         }
         return offset
+    }
+
+    /// 与 curlLayoutBody 完全一致的卡片入版判断：只有卡片图真正能渲染出来，
+    /// 正文里才有 CARD 标记。段评卡片要求全部原图已在 dpCardImages 里
+    /// （inlineDpCardImage 的放行条件）；神评卡片是本地渲染、无需等图，
+    /// 有 hot 讨论即入版。图还没到时正文里没有标记，这里也不计长度。
+    private func hasInlineCardMarker(at paragraph: Int) -> Bool {
+        var hasCards = false
+        var allImagesReady = true
+        for card in dpCards where card.paragraph == paragraph {
+            hasCards = true
+            if dpCardImages[card.src] == nil { allImagesReady = false }
+        }
+        if hasCards, allImagesReady { return true }
+        return discussions.contains(where: { $0.marker.paragraph == paragraph && $0.hot != nil })
     }
 
     /// 旋转/分屏导致阅读区尺寸变化：滚动模式按顶段恢复（分页模式走分页器的
