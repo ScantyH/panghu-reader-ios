@@ -19,7 +19,7 @@ workflows:
           curl -L -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
           ditto -xk /tmp/xcodegen.zip /tmp/xcodegen
           sudo mkdir -p /usr/local/bin
-          sudo cp /tmp/xcodegen/xcodegen /usr/local/bin/xcodegen
+          sudo cp /tmp/xcodegen/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
           xcodegen --version
 
       - name: 生成 Xcode 工程
