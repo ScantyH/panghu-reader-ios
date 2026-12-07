@@ -130,6 +130,24 @@ final class SearchStream: NSObject {
 }
 
 extension SearchStream: URLSessionDataDelegate {
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard generation == sessionGeneration else {
+            completionHandler(.cancel)
+            return
+        }
+        if let http = response as? HTTPURLResponse, http.statusCode == 401 {
+            // 登录过期：后端返回的是普通 JSON 而非 SSE 帧，等正文解析会丢信号；
+            // 这里直接发登录通知并报错，不用等流结束。
+            NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+            let onError = self.onError
+            completionHandler(.cancel)
+            stop()
+            DispatchQueue.main.async { onError?("登录已过期，请重新登录") }
+            return
+        }
+        completionHandler(.allow)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         DispatchQueue.main.async { [weak self] in self?.lastDataAt = Date() }
         buffer.append(data)
@@ -146,6 +164,9 @@ extension SearchStream: URLSessionDataDelegate {
         guard generation == sessionGeneration else { return }
         let generation = generation
         let text = String(decoding: data, as: UTF8.self)
+        // 非 SSE 的裸 JSON 信封（如 401/登录过期时后端直接返回的 JSON，
+        // 没有 data: 前缀）：按信封处理，而不是静默忽略。
+        if handleBareEnvelope(text, generation: generation) { return }
         var isEnd = false
         for line in text.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -161,6 +182,14 @@ extension SearchStream: URLSessionDataDelegate {
                     // 单个书源失败（404/超时/解析失败）不影响其他书源：
                     // 只通知 UI 记一笔，不终止整个搜索流。
                     let message = envelope.errorMsg ?? "搜索失败"
+                    if message == "NEED_LOGIN" {
+                        // 登录过期是整会话的问题，不是单个书源失败：直接报错结束。
+                        NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+                        let onError = self.onError
+                        finish()
+                        DispatchQueue.main.async { onError?("登录已过期，请重新登录") }
+                        return
+                    }
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.generation == generation else { return }
                         self.onSourceError?(message)
@@ -178,6 +207,39 @@ extension SearchStream: URLSessionDataDelegate {
         if isEnd { finish() }
     }
 
+    /// 裸 JSON 信封：返回 true 表示已处理，调用方不再按 SSE 行解析。
+    private func handleBareEnvelope(_ text: String, generation: Int) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"),
+              let payload = trimmed.data(using: .utf8),
+              let envelope = try? JSONDecoder().decode(APIEnvelope<[SearchHit]>.self, from: payload) else {
+            return false
+        }
+        if envelope.isSuccess == false {
+            let message = envelope.errorMsg ?? "搜索失败"
+            if message == "NEED_LOGIN" {
+                NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+                let onError = self.onError
+                finish()
+                DispatchQueue.main.async { onError?("登录已过期，请重新登录") }
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.generation == generation else { return }
+                    self.onSourceError?(message)
+                }
+            }
+            return true
+        }
+        if let books = envelope.data, !books.isEmpty {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == generation else { return }
+                self.onBooks?(books)
+            }
+            return true
+        }
+        return false
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         // 旧会话的取消/完成回调可能晚于新 start() 到达：过期即丢弃。
         guard generation == sessionGeneration else { return }
@@ -190,6 +252,13 @@ extension SearchStream: URLSessionDataDelegate {
                 self.onEnd?()
             }
         } else {
+            // 最后一帧可能没有 trailing "\n\n"，一直留在 buffer 里没被解析：
+            // 流正常结束时先把它当一帧处理（如裸 JSON 错误信封），再结束。
+            if !buffer.isEmpty {
+                let rest = buffer
+                buffer.removeAll()
+                handle(rest)
+            }
             finish()
         }
     }
