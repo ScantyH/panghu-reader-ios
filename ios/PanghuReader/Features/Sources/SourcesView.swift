@@ -971,9 +971,9 @@ struct SourcesView: View {
         while chunkStart < targets.count {
             let chunk = Array(targets[chunkStart..<min(chunkStart + 5, targets.count)])
             chunkStart += chunk.count
-            await withTaskGroup(of: (String, Bool).self) { group in
+            await withTaskGroup(of: (String, Bool).self) { taskGroup in
                 for source in chunk {
-                    group.addTask {
+                    taskGroup.addTask {
                         do {
                             let raw = try await client.bookSourceRaw(url: source.bookSourceUrl)
                             guard var dict = raw as? [String: Any] else { return (source.bookSourceUrl, false) }
@@ -985,7 +985,7 @@ struct SourcesView: View {
                         }
                     }
                 }
-                for await (url, ok) in group {
+                for await (url, ok) in taskGroup {
                     if ok { succeeded += 1 } else { failed += 1; failedURLs.insert(url) }
                     busyMessage = "正在处理 \(succeeded + failed)/\(targets.count)…"
                 }
