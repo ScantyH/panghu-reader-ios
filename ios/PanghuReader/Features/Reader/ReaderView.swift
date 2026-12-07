@@ -759,10 +759,13 @@ struct ReaderView: View {
 
     /// 与 curlPager 完全相同的分页正文（含段评气泡、神评卡片）：
     /// 滚动模式的页码统计也要按这份正文分页，否则页数与翻页模式对不上。
-    private func curlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat) {
+    /// 同时返回卡片身份与“图未加载完”标记，供分页缓存键（RC-M9）使用。
+    private func curlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool) {
         var bodyText = ""
         var paragraphMap: [Int] = []
         var cardImages: [Int: UIImage] = [:]
+        var cardIdentities: [Int: String] = [:]
+        var cardsPending = false
         // 神评论卡片单独占一行，左右铺满正文宽度
         let cardWidth = max(140, size.width)
 
@@ -782,16 +785,22 @@ struct ReaderView: View {
             let paragraphCards = dpCards.filter { $0.paragraph == offset }
             if let image = inlineDpCardImage(paragraphCards, width: cardWidth) {
                 cardImages[offset] = image
+                cardIdentities[offset] = "dp:" + CurlLayoutDiskCache.stableHash(paragraphCards.map(\.src).joined(separator: "|"))
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             } else if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
                       let hot = discussion.hot,
                       let image = godCommentImage(hot, width: cardWidth) {
                 cardImages[offset] = image
+                cardIdentities[offset] = "god:\(hot.id)"
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
+            } else if !paragraphCards.isEmpty
+                        || discussions.contains(where: { $0.marker.paragraph == offset && $0.hot != nil }) {
+                // 有卡片数据但图还没出来：这次排的是无卡片版，别写入磁盘缓存。
+                cardsPending = true
             }
             if offset + 1 < paragraphs.count { appendText("\n", paragraph: offset) }
         }
-        return (bodyText, paragraphMap, cardImages, cardWidth)
+        return (bodyText, paragraphMap, cardImages, cardWidth, cardIdentities, cardsPending)
     }
 
     private var curlPager: some View {
@@ -800,6 +809,8 @@ struct ReaderView: View {
         let body = curlLayoutBody(size: size)
         config.inlineCardImages = body.cardImages
         config.inlineCardWidth = body.cardWidth
+        config.inlineCardKeys = body.cardIdentities
+        config.cardsPending = body.cardsPending
         let text = body.text
         let textLength = (text as NSString).length
         let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap)
@@ -1467,6 +1478,8 @@ struct ReaderView: View {
         let body = curlLayoutBody(size: size)
         config.inlineCardImages = body.cardImages
         config.inlineCardWidth = body.cardWidth
+        config.inlineCardKeys = body.cardIdentities
+        config.cardsPending = body.cardsPending
         let layout = CurlPaginator.layout(
             text: body.text,
             size: size,
@@ -2659,6 +2672,8 @@ struct ReaderView: View {
         }
         let cardWidth = max(140, size.width)
         var cardImages: [Int: UIImage] = [:]
+        var cardIdentities: [Int: String] = [:]
+        var cardsPending = false
         for (offset, paragraph) in paragraphs.enumerated() {
             append(paragraph, paragraph: offset)
             if let marker = markers.first(where: { $0.paragraph == offset }) {
@@ -2667,17 +2682,25 @@ struct ReaderView: View {
             let paragraphCards = cards.filter { $0.paragraph == offset }
             if let image = inlineDpCardImage(paragraphCards, width: cardWidth, images: sourceImages) {
                 cardImages[offset] = image
+                cardIdentities[offset] = "dp:" + CurlLayoutDiskCache.stableHash(paragraphCards.map(\.src).joined(separator: "|"))
                 append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             } else if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
                       let hot = discussion.hot,
                       let image = godCommentImage(hot, width: cardWidth) {
                 cardImages[offset] = image
+                cardIdentities[offset] = "god:\(hot.id)"
                 append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
+            } else if !paragraphCards.isEmpty
+                        || discussions.contains(where: { $0.marker.paragraph == offset && $0.hot != nil }) {
+                // 有卡片数据但图还没出来：这次预排的是无卡片版，别写入磁盘缓存。
+                cardsPending = true
             }
             if offset + 1 < paragraphs.count { append("\n", paragraph: offset) }
         }
         config.inlineCardImages = cardImages
         config.inlineCardWidth = cardWidth
+        config.inlineCardKeys = cardIdentities
+        config.cardsPending = cardsPending
         _ = CurlPaginator.layout(text: body, size: size, config: config, paragraphMap: map)
     }
 

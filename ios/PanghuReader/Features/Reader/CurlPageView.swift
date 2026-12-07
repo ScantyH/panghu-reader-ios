@@ -167,6 +167,12 @@ struct CurlPageConfig {
     var backgroundKey: String = ""
     /// 段落序号 → 神评论卡片图（卷页模式把卡片渲染成附件插在正文里）
     var inlineCardImages: [Int: UIImage] = [:]
+    /// 段落序号 → 卡片身份（段评卡片图地址哈希 / 神评 id）：同一段的卡片内容
+    /// 或图换了、高度变了，分页键必须变，否则命中旧分页、卡片按旧高度排版被裁剪。
+    var inlineCardKeys: [Int: String] = [:]
+    /// 本章还有卡片图没加载完：这次排的是无卡片版，不要写入磁盘缓存，
+    /// 否则图到了之后还可能命中这份无卡片分页。
+    var cardsPending: Bool = false
     var inlineCardWidth: CGFloat = 0
     /// 固定行数分页：按行高把每页切成相同行数，保证每页首/末行在同一基线。
     var fixedLineCount: Bool = true
@@ -363,7 +369,14 @@ enum CurlPaginator {
         config: CurlPageConfig,
         paragraphMap: [Int] = []
     ) -> CurlChapterLayout {
-        let cardSignature = config.inlineCardImages.keys.sorted().map { String($0) }.joined(separator: ",")
+        // 卡片签名 = 段号 + 卡片身份 + 图片尺寸：只拼段号时，同一段的神评内容变化、
+        // 卡片图重新生成高度变化（或图片缓存淘汰后重建尺寸不同），只要段号与文本不变
+        // 就命中旧分页，卡片被按旧高度排版、底部裁剪或留出错误空白。
+        // 尺寸取 0.01pt 精度：同图不同渲染高度必须区分；身份用调用方给的哈希/id。
+        let cardSignature = config.inlineCardImages
+            .sorted(by: { $0.key < $1.key })
+            .map { "\( $0.key):\(config.inlineCardKeys[$0.key] ?? "-"):\(Int($0.value.size.width * 100))x\(Int($0.value.size.height * 100))" }
+            .joined(separator: ",")
         // v4：对齐由两态改为三态，旧缓存里 leading 被排成 justified，必须失效。
         let key = "v4|\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
@@ -374,7 +387,11 @@ enum CurlPaginator {
         }
         let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
         CurlLayoutCache.shared.set(key, result)
-        CurlLayoutDiskCache.save(pages: result.pages, layoutKey: key)
+        // 卡片图还没加载完时不要把无卡片版写入磁盘：图到了会换新 key，
+        // 但旧的无卡片版会一直占着磁盘，下次图又没加载完时又被命中。
+        if !config.cardsPending {
+            CurlLayoutDiskCache.save(pages: result.pages, layoutKey: key)
+        }
         return result
     }
 
