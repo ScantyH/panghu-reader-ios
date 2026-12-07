@@ -254,6 +254,12 @@ enum ReaderCache {
         try? FileManager.default.removeItem(at: file([bookUrl, "toc"]))
     }
 
+    /// 目录缓存文件的最后修改时间（用于目录 TTL：过期强制拉新）。
+    static func tocModifiedAt(bookUrl: String) -> Date? {
+        let target = file([bookUrl, "toc"])
+        return (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date
+    }
+
     static func saveTOC(bookUrl: String, chapters: [Chapter]) {        ensureFolder()
         let list = chapters.map { chapter -> [String: Any] in
             [

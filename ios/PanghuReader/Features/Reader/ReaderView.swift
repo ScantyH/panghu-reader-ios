@@ -2070,6 +2070,9 @@ struct ReaderView: View {
 
     /// 后端目录缓存先显示，再后台对一次；只接受“前缀完全一致、末尾新增”的更新，
     /// 避免目录重排时把当前阅读位置挪到别的章。
+    /// 前缀不符时不再直接丢弃：目录超过 7 天没刷新、或差异只在小范围（≤5 处）时，
+    /// 以下载的新目录为准，按标题重定位当前章，并使标题/地址变化的章节正文缓存失效；
+    /// 差异大且目录未过期时仍沿用旧目录，避免一次异常目录把正在读的位置打乱。
     private func refreshServerTOCIfNeeded() async {
         guard let provider, provider.kind == .server else { return }
         let bookUrl = book.bookUrl
@@ -2081,7 +2084,35 @@ struct ReaderView: View {
         let prefixMatches = (0..<common).allSatisfy {
             cached[$0].title == fresh[$0].title && cached[$0].url == fresh[$0].url
         }
-        guard prefixMatches, fresh.count > cached.count else { return }
+        guard prefixMatches, fresh.count > cached.count else {
+            // 内容完全一致：什么都不做，也别弹“目录已更新”。
+            if prefixMatches, fresh.count == cached.count { return }
+            // 不是“前缀一致 + 末尾新增”：只有目录过期或差异很小时才采纳新目录。
+            let tocExpired = ReaderCache.tocModifiedAt(bookUrl: bookUrl)
+                .map { Date().timeIntervalSince($0) > ReaderCache.staleAfter } ?? true
+            let differing = (0..<common).filter {
+                cached[$0].title != fresh[$0].title || cached[$0].url != fresh[$0].url
+            }
+            guard tocExpired || differing.count <= 5 else { return }
+            // 当前章必须在新目录里按标题找得到，否则不擅自换目录。
+            let currentTitle = chapters.indices.contains(index) ? chapters[index].title : ""
+            guard !currentTitle.isEmpty,
+                  let newIndex = fresh.firstIndex(where: { $0.title == currentTitle }) else { return }
+            // 标题/地址变化的章节正文缓存失效：旧正文可能是换源/纠错前的版本。
+            for i in differing {
+                ReaderCache.clearChapter(bookUrl: bookUrl, index: i)
+            }
+            chapters = fresh
+            ReaderCache.saveTOC(bookUrl: bookUrl, chapters: fresh)
+            if newIndex != index {
+                let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
+                notice = "目录已更新，当前章节已按标题重定位"
+                await loadChapter(newIndex, restorePosition: position, restoring: true)
+            } else {
+                notice = "目录已更新"
+            }
+            return
+        }
         chapters = fresh
         ReaderCache.saveTOC(bookUrl: bookUrl, chapters: fresh)
         notice = "目录已更新，新增 \(fresh.count - cached.count) 章"
