@@ -1902,18 +1902,35 @@ struct ReaderView: View {
         max(book.durChapterTime, lastLocalSaveAtMs, lastAcceptedAtMs)
     }
 
+    /// force = 立即保存（切后台/退出时用）：取消 1.2 秒防抖等待，马上发出去，
+    /// 并用后台任务兜底——切后台后系统随时可能挂起进程，裸 Task 的网络保存
+    /// 可能没发出去就被中断。普通防抖保存不需要后台任务。
     private func saveProgress(force: Bool = false) {
         guard let provider,
               !chapters.isEmpty,
               !paragraphs.isEmpty,
               loadedBookUrl == book.bookUrl,
               loadedIndex == index else { return }
+        if force {
+            saveTask?.cancel()
+            saveTask = nil
+        }
         let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
         // 捕获当前章节：异步 Task 真正执行时 index 可能已经被翻页改掉。
         let chapterIndex = index
         let title = chapterTitle
         let bookUrl = book.bookUrl
         Task {
+            // 后台任务只在 force 时申请；过期后系统会挂起进程，defer 负责收尾。
+            // 本地不另存一份进度快照：进度以服务端为准，force 保存本身就是立即发出。
+            let backgroundTask: UIBackgroundTaskIdentifier = force
+                ? UIApplication.shared.beginBackgroundTask()
+                : .invalid
+            defer {
+                if backgroundTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(backgroundTask)
+                }
+            }
             // 换源/切线路会把 loadedBookUrl 清空，旧书进度不能再写到新书上。
             guard loadedBookUrl == bookUrl else { return }
             await provider.saveProgress(index: chapterIndex, position: position, chapterTitle: title)
