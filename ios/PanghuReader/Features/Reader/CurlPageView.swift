@@ -167,6 +167,10 @@ struct CurlPageConfig {
     var backgroundKey: String = ""
     /// 段落序号 → 神评论卡片图（卷页模式把卡片渲染成附件插在正文里）
     var inlineCardImages: [Int: UIImage] = [:]
+    /// 单张卡片附件的高度上限（pt）：超过就按页高切成多片（RC-L2）。
+    /// 0 表示不切片；CurlPaginator.layout 会按分页尺寸算出该值。
+    /// 它由尺寸/标题预留/行高导出（这三项已在分页缓存 key 里），不单独进 key。
+    var maxCardAttachmentHeight: CGFloat = 0
     /// 段落序号 → 卡片身份（段评卡片图地址哈希 / 神评 id）：同一段的卡片内容
     /// 或图换了、高度变了，分页键必须变，否则命中旧分页、卡片按旧高度排版被裁剪。
     var inlineCardKeys: [Int: String] = [:]
@@ -216,10 +220,16 @@ struct CurlPageConfig {
         return attributed
     }
 
-    static func cardAttachment(image: UIImage, width: CGFloat, paragraph: Int) -> NSAttributedString? {
+    static func cardAttachment(image: UIImage, width: CGFloat, paragraph: Int, maxHeight: CGFloat = 0) -> NSAttributedString? {
         guard image.size.width > 0 else { return nil }
         let targetWidth = max(120, width)
         let height = image.size.height * targetWidth / image.size.width
+        // 单张卡片高于一页时不能整行塞进一页：分页在行首不拆行、绘制又按页框裁剪，
+        // 下半部分永远看不到。超高时按页高切成多片，每片单独成行，分页可在片间断页（RC-L2）。
+        if maxHeight > 0, height > maxHeight,
+           let sliced = Self.slicedCardAttachment(image: image, targetWidth: targetWidth, maxHeight: maxHeight, paragraph: paragraph) {
+            return sliced
+        }
         let attachment = NSTextAttachment()
         attachment.image = image
         attachment.bounds = CGRect(x: 0, y: 0, width: targetWidth, height: height)
@@ -230,6 +240,43 @@ struct CurlPageConfig {
             range: NSRange(location: 0, length: attributed.length)
         )
         return attributed
+    }
+
+    /// 把超高卡片图按像素等分成若干片，每片高度不超过 maxHeight。
+    /// 只处理 orientation 为 up 的图（ImageRenderer 产出的卡片图都是 up）：
+    /// 其它朝向的像素行列与显示尺寸对不上，切片会切错方向，直接返回 nil 走单片老路。
+    private static func slicedCardAttachment(image: UIImage, targetWidth: CGFloat, maxHeight: CGFloat, paragraph: Int) -> NSAttributedString? {
+        guard image.imageOrientation == .up,
+              let cgImage = image.cgImage, cgImage.width > 0, cgImage.height > 0 else { return nil }
+        let totalHeight = image.size.height * targetWidth / image.size.width
+        let count = max(2, Int(ceil(totalHeight / maxHeight)))
+        let scale = image.scale
+        let result = NSMutableAttributedString()
+        for index in 0..<count {
+            // 按像素等分、末片收余数，避免累计舍入丢行或越界。
+            let y0 = Int((Double(index) * Double(cgImage.height) / Double(count)).rounded(.down))
+            let y1 = index + 1 == count
+                ? cgImage.height
+                : Int((Double(index + 1) * Double(cgImage.height) / Double(count)).rounded(.down))
+            guard y1 > y0,
+                  let sliceCG = cgImage.cropping(to: CGRect(x: 0, y: y0, width: cgImage.width, height: y1 - y0)) else { return nil }
+            let attachment = NSTextAttachment()
+            attachment.image = UIImage(cgImage: sliceCG, scale: scale, orientation: .up)
+            attachment.bounds = CGRect(x: 0, y: 0, width: targetWidth, height: CGFloat(y1 - y0) / scale)
+            let piece = NSMutableAttributedString(attachment: attachment)
+            piece.addAttribute(
+                .link,
+                value: "panghu-card://\(paragraph)",
+                range: NSRange(location: 0, length: piece.length)
+            )
+            result.append(piece)
+            // 片间换行：每片单独成一个行片段，分页可在片间断页；
+            // 同一段内换行不计段距，片与片之间不产生额外行高。
+            if index + 1 < count {
+                result.append(NSAttributedString(string: "\n"))
+            }
+        }
+        return result
     }
 
     /// 生成排版用的富文本，同时记录「富文本下标 → 纯文本下标」的映射。
@@ -299,11 +346,13 @@ struct CurlPageConfig {
                         .paragraphStyle: cardParagraph,
                     ]
                     if let image = inlineCardImages[paragraph],
-                       let attachment = Self.cardAttachment(image: image, width: inlineCardWidth, paragraph: paragraph) {
+                       let attachment = Self.cardAttachment(image: image, width: inlineCardWidth, paragraph: paragraph, maxHeight: maxCardAttachmentHeight) {
                         let styled = NSMutableAttributedString(attributedString: attachment)
                         styled.addAttribute(.paragraphStyle, value: cardParagraph, range: NSRange(location: 0, length: styled.length))
                         output.append(styled)
-                        plainMap.append(matchRange.location)
+                        // plainMap 与富文本下标一一对应：切片后的卡片占多个字符，
+                        // 每个字符都要有一条映射，否则其后页面的 plainStart 全错位。
+                        for _ in 0..<styled.length { plainMap.append(matchRange.location) }
                         if matchedText.hasSuffix("\n") {
                             output.append(NSAttributedString(string: "\n", attributes: cardAttributes))
                             plainMap.append(matchRange.location + matchRange.length - 1)
@@ -383,14 +432,23 @@ enum CurlPaginator {
             .map { "\( $0.key):\(config.inlineCardKeys[$0.key] ?? "-"):\(Int($0.value.size.width * 100))x\(Int($0.value.size.height * 100))" }
             .joined(separator: ",")
         // v4：对齐由两态改为三态，旧缓存里 leading 被排成 justified，必须失效。
-        let key = "v4|\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
+        // v5：超高卡片按页高切片（RC-L2），CARD 标记在富文本里由 1 字符变成多字符，
+        //     旧缓存的 glyphRange 对不上新富文本，必须失效。
+        let key = "v5|\(CurlLayoutDiskCache.stableHash(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)|\(config.backgroundKey)|\(config.backgroundDim)"
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
+        // 切片上限：单片必须连第一页（容量最小、要扣标题预留）都放得下，
+        // 再留两行余量给段距与取整误差；超过就按此高度切片。
+        var effectiveConfig = config
+        if effectiveConfig.maxCardAttachmentHeight <= 0 {
+            let rowHeight = max(1, config.font.lineHeight + max(0, config.fontSize * (config.lineHeight - 1)))
+            effectiveConfig.maxCardAttachmentHeight = max(120, size.height - config.firstPageTitleReserve - 2 * rowHeight)
+        }
         if let persisted = CurlLayoutDiskCache.pages(for: key) {
-            let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap, cachedPages: persisted)
+            let result = buildLayout(text: text, size: size, config: effectiveConfig, paragraphMap: paragraphMap, cachedPages: persisted)
             if storeInMemoryCache { CurlLayoutCache.shared.set(key, result) }
             return result
         }
-        let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
+        let result = buildLayout(text: text, size: size, config: effectiveConfig, paragraphMap: paragraphMap)
         if storeInMemoryCache { CurlLayoutCache.shared.set(key, result) }
         // 卡片图还没加载完时不要把无卡片版写入磁盘：图到了会换新 key，
         // 但旧的无卡片版会一直占着磁盘，下次图又没加载完时又被命中。
