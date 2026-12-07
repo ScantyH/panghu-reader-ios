@@ -3031,7 +3031,7 @@ private struct DPBubbleFrameKey: PreferenceKey {
 }
 
 enum ReaderTheme: String, CaseIterable, Identifiable {
-    case paper, paper1, paper2, mist, leaf, preset1, preset2, preset3, preset4, white, green, gray, lilac, dark, parchment, flax, landscape, inkwash, blackboard, kraft, jade, linen, plum
+    case paper, paper1, paper2, mist, leaf, white, green, gray, lilac, dark, parchment, flax, landscape, inkwash, blackboard, kraft, jade, linen, plum
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -3040,10 +3040,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return "牛皮纸"
         case .mist: return "远山"
         case .leaf: return "疏枝"
-        case .preset1: return "预设1"
-        case .preset2: return "预设2"
-        case .preset3: return "预设3"
-        case .preset4: return "预设4"
         case .white: return "白纸"
         case .green: return "浅绿"
         case .gray: return "灰调"
@@ -3054,7 +3050,8 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .landscape: return "山水"
         case .inkwash: return "水墨"
         case .blackboard: return "黑板报"
-        case .kraft: return "牛皮纸"
+        // kraft 是从起点读书提取的牛皮纸（TH-M6：与旧纸 paper2 的“牛皮纸”重名，改名区分）。
+        case .kraft: return "起点牛皮纸"
         case .jade: return "玉色"
         case .linen: return "亚麻色"
         case .plum: return "梅红"
@@ -3067,10 +3064,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return Color(red: 0.906, green: 0.863, blue: 0.753)
         case .mist: return Color(red: 0.898, green: 0.922, blue: 0.937)
         case .leaf: return Color(red: 0.914, green: 0.922, blue: 0.875)
-        case .preset1: return Color(red: 0.95, green: 0.93, blue: 0.86)
-        case .preset2: return Color(red: 0.93, green: 0.89, blue: 0.78)
-        case .preset3: return Color(red: 0.88, green: 0.91, blue: 0.92)
-        case .preset4: return Color(red: 0.90, green: 0.90, blue: 0.84)
         case .white: return .white
         case .green: return Color(red: 0.902, green: 0.941, blue: 0.886)
         case .gray: return Color(red: 0.925, green: 0.925, blue: 0.925)
@@ -3093,10 +3086,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return "ReaderPaper2"
         case .mist: return "ReaderMist"
         case .leaf: return "ReaderLeaf"
-        case .preset1: return "ReaderPreset1"
-        case .preset2: return "ReaderPreset2"
-        case .preset3: return "ReaderPreset3"
-        case .preset4: return "ReaderPreset4"
         case .parchment: return "ReaderParchment"
         case .flax: return "ReaderFlax"
         case .landscape: return "ReaderLandscape"
@@ -3116,10 +3105,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return "#E7DCC0"
         case .mist: return "#E5EBEF"
         case .leaf: return "#E9EBDF"
-        case .preset1: return "#F2EDDB"
-        case .preset2: return "#EDE3C7"
-        case .preset3: return "#E0E8EB"
-        case .preset4: return "#E6E6D6"
         case .white: return "#FFFFFF"
         case .green: return "#E6F0E2"
         case .gray: return "#ECECEC"
@@ -3143,10 +3128,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .paper2: return Color(red: 0.255, green: 0.204, blue: 0.149)
         case .mist: return Color(red: 0.243, green: 0.290, blue: 0.322)
         case .leaf: return Color(red: 0.227, green: 0.247, blue: 0.208)
-        case .preset1: return Color(red: 0.20, green: 0.17, blue: 0.12)
-        case .preset2: return Color(red: 0.20, green: 0.16, blue: 0.10)
-        case .preset3: return Color(red: 0.14, green: 0.18, blue: 0.20)
-        case .preset4: return Color(red: 0.16, green: 0.18, blue: 0.15)
         case .white: return Color(red: 0.14, green: 0.14, blue: 0.14)
         case .green: return Color(red: 0.17, green: 0.23, blue: 0.16)
         case .gray: return Color(red: 0.17, green: 0.17, blue: 0.17)

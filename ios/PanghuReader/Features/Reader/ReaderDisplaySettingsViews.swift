@@ -34,7 +34,7 @@ struct ReaderDisplayPanel: View {
     /// 自定义背景上传失败时弹提示（TH-M5）。
     @State private var backgroundError = false
 
-    private let backgrounds: [ReaderTheme] = [.paper, .paper1, .paper2, .mist, .leaf, .preset1, .preset2, .preset3, .preset4, .white, .green, .gray, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
+    private let backgrounds: [ReaderTheme] = [.paper, .paper1, .paper2, .mist, .leaf, .white, .green, .gray, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
     private let turnModes: [(id: String, title: String, icon: String)] = [
         ("cover", "覆盖", "rectangle.on.rectangle"),
         ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),
