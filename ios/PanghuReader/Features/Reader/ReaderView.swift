@@ -145,6 +145,9 @@ struct ReaderView: View {
     /// 反复请求；只约束预加载，当前章打开时 loadDpCardImages 仍会重试一次，
     /// 避免一次偶发失败让卡片永久缺席；换书时清空。
     @State private var failedDpCardImages: Set<String> = []
+    /// PF-40：本章已触发过章末前预取的章节号，避免同一章内反复触发；
+    /// 切章时清掉（loadChapter 里 next != index 时重置）。
+    @State private var nextChapterPrefetchChapter = -1
     /// PF-05：开书时后台等待远端进度的纠偏任务句柄，退出阅读器时取消。
     @State private var openProgressTask: Task<Void, Never>?
     @State private var pollTask: Task<Void, Never>?
@@ -375,6 +378,17 @@ struct ReaderView: View {
                         .allowsHitTesting(false)
                         .zIndex(2)
                 }
+            }
+
+            if boundaryLoadTarget != nil {
+                // PF-40：边界翻页等待期给一个轻量 loading（底部进度条），
+                // 避免用户以为卡死；正文加载本身已有 loading 0.35 透明度。
+                ProgressView()
+                    .tint(theme.text.opacity(0.6))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .safeAreaPadding(.bottom, 8)
+                    .allowsHitTesting(false)
+                    .zIndex(2)
             }
 
             if let turnSnapshot {
@@ -958,6 +972,14 @@ struct ReaderView: View {
                             wantsLastPage = false
                         }
                         lastScrollAt = Date()
+                        // PF-40：翻到章末前 2–3 页（正文页）时，提前确保下一章
+                        // 正文已开始预取；本章说页不触发。
+                        let textPageCount = displayPages.filter { $0.kind == .text }.count
+                        if displayPages.indices.contains(page),
+                           displayPages[page].kind == .text,
+                           page >= textPageCount - 3 {
+                            ensureNextChapterPrefetched()
+                        }
                         chapterPage = page + 1
                         chapterPageCount = displayPages.count
                         titleScrolledOut = page > 0
@@ -2071,6 +2093,10 @@ struct ReaderView: View {
         let candidate = visible.max { $0.value < $1.value }?.key ?? values.min { $0.value < $1.value }?.key
         guard let candidate, candidate != topParagraph else { return }
         topParagraph = candidate
+        // PF-40：滚动模式翻到章末附近（最后 3 段）时，提前确保下一章正文已开始预取。
+        if turnMode == "scroll", !paragraphs.isEmpty, candidate >= paragraphs.count - 3 {
+            ensureNextChapterPrefetched()
+        }
         // 滚动模式下同步维护分页锚点：切回分页时按当前段首（plain 系）定位，
         // 而不是用上次分页时留下的陈旧页首偏移。
         if turnMode == "scroll" {
@@ -2521,6 +2547,8 @@ struct ReaderView: View {
         let next = lowestPaced(target, chapters.count)
         if next != index {
             tts.stop()
+            // PF-40：切章后允许新章再次触发章末前预取。
+            nextChapterPrefetchChapter = -1
         }
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
@@ -3124,6 +3152,36 @@ struct ReaderView: View {
         if end > start { targets.append(contentsOf: start..<end) }
         if chapter > 0 { targets.append(chapter - 1) }
         return targets
+    }
+
+    /// PF-40：翻到章末前 2–3 页时，确保下一章正文已开始预取。
+    /// startPreload 开章即跑，通常已覆盖；这里只补“预加载没跑完/失败/
+    /// 被取消”的缺口，不重复发请求：下一章正文已有缓存、或本章已触发过、
+    /// 或正文 lane 正在跑，就不再触发。本地文件书正文在内存里，无需预取；
+    /// preloadCount == 0 表示用户关了预加载，同样不触发。
+    private func ensureNextChapterPrefetched() {
+        guard preloadCount > 0, localFileBook == nil else { return }
+        guard index + 1 < chapters.count else { return }
+        guard nextChapterPrefetchChapter != index else { return }
+        // 正文已有磁盘缓存：翻章时直接命中，无需再触发。
+        if ReaderCache.loadChapter(bookUrl: book.bookUrl, index: index + 1, convert: convertMode) != nil {
+            nextChapterPrefetchChapter = index
+            return
+        }
+        // 正文 lane 正在跑：它已按优先级覆盖下一章，不打断、不重复；
+        // 不记触发标记，下次翻页再检查。
+        guard preloadTask == nil else { return }
+        nextChapterPrefetchChapter = index
+        guard let provider, !chapters.isEmpty else { return }
+        // 只复用正文 lane，不重启评论 lane。
+        startPreloadContent(
+            targets: preloadTargets(after: index),
+            provider: provider,
+            currentBook: book,
+            titles: chapters,
+            providerBookUrl: provider.book.bookUrl,
+            convert: convertMode
+        )
     }
 
     private func startPreload(after chapter: Int) {
