@@ -119,6 +119,20 @@ enum ReaderCache {
         ioQueue.async { _ = loadTOC(bookUrl: bookUrl) }
     }
 
+    // MARK: - PF-26 写/删文件的字节增量（报给 AppCache 做总量增量维护）
+
+    private static func fileSize(at url: URL) -> Int64 {
+        guard let number = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber else {
+            return 0
+        }
+        return number.int64Value
+    }
+
+    /// 写文件后报增量（新大小 - 旧大小）。
+    private static func noteFileSizeChanged(at url: URL, oldSize: Int64) {
+        AppCache.noteReaderBytesChanged(by: fileSize(at: url) - oldSize)
+    }
+
     /// 正文/目录缓存的有效期：超过 7 天视为过期，下次打开重新拉网络。
     /// 书源修订章节内容、纠错、重排后标题不变也可能换正文，没有 TTL 会永久读旧文。
     static let staleAfter: TimeInterval = 7 * 24 * 3600
@@ -160,7 +174,9 @@ enum ReaderCache {
                 "savedAt": Date().timeIntervalSince1970,
             ]
             guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+            let oldSize = existed ? fileSize(at: target) : 0
             try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
             if !existed { noteChapterCountChanged(bookUrl: bookUrl, by: 1) }
             AppCache.enforceLimitIfNeeded()
         }
@@ -172,9 +188,12 @@ enum ReaderCache {
         rememberKey(rawKey(bookUrl: bookUrl, index: index), cost: raw.utf8.count, object: StringBox(raw))
         ioQueue.async {
             ensureFolder()
+            let target = file([bookUrl, "raw", String(index)])
+            let oldSize = fileSize(at: target)
             let payload: [String: String] = ["bookUrl": bookUrl, "raw": raw]
             guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-            try? data.write(to: file([bookUrl, "raw", String(index)]), options: .atomic)
+            try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
             AppCache.enforceLimitIfNeeded()
         }
     }
@@ -228,7 +247,10 @@ enum ReaderCache {
                 "cards": cards.map { ["paragraph": $0.paragraph, "src": $0.src, "alt": $0.alt] },
             ]
             guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-            try? data.write(to: file([bookUrl, "dp", String(index)]), options: .atomic)
+            let target = file([bookUrl, "dp", String(index)])
+            let oldSize = fileSize(at: target)
+            try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
             AppCache.enforceLimitIfNeeded()
         }
     }
@@ -252,7 +274,10 @@ enum ReaderCache {
 
     static func clearDP(bookUrl: String, index: Int) {
         forgetKey(dpKey(bookUrl: bookUrl, index: index))
-        try? FileManager.default.removeItem(at: file([bookUrl, "dp", String(index)]))
+        let target = file([bookUrl, "dp", String(index)])
+        let size = fileSize(at: target)
+        try? FileManager.default.removeItem(at: target)
+        if size > 0 { AppCache.noteReaderBytesChanged(by: -size) }
     }
 
     /// 清掉某一章的正文、原始正文、段评和讨论缓存，用于密钥占位/错误正文重试。
@@ -264,11 +289,17 @@ enum ReaderCache {
         let suffix = String(index)
         let chapterTarget = file([bookUrl, "chapter", suffix])
         let hadChapter = FileManager.default.fileExists(atPath: chapterTarget.path)
+        var removedBytes: Int64 = 0
+        for target in [file([bookUrl, "chapter", suffix]), file([bookUrl, "raw", suffix]),
+                       file([bookUrl, "dp", suffix]), file([bookUrl, "comments", suffix])] {
+            removedBytes += fileSize(at: target)
+        }
         try? FileManager.default.removeItem(at: chapterTarget)
         if hadChapter { noteChapterCountChanged(bookUrl: bookUrl, by: -1) }
         try? FileManager.default.removeItem(at: file([bookUrl, "raw", suffix]))
         try? FileManager.default.removeItem(at: file([bookUrl, "dp", suffix]))
         try? FileManager.default.removeItem(at: file([bookUrl, "comments", suffix]))
+        if removedBytes > 0 { AppCache.noteReaderBytesChanged(by: -removedBytes) }
     }
 
     /// 本地书源切线路后，整本书的段评网页地址都可能失效，统一清掉。
@@ -281,13 +312,16 @@ enum ReaderCache {
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else { return }
+        var removedBytes = 0
         for url in names {
             guard let data = try? Data(contentsOf: url),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   object["bookUrl"] as? String == bookUrl,
                   object["markers"] != nil else { continue }
+            removedBytes += data.count
             try? FileManager.default.removeItem(at: url)
         }
+        if removedBytes > 0 { AppCache.noteReaderBytesChanged(by: -Int64(removedBytes)) }
     }
 
     private struct DiscussionsPayload: Codable {
@@ -303,7 +337,10 @@ enum ReaderCache {
             ensureFolder()
             let payload = DiscussionsPayload(bookUrl: bookUrl, discussions: discussions)
             guard let data = try? JSONEncoder().encode(payload) else { return }
-            try? data.write(to: file([bookUrl, "comments", String(index)]), options: .atomic)
+            let target = file([bookUrl, "comments", String(index)])
+            let oldSize = fileSize(at: target)
+            try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
             AppCache.enforceLimitIfNeeded()
         }
     }
@@ -349,8 +386,10 @@ enum ReaderCache {
         let key = panelKey(bookUrl: bookUrl, index: index, paragraph: paragraph, tab: tab, sort: sort)
         rememberKey(key, cost: data.count, object: PanelBox(payload))
         let target = file([bookUrl, "panel", String(index), String(paragraph), tab, sort])
+        let oldSize = fileSize(at: target)
         ioQueue.async {
             try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
             AppCache.enforceLimitIfNeeded()
         }
     }
@@ -418,21 +457,27 @@ enum ReaderCache {
             options: [.skipsHiddenFiles]
         ) else { return false }
         // 旧版本缓存没有 bookUrl；用目录里的章节标题认领旧正文缓存。
+        var removedBytes = 0
         for url in names {
             guard let data = try? Data(contentsOf: url),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             let owner = object["bookUrl"] as? String
             let title = object["title"] as? String
             if owner == bookUrl || (owner == nil && title != nil && tocTitles.contains(title!)) {
+                removedBytes += data.count
                 try? FileManager.default.removeItem(at: url)
             }
         }
+        if removedBytes > 0 { AppCache.noteReaderBytesChanged(by: -Int64(removedBytes)) }
         return !containsCache(bookUrl: bookUrl)
     }
 
     static func clearTOC(bookUrl: String) {
         forgetKey(tocKey(bookUrl: bookUrl))
-        try? FileManager.default.removeItem(at: file([bookUrl, "toc"]))
+        let target = file([bookUrl, "toc"])
+        let size = fileSize(at: target)
+        try? FileManager.default.removeItem(at: target)
+        if size > 0 { AppCache.noteReaderBytesChanged(by: -size) }
     }
 
     /// 目录缓存文件的最后修改时间（用于目录 TTL：过期强制拉新）。
@@ -456,7 +501,10 @@ enum ReaderCache {
                 ]
             }
             guard let data = try? JSONSerialization.data(withJSONObject: list) else { return }
-            try? data.write(to: file([bookUrl, "toc"]), options: .atomic)
+            let target = file([bookUrl, "toc"])
+            let oldSize = fileSize(at: target)
+            try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
         }
     }
 
@@ -475,6 +523,7 @@ enum ReaderCache {
     static func clear() {
         forgetAllMemory()
         invalidateCountsIndex()
+        AppCache.resetReaderBytesCache()
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -658,7 +707,10 @@ enum ReaderCache {
             }
         }
         // 不知道哪些书被逐出章节：计数索引失效，下次调用重建。
-        if freed > 0 { invalidateCountsIndex() }
+        if freed > 0 {
+            invalidateCountsIndex()
+            AppCache.noteReaderBytesChanged(by: -freed)
+        }
         return freed
     }
 }
