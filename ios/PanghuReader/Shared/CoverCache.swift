@@ -1,36 +1,153 @@
 import SwiftUI
 import UIKit
+import ImageIO
+import CryptoKit
 
+/// PF-12：封面缓存。以前全尺寸原图在主线程解码、无缩放、无内存上限、
+/// 无磁盘落盘、无在途去重，缓存 key 还带 token（换 token 全失效）。
+/// 现在：按显示尺寸下采样（最大边 420px，覆盖 3x 屏上最大的 112pt 封面）、
+/// 解码/下载都在后台线程、缩略图进 NSCache（80MB，按像素计 cost）+
+/// CoverImages 磁盘缓存（去 token 后的 URL 做 SHA-256 key，存降采样后的
+/// JPEG，200MB / 500 个文件上限，LRU 清理）、同一 URL 在途只发一次请求。
 @MainActor
 final class CoverCache {
     static let shared = CoverCache()
     private let memory = NSCache<NSURL, UIImage>()
     private let folder: URL
+    /// 在途请求去重表：key = 去 token 后 URL 的 SHA-256。
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+
+    /// 内存上限 80MB；磁盘上限 200MB / 500 个文件。
+    private static let memoryLimit = 80 * 1024 * 1024
+    private static let diskLimitBytes: Int64 = 200 * 1024 * 1024
+    private static let diskLimitCount = 500
+    /// 下采样最大边：书架最大封面 112pt，3x = 336px，留余量取 420。
+    private static let maxPixelSize = 420
 
     private init() {
+        memory.totalCostLimit = Self.memoryLimit
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         folder = base.appendingPathComponent("CoverImages", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
-    func cached(_ url: URL) -> UIImage? {
-        if let image = memory.object(forKey: url as NSURL) { return image }
-        if url.isFileURL, let image = UIImage(contentsOfFile: url.path) {
-            memory.setObject(image, forKey: url as NSURL)
-            return image
+    // MARK: - key：去掉 token 参数，只按图片地址区分
+
+    /// 去掉 `token` 查询参数后的 URL 字符串（同一设备单用户，封面按地址区分不会串）。
+    static func strippedString(for url: URL) -> String {
+        if url.isFileURL { return url.path }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.absoluteString
         }
-        return nil
+        components.queryItems = components.queryItems?.filter { $0.name != "token" }
+        return components.url?.absoluteString ?? url.absoluteString
+    }
+
+    /// 磁盘缓存 key：去 token 后 URL 的 SHA-256。
+    static func cacheKey(for url: URL) -> String {
+        let digest = SHA256.hash(data: Data(strippedString(for: url).utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func memoryKey(for url: URL) -> NSURL {
+        NSURL(string: Self.strippedString(for: url)) ?? (url as NSURL)
+    }
+
+    private func diskURL(forKey key: String) -> URL {
+        folder.appendingPathComponent(key + ".jpg")
+    }
+
+    // MARK: - 读
+
+    /// 只查内存：同步、无 IO，CachedCoverImage 的快路径。
+    func cached(_ url: URL) -> UIImage? {
+        memory.object(forKey: memoryKey(for: url))
     }
 
     func load(_ url: URL) async -> UIImage? {
-        if let cached = cached(url) { return cached }
-        if url.isFileURL { return nil }
+        if let image = cached(url) { return image }
+        let key = Self.cacheKey(for: url)
+        if let existing = inFlight[key] { return await existing.value }
+        let task = Task<UIImage?, Never> {
+            await Self.fetch(url: url, key: key, folder: self.folder)
+        }
+        inFlight[key] = task
+        let image = await task.value
+        inFlight.removeValue(forKey: key)
+        if let image {
+            memory.setObject(image, forKey: memoryKey(for: url), cost: Self.cost(of: image))
+        }
+        return image
+    }
+
+    private static func cost(of image: UIImage) -> Int {
+        guard let cg = image.cgImage else { return 0 }
+        return cg.width * cg.height * 4
+    }
+
+    /// 后台取图：磁盘缓存 → 本地文件解码 → 远程下载，全部下采样后返回。
+    /// 磁盘里存的就是降采样后的缩略图，命中时直接解码，不再二次下采样。
+    private nonisolated static func fetch(url: URL, key: String, folder: URL) async -> UIImage? {
+        let diskURL = folder.appendingPathComponent(key + ".jpg")
+        if let data = try? Data(contentsOf: diskURL),
+           let image = UIImage(data: data) {
+            return image
+        }
+        if url.isFileURL {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return downsampledImage(from: data)
+        }
         let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
         guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let image = UIImage(data: data) else { return nil }
-        memory.setObject(image, forKey: url as NSURL)
+              let image = downsampledImage(from: data) else { return nil }
+        // 落盘：缩略图 JPEG + LRU 清理（超限才扫目录）。
+        if let jpeg = image.jpegData(compressionQuality: 0.85) {
+            try? jpeg.write(to: diskURL, options: .atomic)
+            enforceDiskLimit(folder: folder)
+        }
         return image
+    }
+
+    /// 按显示尺寸下采样（CGImageSource 缩略图，带方向修正）；失败时回落原图。
+    private nonisolated static func downsampledImage(from data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return UIImage(data: data)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cg)
+    }
+
+    /// 磁盘超限时按修改时间删最旧的，直到总量/数量都回落到上限内。
+    private nonisolated static func enforceDiskLimit(folder: URL) {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        var total: Int64 = 0
+        var infos: [(url: URL, size: Int64, modified: Date)] = []
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+                  let size = values.fileSize else { continue }
+            total += Int64(size)
+            infos.append((url, Int64(size), values.contentModificationDate ?? .distantPast))
+        }
+        guard total > diskLimitBytes || infos.count > diskLimitCount else { return }
+        infos.sort { $0.modified < $1.modified }
+        for info in infos {
+            guard total > diskLimitBytes || infos.count > diskLimitCount else { break }
+            if (try? FileManager.default.removeItem(at: info.url)) != nil {
+                total -= info.size
+                infos.removeAll { $0.url == info.url }
+            }
+        }
     }
 }
 
