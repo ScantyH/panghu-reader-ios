@@ -654,6 +654,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
     let onCardTap: (Int) -> Void
     let commentsContent: AnyView?
     let onSizeChange: (CGSize) -> Void
+    /// 段评/卡片/讨论数据指纹（段数、卡片数、讨论数、卡片图数）：只改讨论内容时
+    /// 正文 layout 不变、页数也不变，但章末本章说页的内容变了，同样要重建。
+    let contentRevision: String
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -715,6 +718,17 @@ struct CurlPagerView: UIViewControllerRepresentable {
             return
         }
         if context.coordinator.isWaitingForBoundary { return }
+        if context.coordinator.layoutIdentity != ObjectIdentifier(parent.layout)
+            || context.coordinator.layoutPageStarts != pages.map(\.start)
+            || context.coordinator.contentRevision != contentRevision {
+            // 页数不变不等于布局没变：段评/卡片回填可能只改了页内内容（气泡、卡片图），
+            // 旧的 CurlTextPageController 还拿着创建时捕获的旧 layout，会一直画旧页。
+            // 布局标识、页首序列、内容指纹任一变化就重建，让已访问过的页也用新布局。
+            // 注意：这支必须放在 isWaitingForBoundary 判断之后——跨章等待期间重建
+            // 会走 rebuild 的 pending 分支，用旧章页面做一次假翻页。
+            context.coordinator.rebuild(pages: pages, current: currentIndex, chapterKey: chapterKey)
+            return
+        }
         let target = currentIndex < 0 ? max(0, pages.count - 1) : currentIndex
         context.coordinator.sync(to: target, animated: false)
     }
@@ -733,6 +747,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
         var isWaitingForBoundary: Bool { pendingBoundary != nil }
         var lastSize: CGSize = .zero
         var lastCancelRequest = 0
+        /// 当前已渲染布局的标识与页首序列：同一章内 layout 对象换了（段评/卡片回填改了
+        /// 正文）或页首序列变了，即使页数不变也要重建，否则已访问过的页继续画旧布局。
+        var layoutIdentity: ObjectIdentifier?
+        var layoutPageStarts: [Int] = []
+        var contentRevision = ""
 
         var pageCount: Int { pageList.count }
 
@@ -747,6 +766,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
             queuedTarget = nil
             boundaryTurning = false
             self.chapterKey = incomingKey
+            self.layoutIdentity = ObjectIdentifier(parent.layout)
+            self.layoutPageStarts = pages.map(\.start)
+            self.contentRevision = parent.contentRevision
             pageList = pages
             pageControllers.removeAll()
             guard let controller, !pages.isEmpty else { return }

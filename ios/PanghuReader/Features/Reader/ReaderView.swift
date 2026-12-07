@@ -886,7 +886,8 @@ struct ReaderView: View {
                             lastCurlChapter = -1
                             curlReflowRevision += 1
                         }
-                    }
+                    },
+                    contentRevision: dpLayoutFingerprint
                 )
                 .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)") {
                     // 搜索跳转和同章远程同步在卷页模式没有 ScrollViewReader，
