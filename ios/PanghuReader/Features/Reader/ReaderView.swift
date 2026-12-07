@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import AVFoundation
 import UIKit
+import os
 
 private struct ChapterLoadRequest {
     let target: Int
@@ -54,7 +55,6 @@ struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
-    @Environment(\.colorScheme) private var colorScheme
 
     @State private var chapters: [Chapter] = []
     @State private var index = 0
@@ -201,10 +201,20 @@ struct ReaderView: View {
         // 自定义背景图偏暗时，正文自动用黑板报的浅色字（isDark 也随之变真，
         // 各面板跟随深色）；背景图本身仍是自定义图，不被替换。
         if customBackground, customBackgrounds.isDark { return .blackboard }
-        if themeRaw == "auto" {
-            return colorScheme == .dark ? .dark : .paper
-        }
-        return ReaderTheme(rawValue: themeRaw) ?? .paper
+        if let stored = ReaderTheme(rawValue: themeRaw) { return stored }
+        // TH-L7："auto" 分支已删——全工程无任何处写 "auto"，跟随系统无入口，
+        // 留着只是死代码；非法 themeRaw 回落米黄时记一次日志，不再静默回落。
+        Self.logInvalidThemeRaw(themeRaw)
+        return .paper
+    }
+
+    /// 已记过日志的非法 themeRaw：theme 是高频计算属性，同一非法值只记一次。
+    private static var loggedInvalidThemeRaws: Set<String> = []
+
+    private static func logInvalidThemeRaw(_ raw: String) {
+        guard !loggedInvalidThemeRaws.contains(raw) else { return }
+        loggedInvalidThemeRaws.insert(raw)
+        os_log("非法的 reader.theme 值 %{public}@，已回落到米黄", log: .default, type: .error, raw)
     }
     private var chapterTitle: String {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
