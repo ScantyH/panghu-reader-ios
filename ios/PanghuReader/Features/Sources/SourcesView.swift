@@ -854,15 +854,29 @@ struct SourcesView: View {
         let previousEnabled = Dictionary(uniqueKeysWithValues: targets.map { ($0.bookSourceUrl, $0.enabled) })
         for source in targets { replaceSource(source.bookSourceUrl, enabled: enabled) }
         var failedURLs: Set<String> = []
-        for source in targets {
-            do {
-                try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: enabled)
-                succeeded += 1
-            } catch {
-                failed += 1
-                failedURLs.insert(source.bookSourceUrl)
+        // PF-28：5 路并行，逐个回包时增量更新进度；单项失败只记该源。
+        var chunkStart = 0
+        while chunkStart < targets.count {
+            let chunk = Array(targets[chunkStart..<min(chunkStart + 5, targets.count)])
+            chunkStart += chunk.count
+            await withTaskGroup(of: (String, Bool).self) { group in
+                for source in chunk {
+                    group.addTask {
+                        do {
+                            try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: enabled)
+                            return (source.bookSourceUrl, true)
+                        } catch {
+                            return (source.bookSourceUrl, false)
+                        }
+                    }
+                }
+                for await (url, ok) in group {
+                    if ok { succeeded += 1 } else { failed += 1; failedURLs.insert(url) }
+                    busyMessage = "正在处理 \(succeeded + failed)/\(targets.count)…"
+                }
             }
         }
+        busyMessage = nil
         for url in failedURLs {
             replaceSource(url, enabled: previousEnabled[url] ?? !enabled)
         }
@@ -891,18 +905,32 @@ struct SourcesView: View {
         let previousGroups = Dictionary(uniqueKeysWithValues: targets.map { ($0.bookSourceUrl, $0.bookSourceGroup) })
         for source in targets { replaceSource(source.bookSourceUrl, group: group) }
         var failedURLs: Set<String> = []
-        for source in targets {
-            do {
-                let raw = try await client.bookSourceRaw(url: source.bookSourceUrl)
-                guard var dict = raw as? [String: Any] else { failed += 1; failedURLs.insert(source.bookSourceUrl); continue }
-                dict["bookSourceGroup"] = group
-                try await client.saveBookSourceRaw(json: dict)
-                succeeded += 1
-            } catch {
-                failed += 1
-                failedURLs.insert(source.bookSourceUrl)
+        // PF-28：5 路并行（单源内先读规则再写回仍串行，有依赖）；逐个回包更新进度。
+        var chunkStart = 0
+        while chunkStart < targets.count {
+            let chunk = Array(targets[chunkStart..<min(chunkStart + 5, targets.count)])
+            chunkStart += chunk.count
+            await withTaskGroup(of: (String, Bool).self) { group in
+                for source in chunk {
+                    group.addTask {
+                        do {
+                            let raw = try await client.bookSourceRaw(url: source.bookSourceUrl)
+                            guard var dict = raw as? [String: Any] else { return (source.bookSourceUrl, false) }
+                            dict["bookSourceGroup"] = group
+                            try await client.saveBookSourceRaw(json: dict)
+                            return (source.bookSourceUrl, true)
+                        } catch {
+                            return (source.bookSourceUrl, false)
+                        }
+                    }
+                }
+                for await (url, ok) in group {
+                    if ok { succeeded += 1 } else { failed += 1; failedURLs.insert(url) }
+                    busyMessage = "正在处理 \(succeeded + failed)/\(targets.count)…"
+                }
             }
         }
+        busyMessage = nil
         for url in failedURLs {
             replaceSource(url, group: previousGroups[url] ?? "")
         }
@@ -969,16 +997,34 @@ struct SourcesView: View {
         let targets = sources.filter { $0.bookSourceGroup == old }
         for source in targets { replaceSource(source.bookSourceUrl, group: new) }
         var failedURLs: Set<String> = []
-        for source in targets {
-            guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl),
-                  var dict = raw as? [String: Any] else { failedURLs.insert(source.bookSourceUrl); continue }
-            dict["bookSourceGroup"] = new
-            do {
-                try await client.saveBookSourceRaw(json: dict)
-            } catch {
-                failedURLs.insert(source.bookSourceUrl)
+        // PF-28：5 路并行，单项失败记标记、不阻塞其他项，失败的拨回原分组。
+        var chunkStart = 0
+        var completed = 0
+        while chunkStart < targets.count {
+            let chunk = Array(targets[chunkStart..<min(chunkStart + 5, targets.count)])
+            chunkStart += chunk.count
+            await withTaskGroup(of: (String, Bool).self) { group in
+                for source in chunk {
+                    group.addTask {
+                        guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl),
+                              var dict = raw as? [String: Any] else { return (source.bookSourceUrl, false) }
+                        dict["bookSourceGroup"] = new
+                        do {
+                            try await client.saveBookSourceRaw(json: dict)
+                            return (source.bookSourceUrl, true)
+                        } catch {
+                            return (source.bookSourceUrl, false)
+                        }
+                    }
+                }
+                for await (url, ok) in group {
+                    completed += 1
+                    if !ok { failedURLs.insert(url) }
+                    busyMessage = "正在处理 \(completed)/\(targets.count)…"
+                }
             }
         }
+        busyMessage = nil
         for url in failedURLs { replaceSource(url, group: old) }
         busy = false
         message = new.isEmpty ? "已删除分组「\(old)」" : "已重命名为「\(new)」"
@@ -996,15 +1042,29 @@ struct SourcesView: View {
         var succeeded = 0
         var failed = 0
         var deletedURLs: Set<String> = []
-        for source in targets {
-            do {
-                try await client.deleteSource(url: source.bookSourceUrl)
-                succeeded += 1
-                deletedURLs.insert(source.bookSourceUrl)
-            } catch {
-                failed += 1
+        // PF-28：5 路并行删除，逐个回包时增量更新进度。
+        var chunkStart = 0
+        while chunkStart < targets.count {
+            let chunk = Array(targets[chunkStart..<min(chunkStart + 5, targets.count)])
+            chunkStart += chunk.count
+            await withTaskGroup(of: (String, Bool).self) { group in
+                for source in chunk {
+                    group.addTask {
+                        do {
+                            try await client.deleteSource(url: source.bookSourceUrl)
+                            return (source.bookSourceUrl, true)
+                        } catch {
+                            return (source.bookSourceUrl, false)
+                        }
+                    }
+                }
+                for await (url, ok) in group {
+                    if ok { succeeded += 1; deletedURLs.insert(url) } else { failed += 1 }
+                    busyMessage = "正在处理 \(succeeded + failed)/\(targets.count)…"
+                }
             }
         }
+        busyMessage = nil
         // PF-14：删成功的直接本地移除，失败的保留；不再全量重拉。
         sources.removeAll { deletedURLs.contains($0.bookSourceUrl) }
         if failed == 0 {
