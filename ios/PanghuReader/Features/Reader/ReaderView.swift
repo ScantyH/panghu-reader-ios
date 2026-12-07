@@ -123,6 +123,8 @@ struct ReaderView: View {
     /// 当前页的真实页首偏移（正文坐标，不含标题前缀，与 curlTargetOffset 同一坐标系）。
     /// 由 onPageChanged / syncCurlPage 在每次定位后刷新，外观/设置重排时按它精确恢复本页。
     @State private var curlPageStartOffset = 0
+    /// 尺寸变化/段评回填等重排计数：.task 靠它重新按页首锚点定位。
+    @State private var curlReflowRevision = 0
     /// 外观面板打开时的排版参数快照 key；关闭时与当前 key 比较，没变就不重排。
     @State private var appearanceKeySnapshot: String?
     /// 外观面板打开时所在的段落，滚动模式改完外观后按它恢复位置。
@@ -310,6 +312,9 @@ struct ReaderView: View {
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(hideReaderStatusBar && !showChrome)
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { oldSize, newSize in
+            onReaderSizeChange(from: oldSize, to: newSize)
+        }
         .task {
             ensureProvider()
             // 本地书源线路是本机测速，打开阅读器时不自动跑，避免阻塞/误切线路；
@@ -850,10 +855,14 @@ struct ReaderView: View {
                         guard size.width > 1, size.height > 1 else { return }
                         if abs(size.width - curlViewSize.width) > 1 || abs(size.height - curlViewSize.height) > 1 {
                             curlViewSize = size
+                            // 旋转/分屏：尺寸变化后按当前页首锚点重定位，而不是只保页码。
+                            curlTargetOffset = curlPageStartOffset
+                            lastCurlChapter = -1
+                            curlReflowRevision += 1
                         }
                     }
                 )
-                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)") {
+                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)") {
                     // 搜索跳转和同章远程同步在卷页模式没有 ScrollViewReader，
                     // 需要先把段落号换算成字符偏移，再让 syncCurlPage 定位页码。
                     if wantsLastPage {
@@ -864,6 +873,10 @@ struct ReaderView: View {
                         curlTargetOffset = plainOffset(ofParagraph: max(0, target))
                         lastCurlChapter = -1
                         restoreTarget = nil
+                    } else if lastCurlChapter == index {
+                        // 重排（旋转/分屏、段评回填等）后按当前页首锚点恢复，
+                        // 而不是沿用旧页码；初次定位时 lastCurlChapter == -1，不走这支。
+                        resetCurlAnchorForReflow()
                     }
                     syncCurlPage(displayPages)
                 }
@@ -1886,6 +1899,15 @@ struct ReaderView: View {
             if hasCard { offset += 2 }
         }
         return offset
+    }
+
+    /// 旋转/分屏导致阅读区尺寸变化：滚动模式按顶段恢复（分页模式走分页器的
+    /// onSizeChange 回调，这里不重复处理，避免两次重定位）。
+    private func onReaderSizeChange(from oldSize: CGSize, to newSize: CGSize) {
+        guard turnMode == "scroll",
+              oldSize != .zero, newSize != .zero,
+              abs(newSize.width - oldSize.width) > 1 || abs(newSize.height - oldSize.height) > 1 else { return }
+        restoreTarget = topParagraph
     }
 
     /// 外观/字号变化后重新分页时，按当前页的真实页首重新定位，而不是沿用旧的页码数字。
