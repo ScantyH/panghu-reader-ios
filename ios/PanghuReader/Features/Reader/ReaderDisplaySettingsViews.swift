@@ -32,7 +32,7 @@ struct ReaderDisplayPanel: View {
     @AppStorage("reader.customBackground") private var customBackground = false
     @State private var photoItem: PhotosPickerItem?
 
-    private let backgrounds: [ReaderTheme] = [.paper1, .paper2, .mist, .leaf, .preset1, .preset2, .preset3, .preset4, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
+    private let backgrounds: [ReaderTheme] = [.paper, .paper1, .paper2, .mist, .leaf, .preset1, .preset2, .preset3, .preset4, .white, .green, .gray, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
     private let turnModes: [(id: String, title: String, icon: String)] = [
         ("cover", "覆盖", "rectangle.on.rectangle"),
         ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),
