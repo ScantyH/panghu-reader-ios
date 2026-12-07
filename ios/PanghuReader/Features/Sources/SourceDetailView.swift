@@ -16,6 +16,12 @@ struct SourceDetailView: View {
     @State private var message: String?
     @State private var name: String
     @State private var comment = ""
+    /// PF-32：详情页拉到的规则 JSON 只取一次、缓存在这里：loadInfo 只为
+    /// 读名字/备注，saveInfo 复用同一份，不再保存时重拉一次。
+    /// 注意：名字初值已来自列表页传进的 BookSourceRow；备注不在
+    /// getBookSourceList 返回字段里，仍需这一次拉取。彻底去掉这次
+    /// 拉取需后端在列表里带 bookSourceComment 或加轻量接口（见汇报）。
+    @State private var cachedRaw: [String: Any]?
 
     init(source: BookSourceRow) {
         self.source = source
@@ -153,14 +159,28 @@ struct SourceDetailView: View {
 
     private func loadInfo() async {
         guard let client = session.client else { return }
+        if let raw = cachedRaw {
+            applyRawInfo(raw)
+            return
+        }
         guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl) as? [String: Any] else { return }
+        cachedRaw = raw
+        applyRawInfo(raw)
+    }
+
+    private func applyRawInfo(_ raw: [String: Any]) {
         if let n = raw["bookSourceName"] as? String, !n.isEmpty { name = n }
         if let c = raw["bookSourceComment"] as? String { comment = c }
     }
 
     private func saveInfo() async {
         guard let client = session.client else { return }
-        guard var raw = try? await client.bookSourceRaw(url: source.bookSourceUrl) as? [String: Any] else {
+        var raw = cachedRaw
+        if raw == nil {
+            raw = try? await client.bookSourceRaw(url: source.bookSourceUrl) as? [String: Any]
+            cachedRaw = raw
+        }
+        guard var raw = raw else {
             message = "读取书源失败"
             return
         }

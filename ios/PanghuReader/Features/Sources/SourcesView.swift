@@ -42,6 +42,18 @@ struct SourcesView: View {
     /// 每个书源地址上未完成的开关请求：新拨动先取消旧请求，
     /// 慢请求回包不再覆盖后拨动的状态。
     @State private var toggleTasks: [String: Task<Void, Never>] = [:]
+    /// PF-14：load() 进行中任务复用与 generation 令牌（复用 SearchStream
+    /// 的思路）：并发的 load() 只拉一次，旧响应不覆盖新状态。
+    @State private var loadTask: Task<Void, Never>?
+    @State private var loadGeneration = 0
+    /// PF-31：每个批次上未完成的整批开关请求，新拨动先取消旧请求。
+    @State private var bundleTasks: [String: Task<Void, Never>] = [:]
+    /// PF-29：密钥检测任务句柄（取消用）与进度：带密钥书源总数、开始时间。
+    @State private var checkKeysTask: Task<Void, Never>?
+    @State private var keyCheckTotal = 0
+    @State private var keyCheckStartedAt: Date?
+    /// PF-30：导入任务句柄（取消用）。
+    @State private var importTask: Task<Void, Never>?
 
     /// PF-41：分组/过滤/启用数的缓存值，只在 sources/query/groupFilter
     /// 变化时重算，不再每次 body 求值全量分组 + 两次字符串排序。
@@ -79,7 +91,7 @@ struct SourcesView: View {
             if loading && sources.isEmpty {
                 ProgressView()
             } else if let error, sources.isEmpty {
-                ErrorState(message: error) { Task { await load() } }
+                ErrorState(message: error) { Task { await load(force: true) } }
             } else {
                 list
             }
@@ -88,7 +100,7 @@ struct SourcesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .task { await load() }
-        .refreshable { await load() }
+        .refreshable { await load(force: true) }
         .onChange(of: sources) { _, _ in recomputeSources() }
         .onChange(of: query) { _, _ in recomputeSources() }
         .onChange(of: groupFilter) { _, _ in recomputeSources() }
@@ -104,7 +116,7 @@ struct SourcesView: View {
                 existingURLs: Set(sources.map(\.bookSourceUrl)),
                 sourceLabel: payload.label
             ) { chosen in
-                Task { await performImport(chosen) }
+                importTask = Task { await performImport(chosen) }
             }
         }
         .sheet(item: $editingSource) { source in
@@ -124,7 +136,7 @@ struct SourcesView: View {
                     Task {
                         if let client = session.client {
                             try? await client.setSourceKey(url: source.bookSourceUrl, key: key)
-                            await load()
+                            await load(force: true)
                         }
                         keyPromptSource = nil
                     }
@@ -133,7 +145,7 @@ struct SourcesView: View {
                     Task {
                         if let client = session.client {
                             try? await client.setSourceEnabled(url: source.bookSourceUrl, enabled: false)
-                            await load()
+                            replaceSource(source.bookSourceUrl, enabled: false)
                         }
                         message = "《\(source.bookSourceName)》未填写密钥，已停用"
                         keyPromptSource = nil
@@ -142,16 +154,16 @@ struct SourcesView: View {
             )
         }
         .sheet(isPresented: $showNewSource) {
-            NewSourceView { await load() }
+            NewSourceView { await load(force: true) }
         }
         .sheet(isPresented: $showOrder) {
-            SourceOrderView(sources: sources) { await load() }
+            SourceOrderView(sources: sources) { await load(force: true) }
         }
         .sheet(isPresented: $showBundleManager) {
             SourceBundleManagerView(
                 bundles: Array(Set(sources.map { $0.bundle.isEmpty ? "未归类" : $0.bundle })).sorted(),
                 count: { name in sources.filter { ($0.bundle.isEmpty ? "未归类" : $0.bundle) == name }.count },
-                onChanged: { await load() }
+                onChanged: { await load(force: true) }
             )
         }
         .confirmationDialog("删除全部书源？", isPresented: $showDeleteAll, titleVisibility: .visible) {
@@ -172,20 +184,26 @@ struct SourcesView: View {
             MultiDocumentPicker { urls in
                 showFileImport = false
                 Task {
+                    // PF-30：解析移到后台线程（Task.detached），主线程只接
+                    // 结果弹预览。大文件/多文件不再卡界面。
                     // 多个文件合并成一次预览：以前每个文件各约 0.4 秒后写 pendingImport，
                     // 后面的会覆盖前面的，用户最终只看到最后一个文件，前面静默丢失。
-                    var allItems: [Any] = []
-                    var labels: [String] = []
-                    var failed: [String] = []
-                    for url in urls {
-                        do {
-                            let items = try parseImportFile(url)
-                            allItems.append(contentsOf: items)
-                            labels.append(url.lastPathComponent)
-                        } catch {
-                            failed.append(url.lastPathComponent)
+                    let parsed = await Task.detached(priority: .userInitiated) {
+                        var allItems: [Any] = []
+                        var labels: [String] = []
+                        var failed: [String] = []
+                        for url in urls {
+                            do {
+                                let items = try Self.parseImportFile(url)
+                                allItems.append(contentsOf: items)
+                                labels.append(url.lastPathComponent)
+                            } catch {
+                                failed.append(url.lastPathComponent)
+                            }
                         }
-                    }
+                        return (allItems, labels, failed)
+                    }.value
+                    let (allItems, labels, failed) = parsed
                     if !allItems.isEmpty {
                         let label = labels.count == 1
                             ? labels[0]
@@ -297,7 +315,7 @@ struct SourcesView: View {
                             Toggle("", isOn: Binding(
                                 get: { allEnabled(items) },
                                 set: { enabled in
-                                    Task { await setBundle(group, enabled: enabled) }
+                                    setBundle(group, enabled: enabled)
                                 }
                             ))
                             .labelsHidden()
@@ -390,6 +408,20 @@ struct SourcesView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
+                    }
+                    if let startedAt = keyCheckStartedAt {
+                        TimelineView(.periodic(from: startedAt, by: 1.0)) { context in
+                            Text("已用 \(Int(context.date.timeIntervalSince(startedAt))) 秒")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    if checkKeysTask != nil || importTask != nil {
+                        Button("取消", role: .destructive) {
+                            checkKeysTask?.cancel()
+                            importTask?.cancel()
+                        }
+                        .font(.footnote)
                     }
                 }
                 .padding(20)
@@ -527,7 +559,7 @@ struct SourcesView: View {
                     Label("测试书源", systemImage: "checkmark.seal")
                 }
                 Button {
-                    Task { await checkKeys() }
+                    checkKeysTask = Task { await checkKeys() }
                 } label: {
                     Label("检测书源密钥", systemImage: "key.viewfinder")
                 }
@@ -626,20 +658,64 @@ struct SourcesView: View {
 
     // MARK: - 行为
 
-    private func load() async {
+    /// PF-14：内存缓存 + load(force:)。非强制且已有列表时直接用缓存，
+    /// 不再全量重拉；仅下拉刷新、首次进入、导入/删源/密钥检测等明确
+    /// 需要新鲜数据的调用方传 force: true。开关与批量操作成功后只做
+    /// 本地增量更新（见各操作函数），失败时回滚并提示。
+    private func load(force: Bool = false) async {
+        if !force, !sources.isEmpty { return }
+        if let task = loadTask {
+            await task.value
+            return
+        }
+        let task = Task { await performLoad() }
+        loadTask = task
+        await task.value
+        loadTask = nil
+    }
+
+    private func performLoad() async {
         guard let client = session.client else {
             loading = false
             error = "未连接后端"
             return
         }
+        loadGeneration += 1
+        let generation = loadGeneration
         loading = true
         error = nil
         do {
-            sources = try await client.sourceList()
+            let fetched = try await client.sourceList()
+            guard generation == loadGeneration else { return }
+            sources = fetched
         } catch {
-            self.error = error.localizedDescription
+            guard generation == loadGeneration else { return }
+            if sources.isEmpty {
+                self.error = error.localizedDescription
+            } else {
+                // 已有列表时保留旧列表，只提示一次，不整页弹错。
+                message = error.localizedDescription
+            }
         }
-        loading = false
+        if generation == loadGeneration { loading = false }
+    }
+
+    /// 本地增量更新：BookSourceRow 除 enabled 外都是 let，改分组等字段
+    /// 时整体替换该行。失败回滚时用同一方法拨回原值。
+    private func replaceSource(_ url: String, group: String? = nil, enabled: Bool? = nil) {
+        guard let index = sources.firstIndex(where: { $0.bookSourceUrl == url }) else { return }
+        let old = sources[index]
+        sources[index] = BookSourceRow(
+            bookSourceUrl: old.bookSourceUrl,
+            bookSourceName: old.bookSourceName,
+            bookSourceGroup: group ?? old.bookSourceGroup,
+            bundle: old.bundle,
+            enabled: enabled ?? old.enabled,
+            type: old.type,
+            invalid: old.invalid,
+            hasKey: old.hasKey,
+            requiresKey: old.requiresKey
+        )
     }
 
     private func toggle(_ source: BookSourceRow, _ value: Bool) {
@@ -655,12 +731,15 @@ struct SourcesView: View {
             do {
                 try await client.setSourceEnabled(url: url, enabled: value)
                 guard !Task.isCancelled else { return }
-                await load()
+                // PF-31：成功只做本地确认（拨动时已乐观更新），不再全量重拉。
             } catch {
                 // 被新拨动取消的旧请求不报错、不回滚。
                 guard !Task.isCancelled else { return }
+                if let index = sources.firstIndex(where: { $0.bookSourceUrl == url }) {
+                    sources[index].enabled = !value
+                }
                 self.message = error.localizedDescription
-                await load()
+                await load(force: true)
             }
         }
         toggleTasks[url] = task
@@ -674,19 +753,34 @@ struct SourcesView: View {
         items.contains { !$0.bundle.isEmpty && $0.bundle == group }
     }
 
-    private func setBundle(_ name: String, enabled: Bool) async {
+    /// PF-31：整批开关补乐观更新 + 按批次名取消旧任务。成功只做本地
+    /// 确认，不全量重拉；失败拨回整组原值并提示，再强制重拉一次校准。
+    private func setBundle(_ name: String, enabled: Bool) {
         guard let client = session.client else { return }
-        do {
-            try await client.setBundleEnabled(bundle: name, enabled: enabled)
-            await load()
-            message = enabled ? "已启用「\(name)」" : "已停用「\(name)」"
-        } catch {
-            message = error.localizedDescription
+        bundleTasks[name]?.cancel()
+        let targets = sources.filter { $0.bundle == name }
+        let previous = Dictionary(uniqueKeysWithValues: targets.map { ($0.bookSourceUrl, $0.enabled) })
+        for source in targets { replaceSource(source.bookSourceUrl, enabled: enabled) }
+        let task = Task {
+            do {
+                try await client.setBundleEnabled(bundle: name, enabled: enabled)
+                guard !Task.isCancelled else { return }
+                message = enabled ? "已启用「\(name)」" : "已停用「\(name)」"
+            } catch {
+                guard !Task.isCancelled else { return }
+                for source in targets {
+                    replaceSource(source.bookSourceUrl, enabled: previous[source.bookSourceUrl] ?? !enabled)
+                }
+                message = error.localizedDescription
+                await load(force: true)
+            }
         }
+        bundleTasks[name] = task
     }
 
     /// 解析单个书源文件（只解析、不弹预览），供多文件合并预览共用。
-    private func parseImportFile(_ url: URL) throws -> [Any] {
+    /// PF-30：nonisolated，后台解析任务可直接调用，不触主线程。
+    private nonisolated static func parseImportFile(_ url: URL) throws -> [Any] {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
@@ -740,20 +834,46 @@ struct SourcesView: View {
         }
     }
 
+    /// PF-30：分片 POST（每批 50 个源），逐批回包更新进度；取消或某批
+    /// 失败时停下，已导入的批次保留（后端 saveBookSources 按批 upsert，
+    /// 重试只重发剩余部分即可）。核对：后端 saveBookSources 接受数组
+    /// body、无需新接口，前端循环调单条批量导入即可。
     private func performImport(_ items: [Any]) async {
         guard let client = session.client else { return }
         guard !items.isEmpty else { return }
         busy = true
-        do {
-            try await client.importSources(json: items)
-            await load()
-            showURLImport = false
+        busyMessage = "正在导入 0/\(items.count)…"
+        defer {
+            busy = false
+            busyMessage = nil
+            importTask = nil
+        }
+        var imported = 0
+        var failedBatch = false
+        var index = 0
+        while index < items.count {
+            if Task.isCancelled { break }
+            let chunk = Array(items[index..<min(index + 50, items.count)])
+            index += chunk.count
+            do {
+                try await client.importSources(json: chunk)
+                imported += chunk.count
+                busyMessage = "正在导入 \(imported)/\(items.count)…"
+            } catch {
+                failedBatch = true
+                break
+            }
+        }
+        await load(force: true)
+        showURLImport = false
+        if Task.isCancelled {
+            message = "已取消导入，已导入 \(imported) 个、剩余 \(items.count - imported) 个未导入"
+        } else if failedBatch {
+            message = "已导入 \(imported) 个，第 \(imported + 1) 个起的批次导入失败，可重试剩余部分"
+        } else {
             message = "已导入 \(items.count) 个书源"
             promptForMissingKeys()
-        } catch {
-            message = error.localizedDescription
         }
-        busy = false
     }
 
     private func resolveSourceCode(_ code: String, client: APIClient) async throws -> [Any] {
@@ -791,15 +911,36 @@ struct SourcesView: View {
         busy = true
         var succeeded = 0
         var failed = 0
-        for source in targets {
-            do {
-                try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: enabled)
-                succeeded += 1
-            } catch {
-                failed += 1
+        // PF-14：先本地改整组状态，失败的单项再拨回原值；成功不再全量重拉。
+        let previousEnabled = Dictionary(uniqueKeysWithValues: targets.map { ($0.bookSourceUrl, $0.enabled) })
+        for source in targets { replaceSource(source.bookSourceUrl, enabled: enabled) }
+        var failedURLs: Set<String> = []
+        // PF-28：5 路并行，逐个回包时增量更新进度；单项失败只记该源。
+        var chunkStart = 0
+        while chunkStart < targets.count {
+            let chunk = Array(targets[chunkStart..<min(chunkStart + 5, targets.count)])
+            chunkStart += chunk.count
+            await withTaskGroup(of: (String, Bool).self) { group in
+                for source in chunk {
+                    group.addTask {
+                        do {
+                            try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: enabled)
+                            return (source.bookSourceUrl, true)
+                        } catch {
+                            return (source.bookSourceUrl, false)
+                        }
+                    }
+                }
+                for await (url, ok) in group {
+                    if ok { succeeded += 1 } else { failed += 1; failedURLs.insert(url) }
+                    busyMessage = "正在处理 \(succeeded + failed)/\(targets.count)…"
+                }
             }
         }
-        await load()
+        busyMessage = nil
+        for url in failedURLs {
+            replaceSource(url, enabled: previousEnabled[url] ?? !enabled)
+        }
         if failed == 0 {
             selection.removeAll()
             editMode = .inactive
@@ -821,18 +962,39 @@ struct SourcesView: View {
         busy = true
         var succeeded = 0
         var failed = 0
-        for source in targets {
-            do {
-                let raw = try await client.bookSourceRaw(url: source.bookSourceUrl)
-                guard var dict = raw as? [String: Any] else { failed += 1; continue }
-                dict["bookSourceGroup"] = group
-                try await client.saveBookSourceRaw(json: dict)
-                succeeded += 1
-            } catch {
-                failed += 1
+        // PF-14：先本地改分组，失败的单项拨回原分组；成功不再全量重拉。
+        let previousGroups = Dictionary(uniqueKeysWithValues: targets.map { ($0.bookSourceUrl, $0.bookSourceGroup) })
+        for source in targets { replaceSource(source.bookSourceUrl, group: group) }
+        var failedURLs: Set<String> = []
+        // PF-28：5 路并行（单源内先读规则再写回仍串行，有依赖）；逐个回包更新进度。
+        var chunkStart = 0
+        while chunkStart < targets.count {
+            let chunk = Array(targets[chunkStart..<min(chunkStart + 5, targets.count)])
+            chunkStart += chunk.count
+            await withTaskGroup(of: (String, Bool).self) { group in
+                for source in chunk {
+                    group.addTask {
+                        do {
+                            let raw = try await client.bookSourceRaw(url: source.bookSourceUrl)
+                            guard var dict = raw as? [String: Any] else { return (source.bookSourceUrl, false) }
+                            dict["bookSourceGroup"] = group
+                            try await client.saveBookSourceRaw(json: dict)
+                            return (source.bookSourceUrl, true)
+                        } catch {
+                            return (source.bookSourceUrl, false)
+                        }
+                    }
+                }
+                for await (url, ok) in group {
+                    if ok { succeeded += 1 } else { failed += 1; failedURLs.insert(url) }
+                    busyMessage = "正在处理 \(succeeded + failed)/\(targets.count)…"
+                }
             }
         }
-        await load()
+        busyMessage = nil
+        for url in failedURLs {
+            replaceSource(url, group: previousGroups[url] ?? "")
+        }
         if failed == 0 {
             selection.removeAll()
             editMode = .inactive
@@ -847,22 +1009,37 @@ struct SourcesView: View {
         }
     }
 
+    /// PF-29：密钥检测加取消与进度。取消会传导到 URLSessionTask
+    /// （Task 取消 → data(for:) 取消），半成品状态随 defer 清理；
+    /// 服务端已开始的检测仍会继续跑（客户端拦不住），文案会说明。
+    /// 分片说明：后端 checkSourceKeys 不接受书源子集参数（核对
+    /// reader-panghu reader3.js：每次全量检测带密钥的源），iOS 侧
+    /// 无法真分片；只能给总数 + 用时 + 取消。真分片需后端支持
+    /// bookSourceUrls 参数（见汇报）。
     private func checkKeys() async {
         guard let client = session.client else { return }
         guard !busy else { return }
         busy = true
+        keyCheckTotal = sources.filter(\.hasKey).count
+        keyCheckStartedAt = Date()
         // 文案与实际行为一致：这是同步等结果的检测，不是“提交后稍后看”。
-        busyMessage = "正在逐个检测书源密钥，请稍候（书源多时可能需要几分钟，不要离开本页）"
+        busyMessage = "正在逐个检测书源密钥（共 \(keyCheckTotal) 个带密钥书源），请稍候"
         defer {
             busy = false
             busyMessage = nil
+            keyCheckStartedAt = nil
+            checkKeysTask = nil
         }
         do {
             try await client.checkSourceKeys()
-            await load()
+            await load(force: true)
             message = "密钥检测完成，书源状态已刷新"
         } catch {
-            message = error.localizedDescription
+            if Task.isCancelled {
+                message = "已取消密钥检测，服务端已开始的检测仍会继续跑，下次刷新可见结果"
+            } else {
+                message = error.localizedDescription
+            }
         }
     }
 
@@ -881,7 +1058,7 @@ struct SourcesView: View {
         busy = true
         do {
             try await client.deleteAllBookSources()
-            await load()
+            await load(force: true)
             message = "已删除全部书源"
         } catch {
             message = error.localizedDescription
@@ -892,13 +1069,39 @@ struct SourcesView: View {
     private func renameGroup(_ old: String, to new: String) async {
         guard let client = session.client else { return }
         busy = true
-        for source in sources where source.bookSourceGroup == old {
-            guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl),
-                  var dict = raw as? [String: Any] else { continue }
-            dict["bookSourceGroup"] = new
-            try? await client.saveBookSourceRaw(json: dict)
+        // PF-14：先本地改分组名，失败的单项拨回原分组；成功不再全量重拉。
+        let targets = sources.filter { $0.bookSourceGroup == old }
+        for source in targets { replaceSource(source.bookSourceUrl, group: new) }
+        var failedURLs: Set<String> = []
+        // PF-28：5 路并行，单项失败记标记、不阻塞其他项，失败的拨回原分组。
+        var chunkStart = 0
+        var completed = 0
+        while chunkStart < targets.count {
+            let chunk = Array(targets[chunkStart..<min(chunkStart + 5, targets.count)])
+            chunkStart += chunk.count
+            await withTaskGroup(of: (String, Bool).self) { group in
+                for source in chunk {
+                    group.addTask {
+                        guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl),
+                              var dict = raw as? [String: Any] else { return (source.bookSourceUrl, false) }
+                        dict["bookSourceGroup"] = new
+                        do {
+                            try await client.saveBookSourceRaw(json: dict)
+                            return (source.bookSourceUrl, true)
+                        } catch {
+                            return (source.bookSourceUrl, false)
+                        }
+                    }
+                }
+                for await (url, ok) in group {
+                    completed += 1
+                    if !ok { failedURLs.insert(url) }
+                    busyMessage = "正在处理 \(completed)/\(targets.count)…"
+                }
+            }
         }
-        await load()
+        busyMessage = nil
+        for url in failedURLs { replaceSource(url, group: old) }
         busy = false
         message = new.isEmpty ? "已删除分组「\(old)」" : "已重命名为「\(new)」"
     }
@@ -914,15 +1117,32 @@ struct SourcesView: View {
         busy = true
         var succeeded = 0
         var failed = 0
-        for source in targets {
-            do {
-                try await client.deleteSource(url: source.bookSourceUrl)
-                succeeded += 1
-            } catch {
-                failed += 1
+        var deletedURLs: Set<String> = []
+        // PF-28：5 路并行删除，逐个回包时增量更新进度。
+        var chunkStart = 0
+        while chunkStart < targets.count {
+            let chunk = Array(targets[chunkStart..<min(chunkStart + 5, targets.count)])
+            chunkStart += chunk.count
+            await withTaskGroup(of: (String, Bool).self) { group in
+                for source in chunk {
+                    group.addTask {
+                        do {
+                            try await client.deleteSource(url: source.bookSourceUrl)
+                            return (source.bookSourceUrl, true)
+                        } catch {
+                            return (source.bookSourceUrl, false)
+                        }
+                    }
+                }
+                for await (url, ok) in group {
+                    if ok { succeeded += 1; deletedURLs.insert(url) } else { failed += 1 }
+                    busyMessage = "正在处理 \(succeeded + failed)/\(targets.count)…"
+                }
             }
         }
-        await load()
+        busyMessage = nil
+        // PF-14：删成功的直接本地移除，失败的保留；不再全量重拉。
+        sources.removeAll { deletedURLs.contains($0.bookSourceUrl) }
         if failed == 0 {
             selection.removeAll()
             editMode = .inactive
@@ -934,7 +1154,7 @@ struct SourcesView: View {
     }
 
     /// 和后端一致：数组、{sources:[…]}、单个书源对象都接受。
-    private static func normalizeSources(_ json: Any) -> [Any] {
+    private nonisolated static func normalizeSources(_ json: Any) -> [Any] {
         SourceImportSupport.objects(json).filter { $0 is [String: Any] }
     }
 
@@ -952,7 +1172,7 @@ struct SourcesView: View {
         guard let client = session.client else { return }
         do {
             try await client.deleteInvalidSources()
-            await load()
+            await load(force: true)
             message = "已清理失效书源"
         } catch {
             message = error.localizedDescription

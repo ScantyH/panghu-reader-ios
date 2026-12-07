@@ -21,6 +21,20 @@ struct SearchView: View {
     @State private var searched = false
     @State private var currentKey = ""
     @State private var stream = SearchStream()
+    // PF-13：持久化去重集合与书架索引，随 hits 增量维护，不再每批重建/
+    // 线性扫。seenHitIDs 必须在新搜索开始时同步清空（见 resetResults），
+    // 否则旧搜索结果会污染新搜索；书架索引与书架绑定，不随搜索清空。
+    @State private var seenHitIDs: Set<String> = []
+    @State private var shelfURLSet: Set<String> = []
+    @State private var shelfNameAuthorSet: Set<String> = []
+    /// 超大单批的剩余部分：每批最多并入 50 本，余量 100ms 后再并入。
+    @State private var pendingHits: [SearchHit] = []
+    @State private var appendFlushTask: Task<Void, Never>?
+    /// PF-20：进行中的 loadBundles() 复用，.task 重跑或重复进入时不再
+    /// 并发拉两份书源列表。
+    @State private var loadBundlesTask: Task<Void, Never>?
+    /// 结果总数软上限 500 本。
+    @State private var hitLimitReached = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 14, alignment: .top),
@@ -58,15 +72,18 @@ struct SearchView: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名 / 作者")
             .onSubmit(of: .search) { runSearch() }
             .task {
-                await loadBundles()
-                if let client = session.client {
-                    shelfBooks = (try? await client.bookshelf()) ?? []
-                }
-            }
-            .onAppear {
-                if !bundles.isEmpty {
-                    Task { await loadBundles() }
-                }
+                // PF-20：书架与书源列表并行拉，不再串行等 loadBundles 结束；
+                // .onAppear 的重复 loadBundles() 已删，只留 .task。
+                // 注意 .task 取消语义：视图消失会取消这里的等待，但
+                // loadBundlesTask 是非结构化任务，会跑完再写回状态——
+                // 写回已消失视图的 @State 是无害的，下次进入 .task 重跑。
+                async let loadedBundles: Void = loadBundles()
+                async let loadedShelf: [Book] = fetchShelfBooks()
+                await loadedBundles
+                shelfBooks = await loadedShelf
+                // 书架晚到：在架书可能已在 shelfBooks 为空时混入结果，
+                // 这里补一次过滤（只在已有结果时跑一次）。
+                if !hits.isEmpty { refilterHitsAgainstShelf() }
             }
             .onDisappear {
                 stream.stop()
@@ -147,7 +164,23 @@ struct SearchView: View {
         session.client?.coverProxyURL(path: hit.coverUrl)
     }
 
+    private func fetchShelfBooks() async -> [Book] {
+        guard let client = session.client else { return [] }
+        return (try? await client.bookshelf()) ?? []
+    }
+
     private func loadBundles() async {
+        if let task = loadBundlesTask {
+            await task.value
+            return
+        }
+        let task = Task { await performLoadBundles() }
+        loadBundlesTask = task
+        await task.value
+        loadBundlesTask = nil
+    }
+
+    private func performLoadBundles() async {
         guard let client = session.client else { return }
         async let bundleList = client.sourceBundles()
         async let sourceList = client.sourceList()
@@ -171,7 +204,10 @@ struct SearchView: View {
 
     private func runSearch() {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !searching, let client = session.client else { return }
+        // PF-20：去掉 !searching 守卫——搜索中按回车直接重搜，不再静默
+        // 忽略。stream.start() 内部先调 stop()，旧会话的晚到回调由
+        // generation 令牌丢弃，不会污染新搜索。
+        guard !key.isEmpty, let client = session.client else { return }
         let chosen = selectedSourceUrls
         // 搜索范围（批次/分组/单个书源）与书源多选互斥：多选非空时走原有 sourceUrls 路径；
         // 多选为空但选了范围时，走范围路径，把范围传给服务端。
@@ -181,7 +217,7 @@ struct SearchView: View {
         let useScope = chosen.isEmpty && (scopeBundle != nil || scopeGroup != nil || scopeSource != nil)
         if chosen.isEmpty, !useScope {
             searched = true
-            hits = []
+            resetResults()
             searching = false
             error = "还没有选择搜索书源：请在发现页右上角 ⋯ →「书源选择」里勾选要搜的批次，再回来搜索"
             return
@@ -192,7 +228,7 @@ struct SearchView: View {
         let effective = useScope ? [] : (sources.isEmpty ? chosen : chosen.filter { enabledURLs.contains($0) })
         if !useScope, !sources.isEmpty, !chosen.isEmpty, effective.isEmpty {
             searched = true
-            hits = []
+            resetResults()
             searching = false
             error = "所选书源都已在「书源管理」里停用，请先打开对应开关"
             return
@@ -201,7 +237,7 @@ struct SearchView: View {
         searched = true
         error = nil
         sourceError = nil
-        hits = []
+        resetResults()
         currentKey = key
         stream.start(
             baseURL: client.baseURL,
@@ -237,10 +273,46 @@ struct SearchView: View {
         )
     }
 
+    /// PF-13：新搜索开始时清空去重集合、缓冲队列与上限标记；
+    /// 书架索引不清空（书架没变），下次 append 继续复用。
+    private func resetResults() {
+        hits = []
+        seenHitIDs = []
+        pendingHits = []
+        hitLimitReached = false
+        appendFlushTask?.cancel()
+        appendFlushTask = nil
+    }
+
+    private func rebuildShelfIndex() {
+        shelfURLSet = Set(shelfBooks.map(\.bookUrl))
+        shelfNameAuthorSet = Set(shelfBooks.map { "\($0.name.lowercased())|\($0.author.lowercased())" })
+    }
+
+    private func isOnShelf(_ book: SearchHit) -> Bool {
+        if shelfURLSet.contains(book.bookUrl) { return true }
+        return shelfNameAuthorSet.contains("\(book.name.lowercased())|\(book.author.lowercased())")
+    }
+
+    /// 书架晚到时的补过滤：去掉已混入的在架书，并同步去重集合。
+    private func refilterHitsAgainstShelf() {
+        rebuildShelfIndex()
+        hits = hits.filter { !isOnShelf($0) }
+        seenHitIDs = Set(hits.map { "\($0.origin)::\($0.bookUrl)" })
+    }
+
     private func append(_ books: [SearchHit]) {
-        var seen = Set(hits.map { "\($0.origin)::\($0.bookUrl)" })
-        var next = hits
-        for book in books {
+        if shelfURLSet.isEmpty, !shelfBooks.isEmpty { rebuildShelfIndex() }
+        var admitted: [SearchHit] = []
+        admitted.reserveCapacity(min(books.count, 50))
+        var index = 0
+        while index < books.count, admitted.count < 50 {
+            let book = books[index]
+            index += 1
+            if hits.count + admitted.count >= 500 {
+                hitLimitReached = true
+                break
+            }
             if preciseSearch {
                 let name = book.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 let author = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -249,16 +321,32 @@ struct SearchView: View {
                         || author.caseInsensitiveCompare(key) == .orderedSame else { continue }
             }
             let identity = "\(book.origin)::\(book.bookUrl)"
-            if seen.contains(identity) { continue }
-            if shelfBooks.contains(where: {
-                $0.bookUrl == book.bookUrl ||
-                ($0.name.caseInsensitiveCompare(book.name) == .orderedSame &&
-                 $0.author.caseInsensitiveCompare(book.author) == .orderedSame)
-            }) { continue }
-            seen.insert(identity)
-            next.append(book)
+            if seenHitIDs.contains(identity) { continue }
+            if isOnShelf(book) { continue }
+            seenHitIDs.insert(identity)
+            admitted.append(book)
         }
-        hits = next
+        if index < books.count, !hitLimitReached {
+            // 本批剩余未处理部分进缓冲队列，100ms 后继续并入。
+            pendingHits.append(contentsOf: books[index...])
+            schedulePendingFlush()
+        }
+        if !admitted.isEmpty {
+            // 增量追加，不再全量复制 hits 再整体赋值。
+            hits.append(contentsOf: admitted)
+        }
+    }
+
+    private func schedulePendingFlush() {
+        guard appendFlushTask == nil else { return }
+        appendFlushTask = Task {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard !Task.isCancelled else { return }
+            appendFlushTask = nil
+            let queued = pendingHits
+            pendingHits = []
+            if !queued.isEmpty { append(queued) }
+        }
     }
 
     @ViewBuilder
@@ -280,6 +368,15 @@ struct SearchView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 18)
             .padding(.bottom, 20)
+        } else if hitLimitReached {
+            Text("已显示前 500 条，缩小范围或换关键词")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .padding(.bottom, 20)
         } else if sourceError != nil {
             Text("部分书源暂时不可用，已跳过；已找到的结果不受影响")
                 .font(.caption2)
