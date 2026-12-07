@@ -777,14 +777,29 @@ struct SourcesView: View {
         let targets = sources.filter { selection.contains($0.bookSourceUrl) }
         guard !targets.isEmpty else { return }
         busy = true
+        var succeeded = 0
+        var failed = 0
         for source in targets {
-            try? await client.setSourceEnabled(url: source.bookSourceUrl, enabled: enabled)
+            do {
+                try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: enabled)
+                succeeded += 1
+            } catch {
+                failed += 1
+            }
         }
         await load()
-        selection.removeAll()
-        editMode = .inactive
+        if failed == 0 {
+            selection.removeAll()
+            editMode = .inactive
+        }
         busy = false
-        message = enabled ? "已启用 \(targets.count) 个书源" : "已停用 \(targets.count) 个书源"
+        if failed == 0 {
+            message = enabled ? "已启用 \(targets.count) 个书源" : "已停用 \(targets.count) 个书源"
+        } else {
+            message = enabled
+                ? "已启用 \(succeeded) 个、\(failed) 个失败，未成功的仍保留在选择里"
+                : "已停用 \(succeeded) 个、\(failed) 个失败，未成功的仍保留在选择里"
+        }
     }
 
     private func batchMove(to group: String) async {
@@ -792,17 +807,32 @@ struct SourcesView: View {
         let targets = sources.filter { selection.contains($0.bookSourceUrl) }
         guard !targets.isEmpty else { return }
         busy = true
+        var succeeded = 0
+        var failed = 0
         for source in targets {
-            guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl),
-                  var dict = raw as? [String: Any] else { continue }
-            dict["bookSourceGroup"] = group
-            try? await client.saveBookSourceRaw(json: dict)
+            do {
+                let raw = try await client.bookSourceRaw(url: source.bookSourceUrl)
+                guard var dict = raw as? [String: Any] else { failed += 1; continue }
+                dict["bookSourceGroup"] = group
+                try await client.saveBookSourceRaw(json: dict)
+                succeeded += 1
+            } catch {
+                failed += 1
+            }
         }
         await load()
-        selection.removeAll()
-        editMode = .inactive
+        if failed == 0 {
+            selection.removeAll()
+            editMode = .inactive
+        }
         busy = false
-        message = group.isEmpty ? "已移出分组" : "已移动到「\(group)」"
+        if failed == 0 {
+            message = group.isEmpty ? "已移出分组" : "已移动到「\(group)」"
+        } else if group.isEmpty {
+            message = "已移出分组 \(succeeded) 个、\(failed) 个失败，未成功的仍保留在选择里"
+        } else {
+            message = "已移动 \(succeeded) 个到「\(group)」、\(failed) 个失败，未成功的仍保留在选择里"
+        }
     }
 
     private func checkKeys() async {
@@ -870,14 +900,25 @@ struct SourcesView: View {
         let targets = sources.filter { selection.contains($0.bookSourceUrl) }
         guard !targets.isEmpty else { return }
         busy = true
+        var succeeded = 0
+        var failed = 0
         for source in targets {
-            try? await client.deleteSource(url: source.bookSourceUrl)
+            do {
+                try await client.deleteSource(url: source.bookSourceUrl)
+                succeeded += 1
+            } catch {
+                failed += 1
+            }
         }
         await load()
-        selection.removeAll()
-        editMode = .inactive
+        if failed == 0 {
+            selection.removeAll()
+            editMode = .inactive
+        }
         busy = false
-        message = "已删除 \(targets.count) 个书源"
+        message = failed == 0
+            ? "已删除 \(targets.count) 个书源"
+            : "已删除 \(succeeded) 个、\(failed) 个失败，未删除的仍保留在选择里"
     }
 
     /// 和后端一致：数组、{sources:[…]}、单个书源对象都接受。
