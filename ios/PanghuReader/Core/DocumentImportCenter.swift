@@ -74,11 +74,14 @@ final class DocumentImportCenter: ObservableObject {
             message = "这是书籍文件。后端模式请到「书架 → 本地书」上传，或切换到本地模式后直接打开。"
             return
         }
-        do {
-            let book = try LocalLibrary.shared.importFile(url: url)
-            message = "已导入本地书《\(book.title)》，共 \(book.chapters.count) 章"
-        } catch {
-            message = "导入书籍失败：\(error.localizedDescription)"
+        // 解析在后台线程做（importFile 是 async），这里起 Task 等结果。
+        Task {
+            do {
+                let book = try await LocalLibrary.shared.importFile(url: url)
+                message = "已导入本地书《\(book.title)》，共 \(book.chapters.count) 章"
+            } catch {
+                message = "导入书籍失败：\(error.localizedDescription)"
+            }
         }
     }
 }

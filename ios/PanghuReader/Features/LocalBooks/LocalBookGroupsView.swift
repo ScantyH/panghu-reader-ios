@@ -81,7 +81,7 @@ struct LocalBookGroupsView: View {
                     var failed: [String] = []
                     for url in urls {
                         do {
-                            _ = try library.importFile(url: url)
+                            _ = try await library.importFile(url: url)
                             ok += 1
                         } catch {
                             failed.append(url.lastPathComponent)

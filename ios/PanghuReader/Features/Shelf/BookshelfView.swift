@@ -8,10 +8,16 @@ struct BookshelfView: View {
     @State private var groups: [BookGroup] = []
     @AppStorage("shelf.activeGroup") private var activeGroup = 0
     @State private var loading = false
+    /// load() 并发守卫：新加载取消旧加载，只采纳最新一次的结果；
+    /// loading 也只由最新任务复位，避免慢请求覆盖新数据、提前关掉加载态。
+    @State private var loadGeneration = 0
+    @State private var loadTask: Task<Void, Never>?
     @State private var displayLimit = 60
     @State private var shelfQuery = ""
     @State private var showShelfSearch = false
     @State private var error: String?
+    /// error 是否来自书架加载失败（是则横幅写“显示的是缓存”，否则原样展示）。
+    @State private var errorFromLoad = false
     @State private var selecting = false
     @State private var selected = Set<String>()
     @State private var updateChecking = false
@@ -121,6 +127,42 @@ struct BookshelfView: View {
                     viewModeBar
                 }
                 .padding(.top, 2)
+                if session.localMode, let libraryError = library.loadError {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(libraryError)
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("重新加载") { library.reload() }
+                            .font(.footnote)
+                        Button { library.clearLoadError() } label: {
+                            Image(systemName: "xmark").font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                if let error, !books.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(errorFromLoad ? "加载失败，显示的是缓存：\(error)" : error)
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("重试") { Task { await load() } }
+                            .font(.footnote)
+                        Button { self.error = nil } label: {
+                            Image(systemName: "xmark").font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
                 if showShelfSearch {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -166,6 +208,14 @@ struct BookshelfView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.secondary)
                         Text("输入书名或作者搜索书架").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 80)
+                } else if visibleBooks.isEmpty, !shelfQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.secondary)
+                        Text("没有找到相关书籍").font(.headline)
+                        Text("试试其他书名或作者").font(.footnote).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 80)
@@ -316,6 +366,7 @@ struct BookshelfView: View {
             ShelfGroupManagerView(
                 groups: $groups,
                 count: { group in books.filter { $0.group == group.groupId }.count },
+                books: books,
                 onChanged: { await load() }
             )
         }
@@ -527,7 +578,13 @@ struct BookshelfView: View {
                 }
             }
         } else if let client = session.client {
-            try? await client.deleteBooks(targets)
+            do {
+                try await client.deleteBooks(targets)
+            } catch {
+                // 批量删除失败：书还留在书架上（随后 load() 会刷新确认），用横幅提示。
+                self.error = "删除失败：\(error.localizedDescription)"
+                errorFromLoad = false
+            }
         }
         selected.removeAll()
         selecting = false
@@ -549,7 +606,9 @@ struct BookshelfView: View {
             try await client.deleteBooks([book])
             books.removeAll { $0.bookUrl == book.bookUrl }
         } catch {
-            self.error = error.localizedDescription
+            // 删除失败：原书保留在书架上，用横幅提示，而不是静默以为删掉了。
+            self.error = "删除《\(book.name)》失败：\(error.localizedDescription)"
+            errorFromLoad = false
         }
     }
 
@@ -567,6 +626,8 @@ struct BookshelfView: View {
 
     private func checkUpdates() async {
         guard let client = session.client else { return }
+        // 重复点击只跑一条轮询：入口处直接返回，菜单按钮本身也已禁用。
+        guard !updateChecking else { return }
         updateChecking = true
         updateMessage = nil
         do {
@@ -579,7 +640,9 @@ struct BookshelfView: View {
                 return
             }
             for _ in 0..<120 {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                // 不用 try? 吞取消：页面消失/任务取消时 sleep 抛错，直接退出，
+                // 否则最长空跑 4 分钟，还往已消失的视图写状态。
+                try await Task.sleep(nanoseconds: 2_000_000_000)
                 let status = try await client.chapterUpdateStatus()
                 if status.running { continue }
                 updateChecking = false
@@ -601,6 +664,9 @@ struct BookshelfView: View {
             }
             updateChecking = false
             updateMessage = "检查超时，稍后下拉刷新书架看结果"
+        } catch is CancellationError {
+            updateChecking = false
+            return
         } catch {
             updateChecking = false
             updateMessage = error.localizedDescription
@@ -655,8 +721,20 @@ struct BookshelfView: View {
     }
 
     private func load() async {
+        loadTask?.cancel()
+        loadGeneration += 1
+        let generation = loadGeneration
+        let task = Task {
+            await performLoad(generation: generation)
+        }
+        loadTask = task
+        await task.value
+    }
+
+    private func performLoad(generation: Int) async {
+        guard !Task.isCancelled else { return }
         if session.localMode {
-            loading = books.isEmpty
+            if generation == loadGeneration { loading = books.isEmpty }
             let snapshot = ShelfBridge.snapshot()
             books = snapshot.books
             resetEmptyUngroupedSelection(books)
@@ -665,20 +743,24 @@ struct BookshelfView: View {
                !groups.contains(where: { $0.groupId == activeGroup }) {
                 activeGroup = 0
             }
-            loading = false
+            if generation == loadGeneration { loading = false }
             return
         }
         guard let client = session.client else { return }
-        loading = true
-        error = nil
+        if generation == loadGeneration {
+            loading = true
+            error = nil
+        }
         do {
             async let shelfBooks = client.bookshelf()
             async let groupList = client.groups()
-            books = try await shelfBooks
+            let fetchedBooks = try await shelfBooks
+            let fetchedGroups = try await groupList
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            books = fetchedBooks
             resetEmptyUngroupedSelection(books)
-            let fetched = try await groupList
             groups = ShelfBridge.orderedGroups(
-                fetched.filter { $0.groupId != 0 },
+                fetchedGroups.filter { $0.groupId != 0 },
                 scope: ShelfBridge.orderScope(session: session),
                 local: false
             )
@@ -687,10 +769,13 @@ struct BookshelfView: View {
                !groups.contains(where: { $0.groupId == activeGroup }) {
                 activeGroup = 0
             }
+            loading = false
         } catch {
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             self.error = error.localizedDescription
+            errorFromLoad = true
+            loading = false
         }
-        loading = false
     }
 }
 
@@ -825,7 +910,7 @@ private struct BookRow: View {
                 Text(book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Text(book.durChapterTime > 0
                      ? "已读：\(book.durChapterTitle.isEmpty ? "第 \(book.durChapterIndex + 1) 章" : book.durChapterTitle)"
-                     : "共 \(book.totalChapterNum) 章")
+                     : (book.totalChapterNum > 0 ? "共 \(book.totalChapterNum) 章" : "章节数待同步"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

@@ -16,6 +16,17 @@ struct APIClient {
         return URLSession(configuration: configuration)
     }()
 
+    /// 长耗时接口专用（checkSourceKeys 在服务端同步逐个测密钥，
+    /// 单源最长 12 秒，源多时远超 40 秒默认超时；只给这类接口用）。
+    private static let longSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.timeoutIntervalForRequest = 600
+        configuration.timeoutIntervalForResource = 900
+        return URLSession(configuration: configuration)
+    }()
+
     init(baseURL: URL, token: String) {
         self.baseURL = baseURL
         self.token = token
@@ -47,7 +58,8 @@ struct APIClient {
         path: String,
         method: String,
         query: [String: String],
-        body: Any?
+        body: Any?,
+        timeout: TimeInterval? = nil
     ) throws -> URLRequest {
         guard var components = URLComponents(
             url: baseURL.appendingPathComponent(path),
@@ -62,7 +74,7 @@ struct APIClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 40
+        request.timeoutInterval = timeout ?? 40
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if !token.isEmpty {
             request.setValue(token, forHTTPHeaderField: "x-auth-token")
@@ -120,9 +132,12 @@ struct APIClient {
     }
 
     @discardableResult
-    func postIgnoringResult(_ path: String, body: Any = [:]) async throws -> Bool {
-        let request = try makeRequest(path: path, method: "POST", query: [:], body: body)
-        let (data, _) = try await APIClient.session.data(for: request)
+    func postIgnoringResult(_ path: String, body: Any = [:], timeout: TimeInterval? = nil) async throws -> Bool {
+        let request = try makeRequest(path: path, method: "POST", query: [:], body: body, timeout: timeout)
+        // 传了 timeout 的长耗时接口走 longSession：共享 session 的
+        // timeoutIntervalForResource（180 秒）会先掐断请求。
+        let session = timeout == nil ? APIClient.session : APIClient.longSession
+        let (data, _) = try await session.data(for: request)
         if let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyPayload>.self, from: data),
            envelope.isSuccess == false {
             if envelope.errorMsg == "NEED_LOGIN" {
@@ -240,14 +255,18 @@ struct APIClient {
         ])
     }
 
-    func saveProgress(book: Book, index: Int, position: Int, chapterTitle: String) async throws -> Progress {
+    /// clientUpdatedAt 由调用方按 Lamport 时钟给（见 BackendReaderDataProvider）：
+    /// 服务端只认“比已存时间更新”的写入，设备时钟比服务端慢时，
+    /// 用设备时间发出的写入会被一直拒掉；不传时默认用设备当前时间。
+    func saveProgress(book: Book, index: Int, position: Int, chapterTitle: String,
+                      clientUpdatedAt: Int? = nil) async throws -> Progress {
         try await post("reader3/saveBookProgress", body: [
             "bookUrl": book.bookUrl,
             "index": index,
             "position": position,
             "chapterTitle": chapterTitle,
             "device": "app:ios",
-            "clientUpdatedAt": Int(Date().timeIntervalSince1970 * 1000),
+            "clientUpdatedAt": clientUpdatedAt ?? Int(Date().timeIntervalSince1970 * 1000),
         ])
     }
 
@@ -499,6 +518,21 @@ struct APIClient {
 
     func deleteBookGroup(groupId: Int) async throws {
         try await postIgnoringResult("reader3/deleteBookGroup", body: ["groupId": groupId])
+    }
+
+    /// 删分组后把组内书移回未分组：后端 deleteGroup 只删分组行、不改书的 group，
+    /// 不补这一步组内书会成孤儿（在“全部”里可见，在“未分组”里看不到）。
+    /// 返回移组失败的本数（0 表示全部成功）。
+    func moveBooksToUngrouped(_ books: [Book]) async -> Int {
+        var failed = 0
+        for book in books {
+            do {
+                try await saveBookGroupId(bookUrl: book.bookUrl, groupId: 0)
+            } catch {
+                failed += 1
+            }
+        }
+        return failed
     }
 
     // MARK: - RSS

@@ -109,13 +109,51 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         try? await client.bookProgress(book: book)
     }
 
+    /// 已知的服务端时间（毫秒，取自最近一次进度回包的 updatedAt）。
+    /// 服务端拒写“clientUpdatedAt <= 已存时间”的旧写入；设备时钟比服务端慢时，
+    /// 直接用设备时间会一直被拒。这里按 Lamport 时钟发 max(设备时间, 服务端时间 + 1)：
+    /// 被拒一次后就学到了服务端时间，下一次写一定能通过。
+    private var lastKnownServerTimeMs = 0
+    /// 最近一次已提示的拒写（位置 + 时间）：同一服务端位置只提示一次。
+    private var lastRejectionNotice: (index: Int, position: Int, at: Date)?
+
     func saveProgress(index: Int, position: Int, chapterTitle: String) async {
-        _ = try? await client.saveProgress(
-            book: book,
-            index: index,
-            position: position,
-            chapterTitle: chapterTitle
+        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        let stamp = max(nowMs, lastKnownServerTimeMs + 1)
+        do {
+            let result = try await client.saveProgress(
+                book: book,
+                index: index,
+                position: position,
+                chapterTitle: chapterTitle,
+                clientUpdatedAt: stamp
+            )
+            if result.updatedAt > 0 {
+                lastKnownServerTimeMs = max(lastKnownServerTimeMs, result.updatedAt)
+            }
+            if result.accepted == false {
+                noteRejectedProgress(result)
+            }
+        } catch {
+            // 阅读中频繁保存，失败不打断阅读；只记一条诊断。
+            Diagnostics.shared.record("SYNC", "保存进度失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 服务端拒写了本次进度：被拒的回包里带的是服务端权威位置，
+    /// 发通知让阅读器直接采用它；同一位置 2 分钟内只提示一次。
+    private func noteRejectedProgress(_ progress: Progress) {
+        if let last = lastRejectionNotice,
+           last.index == progress.index, last.position == progress.position,
+           Date().timeIntervalSince(last.at) < 120 {
+            return
+        }
+        lastRejectionNotice = (progress.index, progress.position, Date())
+        Diagnostics.shared.record(
+            "SYNC",
+            "进度被服务端拒绝，已采用服务端位置 index=\(progress.index) pos=\(progress.position)"
         )
+        NotificationCenter.default.post(name: .phProgressRejected, object: progress)
     }
 
     func saveReadingTime(seconds: Int, chapters: Int) async {

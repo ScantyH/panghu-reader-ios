@@ -6,6 +6,8 @@ struct SourceDetailView: View {
     let source: BookSourceRow
 
     @State private var enabled: Bool
+    /// 未完成的开关请求：新拨动先取消旧请求，慢回包不再覆盖最新状态。
+    @State private var toggleTask: Task<Void, Never>?
     @State private var confirmingDelete = false
     @State private var testing = false
     @State private var testSummary: String?
@@ -174,11 +176,22 @@ struct SourceDetailView: View {
 
     private func toggle(_ value: Bool) async {
         guard let client = session.client else { return }
-        do {
-            try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: value)
-        } catch {
-            message = error.localizedDescription
+        // 快速连点：取消前一次未完成的请求；失败时把开关拨回原值，
+        // 成功则以本次发送的值为准（详情页无重载开关状态的接口）。
+        toggleTask?.cancel()
+        let previous = !value
+        let url = source.bookSourceUrl
+        let task = Task {
+            do {
+                try await client.setSourceEnabled(url: url, enabled: value)
+            } catch {
+                guard !Task.isCancelled else { return }
+                enabled = previous
+                message = error.localizedDescription
+            }
         }
+        toggleTask = task
+        await task.value
     }
 
     private func saveKey() async {

@@ -96,7 +96,7 @@ struct BookGroupsView: View {
             GroupOrderView(groups: groups)
         }
         .sheet(isPresented: $showDelete, onDismiss: { Task { await load() } }) {
-            DeleteGroupsView(groups: groups)
+            DeleteGroupsView(groups: groups, books: books)
         }
         .alert("新建分组", isPresented: $showNewGroup) {
             TextField("分组名称", text: $newGroupName)
@@ -304,6 +304,8 @@ struct DeleteGroupsView: View {
     @State private var message: String?
 
     let groups: [BookGroup]
+    /// 当前全部书：删分组后用它找出组内书、移回未分组（后端不做这步清理）。
+    let books: [Book]
 
     var body: some View {
         NavigationStack {
@@ -360,8 +362,11 @@ struct DeleteGroupsView: View {
         }
         do {
             try await client.deleteBookGroup(groupId: group.groupId)
+            let failed = await client.moveBooksToUngrouped(books.filter { $0.group == group.groupId })
             items.removeAll { $0.groupId == group.groupId }
-            message = "已删除分组「\(group.groupName)」，书回到未分组"
+            message = failed == 0
+                ? "已删除分组「\(group.groupName)」，书回到未分组"
+                : "分组已删，但 \(failed) 本书没能移回未分组，请稍后重试"
         } catch {
             message = error.localizedDescription
         }

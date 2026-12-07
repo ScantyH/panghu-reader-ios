@@ -155,7 +155,7 @@ struct LocalBooksView: View {
         importing = true
         if session.localMode {
             do {
-                let book = try library.importFile(url: url)
+                let book = try await library.importFile(url: url)
                 message = "《\(book.title)》导入成功，共 \(book.chapters.count) 章"
             } catch {
                 message = error.localizedDescription
@@ -206,8 +206,12 @@ struct LocalBooksView: View {
         guard let client = session.client else { return }
         do {
             try await client.deleteBookGroup(groupId: group.groupId)
+            let failed = await client.moveBooksToUngrouped(books.filter { $0.group == group.groupId })
             groups.removeAll { $0.groupId == group.groupId }
             await load()
+            if failed > 0 {
+                message = "分组已删，但 \(failed) 本书没能移回未分组，请稍后重试"
+            }
         } catch {
             message = error.localizedDescription
         }

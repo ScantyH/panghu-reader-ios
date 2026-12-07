@@ -17,6 +17,8 @@ struct SourcesView: View {
     @State private var exportURL: URL?
     @State private var urlText = ""
     @State private var busy = false
+    /// 忙碌遮罩上显示的真实进度文案（如密钥检测进行中）。
+    @State private var busyMessage: String?
     @State private var query = ""
     @State private var groupFilter = "全部"
     @State private var groupLimits: [String: Int] = [:]
@@ -35,6 +37,9 @@ struct SourcesView: View {
     @State private var showNewSource = false
     @State private var keyPromptSource: BookSourceRow?
     @State private var keyQueue: [BookSourceRow] = []
+    /// 每个书源地址上未完成的开关请求：新拨动先取消旧请求，
+    /// 慢请求回包不再覆盖后拨动的状态。
+    @State private var toggleTasks: [String: Task<Void, Never>] = [:]
 
     private var groups: [String] {
         Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
@@ -157,8 +162,30 @@ struct SourcesView: View {
             MultiDocumentPicker { urls in
                 showFileImport = false
                 Task {
+                    // 多个文件合并成一次预览：以前每个文件各约 0.4 秒后写 pendingImport，
+                    // 后面的会覆盖前面的，用户最终只看到最后一个文件，前面静默丢失。
+                    var allItems: [Any] = []
+                    var labels: [String] = []
+                    var failed: [String] = []
                     for url in urls {
-                        await importFromFile(url)
+                        do {
+                            let items = try parseImportFile(url)
+                            allItems.append(contentsOf: items)
+                            labels.append(url.lastPathComponent)
+                        } catch {
+                            failed.append(url.lastPathComponent)
+                        }
+                    }
+                    if !allItems.isEmpty {
+                        let label = labels.count == 1
+                            ? labels[0]
+                            : "\(labels.count) 个文件，共 \(allItems.count) 个书源"
+                        pendingImport = SourceImportPayload(items: allItems, label: label)
+                    }
+                    if !failed.isEmpty {
+                        message = "以下文件没有解析出书源，已跳过：\(failed.joined(separator: "、"))"
+                    } else if allItems.isEmpty {
+                        message = "所选文件里没有可导入的书源"
                     }
                 }
             } onCancel: {
@@ -334,8 +361,17 @@ struct SourcesView: View {
         }
         .overlay {
             if busy {
-                ProgressView().padding(20)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                VStack(spacing: 10) {
+                    ProgressView()
+                    if let busyMessage {
+                        Text(busyMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(20)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }
     }
@@ -582,17 +618,26 @@ struct SourcesView: View {
 
     private func toggle(_ source: BookSourceRow, _ value: Bool) {
         guard let client = session.client else { return }
+        // 同一书源快速连点：取消前一次未完成的请求，只保留最新一次；
+        // 完成（无论成功失败）后都重载列表，以服务端状态为准。
+        toggleTasks[source.bookSourceUrl]?.cancel()
         if let index = sources.firstIndex(where: { $0.bookSourceUrl == source.bookSourceUrl }) {
             sources[index].enabled = value
         }
-        Task {
+        let url = source.bookSourceUrl
+        let task = Task {
             do {
-                try await client.setSourceEnabled(url: source.bookSourceUrl, enabled: value)
+                try await client.setSourceEnabled(url: url, enabled: value)
+                guard !Task.isCancelled else { return }
+                await load()
             } catch {
+                // 被新拨动取消的旧请求不报错、不回滚。
+                guard !Task.isCancelled else { return }
                 self.message = error.localizedDescription
                 await load()
             }
         }
+        toggleTasks[url] = task
     }
 
     private func allEnabled(_ items: [BookSourceRow]) -> Bool {
@@ -614,26 +659,20 @@ struct SourcesView: View {
         }
     }
 
-    private func importFromFile(_ url: URL) async {
+    /// 解析单个书源文件（只解析、不弹预览），供多文件合并预览共用。
+    private func parseImportFile(_ url: URL) throws -> [Any] {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try Data(contentsOf: url)
-            guard let normalizedData = SourceImportSupport.normalized(data),
-                  let json = try? JSONSerialization.jsonObject(with: normalizedData) else {
-                throw LocalLibraryError.message("不是有效的书源 JSON（gzip/zip 备份请先在文件 App 解压）")
-            }
-            let normalized = Self.normalizeSources(json)
-            guard !normalized.isEmpty else {
-                throw LocalLibraryError.message("文件里没有可导入的书源")
-            }
-            let payload = SourceImportPayload(items: normalized, label: url.lastPathComponent)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                pendingImport = payload
-            }
-        } catch {
-            message = error.localizedDescription
+        let data = try Data(contentsOf: url)
+        guard let normalizedData = SourceImportSupport.normalized(data),
+              let json = try? JSONSerialization.jsonObject(with: normalizedData) else {
+            throw LocalLibraryError.message("不是有效的书源 JSON（gzip/zip 备份请先在文件 App 解压）")
         }
+        let normalized = Self.normalizeSources(json)
+        guard !normalized.isEmpty else {
+            throw LocalLibraryError.message("文件里没有可导入的书源")
+        }
+        return normalized
     }
     private func importFromClipboard() async {
         guard let text = UIPasteboard.general.string,
@@ -665,7 +704,9 @@ struct SourcesView: View {
             }
             showQRImport = false
             let payload = SourceImportPayload(items: normalized, label: "扫码 / 相册")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            // 直接赋值：0.4 秒延迟曾让连续导入互相覆盖；只留一次主线程派发，
+            // 避开“扫码页正在关闭时弹预览”的 SwiftUI 时序问题。
+            DispatchQueue.main.async {
                 pendingImport = payload
             }
         } catch {
@@ -752,15 +793,21 @@ struct SourcesView: View {
 
     private func checkKeys() async {
         guard let client = session.client else { return }
+        guard !busy else { return }
         busy = true
+        // 文案与实际行为一致：这是同步等结果的检测，不是“提交后稍后看”。
+        busyMessage = "正在逐个检测书源密钥，请稍候（书源多时可能需要几分钟，不要离开本页）"
+        defer {
+            busy = false
+            busyMessage = nil
+        }
         do {
             try await client.checkSourceKeys()
             await load()
-            message = "已提交密钥检测，稍后刷新查看结果"
+            message = "密钥检测完成，书源状态已刷新"
         } catch {
             message = error.localizedDescription
         }
-        busy = false
     }
 
     private func promptForMissingKeys() {
@@ -879,7 +926,9 @@ struct SourcesView: View {
             }
             showURLImport = false
             let payload = SourceImportPayload(items: items, label: text)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            // 直接赋值：0.4 秒延迟曾让连续导入互相覆盖；只留一次主线程派发，
+            // 避开“导入页正在关闭时弹预览”的 SwiftUI 时序问题。
+            DispatchQueue.main.async {
                 pendingImport = payload
             }
         } catch {

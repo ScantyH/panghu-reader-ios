@@ -12,6 +12,11 @@ final class SearchStream: NSObject {
     private var onSourceError: ((String) -> Void)?
     private var onError: ((String) -> Void)?
     private var finished = false
+    /// 每次 start()/stop() 都 +1：旧会话晚到的回调（取消、end 帧、主线程派发）
+    /// 拿到的 generation 已过期，直接丢弃，绝不能结束/污染新搜索。
+    private var generation = 0
+    /// 当前会话创建时的 generation；回调先比对它，过期即丢弃。
+    private var sessionGeneration = 0
 
     func start(
         baseURL: URL,
@@ -32,6 +37,8 @@ final class SearchStream: NSObject {
         self.onEnd = onEnd
         self.onSourceError = onSourceError
         self.onError = onError
+        generation += 1
+        sessionGeneration = generation
         finished = false
 
         guard var components = URLComponents(
@@ -74,6 +81,10 @@ final class SearchStream: NSObject {
     }
 
     func stop() {
+        // 同步标记结束并换 generation：旧会话晚到的取消回调进 finish() 时
+        // 会因 generation 不符被丢弃，不会提前结束随后开始的新搜索。
+        finished = true
+        generation += 1
         task?.cancel()
         task = nil
         session?.invalidateAndCancel()
@@ -86,10 +97,12 @@ final class SearchStream: NSObject {
     }
 
     private func finish() {
-        guard !finished else { return }
+        guard generation == sessionGeneration, !finished else { return }
         finished = true
+        let generation = generation
         DispatchQueue.main.async { [weak self] in
-            self?.onEnd?()
+            guard let self, self.generation == generation else { return }
+            self.onEnd?()
         }
         task?.cancel()
     }
@@ -107,6 +120,9 @@ extension SearchStream: URLSessionDataDelegate {
     }
 
     private func handle(_ data: Data) {
+        // 旧会话在 stop() 后仍可能收到残留帧：直接丢弃。
+        guard generation == sessionGeneration else { return }
+        let generation = generation
         let text = String(decoding: data, as: UTF8.self)
         var isEnd = false
         for line in text.split(separator: "\n") {
@@ -123,11 +139,17 @@ extension SearchStream: URLSessionDataDelegate {
                     // 单个书源失败（404/超时/解析失败）不影响其他书源：
                     // 只通知 UI 记一笔，不终止整个搜索流。
                     let message = envelope.errorMsg ?? "搜索失败"
-                    DispatchQueue.main.async { [weak self] in self?.onSourceError?(message) }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.generation == generation else { return }
+                        self.onSourceError?(message)
+                    }
                     continue
                 }
                 if let books = envelope.data, !books.isEmpty {
-                    DispatchQueue.main.async { [weak self] in self?.onBooks?(books) }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.generation == generation else { return }
+                        self.onBooks?(books)
+                    }
                 }
             }
         }
@@ -135,11 +157,15 @@ extension SearchStream: URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        // 旧会话的取消/完成回调可能晚于新 start() 到达：过期即丢弃。
+        guard generation == sessionGeneration else { return }
+        let generation = generation
         if let error, (error as NSError).code != NSURLErrorCancelled {
             let message = error.localizedDescription
             DispatchQueue.main.async { [weak self] in
-                self?.onError?(message)
-                self?.onEnd?()
+                guard let self, self.generation == generation else { return }
+                self.onError?(message)
+                self.onEnd?()
             }
         } else {
             finish()
