@@ -1535,7 +1535,10 @@ struct ReaderView: View {
             text: body.text,
             size: size,
             config: config,
-            paragraphMap: body.paragraphMap
+            paragraphMap: body.paragraphMap,
+            // 只取页首列表：不写入共享内存缓存，避免统计布局挤占预热布局（RC-L1）。
+            // 命中缓存时仍直接复用；未命中时磁盘快照可兜底，只是不常驻内存。
+            storeInMemoryCache: false
         )
         pageStarts = layout.pages.map(\.start)
         chapterPageCount = max(1, layout.pages.count)

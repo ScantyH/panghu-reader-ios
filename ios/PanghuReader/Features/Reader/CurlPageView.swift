@@ -362,12 +362,17 @@ final class CurlLayoutCache {
 
 /// 整章只排版一次：分页只记录每页要绘制的字形范围和顶部 y。
 enum CurlPaginator {
+    /// - storeInMemoryCache：为 false 时只读共享内存缓存、不写入。
+    ///   滚动统计（refreshPageStats）每次只取页首列表，不需要把这次的布局
+    ///   常驻缓存：它与分页器、预热布局的 key 常因卡片到达时机不同而不同，
+    ///   写入会把预热好的后 5 章布局挤出 8 条上限（RC-L1）。
     @MainActor
     static func layout(
         text: String,
         size: CGSize,
         config: CurlPageConfig,
-        paragraphMap: [Int] = []
+        paragraphMap: [Int] = [],
+        storeInMemoryCache: Bool = true
     ) -> CurlChapterLayout {
         // 卡片签名 = 段号 + 卡片身份 + 图片尺寸：只拼段号时，同一段的神评内容变化、
         // 卡片图重新生成高度变化（或图片缓存淘汰后重建尺寸不同），只要段号与文本不变
@@ -382,11 +387,11 @@ enum CurlPaginator {
         if let cached = CurlLayoutCache.shared.get(key) { return cached }
         if let persisted = CurlLayoutDiskCache.pages(for: key) {
             let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap, cachedPages: persisted)
-            CurlLayoutCache.shared.set(key, result)
+            if storeInMemoryCache { CurlLayoutCache.shared.set(key, result) }
             return result
         }
         let result = buildLayout(text: text, size: size, config: config, paragraphMap: paragraphMap)
-        CurlLayoutCache.shared.set(key, result)
+        if storeInMemoryCache { CurlLayoutCache.shared.set(key, result) }
         // 卡片图还没加载完时不要把无卡片版写入磁盘：图到了会换新 key，
         // 但旧的无卡片版会一直占着磁盘，下次图又没加载完时又被命中。
         if !config.cardsPending {
