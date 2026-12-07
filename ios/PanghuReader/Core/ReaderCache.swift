@@ -100,7 +100,9 @@ enum ReaderCache {
         convert.isEmpty ? "chapter|\(bookUrl)|\(index)" : "chapter|\(bookUrl)|\(index)|\(convert)"
     }
     /// 评论缓存算法版本：形状/口径变化时 bump，旧缓存不再命中。
-    static let commentCacheVersion = "comments-v2"
+    /// v3：后端模式段评卡片改本地渲染——有热评的段不再显示图卡，旧 DP
+    /// 缓存里的图卡不能再直接用，讨论/面板/raw 一并失效重拉。
+    static let commentCacheVersion = "comments-v3"
     private static func rawKey(bookUrl: String, index: Int, identity: String) -> String {
         "raw|\(commentCacheVersion)|\(identity)|\(bookUrl)|\(index)"
     }

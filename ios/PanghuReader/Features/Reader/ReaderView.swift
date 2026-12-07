@@ -1088,9 +1088,13 @@ struct ReaderView: View {
         return "pending:\(namespace)"
     }
 
-    /// DpCard 与热评同段优先级：有 DpCard 时抑制热评；全部 DpCard
-    /// terminal failed 才热评兜底。滚动/卷页/prewarm/plainOffset 共用。
-    private func shouldShowHot(paragraph: Int, cards: [DpCard]) -> Bool {
+    /// DpCard 与热评同段优先级：有原生热评时本地渲染卡优先，图卡让位
+    /// （后端模式与本地模式一致，图卡的白底不再出现）；无热评时图卡兜底——
+    /// 面板未到、401 失败、本就无热评都走这里，卡片不会直接消失。
+    /// hot 必须由调用方按当前章的 discussions 传入：prewarm 用的是目标章
+    /// 的 discussions，不得用本章 state。滚动/卷页/prewarm/plainOffset 共用。
+    private func shouldShowHot(paragraph: Int, cards: [DpCard], hot: DpComment?) -> Bool {
+        if hot != nil { return true }
         if cards.isEmpty { return true }
         return cards.allSatisfy {
             failedDpCardNamespaces.contains(
@@ -1216,26 +1220,26 @@ struct ReaderView: View {
                 appendText(" 💬\(marker.count)/\(offset)", paragraph: offset)
             }
             let paragraphCards = cards[offset] ?? []
-            if !paragraphCards.isEmpty,
-               let image = inlineDpCardImage(paragraphCards, width: cardWidth) {
-                cardImages[offset] = image
-                cardIdentities[offset] = "dp:" + ReaderArtIdentity.hash(
-                    paragraphCards.map { ReaderArtIdentity.card($0, imageToken: cardImageToken($0)) }
-                        + [palette.signature]
-                )
-                appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
-            } else if shouldShowHot(paragraph: offset, cards: paragraphCards),
-                      let discussion = discussionsByParagraph[offset],
-                      let hot = discussion.hot,
-                      let image = godCommentImage(hot, width: cardWidth) {
+            let paragraphDiscussion = discussionsByParagraph[offset]
+            if shouldShowHot(paragraph: offset, cards: paragraphCards, hot: paragraphDiscussion?.hot),
+               let hot = paragraphDiscussion?.hot,
+               let image = godCommentImage(hot, width: cardWidth) {
                 cardImages[offset] = image
                 cardIdentities[offset] = "god:" + ReaderArtIdentity.hash([
                     ReaderArtIdentity.comment(hot, avatarToken: avatarToken(for: hot)),
                     palette.signature,
                 ])
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
+            } else if !paragraphCards.isEmpty,
+                      let image = inlineDpCardImage(paragraphCards, width: cardWidth) {
+                cardImages[offset] = image
+                cardIdentities[offset] = "dp:" + ReaderArtIdentity.hash(
+                    paragraphCards.map { ReaderArtIdentity.card($0, imageToken: cardImageToken($0)) }
+                        + [palette.signature]
+                )
+                appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             } else if !paragraphCards.isEmpty
-                        || discussionsByParagraph[offset]?.hot != nil {
+                        || paragraphDiscussion?.hot != nil {
                 // 有卡片数据但图还没出来：这次排的是无卡片版，别写入磁盘缓存。
                 cardsPending = true
             }
@@ -1712,10 +1716,14 @@ struct ReaderView: View {
                                 .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                                 .frame(maxWidth: .infinity, alignment: .trailing)
                             }
-                            ForEach(cardMap[offset] ?? []) { card in
-                                DpCardView(card: card, theme: theme, provider: provider, tint: glassTint, palette: palette, onRetry: { refreshParagraphComments() })
+                            // 有原生热评的段不显示图卡，本地热评卡取而代之；
+                            // 无热评的段仍显示图卡兜底（插图段没有讨论，不受影响）。
+                            if discussionMap[offset]?.hot == nil {
+                                ForEach(cardMap[offset] ?? []) { card in
+                                    DpCardView(card: card, theme: theme, provider: provider, tint: glassTint, palette: palette, onRetry: { refreshParagraphComments() })
+                                }
                             }
-                            if shouldShowHot(paragraph: offset, cards: cardMap[offset] ?? []),
+                            if shouldShowHot(paragraph: offset, cards: cardMap[offset] ?? [], hot: discussionMap[offset]?.hot),
                                let discussion = discussionMap[offset],
                                let hot = discussion.hot {
                                 GodCommentCard(comment: hot, theme: theme, tint: glassTint, palette: palette, provider: provider) {
@@ -2793,13 +2801,16 @@ struct ReaderView: View {
         // PF-07：查表一次建好再循环——原来每段调一次 sortedMarkers（全量重建）
         // 加一次逐段扫 dpCards 的卡片入版判断，是 O(P·M) 的重复计算。
         let markers = markerByParagraph
-        // 与 curlLayoutBody 完全一致的卡片入版判断：只有卡片图真正能渲染出来，
-        // 正文里才有 CARD 标记。段评卡片要求全部原图已在 dpCardImages 里
-        //（inlineDpCardImage 的放行条件）；神评卡片是本地渲染、无需等图，
-        // 有 hot 讨论即入版。
+        // 与 curlLayoutBody 完全一致的卡片入版判断：有原生热评的段进本地
+        // 热评卡（无需等图，有 hot 讨论即入版）；无热评的段进图卡，要求全
+        // 部原图已在 dpCardImages 里（inlineDpCardImage 的放行条件）。
         var cardParagraphs = Set<Int>()
+        let discussionsByParagraph = discussionByParagraph
         for (paragraph, cards) in cardsByParagraph where !cards.isEmpty {
-            if cards.allSatisfy({ dpCardImages[$0.src] != nil }) {
+            // 有原生热评的段不走图卡分支——图卡让位给本地热评卡（下面
+            // hot 分支计入），避免同一段被两处重复计入 CARD 标记。
+            if discussionsByParagraph[paragraph]?.hot == nil,
+               cards.allSatisfy({ dpCardImages[$0.src] != nil }) {
                 cardParagraphs.insert(paragraph)
             }
         }
@@ -2807,7 +2818,8 @@ struct ReaderView: View {
         where discussion.hot != nil
             && shouldShowHot(
                 paragraph: discussion.marker.paragraph,
-                cards: cardsByParagraph[discussion.marker.paragraph] ?? []
+                cards: cardsByParagraph[discussion.marker.paragraph] ?? [],
+                hot: discussion.hot
             ) {
             cardParagraphs.insert(discussion.marker.paragraph)
         }
@@ -3986,26 +3998,26 @@ struct ReaderView: View {
                 append(" 💬\(marker.count)/\(offset)", paragraph: offset)
             }
             let paragraphCards = normalizedCards.filter { $0.paragraph == offset }
-            if !paragraphCards.isEmpty,
-               let image = inlineDpCardImage(paragraphCards, width: cardWidth, images: sourceImages) {
-                cardImages[offset] = image
-                cardIdentities[offset] = "dp:" + ReaderArtIdentity.hash(
-                    paragraphCards.map { ReaderArtIdentity.card($0, imageToken: cardImageToken($0)) }
-                        + [palette.signature]
-                )
-                append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
-            } else if shouldShowHot(paragraph: offset, cards: paragraphCards),
-                      let discussion = normalizedDiscussions.first(where: { $0.marker.paragraph == offset }),
-                      let hot = discussion.hot,
-                      let image = godCommentImage(hot, width: cardWidth) {
+            let paragraphDiscussion = normalizedDiscussions.first(where: { $0.marker.paragraph == offset })
+            if shouldShowHot(paragraph: offset, cards: paragraphCards, hot: paragraphDiscussion?.hot),
+               let hot = paragraphDiscussion?.hot,
+               let image = godCommentImage(hot, width: cardWidth) {
                 cardImages[offset] = image
                 cardIdentities[offset] = "god:" + ReaderArtIdentity.hash([
                     ReaderArtIdentity.comment(hot, avatarToken: avatarToken(for: hot)),
                     palette.signature,
                 ])
                 append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
+            } else if !paragraphCards.isEmpty,
+                      let image = inlineDpCardImage(paragraphCards, width: cardWidth, images: sourceImages) {
+                cardImages[offset] = image
+                cardIdentities[offset] = "dp:" + ReaderArtIdentity.hash(
+                    paragraphCards.map { ReaderArtIdentity.card($0, imageToken: cardImageToken($0)) }
+                        + [palette.signature]
+                )
+                append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             } else if !paragraphCards.isEmpty
-                        || normalizedDiscussions.contains(where: { $0.marker.paragraph == offset && $0.hot != nil }) {
+                        || paragraphDiscussion?.hot != nil {
                 // 有卡片数据但图还没出来：这次预排的是无卡片版，别写入磁盘缓存。
                 cardsPending = true
             }
