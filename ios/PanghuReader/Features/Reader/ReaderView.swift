@@ -1312,7 +1312,7 @@ struct ReaderView: View {
         ))
         renderer.scale = UIScreen.main.scale
         let result = renderer.uiImage ?? natural
-        GodCommentImageCache.shared.setObject(result, forKey: key)
+        GodCommentImageCache.shared.setObject(result, forKey: key, cost: GodCommentImageCache.cost(of: result))
         return result
     }
 
@@ -1340,7 +1340,7 @@ struct ReaderView: View {
         ))
         renderer.scale = UIScreen.main.scale
         let result = renderer.uiImage ?? natural
-        GodCommentImageCache.shared.setObject(result, forKey: cacheKey)
+        GodCommentImageCache.shared.setObject(result, forKey: cacheKey, cost: GodCommentImageCache.cost(of: result))
         return result
     }
 
@@ -2959,12 +2959,14 @@ struct ReaderView: View {
     /// 取本章评论最多的 3 段，分别拉热门评论：
     /// 点赞最高的一条作为「神评论」贴在对应段落后面，其余汇总到章末「本章说」。
     private func fetchChapterComments(_ markers: [DpMarker], force: Bool = false) {
-        // 先读本机缓存：读过一次的章节，回本章说不再等网络
+        // PF-19：先读本机缓存。缓存新鲜且非空 → 直接显示，不发网络；
+        // 过期 → 先显示旧缓存，再走下面的网络静默刷新；刷新后只有内容
+        // 确实变化时才赋值，避免用户正在阅读时因刷新触发重排。
         if discussions.isEmpty,
            let cached = ReaderCache.loadDiscussions(bookUrl: book.bookUrl, index: index) {
-            discussions = cached
+            discussions = cached.discussions
             discussionsLoadedChapter = index
-            if !force, !cached.isEmpty {
+            if !force, !cached.discussions.isEmpty, cached.isFresh() {
                 // 已经预加载/读过的评论直接显示，不再让用户等网络。
                 discussionsFetchedChapter = index
                 return
@@ -3033,14 +3035,22 @@ struct ReaderView: View {
                 return collected
             }
             if chapter == index {
-                discussions = results.sorted { $0.marker.paragraph < $1.marker.paragraph }
-                discussionsLoadedChapter = chapter
+                let newDiscussions = results.sorted { $0.marker.paragraph < $1.marker.paragraph }
                 if !results.isEmpty {
+                    // PF-19：后台刷新只在内容确实变化时才赋值，避免重排；
+                    // 无论是否变化都重写缓存，刷新 TTL。
+                    if newDiscussions != discussions {
+                        discussions = newDiscussions
+                    }
+                    discussionsLoadedChapter = chapter
                     // 只在成功拿到非空结果后才算取到：开章瞬间网络抖动失败，
                     // 不再像以前那样直接锁死本章，下次触发重试一次（RC-L5）。
                     discussionsFetchedChapter = chapter
-                    ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: chapter, discussions: discussions)
+                    ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: chapter, discussions: newDiscussions)
                 } else {
+                    // 空结果：保留已显示的旧缓存（若有），不清空；失败标记
+                    // 按 RC-L5，下次触发重试一次。
+                    discussionsLoadedChapter = chapter
                     discussionsFetchFailedChapter = chapter
                 }
             }
@@ -3089,7 +3099,9 @@ struct ReaderView: View {
         let bookUrl = book.bookUrl
         dpFetchChapter = chapter
         dpFetchTask = Task {
-            if ReaderCache.loadDP(bookUrl: bookUrl, index: chapter) != nil { return nil }
+            // PF-18/PF-19：只有新鲜缓存才跳过预取；过期缓存仍要并行拉新，
+            // 由 refreshParagraphComments 消费后静默刷新。
+            if let cached = ReaderCache.loadDP(bookUrl: bookUrl, index: chapter), cached.isFresh() { return nil }
             guard !Task.isCancelled else { return nil }
             return try? await provider.paragraphComments(index: chapter)
         }
@@ -3102,15 +3114,22 @@ struct ReaderView: View {
         }
         let currentBook = book
         let chapter = index
-        if let cached = ReaderCache.loadDP(bookUrl: book.bookUrl, index: chapter) {
+        // PF-18/PF-19：缓存命中时先看新鲜度。命中即先显示旧缓存、立即组版。
+        // 新鲜（含新鲜空缓存）→ 直接信任，不发网络、不做 1.2s 重试；
+        // 过期 → 落到下面的 Task 静默刷新，刷新后只有内容变化时才重赋值。
+        let cached = ReaderCache.loadDP(bookUrl: book.bookUrl, index: chapter)
+        let hadCache = cached != nil
+        if let cached {
             dpMarkers = cached.markers
             dpCards = cached.cards
             loadDpCardImages()
             prefetchDpWebPages(for: cached.markers, provider: provider)
             if !cached.markers.isEmpty { fetchChapterComments(sortedMarkers) }
-            // 段评已有缓存时先用缓存立即组版，不再在打开章节时同步等一次网络段评。
-            // 新段评由预加载/下次刷新补，避免缓存章节被网络回包二次重排。
-            if !cached.markers.isEmpty || !cached.cards.isEmpty {
+            if cached.isFresh() {
+                // 新鲜空缓存：本章确实无段评，直接置位，不再拉网络。
+                if cached.isEmpty {
+                    discussionsLoadedChapter = chapter
+                }
                 return
             }
         }
@@ -3138,15 +3157,21 @@ struct ReaderView: View {
             if Task.isCancelled { return }
             if chapter == index, let result {
                 if !result.markers.isEmpty || !result.cards.isEmpty {
-                    dpMarkers = result.markers
-                    dpCards = result.cards
-                    loadDpCardImages()
-                    prefetchDpWebPages(for: result.markers, provider: provider)
+                    // PF-19：静默刷新时只有内容确实变化才重赋值，避免无谓重排；
+                    // 但无论是否变化都重写缓存，刷新 TTL。
+                    if result.markers != dpMarkers || result.cards != dpCards {
+                        dpMarkers = result.markers
+                        dpCards = result.cards
+                        loadDpCardImages()
+                        prefetchDpWebPages(for: result.markers, provider: provider)
+                        if !result.markers.isEmpty { fetchChapterComments(sortedMarkers) }
+                    }
                     ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: result.markers, cards: result.cards)
-                    if !result.markers.isEmpty { fetchChapterComments(sortedMarkers) }
                 } else if dpMarkers.isEmpty {
-                    // 后端段评有时是异步生成的，稍等再取一次；本地书源没有这个必要。
-                    if provider.kind == .server {
+                    // PF-18：1.2s 重试只在“首次无缓存”时做（后端段评异步生成）；
+                    // 过期空缓存的静默刷新只发一次，仍空就直接信任空结果。
+                    if provider.kind == .server, !hadCache {
+                        // 后端段评有时是异步生成的，稍等再取一次；本地书源没有这个必要。
                         try? await Task.sleep(nanoseconds: 1_200_000_000)
                         if Task.isCancelled { return }
                         if chapter == index,
@@ -3158,6 +3183,12 @@ struct ReaderView: View {
                             ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: retry.markers, cards: retry.cards)
                             if !retry.markers.isEmpty { fetchChapterComments(sortedMarkers) }
                         }
+                    }
+                    // PF-18：空结果也写缓存（1h TTL）。只有 dpMarkers 仍空时才到这里：
+                    // 旧缓存已有段评时不覆盖，空回包更可能是后端异步生成中的
+                    // transient 状态，直接清掉旧段评风险更大。
+                    if chapter == index, dpMarkers.isEmpty {
+                        ReaderCache.saveDP(bookUrl: currentBook.bookUrl, index: chapter, markers: [], cards: [])
                     }
                 }
             }
@@ -3504,9 +3535,9 @@ struct ReaderView: View {
     }
 
     /// PF-01：正文 lane 的单章处理——正文 + 段评 + 排版预热。
-    /// 段评重试从 3 次减到 1 次、去掉 sleep：空结果不写缓存，进章时
-    /// refreshParagraphComments 仍会拉一次（含 1.2s 后重试），段评不会
-    /// 永久缺失；预加载不再为一章的段评拖住整条队列。
+    /// 段评重试从 3 次减到 1 次、去掉 sleep：空结果写缓存（PF-18，1h TTL），
+    /// 过期后进章时 refreshParagraphComments 静默刷新一次；预加载不再
+    /// 为一章的段评拖住整条队列。
     private func preloadChapterContent(
         _ target: Int,
         provider: any ReaderDataProvider,
@@ -3553,7 +3584,10 @@ struct ReaderView: View {
             localHashKey = nil
         }
 
-        var dpResult: DpCommentsResult? = cachedDP.map {
+        // PF-18/PF-19：只有新鲜缓存才直接用；过期缓存仍发网络静默刷新，
+        // 失败时用旧缓存兜底预热，不丢已有段评。
+        let cachedDPFresh = cachedDP?.isFresh() ?? false
+        var dpResult: DpCommentsResult? = (cachedDPFresh ? cachedDP : nil).map {
             DpCommentsResult(markers: $0.markers, cards: $0.cards)
         }
         if dpResult == nil {
@@ -3563,13 +3597,27 @@ struct ReaderView: View {
         if Task.isCancelled { return }
         guard provider.book.bookUrl == providerBookUrl else { return }
 
-        if let dpResult, !dpResult.markers.isEmpty || !dpResult.cards.isEmpty {
-            ReaderCache.saveDP(
-                bookUrl: currentBook.bookUrl,
-                index: target,
-                markers: dpResult.markers,
-                cards: dpResult.cards
-            )
+        if let dpResult {
+            if !dpResult.markers.isEmpty || !dpResult.cards.isEmpty {
+                ReaderCache.saveDP(
+                    bookUrl: currentBook.bookUrl,
+                    index: target,
+                    markers: dpResult.markers,
+                    cards: dpResult.cards
+                )
+            } else if cachedDP?.isEmpty ?? true {
+                // PF-18：空结果也写缓存（1h TTL）。旧缓存已有段评时不覆盖，
+                // 空回包更可能是后端异步生成中的 transient 状态。
+                ReaderCache.saveDP(
+                    bookUrl: currentBook.bookUrl,
+                    index: target,
+                    markers: [],
+                    cards: []
+                )
+            }
+        } else if let stale = cachedDP {
+            // 网络失败：用旧缓存预热，不丢已有段评。
+            dpResult = DpCommentsResult(markers: stale.markers, cards: stale.cards)
         }
 
         let title = titles.indices.contains(target) ? titles[target].title : ""
@@ -3579,7 +3627,7 @@ struct ReaderView: View {
             title: title,
             markers: dpResult?.markers ?? [],
             cards: dpResult?.cards ?? [],
-            discussions: ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) ?? [],
+            discussions: ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target)?.discussions ?? [],
             provider: provider
         )
         if let localHashKey, let localHash, !Task.isCancelled {
@@ -3604,7 +3652,8 @@ struct ReaderView: View {
         guard provider.hasNativeComments else { return }
         guard let dp = ReaderCache.loadDP(bookUrl: currentBook.bookUrl, index: target),
               !dp.markers.isEmpty else { return }
-        if ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target) == nil {
+        // PF-19：讨论缓存新鲜才跳过；过期时重新拉取、静默刷新。
+        if ReaderCache.loadDiscussions(bookUrl: currentBook.bookUrl, index: target)?.isFresh() != true {
             let discussions = await loadDiscussions(
                 for: target,
                 markers: dp.markers,
@@ -3962,7 +4011,18 @@ private final class OffsetsBox {
 }
 
 private final class GodCommentImageCache {
-    static let shared = NSCache<NSString, UIImage>()
+    static let shared: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        // PF-19：渲染后的合成图按字节计 cost，上限 30MB；无上限时改字号/
+        // 主题后旧图常驻内存。注意 setObject 必须带 cost，否则上限不生效。
+        cache.totalCostLimit = 30 * 1024 * 1024
+        return cache
+    }()
+
+    /// 字节 cost：RGBA 每像素 4 字节。
+    static func cost(of image: UIImage) -> Int {
+        max(1, Int(image.size.width * image.scale) * Int(image.size.height * image.scale) * 4)
+    }
 }
 
 /// curlLayoutBody 的结果缓存（PF-06）：只在指纹变化时重算。

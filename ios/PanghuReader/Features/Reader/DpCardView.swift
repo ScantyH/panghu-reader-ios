@@ -73,6 +73,12 @@ struct DpCardView: View {
     @MainActor
     private func load() async {
         guard image == nil, svg == nil else { return }
+        // PF-19：先查共享卡片图缓存（内存 NSCache + 磁盘），命中直接用，
+        // 不再与正文内联路径各下载解码一次。
+        if let cached = DpCardImageStore.shared.image(for: card.src) {
+            image = cached
+            return
+        }
         loading = true
         defer { loading = false }
 
