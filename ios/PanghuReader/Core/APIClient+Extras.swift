@@ -86,8 +86,10 @@ extension APIClient {
         try await postIgnoringResult("reader3/reorderBookSources", body: ["urls": urls])
     }
 
+    /// 服务端同步逐个测密钥（单源最长 12 秒），带密钥的源一多就超过
+    /// 默认 40 秒超时：这里放宽到 600 秒，配合长耗时 session。
     func checkSourceKeys() async throws {
-        try await postIgnoringResult("reader3/checkSourceKeys")
+        try await postIgnoringResult("reader3/checkSourceKeys", timeout: 600)
     }
 
     func readRemoteRssSources(url: String) async throws -> [RssSource] {

@@ -17,6 +17,8 @@ struct SourcesView: View {
     @State private var exportURL: URL?
     @State private var urlText = ""
     @State private var busy = false
+    /// 忙碌遮罩上显示的真实进度文案（如密钥检测进行中）。
+    @State private var busyMessage: String?
     @State private var query = ""
     @State private var groupFilter = "全部"
     @State private var groupLimits: [String: Int] = [:]
@@ -359,8 +361,17 @@ struct SourcesView: View {
         }
         .overlay {
             if busy {
-                ProgressView().padding(20)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                VStack(spacing: 10) {
+                    ProgressView()
+                    if let busyMessage {
+                        Text(busyMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(20)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }
     }
@@ -782,15 +793,21 @@ struct SourcesView: View {
 
     private func checkKeys() async {
         guard let client = session.client else { return }
+        guard !busy else { return }
         busy = true
+        // 文案与实际行为一致：这是同步等结果的检测，不是“提交后稍后看”。
+        busyMessage = "正在逐个检测书源密钥，请稍候（书源多时可能需要几分钟，不要离开本页）"
+        defer {
+            busy = false
+            busyMessage = nil
+        }
         do {
             try await client.checkSourceKeys()
             await load()
-            message = "已提交密钥检测，稍后刷新查看结果"
+            message = "密钥检测完成，书源状态已刷新"
         } catch {
             message = error.localizedDescription
         }
-        busy = false
     }
 
     private func promptForMissingKeys() {

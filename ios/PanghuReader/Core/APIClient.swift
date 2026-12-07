@@ -16,6 +16,17 @@ struct APIClient {
         return URLSession(configuration: configuration)
     }()
 
+    /// 长耗时接口专用（checkSourceKeys 在服务端同步逐个测密钥，
+    /// 单源最长 12 秒，源多时远超 40 秒默认超时；只给这类接口用）。
+    private static let longSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.timeoutIntervalForRequest = 600
+        configuration.timeoutIntervalForResource = 900
+        return URLSession(configuration: configuration)
+    }()
+
     init(baseURL: URL, token: String) {
         self.baseURL = baseURL
         self.token = token
@@ -27,7 +38,8 @@ struct APIClient {
         path: String,
         method: String,
         query: [String: String],
-        body: Any?
+        body: Any?,
+        timeout: TimeInterval? = nil
     ) throws -> URLRequest {
         guard var components = URLComponents(
             url: baseURL.appendingPathComponent(path),
@@ -42,7 +54,7 @@ struct APIClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 40
+        request.timeoutInterval = timeout ?? 40
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if !token.isEmpty {
             request.setValue(token, forHTTPHeaderField: "x-auth-token")
@@ -100,9 +112,12 @@ struct APIClient {
     }
 
     @discardableResult
-    func postIgnoringResult(_ path: String, body: Any = [:]) async throws -> Bool {
-        let request = try makeRequest(path: path, method: "POST", query: [:], body: body)
-        let (data, _) = try await APIClient.session.data(for: request)
+    func postIgnoringResult(_ path: String, body: Any = [:], timeout: TimeInterval? = nil) async throws -> Bool {
+        let request = try makeRequest(path: path, method: "POST", query: [:], body: body, timeout: timeout)
+        // 传了 timeout 的长耗时接口走 longSession：共享 session 的
+        // timeoutIntervalForResource（180 秒）会先掐断请求。
+        let session = timeout == nil ? APIClient.session : APIClient.longSession
+        let (data, _) = try await session.data(for: request)
         if let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyPayload>.self, from: data),
            envelope.isSuccess == false {
             if envelope.errorMsg == "NEED_LOGIN" {
