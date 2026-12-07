@@ -356,6 +356,11 @@ struct ReaderView: View {
                 turnModeVersion = 2
             }
             applyScreenSettings()
+            // TH-L6：自定义背景文件丢失/损坏时标志仍为 true，会显示纸面主题、
+            // 面板里却亮着“自定义”选中态——文件不在了就把标志复位回主题背景。
+            if customBackground, customBackgrounds.image == nil {
+                customBackground = false
+            }
         }
         .onChange(of: readerBrightness) { _ in applyScreenBrightness() }
         .onChange(of: followSystemBrightness) { _ in applyScreenBrightness() }

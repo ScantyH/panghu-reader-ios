@@ -54,8 +54,14 @@ final class ReaderBackgroundStore: ObservableObject {
     private init() {
         if let url = storedFileURL, let data = try? Data(contentsOf: url) {
             image = UIImage(data: data)
-            isDark = image.map(Self.isDarkImage) ?? false
-            stableKey = Self.stableKey(for: data)
+            if image == nil {
+                // TH-L6：文件存在但解不出图（写盘一半/损坏），删掉坏文件，
+                // 不留“有文件、无图”的脏状态；标志复位由 ReaderView.onAppear 接手。
+                try? FileManager.default.removeItem(at: url)
+            } else {
+                isDark = Self.isDarkImage(image!)
+                stableKey = Self.stableKey(for: data)
+            }
         }
     }
 
