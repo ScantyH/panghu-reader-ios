@@ -802,6 +802,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
     @Binding var currentIndex: Int
     @Binding var boundaryRequest: Int
     @Binding var cancelBoundaryRequest: Int
+    /// 本章说页返回上一页的带动画翻页请求（单调递增计数，与 cancelBoundaryRequest
+    /// 同一模式）：点左区／右滑时外层 +1，updateUIViewController 在 sync 分支前
+    /// 消费一次，走 Coordinator.go/startGo，与正文点按翻页同一管线。
+    @Binding var animatedTurnRequest: Int
     let onPageChanged: (Int, Int) -> Void
     let onBoundary: (Bool) -> Void
     let onCenterTap: () -> Void
@@ -885,6 +889,16 @@ struct CurlPagerView: UIViewControllerRepresentable {
             return
         }
         let target = currentIndex < 0 ? max(0, pages.count - 1) : currentIndex
+        // 本章说页返回上一页：用户主动翻页，走 go/startGo 带动画入口
+        // （turnMode == "none" 时 startGo 同样无动画，不写死 animated: true）。
+        // 放在 isWaitingForBoundary 早退之后：跨章等待期间不消费，等边界翻页
+        // 落定后再结算；若已落到新章第 0 页，go 会因 target == current 而空转。
+        // 注意：不要把下面 sync(animated: false) 改成 true——sync 同时服务
+        // 定位／重排恢复，那些场景一旦带动画每次重排都会无故卷一页。
+        if animatedTurnRequest != 0, animatedTurnRequest != context.coordinator.lastAnimatedTurnRequest {
+            context.coordinator.lastAnimatedTurnRequest = animatedTurnRequest
+            context.coordinator.goToPreviousPage()
+        }
         context.coordinator.sync(to: target, animated: false)
     }
 
@@ -902,6 +916,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
         var isWaitingForBoundary: Bool { pendingBoundary != nil }
         var lastSize: CGSize = .zero
         var lastCancelRequest = 0
+        /// 已消费的 animatedTurnRequest 计数（水位线，与 lastCancelRequest 同一模式）。
+        var lastAnimatedTurnRequest = 0
         /// 当前已渲染布局的标识与页首序列：同一章内 layout 对象换了（段评/卡片回填改了
         /// 正文）或页首序列变了，即使页数不变也要重建，否则已访问过的页继续画旧布局。
         var layoutIdentity: ObjectIdentifier?
@@ -1049,6 +1065,17 @@ struct CurlPagerView: UIViewControllerRepresentable {
 
         private func index(of viewController: UIViewController) -> Int? {
             pageControllers.first(where: { $0.value === viewController })?.key
+        }
+
+        /// 本章说页返回上一页：与正文点按翻页同一入口（go/startGo），
+        /// animated 由 turnMode != "none" 决定。本章说页恒为序列最后一页，
+        /// current - 1 ≥ 0，章内翻页，不走跨章的 boundaryRequest。
+        /// go 自带 turning/isWaitingForBoundary 排队（queuedTarget）。
+        /// 目标按 queuedTarget ?? current 算（与正文页 onTap 左区同款），
+        /// 翻页动画进行中快速连点时逐次追翻，不丢点击。
+        func goToPreviousPage() {
+            let logical = queuedTarget ?? current
+            go(to: logical - 1)
         }
 
         private func go(to index: Int) {
