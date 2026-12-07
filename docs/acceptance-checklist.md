@@ -1,6 +1,6 @@
 ﻿# 胖虎阅读 iOS 验收清单
 
-版本：1.9.81（build 226），以当前 HEAD 为准
+版本：1.9.82（build 227），以当前 HEAD 为准
 安装：Sideloadly / SideStore 自签，最低 iOS 26.0
 后端：`https://phyd.179613.xyz:16666`
 
