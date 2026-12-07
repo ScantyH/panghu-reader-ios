@@ -1415,17 +1415,17 @@ struct ReaderView: View {
     }
 
     /// 左上角标题行：无框返回箭头 + 章节名（大标题/小章节名二选一）同一行。
-    /// - 箭头只保留 chevron 本体（无圆形底、无描边，参考起点读书），30×30 既是占位也是点击热区；
-    ///   标题文字左边缘因此仍在 leftPadding + 30，与此前大小标题单独浮层时完全一致。
+    /// - 箭头只保留 chevron 本体（无圆形底、无描边，参考起点读书），22 宽 × 30 高既是占位也是点击热区；
+    ///   标题文字左边缘因此在 leftPadding + 22；13pt chevron 字形约 8pt 宽，居中后箭头与标题的视觉空档约 7pt。
     /// - 箭头字号 13pt semibold，视觉高度与小章节名（caption）一致；大标题状态下不随大标题放大，
     ///   仍与标题行居中对齐。箭头用 overlay 挂在标题左侧，不撑高容器，
     ///   所以大小标题的顶部位置与此前各自浮层时不变，切换时左上角仍是同一点。
     /// - 两种模式共用（滚动模式此前没有这个箭头，本次补齐）；菜单打开时整行隐藏，走 topBar。
     private var chapterTitleRow: some View {
         HStack(alignment: .center, spacing: 0) {
-            // 箭头占位：30 宽；无标题时撑到 30 高，让单独的箭头仍落在左上槽位里。
+            // 箭头占位：22 宽；无标题时撑到 30 高，让单独的箭头仍落在左上槽位里。
             Color.clear
-                .frame(width: 30, height: chapterTitleRowHasTitle ? 1 : 30)
+                .frame(width: 22, height: chapterTitleRowHasTitle ? 1 : 30)
                 .allowsHitTesting(false)
             if bigChapterTitleVisible {
                 bigChapterTitle
@@ -1438,7 +1438,7 @@ struct ReaderView: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(theme.text.opacity(0.8))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 22, height: 30)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1451,7 +1451,7 @@ struct ReaderView: View {
             .font(.caption.weight(.medium))
             .lineLimit(1)
             .foregroundStyle(theme.text.opacity(0.62))
-            // 左侧的 +30（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
+            // 左侧的 +22（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
             .padding(.trailing, 10)
             .padding(.vertical, 2)
             .contentShape(Rectangle())
@@ -1461,7 +1461,7 @@ struct ReaderView: View {
 
     /// 大章节名：与 chapterHUD 完全相同的定位（外层 frame 对齐 + safeAreaPadding(.top, 2)
     /// 在 body 的浮层块里统一加，vertical 同样是 2），只是字体保持大版。
-    /// 左侧的 +30（返回箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加；
+    /// 左侧的 +22（返回箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加；
     /// 所以第一页大标题的左上角与后续页小章节名的左上角是同一个点。
     /// 标题文字本身不拦截手势（翻页/呼出控制条照常），只有段评气泡按钮可点。
     private var bigChapterTitle: some View {
