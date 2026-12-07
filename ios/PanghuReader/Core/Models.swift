@@ -803,6 +803,27 @@ struct DpComment: Identifiable, Codable, Hashable {
         replyCount = container.flexInt(.replyCount) ?? 0
         titles = (try? container.decodeIfPresent([String].self, forKey: .titles)) ?? []
     }
+
+    /// 本地面板 HTML 解析用：直接用已解析的字段构造（后端 JSON 解码走上面的 init(from:)）。
+    init(id: String, user: String, avatar: String, content: String, quote: String,
+         agree: Int, disagree: Int, ip: String, time: Int, images: [String],
+         audio: String, audioTime: Int, floor: Int, replyCount: Int, titles: [String]) {
+        self.id = id
+        self.user = user
+        self.avatar = avatar
+        self.content = content
+        self.quote = quote
+        self.agree = agree
+        self.disagree = disagree
+        self.ip = ip
+        self.time = time
+        self.images = images
+        self.audio = audio
+        self.audioTime = audioTime
+        self.floor = floor
+        self.replyCount = replyCount
+        self.titles = titles
+    }
 }
 
 struct DpCounts: Decodable, Hashable {

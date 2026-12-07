@@ -285,7 +285,72 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         guard !url.isEmpty else {
             return DpPanelResult(limit: limit)
         }
+        // 需求 1：本地书源书的段评走面板 HTML 解析（链路 a），绝不调后端接口。
+        // 解析出评论就返回原生列表；解析失败/无评论时退回 panelURL，
+        // 走原有 WebView 面板，不报错。
+        if let parsed = await localPanelComments(index: index, paragraph: paragraph, url: url) {
+            let filtered = applyPanelView(parsed.comments, tab: tab, sort: sort)
+            let page = Array(filtered.dropFirst(max(0, offset)).prefix(max(1, limit)))
+            return DpPanelResult(
+                comments: page,
+                total: parsed.total,
+                offset: offset,
+                limit: limit,
+                hasMore: offset + page.count < filtered.count,
+                panelURL: url
+            )
+        }
         return DpPanelResult(panelURL: url)
+    }
+
+    /// 取某段面板的首屏评论（原始顺序、未分页）：先读面板缓存，再用隐藏
+    /// WKWebView 加载面板页取 HTML 解析。返回 nil 表示没有可解析的评论。
+    private func localPanelComments(index: Int, paragraph: Int, url: String) async -> LocalDpPanelParser.ParsedPanel? {
+        // 面板缓存的 canonical key 固定为 ("raw","default")：缓存里存的是解析后
+        // 的原始顺序首屏，tab/sort 在读出后由 applyPanelView 再算，同一份缓存
+        // 服务所有 tab/sort 组合。用 "raw" 作 tab 是为了与 DpPanelView 按请求
+        // (tab,sort) 写的展示页缓存分开，避免它把累计页覆盖进来、污染原始首屏。
+        if let cached = ReaderCache.loadDpPanel(
+            bookUrl: book.bookUrl, index: index, paragraph: paragraph, tab: "raw", sort: "default"
+        ), !cached.comments.isEmpty {
+            return LocalDpPanelParser.ParsedPanel(
+                comments: cached.comments,
+                total: max(cached.total, cached.comments.count),
+                counts: DpCounts(all: cached.all, img: cached.img, audio: cached.audio)
+            )
+        }
+        guard !Task.isCancelled else { return nil }
+        guard let pageURL = dpPageURL(panelURL: url, theme: "light", background: "") else { return nil }
+        guard let html = await DpWebPrefetcher.shared.fetchHTML(for: pageURL) else { return nil }
+        guard !Task.isCancelled else { return nil }
+        guard let parsed = LocalDpPanelParser.parse(html: html) else { return nil }
+        ReaderCache.saveDpPanel(
+            bookUrl: book.bookUrl, index: index, paragraph: paragraph,
+            tab: "raw", sort: "default",
+            comments: parsed.comments, total: parsed.total, counts: parsed.counts, hasMore: false
+        )
+        return parsed
+    }
+
+    /// 面板首屏数据的客户端视图：tab 过滤 + sort 重排。
+    /// __QD_BOOT__ 只有首屏一页，服务端排序/分页无法复现，只在首屏内做
+    /// 最有把握的变换：hot 取首屏内点赞倒序（不是全段最热），new 取时间倒序。
+    private func applyPanelView(_ comments: [DpComment], tab: String, sort: String) -> [DpComment] {
+        var list = comments
+        if tab == "img" {
+            list = list.filter { !$0.images.isEmpty }
+        } else if tab == "audio" {
+            list = list.filter { !$0.audio.isEmpty }
+        }
+        if sort == "hot" {
+            list = list.sorted {
+                if $0.agree != $1.agree { return $0.agree > $1.agree }
+                return $0.time > $1.time
+            }
+        } else if sort == "new" {
+            list = list.sorted { $0.time > $1.time }
+        }
+        return list
     }
 
     func commentReplies(index: Int, paragraph: Int, rootReviewId: String, page: Int) async throws -> DpRepliesResult {

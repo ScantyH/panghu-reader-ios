@@ -3059,6 +3059,12 @@ struct ReaderView: View {
         dpPanelTarget = marker
     }
 
+    /// 需求 1：后端书照旧；本地书源书的段评来自面板 HTML 解析，也进讨论链路；
+    /// 本地文件书没有段评数据（localFileBook != nil），保持空态。
+    private func supportsChapterDiscussions(_ provider: any ReaderDataProvider) -> Bool {
+        provider.hasNativeComments || (provider.kind == .local && localFileBook == nil)
+    }
+
     /// 取本章评论最多的 3 段，分别拉热门评论：
     /// 点赞最高的一条作为「神评论」贴在对应段落后面，其余汇总到章末「本章说」。
     private func fetchChapterComments(_ markers: [DpMarker], force: Bool = false) {
@@ -3079,7 +3085,7 @@ struct ReaderView: View {
             discussionsLoadedChapter = index
             return
         }
-        guard provider.hasNativeComments else {
+        guard supportsChapterDiscussions(provider) else {
             discussionsLoadedChapter = index
             return
         }
@@ -3790,7 +3796,7 @@ struct ReaderView: View {
         currentBook: Book
     ) async {
         if Task.isCancelled { return }
-        guard provider.hasNativeComments else { return }
+        guard supportsChapterDiscussions(provider) else { return }
         guard let dp = ReaderCache.loadDP(bookUrl: currentBook.bookUrl, index: target),
               !dp.markers.isEmpty else { return }
         // PF-19：讨论缓存新鲜才跳过；过期时重新拉取、静默刷新。
@@ -3989,7 +3995,7 @@ struct ReaderView: View {
         markers: [DpMarker],
         provider: any ReaderDataProvider
     ) async -> [ParagraphDiscussion] {
-        guard provider.hasNativeComments else { return [] }
+        guard supportsChapterDiscussions(provider) else { return [] }
         let targets = markers
             .filter { $0.paragraph >= 0 }
             .sorted { $0.count > $1.count }
