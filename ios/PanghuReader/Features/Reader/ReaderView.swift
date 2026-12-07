@@ -1109,23 +1109,31 @@ struct ReaderView: View {
                 ReaderArtIdentity.comment($0, avatarToken: avatarToken(for: $0))
             }.joined(separator: ",")
         }
-        return ReaderArtIdentity.hash([
-            layoutBodyParagraphsHash,
-            book.bookUrl, String(index), chapterTitle,
-            markers.joined(separator: ";"),
-            cards.joined(separator: ";"),
-            discussionSignature.joined(separator: ";"),
-            top3Signature(discussions: discussions),
-            String(Int((size.width * 100).rounded())),
-            String(Int((size.height * 100).rounded())),
-            theme.rawValue, palette.signature, readerBackgroundKey,
-            String(glassTintRevision), String(avatarRevision),
-            String(fontSize), String(lineHeight), fontName,
-            String(paragraphSpacing), String(letterSpacing),
-            String(UIScreen.main.scale),
-            discussionsCompleteChapter == index ? "complete" : "incomplete",
-            discussionsFailedParagraphs.map(String.init).joined(separator: ","),
-        ])
+        var parts: [String] = []
+        parts.append(layoutBodyParagraphsHash)
+        parts.append(book.bookUrl)
+        parts.append(String(index))
+        parts.append(chapterTitle)
+        parts.append(markers.joined(separator: ";"))
+        parts.append(cards.joined(separator: ";"))
+        parts.append(discussionSignature.joined(separator: ";"))
+        parts.append(top3Signature(discussions: discussions))
+        parts.append(String(Int((size.width * 100).rounded())))
+        parts.append(String(Int((size.height * 100).rounded())))
+        parts.append(theme.rawValue)
+        parts.append(palette.signature)
+        parts.append(readerBackgroundKey)
+        parts.append(String(glassTintRevision))
+        parts.append(String(avatarRevision))
+        parts.append(String(fontSize))
+        parts.append(String(lineHeight))
+        parts.append(fontName)
+        parts.append(String(paragraphSpacing))
+        parts.append(String(letterSpacing))
+        parts.append(String(UIScreen.main.scale))
+        parts.append(discussionsCompleteChapter == index ? "complete" : "incomplete")
+        parts.append(discussionsFailedParagraphs.map(String.init).joined(separator: ","))
+        return ReaderArtIdentity.hash(parts)
     }
 
     /// 本章说 Top-3：拍平全部 discussions（含标题段、纯图片/纯音频/空正文），

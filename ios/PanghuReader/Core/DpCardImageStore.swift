@@ -42,11 +42,15 @@ final class DpCardImageStore {
         if src.hasPrefix("data:") {
             seed = src
         } else if let resolvedURL {
-            var components = URLComponents(url: resolvedURL, resolvingAgainstBaseURL: false)
-            components?.queryItems = components?.queryItems?.filter {
-                !["token", "access_token", "auth", "sign", "signature"].contains($0.name.lowercased())
+            if var components = URLComponents(url: resolvedURL, resolvingAgainstBaseURL: false) {
+                let filteredQueryItems = components.queryItems?.filter {
+                    !["token", "access_token", "auth", "sign", "signature"].contains($0.name.lowercased())
+                }
+                components.queryItems = filteredQueryItems
+                seed = components.url?.absoluteString ?? resolvedURL.absoluteString
+            } else {
+                seed = resolvedURL.absoluteString
             }
-            seed = components?.url?.absoluteString ?? resolvedURL.absoluteString
         } else {
             seed = src
         }
