@@ -171,7 +171,13 @@ struct SearchView: View {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, !searching, let client = session.client else { return }
         let chosen = selectedSourceUrls
-        if chosen.isEmpty {
+        // 搜索范围（批次/分组/单个书源）与书源多选互斥：多选非空时走原有 sourceUrls 路径；
+        // 多选为空但选了范围时，走范围路径，把范围传给服务端。
+        let scopeBundle = scope.isEmpty ? nil : scope
+        let scopeGroup = groupScope.isEmpty ? nil : groupScope
+        let scopeSource = sourceScope.isEmpty ? nil : sourceScope
+        let useScope = chosen.isEmpty && (scopeBundle != nil || scopeGroup != nil || scopeSource != nil)
+        if chosen.isEmpty, !useScope {
             searched = true
             hits = []
             searching = false
@@ -180,8 +186,9 @@ struct SearchView: View {
         }
         let enabledURLs = Set(sources.filter(\.enabled).map(\.bookSourceUrl))
         // 书源列表还没加载完时不做本地过滤，交给服务端按开关过滤，避免误报全部停用。
-        let effective = sources.isEmpty ? chosen : chosen.filter { enabledURLs.contains($0) }
-        if !sources.isEmpty, !chosen.isEmpty, effective.isEmpty {
+        // 范围路径不做本地开关过滤，交给服务端按开关过滤。
+        let effective = useScope ? [] : (sources.isEmpty ? chosen : chosen.filter { enabledURLs.contains($0) })
+        if !useScope, !sources.isEmpty, !chosen.isEmpty, effective.isEmpty {
             searched = true
             hits = []
             searching = false
@@ -198,9 +205,9 @@ struct SearchView: View {
             baseURL: client.baseURL,
             token: client.token,
             key: key,
-            bundle: nil,
-            group: nil,
-            sourceUrl: nil,
+            bundle: useScope ? scopeBundle : nil,
+            group: useScope ? scopeGroup : nil,
+            sourceUrl: useScope ? scopeSource : nil,
             sourceUrls: effective,
             concurrency: searchConcurrency,
             onBooks: { books in
