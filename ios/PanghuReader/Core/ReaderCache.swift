@@ -30,7 +30,15 @@ enum ReaderCache {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
-    static func saveChapter(bookUrl: String, index: Int, title: String, text: String) {
+    /// PF-01：繁体等转换后文本单独的缓存 key，与简体原文严格隔离。
+    /// convert 为空时 key 与原来完全一致，老缓存继续有效。
+    private static func chapterParts(bookUrl: String, index: Int, convert: String) -> [String] {
+        convert.isEmpty
+            ? [bookUrl, "chapter", String(index)]
+            : [bookUrl, "chapter", String(index), convert]
+    }
+
+    static func saveChapter(bookUrl: String, index: Int, title: String, text: String, convert: String = "") {
         ensureFolder()
         let payload: [String: Any] = [
             "bookUrl": bookUrl,
@@ -39,7 +47,7 @@ enum ReaderCache {
             "savedAt": Date().timeIntervalSince1970,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        try? data.write(to: file([bookUrl, "chapter", String(index)]), options: .atomic)
+        try? data.write(to: file(chapterParts(bookUrl: bookUrl, index: index, convert: convert)), options: .atomic)
         AppCache.enforceLimitIfNeeded()
     }
 
@@ -60,8 +68,8 @@ enum ReaderCache {
         return object["raw"]
     }
 
-    static func loadChapter(bookUrl: String, index: Int) -> (title: String, text: String)? {
-        let target = file([bookUrl, "chapter", String(index)])
+    static func loadChapter(bookUrl: String, index: Int, convert: String = "") -> (title: String, text: String)? {
+        let target = file(chapterParts(bookUrl: bookUrl, index: index, convert: convert))
         guard let data = try? Data(contentsOf: target),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let text = object["text"] as? String, !text.isEmpty else { return nil }
@@ -107,9 +115,12 @@ enum ReaderCache {
     }
 
     /// 清掉某一章的正文、原始正文、段评和讨论缓存，用于密钥占位/错误正文重试。
+    /// 转换后文本存在独立 key 下，一并清除（已知转换模式只有 tw/cn）。
     static func clearChapter(bookUrl: String, index: Int) {
         let suffix = String(index)
         try? FileManager.default.removeItem(at: file([bookUrl, "chapter", suffix]))
+        try? FileManager.default.removeItem(at: file([bookUrl, "chapter", suffix, "tw"]))
+        try? FileManager.default.removeItem(at: file([bookUrl, "chapter", suffix, "cn"]))
         try? FileManager.default.removeItem(at: file([bookUrl, "raw", suffix]))
         try? FileManager.default.removeItem(at: file([bookUrl, "dp", suffix]))
         try? FileManager.default.removeItem(at: file([bookUrl, "comments", suffix]))
