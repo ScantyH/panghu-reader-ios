@@ -158,6 +158,12 @@ struct ReaderView: View {
     @State private var titleScrolledOut = false
     @State private var discussions: [ParagraphDiscussion] = []
     @State private var discussionsFetchedChapter = -1
+    /// 神评拉取进行中的章节：旧实现启动前就置 discussionsFetchedChapter，
+    /// 它同时当“进行中”与“已成功”用，失败后本章内不再重试。拆开后，
+    /// 成功拿到非空结果才置 fetched，失败记 failed，下次触发只重试一次（RC-L5）。
+    @State private var discussionsFetchingChapter = -1
+    @State private var discussionsFetchFailedChapter = -1
+    @State private var discussionsFetchRetriedChapter = -1
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
@@ -2414,6 +2420,9 @@ struct ReaderView: View {
         dpCards = []
         discussions = []
         discussionsFetchedChapter = -1
+        discussionsFetchingChapter = -1
+        discussionsFetchFailedChapter = -1
+        discussionsFetchRetriedChapter = -1
         discussionsLoadedChapter = -1
         // 先清掉上一章的段评再算页码统计：统计用的正文含气泡/卡片，
         // 用旧章的段评数据会算错本章页数。
@@ -2459,6 +2468,13 @@ struct ReaderView: View {
             return
         }
         if !force, discussionsFetchedChapter == index { return }
+        // 进行中的一次拉取还没回包：不等它也别重复拉，等它结束（成功置 fetched、
+        // 失败置 failed）后再由下次触发决定是否重试。
+        if !force, discussionsFetchingChapter == index { return }
+        // 失败后只重试一次：第一次失败记 failed，下一次触发是重试；
+        // 重试也失败后不再自动拉取，等下次进章（applyContent 会清掉这些标记）。
+        let isRetry = discussionsFetchFailedChapter == index
+        if !force, isRetry, discussionsFetchRetriedChapter == index { return }
         let targets = markers
             .filter { $0.paragraph >= 0 }
             .sorted { $0.count > $1.count }
@@ -2468,11 +2484,13 @@ struct ReaderView: View {
             discussionsLoadedChapter = index
             return
         }
-        discussionsFetchedChapter = index
+        if isRetry { discussionsFetchRetriedChapter = index }
+        discussionsFetchingChapter = index
         let chapter = index
         let currentBook = book
         let list = Array(targets)
         Task {
+            defer { if discussionsFetchingChapter == chapter { discussionsFetchingChapter = -1 } }
             var results: [ParagraphDiscussion] = []
             for marker in list {
                 guard chapter == index else { return }
@@ -2494,7 +2512,12 @@ struct ReaderView: View {
             if chapter == index {
                 discussionsLoadedChapter = chapter
                 if !results.isEmpty {
+                    // 只在成功拿到非空结果后才算取到：开章瞬间网络抖动失败，
+                    // 不再像以前那样直接锁死本章，下次触发重试一次（RC-L5）。
+                    discussionsFetchedChapter = chapter
                     ReaderCache.saveDiscussions(bookUrl: currentBook.bookUrl, index: chapter, discussions: discussions)
+                } else {
+                    discussionsFetchFailedChapter = chapter
                 }
             }
         }
