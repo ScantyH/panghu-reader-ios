@@ -128,7 +128,7 @@ struct ConnectView: View {
         guard !busy else { return }
         error = ""
         hint = ""
-        guard let base = BackendClient.normalizeBase(instance) else {
+        guard let base = APIClient.normalizeBase(instance) else {
             error = "实例地址不合法，例如 https://phyd.179613.xyz:16666"
             return
         }
@@ -153,7 +153,8 @@ struct ConnectView: View {
                     }
                     return
                 }
-                let payload = try await BackendClient.login(base: base, username: name, password: password)
+                let probe = APIClient(baseURL: base, token: "")
+                let payload = try await probe.login(username: name, password: password)
                 await MainActor.run {
                     busy = false
                     state.signIn(instance: base.absoluteString, username: payload.username, token: payload.token)

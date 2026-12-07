@@ -133,12 +133,7 @@ final class Session: ObservableObject {
     }
 
     var baseURL: URL? {
-        var text = instance.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.contains("://") { text = "https://" + text }
-        while text.hasSuffix("/") { text.removeLast() }
-        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https", url.host != nil else { return nil }
-        return url
+        APIClient.normalizeBase(instance)
     }
 
     var client: APIClient? {
@@ -207,10 +202,7 @@ final class Session: ObservableObject {
 
     /// 登录：先探测实例是否开启账号体系；单用户实例直接进入。
     func authenticate(instance rawInstance: String, username name: String, password: String) async throws {
-        var text = rawInstance.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.contains("://") { text = "https://" + text }
-        while text.hasSuffix("/") { text.removeLast() }
-        guard let url = URL(string: text), url.host != nil else {
+        guard let url = APIClient.normalizeBase(rawInstance) else {
             throw APIError(message: "实例地址不合法，请填写完整的服务器地址")
         }
         localMode = false

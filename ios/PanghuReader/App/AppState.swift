@@ -32,7 +32,7 @@ final class AppState: ObservableObject {
 
     var isLoggedIn: Bool { signedIn }
 
-    var baseURL: URL? { BackendClient.normalizeBase(instanceURL) }
+    var baseURL: URL? { APIClient.normalizeBase(instanceURL) }
 
     func signIn(instance: String, username name: String, token value: String) {
         instanceURL = instance
