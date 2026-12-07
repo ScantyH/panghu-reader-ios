@@ -146,4 +146,38 @@ enum SourceHTTP {
         let head = Data(data.prefix(4096))
         return String(data: head, encoding: .isoLatin1)
     }
+
+    /// 带统一超时与状态码校验的本地书源请求：调用方已显式设置
+    /// `timeoutInterval` 的保留原值（各书源 8–40 秒不等），未设置的统一
+    /// 用 30 秒；非 2xx 一律抛错——调用方不需要读错误页正文。
+    /// 注意：需要把状态码/正文原样交给上层（如 RuleSourceRuntime 的 JS 桥、
+    /// LocalSourceLineProbe 的分段探活）的地方不要用它，继续直调 URLSession。
+    static func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        var request = request
+        if request.timeoutInterval == 60 {
+            request.timeoutInterval = 30
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw SourceHTTPError.notHTTPResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw SourceHTTPError.httpStatus(http.statusCode)
+        }
+        return (data, http)
+    }
+}
+
+enum SourceHTTPError: LocalizedError {
+    case notHTTPResponse
+    case httpStatus(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .notHTTPResponse:
+            return "服务器没有返回有效的 HTTP 响应"
+        case .httpStatus(let code):
+            return "HTTP \(code)"
+        }
+    }
 }

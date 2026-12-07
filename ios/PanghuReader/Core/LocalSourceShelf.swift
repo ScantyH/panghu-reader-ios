@@ -276,9 +276,7 @@ final class LocalSourceShelf: ObservableObject {
         if !book.referer.isEmpty {
             request.setValue(book.referer, forHTTPHeaderField: "Referer")
         }
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
+        guard let (data, _) = try? await SourceHTTP.fetch(request),
               UIImage(data: data) != nil else { return }
         let name = Self.safeFileName(book.bookUrl) + ".img"
         let target = coversFolder.appendingPathComponent(name)

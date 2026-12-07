@@ -486,17 +486,7 @@ private struct DpCommentCard: View {
     private static func timeText(_ stamp: Int) -> String {
         guard stamp > 0 else { return "" }
         let seconds = stamp > 10_000_000_000 ? Double(stamp) / 1000 : Double(stamp)
-        let date = Date(timeIntervalSince1970: seconds)
-        let formatter = DateFormatter()
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) {
-            formatter.dateFormat = "HH:mm"
-        } else if calendar.isDateInYesterday(date) {
-            formatter.dateFormat = "昨天 HH:mm"
-        } else {
-            formatter.dateFormat = "MM-dd HH:mm"
-        }
-        return formatter.string(from: date)
+        return SharedDateFormatters.relativeDayTime(Date(timeIntervalSince1970: seconds))
     }
 }
 

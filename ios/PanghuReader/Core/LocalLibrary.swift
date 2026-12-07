@@ -126,9 +126,7 @@ final class LocalLibrary: ObservableObject {
 
     /// 把损坏的主文件另存一份（library.json.corrupt-<时间>），只留最近 3 份。
     private func preserveCorruptCopy() {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let target = root.appendingPathComponent("library.json.corrupt-\(formatter.string(from: Date()))")
+        let target = root.appendingPathComponent("library.json.corrupt-\(SharedDateFormatters.fileTimestamp())")
         try? FileManager.default.copyItem(at: libraryFile, to: target)
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]

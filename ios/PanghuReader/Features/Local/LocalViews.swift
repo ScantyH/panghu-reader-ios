@@ -819,8 +819,6 @@ struct LocalSourcesView: View {
     }
 
     private func dateText(_ stamp: Double) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm"
-        return formatter.string(from: Date(timeIntervalSince1970: stamp))
+        SharedDateFormatters.monthDayTime(Date(timeIntervalSince1970: stamp))
     }
 }

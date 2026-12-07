@@ -115,9 +115,7 @@ struct BackupView: View {
         busy = true
         do {
             let data = try await client.exportBackupData()
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyyMMdd-HHmm"
-            let name = "胖虎阅读备份-\(formatter.string(from: Date())).json"
+            let name = "胖虎阅读备份-\(SharedDateFormatters.exportTimestamp()).json"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             try data.write(to: url, options: .atomic)
             exportFile = url

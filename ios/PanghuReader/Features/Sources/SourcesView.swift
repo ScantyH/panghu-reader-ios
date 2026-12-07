@@ -897,9 +897,7 @@ struct SourcesView: View {
         busy = true
         do {
             let data = try await client.exportBookSourcesData()
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyyMMdd-HHmm"
-            let name = "胖虎阅读书源-\(formatter.string(from: Date())).json"
+            let name = "胖虎阅读书源-\(SharedDateFormatters.exportTimestamp()).json"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             try data.write(to: url, options: .atomic)
             exportURL = url
