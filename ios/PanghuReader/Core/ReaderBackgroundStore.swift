@@ -65,47 +65,117 @@ final class ReaderBackgroundStore: ObservableObject {
         }
     }
 
-    /// 平均亮度（Rec.709）：缩到 16×16 取样，< 0.45 判为暗图。
-    nonisolated static func isDarkImage(_ image: UIImage) -> Bool {
-        guard let cg = image.cgImage else { return false }
-        guard let context = CGContext(
-            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16 * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return false }
-        context.draw(cg, in: CGRect(x: 0, y: 0, width: 16, height: 16))
-        guard let data = context.data else { return false }
-        let pixels = data.assumingMemoryBound(to: UInt8.self)
-        var total: Double = 0
-        for i in 0..<256 {
-            let r = Double(pixels[i * 4]) / 255
-            let g = Double(pixels[i * 4 + 1]) / 255
-            let b = Double(pixels[i * 4 + 2]) / 255
-            total += 0.2126 * r + 0.7152 * g + 0.0722 * b
-        }
-        return total / 256 < 0.45
+    enum SampleMode: String {
+        case stretch, aspectFill, tile
     }
 
-    /// 平均色：与 isDarkImage 同一套 16×16 下采样，只多算 RGB 均值。
-    /// 玻璃 tint 与卷页位图卡片取样底色的来源；调用方一律走 GlassTintCache
-    /// 后台算好再缓存，不得逐卡片在主线程调这里。
-    nonisolated static func averageColor(of image: UIImage) -> UIColor {
-        guard let cg = image.cgImage else { return .white }
-        guard let context = CGContext(
-            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16 * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return .white }
-        context.draw(cg, in: CGRect(x: 0, y: 0, width: 16, height: 16))
-        guard let data = context.data else { return .white }
-        let pixels = data.assumingMemoryBound(to: UInt8.self)
-        var r: Double = 0, g: Double = 0, b: Double = 0
-        for i in 0..<256 {
-            r += Double(pixels[i * 4]) / 255
-            g += Double(pixels[i * 4 + 1]) / 255
-            b += Double(pixels[i * 4 + 2]) / 255
+    struct BackgroundSample {
+        let average: UIColor
+        let isDark: Bool
+        let scrimOpacity: Double
+    }
+
+    /// 按实际显示方式采样：aspectFill 只取可见裁切、tile 取平铺、stretch
+    /// 全图；先铺 fallback 主题色再画图，透明像素按叠在主题底上计算；
+    /// 处理 imageOrientation。文字明暗按采样像素对比度低分位数决定，
+    /// scrim 只在对比不足时增加，不再固定 0.16。
+    nonisolated static func sample(
+        of image: UIImage,
+        fallback: UIColor,
+        mode: SampleMode,
+        viewportAspect: CGFloat
+    ) -> BackgroundSample {
+        let size = CGSize(width: 32, height: 32)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            fallback.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            let imageSize = image.size
+            guard imageSize.width > 0, imageSize.height > 0 else { return }
+            switch mode {
+            case .stretch:
+                image.draw(in: CGRect(origin: .zero, size: size))
+            case .tile:
+                let tileSize = CGSize(
+                    width: max(4, min(32, imageSize.width / 12)),
+                    height: max(4, min(32, imageSize.height / 12))
+                )
+                var y: CGFloat = 0
+                while y < size.height {
+                    var x: CGFloat = 0
+                    while x < size.width {
+                        image.draw(in: CGRect(x: x, y: y, width: tileSize.width, height: tileSize.height))
+                        x += tileSize.width
+                    }
+                    y += tileSize.height
+                }
+            case .aspectFill:
+                let aspect = max(0.2, min(5, viewportAspect))
+                let targetAspect = aspect
+                let imageAspect = imageSize.width / imageSize.height
+                var drawRect = CGRect(origin: .zero, size: size)
+                if imageAspect > targetAspect {
+                    let width = size.height * imageAspect / targetAspect
+                    drawRect = CGRect(x: (size.width - width) / 2, y: 0, width: width, height: size.height)
+                } else {
+                    let height = size.width * targetAspect / imageAspect
+                    drawRect = CGRect(x: 0, y: (size.height - height) / 2, width: size.width, height: height)
+                }
+                image.draw(in: drawRect)
+            }
         }
-        return UIColor(red: r / 256, green: g / 256, blue: b / 256, alpha: 1)
+        guard let cg = rendered.cgImage,
+              let context = CGContext(
+                  data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 32 * 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return BackgroundSample(average: fallback, isDark: false, scrimOpacity: 0)
+        }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: 32, height: 32))
+        guard let data = context.data else {
+            return BackgroundSample(average: fallback, isDark: false, scrimOpacity: 0)
+        }
+        let pixels = data.assumingMemoryBound(to: UInt8.self)
+        func linear(_ value: Double) -> Double {
+            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        func srgb(_ value: Double) -> Double {
+            value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055
+        }
+        var lr = 0.0, lg = 0.0, lb = 0.0
+        var luminances: [Double] = []
+        luminances.reserveCapacity(1024)
+        for i in 0..<1024 {
+            let r = linear(Double(pixels[i * 4]) / 255)
+            let g = linear(Double(pixels[i * 4 + 1]) / 255)
+            let b = linear(Double(pixels[i * 4 + 2]) / 255)
+            lr += r; lg += g; lb += b
+            luminances.append(0.2126 * r + 0.7152 * g + 0.0722 * b)
+        }
+        let average = UIColor(
+            red: srgb(lr / 1024), green: srgb(lg / 1024), blue: srgb(lb / 1024), alpha: 1
+        )
+        luminances.sort()
+        // 低分位数对比度：黑字看最暗像素、白字看最亮像素。
+        let darkPixel = luminances[Int(Double(luminances.count - 1) * 0.10)]
+        let lightPixel = luminances[Int(Double(luminances.count - 1) * 0.90)]
+        let blackContrast = (darkPixel + 0.05) / 0.05
+        let whiteContrast = 1.05 / (lightPixel + 0.05)
+        let isDark = whiteContrast > blackContrast
+        let best = max(blackContrast, whiteContrast)
+        let scrim = best >= 4.5 ? 0.0 : min(0.40, max(0.08, (4.5 - best) / 9))
+        return BackgroundSample(average: average, isDark: isDark, scrimOpacity: scrim)
+    }
+
+    nonisolated static func isDarkImage(_ image: UIImage) -> Bool {
+        sample(of: image, fallback: .white, mode: .aspectFill, viewportAspect: 0.5).isDark
+    }
+
+    nonisolated static func averageColor(of image: UIImage) -> UIColor {
+        sample(of: image, fallback: .white, mode: .aspectFill, viewportAspect: 0.5).average
     }
 
     /// 保存自定义背景图；成功返回 true，图片损坏或写盘失败返回 false（TH-M5，

@@ -109,37 +109,192 @@ extension Color {
     }
 }
 
+extension Color {
+    var rgbaComponents: (red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a) else {
+            return (0, 0, 0, 1)
+        }
+        return (r, g, b, a)
+    }
+
+    var relativeLuminance: Double {
+        func linear(_ value: CGFloat) -> Double {
+            let v = Double(value)
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        let c = rgbaComponents
+        return 0.2126 * linear(c.red) + 0.7152 * linear(c.green) + 0.0722 * linear(c.blue)
+    }
+
+    func contrastRatio(with other: Color) -> Double {
+        let a = relativeLuminance
+        let b = other.relativeLuminance
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    var hexString: String {
+        let c = rgbaComponents
+        return String(
+            format: "#%02X%02X%02X",
+            Int((min(1, max(0, c.red)) * 255).rounded()),
+            Int((min(1, max(0, c.green)) * 255).rounded()),
+            Int((min(1, max(0, c.blue)) * 255).rounded())
+        )
+    }
+
+    var quantizedSignature: String {
+        let c = rgbaComponents
+        return [c.red, c.green, c.blue, c.alpha]
+            .map { String(Int(($0 * 255).rounded())) }
+            .joined(separator: ",")
+    }
+}
+
+/// 当前阅读背景派生的统一调色板：滚动真玻璃、卷页位图、sheet、面板、
+/// 顶/底栏共用同一份 base/text/accent/artFill/sheetFill，不再各处写死紫色。
+struct ReaderPalette: Equatable {
+    let base: Color
+    let text: Color
+    let secondaryText: Color
+    let accent: Color
+    let onAccent: Color
+    let glassTint: Color
+    let artFill: Color
+    let sheetFill: Color
+    let scrimOpacity: Double
+    let isDark: Bool
+
+    var signature: String {
+        [
+            base.quantizedSignature, text.quantizedSignature,
+            accent.quantizedSignature, artFill.quantizedSignature,
+            sheetFill.quantizedSignature, String(Int(scrimOpacity * 100)),
+            isDark ? "dark" : "light",
+        ].joined(separator: "|")
+    }
+
+    static func make(base: Color, text: Color, isDark: Bool,
+                     scrimOpacity: Double, forcePurpleAccent: Bool = false) -> ReaderPalette {
+        let dimmedBase = scrimOpacity > 0
+            ? base.mixed(toward: .black, amount: CGFloat(scrimOpacity))
+            : base
+        let artFill = dimmedBase.mixed(toward: text, amount: isDark ? 0.10 : 0.06)
+        let sheetFill = dimmedBase.mixed(
+            toward: isDark ? .black : .white, amount: isDark ? 0.18 : 0.10
+        )
+        let accent = Self.derivedAccent(
+            base: dimmedBase, artFill: artFill, isDark: isDark,
+            forcePurple: forcePurpleAccent
+        )
+        let onAccent = accent.contrastRatio(with: .white) >= accent.contrastRatio(with: .black)
+            ? Color.white : Color.black
+        return ReaderPalette(
+            base: dimmedBase,
+            text: text,
+            secondaryText: text.opacity(0.62),
+            accent: accent,
+            onAccent: onAccent,
+            glassTint: dimmedBase.opacity(isDark ? 0.50 : 0.35),
+            artFill: artFill,
+            sheetFill: sheetFill,
+            scrimOpacity: scrimOpacity,
+            isDark: isDark
+        )
+    }
+
+    private static func derivedAccent(base: Color, artFill: Color,
+                                      isDark: Bool, forcePurple: Bool) -> Color {
+        if forcePurple {
+            return isDark
+                ? Color(red: 0.72, green: 0.55, blue: 0.95)
+                : Color(red: 0.55, green: 0.35, blue: 0.85)
+        }
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        _ = UIColor(base).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        if saturation < 0.08 {
+            hue = 0.75
+            saturation = 0.45
+        } else {
+            saturation = min(0.78, max(0.48, saturation * 1.9))
+        }
+        var value: CGFloat = isDark ? 0.82 : 0.58
+        var color = Color(UIColor(hue: hue, saturation: saturation, brightness: value, alpha: 1))
+        // 按 artFill 对比度迭代调亮/调暗，小字目标至少 4.5。
+        for _ in 0..<14 where color.contrastRatio(with: artFill) < 4.5 {
+            value += isDark ? 0.04 : -0.04
+            if value < 0.18 || value > 0.98 { break }
+            color = Color(UIColor(hue: hue, saturation: saturation, brightness: value, alpha: 1))
+        }
+        return color
+    }
+}
+
+extension View {
+    func readerSheet(palette: ReaderPalette) -> some View {
+        self
+            .presentationBackground(palette.sheetFill)
+            .preferredColorScheme(palette.isDark ? .dark : .light)
+            .tint(palette.accent)
+    }
+}
+
 /// 玻璃 tint / 位图卡片取样色的缓存：背景图平均色只在后台算一次，
 /// 按背景身份（theme-…/custom-…）缓存；未算好前调用方用 theme.background
 /// 兜底，绝不在主线程逐卡片采样。
 enum GlassTintCache {
     private static let lock = NSLock()
-    private static var cache: [String: Color] = [:]
+    private static var samples: [String: ReaderBackgroundStore.BackgroundSample] = [:]
     private static var warming = Set<String>()
+    private static var callbacks: [String: [@MainActor () -> Void]] = [:]
 
-    static func averageColor(forKey key: String) -> Color? {
+    static func sample(forKey key: String) -> ReaderBackgroundStore.BackgroundSample? {
         lock.lock()
         defer { lock.unlock() }
-        return cache[key]
+        return samples[key]
     }
 
-    /// 后台算好平均色进缓存，算好后在主线程调 onReady（调用方据此刷新一次）；
-    /// 同一 key 只起一个后台任务。
-    static func warmAverageColor(for image: UIImage, key: String, onReady: @escaping @MainActor () -> Void = {}) {
+    static func averageColor(forKey key: String) -> Color? {
+        sample(forKey: key).map { Color($0.average) }
+    }
+
+    /// 后台按实际显示方式采样；同一 key 合并，等待中的 onReady 全部回调，
+    /// 不再因 warming 中就丢弃后续刷新通知。
+    static func warmSample(
+        for image: UIImage, key: String, fallback: UIColor,
+        mode: ReaderBackgroundStore.SampleMode, viewportAspect: CGFloat,
+        onReady: @escaping @MainActor () -> Void = {}
+    ) {
         lock.lock()
-        if cache[key] != nil || warming.contains(key) {
+        if samples[key] != nil {
             lock.unlock()
+            Task { @MainActor in onReady() }
             return
         }
-        warming.insert(key)
+        callbacks[key, default: []].append(onReady)
+        let shouldStart = warming.insert(key).inserted
         lock.unlock()
+        guard shouldStart else { return }
         Task.detached(priority: .utility) {
-            let color = Color(ReaderBackgroundStore.averageColor(of: image))
+            let sample = ReaderBackgroundStore.sample(
+                of: image, fallback: fallback, mode: mode, viewportAspect: viewportAspect
+            )
             lock.lock()
-            cache[key] = color
+            samples[key] = sample
             warming.remove(key)
+            let pending = callbacks.removeValue(forKey: key) ?? []
             lock.unlock()
-            await MainActor.run { onReady() }
+            await MainActor.run {
+                for callback in pending { callback() }
+            }
         }
+    }
+
+    static func warmAverageColor(for image: UIImage, key: String,
+                                 onReady: @escaping @MainActor () -> Void = {}) {
+        warmSample(
+            for: image, key: key, fallback: .white,
+            mode: .aspectFill, viewportAspect: 0.5, onReady: onReady
+        )
     }
 }

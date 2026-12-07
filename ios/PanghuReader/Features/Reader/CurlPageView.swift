@@ -25,6 +25,7 @@ final class CurlChapterLayout {
     let theme: ReaderTheme
     let backgroundImage: UIImage?
     let backgroundDim: Double
+    let palette: ReaderPalette?
     let pages: [CurlPage]
     let textLength: Int
     /// 第一页顶部给浮层大章节名留的高度；只有第一页正文的绘制/命中换算要多让出这一截。
@@ -121,6 +122,7 @@ final class CurlChapterLayout {
             theme: theme,
             backgroundImage: image,
             backgroundDim: dim,
+            palette: palette,
             pages: pages,
             firstPageTitleReserve: firstPageTitleReserve
         )
@@ -134,6 +136,7 @@ final class CurlChapterLayout {
         theme: ReaderTheme,
         backgroundImage: UIImage?,
         backgroundDim: Double,
+        palette: ReaderPalette? = nil,
         pages: [CurlPage],
         firstPageTitleReserve: CGFloat = 0
     ) {
@@ -144,6 +147,7 @@ final class CurlChapterLayout {
         self.theme = theme
         self.backgroundImage = backgroundImage
         self.backgroundDim = backgroundDim
+        self.palette = palette
         self.pages = pages
         self.textLength = storage.length
         self.firstPageTitleReserve = firstPageTitleReserve
@@ -173,7 +177,8 @@ struct CurlPageConfig {
     /// 背景身份（ReaderView.readerBackgroundKey，与 GlassTintCache 共用）：
     /// 卷页气泡/卡片取样底色的缓存 key；只进位图颜色，不进分页几何。
     var backgroundKey: String = ""
-    /// 段落序号 → 神评论卡片图（卷页模式把卡片渲染成附件插在正文里）
+    var palette: ReaderPalette? = nil
+    /// 段落序号 → 热评卡片图（卷页模式把卡片渲染成附件插在正文里）
     var inlineCardImages: [Int: UIImage] = [:]
     /// 单张卡片附件的高度上限（pt）：超过就按页高切成多片（RC-L2）。
     /// 0 表示不切片；CurlPaginator.layout 会按分页尺寸算出该值。
@@ -201,7 +206,11 @@ struct CurlPageConfig {
     }
 
     var textColor: UIColor {
-        UIColor(theme.text)
+        UIColor(palette?.text ?? theme.text)
+    }
+
+    var accentColor: UIColor {
+        UIColor(palette?.accent ?? theme.text)
     }
 
     /// 卷页段评气泡的近似底色（不是真玻璃）：位图里没有 compositor 背景可采样，
@@ -209,6 +218,7 @@ struct CurlPageConfig {
     /// 缓存、后台算好，未算好时用主题底色兜底。自定义图切图后、主题切换后，
     /// 下次重排即用新色（背景单变不重排，见 TH-L1）。
     var artFill: UIColor {
+        if let palette { return UIColor(palette.artFill) }
         let base: Color
         if !backgroundKey.isEmpty, let avg = GlassTintCache.averageColor(forKey: backgroundKey) {
             base = avg
@@ -218,9 +228,8 @@ struct CurlPageConfig {
         return UIColor(base.mixed(toward: theme.text, amount: theme.isDark ? 0.10 : 0.06))
     }
 
-    /// 卷页段评气泡的描边：文字色 35%。
     var artStroke: UIColor {
-        textColor.withAlphaComponent(0.35)
+        accentColor.withAlphaComponent(0.55)
     }
 
     static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26) -> NSAttributedString? {
@@ -229,13 +238,13 @@ struct CurlPageConfig {
         let height = max(14, min(26, maxHeight))
         let font = UIFont.systemFont(ofSize: min(12, height * 0.46), weight: .semibold)
         let textWidth = (label as NSString).size(withAttributes: [.font: font]).width
-        let width = 38 + textWidth
+        let width = max(34, textWidth + 20)
         // 需求 4：尾巴占底部 tailHeight，总高不变（不改行高、不触发重排）；
         // 胶囊体 = 总高 − 尾巴，文字/图标按胶囊体居中。
         let tailHeight: CGFloat = 5
         let bodyHeight = height - tailHeight
         let cornerRadius = bodyHeight / 2
-        let tailTipX: CGFloat = 20
+        let tailTipX: CGFloat = min(16, width / 2)
         let tailHalfWidth: CGFloat = 6
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
         let image = renderer.image { _ in
@@ -260,12 +269,9 @@ struct CurlPageConfig {
             stroke.setStroke()
             path.lineWidth = 1
             path.stroke()
-            if let symbol = UIImage(systemName: "text.bubble")?.withTintColor(color.withAlphaComponent(0.65), renderingMode: .alwaysOriginal) {
-                symbol.draw(in: CGRect(x: 9, y: (bodyHeight - 12) / 2, width: 12, height: 12))
-            }
             (label as NSString).draw(
-                at: CGPoint(x: 25, y: (bodyHeight - font.lineHeight) / 2),
-                withAttributes: [.font: font, .foregroundColor: color.withAlphaComponent(0.7)]
+                at: CGPoint(x: (width - textWidth) / 2, y: (bodyHeight - font.lineHeight) / 2),
+                withAttributes: [.font: font, .foregroundColor: color]
             )
         }
         let attachment = NSTextAttachment()
@@ -336,7 +342,7 @@ struct CurlPageConfig {
     }
 
     /// 生成排版用的富文本，同时记录「富文本下标 → 纯文本下标」的映射。
-    /// 段评气泡/神评论卡片会被替换成附件，长度和纯文本不同，进度映射靠这张表。
+    /// 段评气泡/热评卡片会被替换成附件，长度和纯文本不同，进度映射靠这张表。
     func makeAttributed(_ text: String) -> (attributed: NSMutableAttributedString, plainMap: [Int]) {
         let nsText = text as NSString
 
@@ -378,7 +384,7 @@ struct CurlPageConfig {
                     if let attachment = Self.dpAttachment(
                         count: count,
                         paragraph: paragraph,
-                        color: textColor,
+                        color: accentColor,
                         fill: artFill,
                         stroke: artStroke,
                         maxHeight: font.lineHeight
@@ -395,7 +401,7 @@ struct CurlPageConfig {
                     // 但与前后正文保留相同的段距，让卡片上下留白一致。
                     cardParagraph.lineSpacing = 0
                     cardParagraph.paragraphSpacing = max(0, fontSize * paragraphSpacing)
-                    // 神评论卡片单独占满一行，不跟正文首行缩进
+                    // 热评卡片单独占满一行，不跟正文首行缩进
                     cardParagraph.firstLineHeadIndent = 0
                     cardParagraph.alignment = .left
                     let cardAttributes: [NSAttributedString.Key: Any] = [
@@ -410,7 +416,11 @@ struct CurlPageConfig {
                         output.append(styled)
                         // plainMap 与富文本下标一一对应：切片后的卡片占多个字符，
                         // 每个字符都要有一条映射，否则其后页面的 plainStart 全错位。
-                        for _ in 0..<styled.length { plainMap.append(matchRange.location) }
+                        for offset in 0..<styled.length {
+                            plainMap.append(
+                                matchRange.location + min(offset, max(0, matchRange.length - 1))
+                            )
+                        }
                         if matchedText.hasSuffix("\n") {
                             output.append(NSAttributedString(string: "\n", attributes: cardAttributes))
                             plainMap.append(matchRange.location + matchRange.length - 1)
@@ -453,7 +463,10 @@ final class CurlLayoutCache {
     private var order: [String] = []
 
     func get(_ key: String) -> CurlChapterLayout? {
-        storage[key]
+        guard let value = storage[key] else { return nil }
+        order.removeAll { $0 == key }
+        order.append(key)
+        return value
     }
 
     func set(_ key: String, _ layout: CurlChapterLayout) {
@@ -504,7 +517,10 @@ enum CurlPaginator {
         // 比对不上直接失效，不会串背景。
         // v8：段评气泡 99+ 封顶改变附件宽度（4 位数以上变窄）、加尾巴，
         // 旧分页的 glyphRange 可能对不上新富文本，必须失效。
-        let key = "v8|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)"
+        let paragraphSignature = CurlLayoutDiskCache.stableHash(
+            paragraphMap.map(String.init).joined(separator: ",")
+        )
+        let key = "v9|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
             // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。
@@ -605,6 +621,7 @@ enum CurlPaginator {
                 theme: config.theme,
                 backgroundImage: config.backgroundImage,
                 backgroundDim: config.backgroundDim,
+                palette: config.palette,
                 pages: cachedPages,
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
@@ -666,13 +683,14 @@ enum CurlPaginator {
             theme: config.theme,
             backgroundImage: config.backgroundImage,
             backgroundDim: config.backgroundDim,
+            palette: config.palette,
             pages: pages,
             firstPageTitleReserve: config.firstPageTitleReserve
         )
     }
 
     /// 固定行数分页：每页固定 N 行，首行永远落在同一顶部基线，末行也落在同一底部基线。
-    /// 段落间距在固定行数模式下不参与（否则行高不恒定）；神评论卡片按行高折算成多行。
+    /// 段落间距在固定行数模式下不参与（否则行高不恒定）；热评卡片按行高折算成多行。
     private static func fixedLineLayout(
         text: String,
         size: CGSize,
@@ -717,6 +735,7 @@ enum CurlPaginator {
                 theme: adjusted.theme,
                 backgroundImage: adjusted.backgroundImage,
                 backgroundDim: adjusted.backgroundDim,
+                palette: adjusted.palette,
                 pages: cachedPages,
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
@@ -760,7 +779,8 @@ enum CurlPaginator {
                 // 一页里塞进的行数会超过页高，底部就会空出一大块（甚至裁掉正文）。
                 rows += gapRows
             }
-            if rows + lineRows > CGFloat(currentMaxRows), rows > 0 {
+            if rows + lineRows > CGFloat(currentMaxRows), rows > 0,
+               lastEndGlyph > pageGlyphStart {
                 pages.append(makePage(
                     glyphStart: pageGlyphStart,
                     glyphEnd: lastEndGlyph,
@@ -810,6 +830,7 @@ enum CurlPaginator {
             theme: config.theme,
             backgroundImage: config.backgroundImage,
             backgroundDim: config.backgroundDim,
+            palette: config.palette,
             pages: pages,
             firstPageTitleReserve: config.firstPageTitleReserve
         )
@@ -881,7 +902,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         let coordinator = context.coordinator
         let callback = onSizeChange
 
-        // 边界手势统一由外层正文页/本章说页处理，分页器内部不再额外挂 swipe，
+        // 边界手势统一由外层正文页/正文页处理，分页器内部不再额外挂 swipe，
         // 避免一次滑动同时触发多次跨章加载。
 
         DispatchQueue.main.async {
@@ -1086,6 +1107,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 }
             }
             pageControllers[index] = vc
+            pageControllers = pageControllers.filter { abs($0.key - index) <= 2 }
             return vc
         }
 
@@ -1184,7 +1206,7 @@ private final class CurlTextPageView: UIView {
         self.page = page
         super.init(frame: .zero)
         isOpaque = true
-        backgroundColor = UIColor(layout.theme.background)
+        backgroundColor = UIColor(layout.palette?.base ?? layout.theme.background)
         contentMode = .redraw
         isMultipleTouchEnabled = false
     }
@@ -1221,7 +1243,7 @@ private final class CurlTextPageView: UIView {
                 context.fill(bounds)
             }
         } else {
-            UIColor(layout.theme.background).setFill()
+            UIColor(layout.palette?.base ?? layout.theme.background).setFill()
             context.fill(bounds)
         }
         // 第一页正文要让出浮层大标题的预留高度，顶部起点比其它页更低（topInset(for:) 已含预留）。

@@ -1,17 +1,30 @@
 import UIKit
 
 extension UIImage {
-    /// 把卡片图里接近白色的背景去掉，让底下的液态玻璃背景透出来。
-    /// 只处理“接近中性白/浅灰”的像素，保留深色文字和有颜色的图案。
-    /// 需求 2 放宽判定：阈值 238→232、色差 16→24，偏紫/偏暖的白底
-    ///（如淡紫 #EDE0F2 的 g=224＜238）原来会残留；再加 backgroundColor
-    /// 分支——与当前主题底色接近的像素（每通道差 ≤28）也当背景去掉，
-    /// 否则 tint 底色上的旧白底洗不掉。不传 backgroundColor 时只走中性规则。
+    /// 把卡片图接近背景色的区域透明化，让玻璃/取样底色透出来。
+    /// 只处理接近中性白或与参考底色接近、且位于边缘连通区域的像素，
+    /// 避免误删图片内部真实浅色内容；边缘像素做 alpha 羽化，
+    /// 透明化时 RGB 与 alpha 一起清零，避免 premultiplied halo。
+    /// 大图先下采样到最大显示像素再逐像素处理，避免全分辨率数组。
     func removingNearWhiteBackground(threshold: UInt8 = 232, backgroundColor: UIColor? = nil) -> UIImage {
-        guard let cgImage else { return self }
+        let maxDimension: CGFloat = 1600
+        let source: UIImage
+        if max(size.width * scale, size.height * scale) > maxDimension {
+            let ratio = maxDimension / max(size.width * scale, size.height * scale)
+            let target = CGSize(width: size.width * ratio, height: size.height * ratio)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            format.opaque = false
+            source = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                draw(in: CGRect(origin: .zero, size: target))
+            }
+        } else {
+            source = self
+        }
+        guard let cgImage = source.cgImage else { return source }
         let width = cgImage.width
         let height = cgImage.height
-        guard width > 0, height > 0 else { return self }
+        guard width > 0, height > 0, width * height <= 4_000_000 else { return source }
 
         let bytesPerRow = width * 4
         var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
@@ -23,42 +36,95 @@ extension UIImage {
             bytesPerRow: bytesPerRow,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return self }
+        ) else { return source }
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
 
         let t = Int(threshold)
-        var bgR = 0, bgG = 0, bgB = 0
+        var bgR = -1000, bgG = 0, bgB = 0
         if let backgroundColor {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-            if backgroundColor.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            if backgroundColor.getRed(&r, green: &g, blue: &b, alpha: &a),
+               r >= 0.39, g >= 0.39, b >= 0.39 {
                 bgR = Int((r * 255).rounded())
                 bgG = Int((g * 255).rounded())
                 bgB = Int((b * 255).rounded())
-                // 深色底（如夜间 #0E0E10）不用主题接近判定：近黑像素多是
-                // 正文/线条，洗掉会丢内容；偏色白底只出现在浅色主题。
-                if bgR < 100 || bgG < 100 || bgB < 100 { bgR = -1000 }
-            } else {
-                bgR = -1000
-            }
-        } else {
-            bgR = -1000
-        }
-        for offset in stride(from: 0, to: pixels.count, by: 4) {
-            let r = Int(pixels[offset])
-            let g = Int(pixels[offset + 1])
-            let b = Int(pixels[offset + 2])
-            // 中性浅色才当背景；彩色卡纸/图片不会被误删。
-            let nearNeutral = r >= t && g >= t && b >= t
-                && max(r, max(g, b)) - min(r, min(g, b)) <= 24
-            // 与当前主题底色接近即透明：去 tint 底色上的偏色白底。
-            let nearTheme = bgR >= 0
-                && abs(r - bgR) <= 28 && abs(g - bgG) <= 28 && abs(b - bgB) <= 28
-            if nearNeutral || nearTheme {
-                pixels[offset + 3] = 0
             }
         }
 
-        guard let output = context.makeImage() else { return self }
-        return UIImage(cgImage: output, scale: scale, orientation: imageOrientation)
+        func isBackground(_ index: Int) -> Bool {
+            let offset = index * 4
+            let r = Int(pixels[offset])
+            let g = Int(pixels[offset + 1])
+            let b = Int(pixels[offset + 2])
+            let a = Int(pixels[offset + 3])
+            if a < 8 { return true }
+            let nearNeutral = r >= t && g >= t && b >= t
+                && max(r, max(g, b)) - min(r, min(g, b)) <= 28
+            let nearReference = bgR >= 0
+                && abs(r - bgR) <= 30 && abs(g - bgG) <= 30 && abs(b - bgB) <= 30
+            return nearNeutral || nearReference
+        }
+
+        // 从四边 flood fill，只透明化与边缘连通的背景区。
+        var visited = [Bool](repeating: false, count: width * height)
+        var queue: [Int] = []
+        queue.reserveCapacity(width * 2 + height * 2)
+        for x in 0..<width {
+            queue.append(x)
+            queue.append((height - 1) * width + x)
+        }
+        for y in 0..<height {
+            queue.append(y * width)
+            queue.append(y * width + width - 1)
+        }
+        var head = 0
+        while head < queue.count {
+            let index = queue[head]
+            head += 1
+            guard !visited[index] else { continue }
+            visited[index] = true
+            guard isBackground(index) else { continue }
+            let offset = index * 4
+            pixels[offset] = 0
+            pixels[offset + 1] = 0
+            pixels[offset + 2] = 0
+            pixels[offset + 3] = 0
+            let x = index % width
+            let y = index / width
+            if x > 0 { queue.append(index - 1) }
+            if x + 1 < width { queue.append(index + 1) }
+            if y > 0 { queue.append(index - width) }
+            if y + 1 < height { queue.append(index + width) }
+        }
+
+        // 边缘羽化：与透明区相邻的浅色像素降 alpha，减少白边。
+        let snapshot = pixels
+        for y in 0..<height {
+            for x in 0..<width {
+                let index = y * width + x
+                let offset = index * 4
+                guard snapshot[offset + 3] > 0 else { continue }
+                let neighbors = [
+                    x > 0 ? index - 1 : index,
+                    x + 1 < width ? index + 1 : index,
+                    y > 0 ? index - width : index,
+                    y + 1 < height ? index + width : index,
+                ]
+                guard neighbors.contains(where: { snapshot[$0 * 4 + 3] == 0 }) else { continue }
+                let r = Int(snapshot[offset])
+                let g = Int(snapshot[offset + 1])
+                let b = Int(snapshot[offset + 2])
+                if min(r, min(g, b)) >= 200 {
+                    let alpha = UInt8(Int(snapshot[offset + 3]) / 2)
+                    pixels[offset] = UInt8(Int(snapshot[offset]) / 2)
+                    pixels[offset + 1] = UInt8(Int(snapshot[offset + 1]) / 2)
+                    pixels[offset + 2] = UInt8(Int(snapshot[offset + 2]) / 2)
+                    pixels[offset + 3] = alpha
+                }
+            }
+        }
+
+        guard let output = context.makeImage() else { return source }
+        return UIImage(cgImage: output, scale: source.scale, orientation: source.imageOrientation)
     }
 }
