@@ -10,11 +10,19 @@ struct DpSheet: View {
     let focus: Int?
     let theme: ReaderTheme
     let provider: any ReaderDataProvider
+    var palette: ReaderPalette? = nil
 
     @Environment(\.dismiss) private var dismiss
 
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
+
     private var orderedMarkers: [DpMarker] {
-        markers.sorted { $0.paragraph < $1.paragraph }
+        DpMarker.normalized(markers)
     }
 
     private func quote(for marker: DpMarker) -> String {
@@ -36,7 +44,8 @@ struct DpSheet: View {
                                 index: index,
                                 marker: marker,
                                 quote: quote(for: marker),
-                                theme: theme
+                                theme: theme,
+                                palette: resolvedPalette
                             )
                         } label: {
                             HStack(alignment: .top, spacing: 10) {
@@ -65,7 +74,9 @@ struct DpSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+            .background(resolvedPalette.sheetFill)
         }
+        .readerSheet(palette: resolvedPalette)
     }
 }
 
@@ -216,7 +227,7 @@ struct AddNoteView: View {
     }
 }
 
-/// 卷页正文里逐段内嵌的神评论/本章说卡片图。先把图片预取成 UIImage，
+/// 卷页正文里逐段内嵌的热评/本章说卡片图。先把图片预取成 UIImage，
 /// 再用 ImageRenderer 合成一张可插入 TextKit 的图片。
 @MainActor
 struct InlineDpCardStack: View {
@@ -228,10 +239,18 @@ struct InlineDpCardStack: View {
     /// 卷页位图底色：不透明取样色（需求 2 方案 ①），nil 时用主题派生值；
     /// 不是真玻璃——ImageRenderer 离线渲染执行不了 backdrop 采样。
     var fill: Color? = nil
+    var palette: ReaderPalette? = nil
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(cards) { card in
+            ForEach(Array(DpCard.normalized(cards).enumerated()), id: \.offset) { _, card in
                 VStack(alignment: .leading, spacing: 6) {
                     if let image = images[card.src] {
                         Image(uiImage: image)
@@ -242,7 +261,7 @@ struct InlineDpCardStack: View {
                     if !card.alt.isEmpty {
                         Text(card.alt)
                             .font(.caption2)
-                            .foregroundStyle(theme.text.opacity(0.6))
+                            .foregroundStyle(resolvedPalette.secondaryText)
                             .lineLimit(2)
                     }
                 }
@@ -250,11 +269,11 @@ struct InlineDpCardStack: View {
                 .frame(width: width, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(fill ?? theme.artCardFill)
+                        .fill(fill ?? resolvedPalette.artFill)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(theme.text.opacity(0.12))
+                        .strokeBorder(resolvedPalette.text.opacity(0.12))
                 )
             }
         }
@@ -273,115 +292,130 @@ struct ChapterCommentsSection: View {
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
     var suppressTap = false
-    /// 真玻璃的 tint：nil 时用 theme.glassTint；调用方传自定义背景取样色时走这里。
     var tint: Color? = nil
+    var palette: ReaderPalette? = nil
+    var chapterTitle: String = ""
+    var incomplete: Bool = false
+    var onRetry: (() -> Void)? = nil
 
-    private var resolvedTint: Color? { tint ?? theme.glassTint }
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
+    private var resolvedTint: Color { tint ?? resolvedPalette.glassTint }
 
     private struct Item: Identifiable {
         let marker: DpMarker
         let comment: DpComment
-        let quote: String
         var id: String { "\(marker.paragraph)-\(comment.id)" }
     }
 
-    private var total: Int { markers.reduce(0) { $0 + $1.count } }
+    private var normalizedMarkers: [DpMarker] { DpMarker.normalized(markers) }
+    private var total: Int { normalizedMarkers.reduce(0) { $0 + $1.count } }
 
-    /// 需求 3：默认只显示本章点赞最高的 3 条——拍平全部 discussions，
-    /// 按 agree 倒序（并列按 time 倒序），与段落顺序无关。
     private var items: [Item] {
+        var seen = Set<String>()
         var list: [Item] = []
-        for discussion in discussions {
-            let text = quote(for: discussion.marker.paragraph)
-            for comment in discussion.comments where !comment.content.isEmpty {
-                list.append(Item(marker: discussion.marker, comment: comment, quote: text))
+        for discussion in ParagraphDiscussion.normalized(discussions) {
+            for comment in discussion.comments {
+                let key = "\(discussion.marker.paragraph)|\(comment.id)"
+                guard seen.insert(key).inserted else { continue }
+                list.append(Item(marker: discussion.marker, comment: comment))
             }
         }
         return list
             .sorted {
                 if $0.comment.agree != $1.comment.agree { return $0.comment.agree > $1.comment.agree }
-                return $0.comment.time > $1.comment.time
+                if $0.comment.time != $1.comment.time { return $0.comment.time > $1.comment.time }
+                if $0.marker.paragraph != $1.marker.paragraph {
+                    return $0.marker.paragraph < $1.marker.paragraph
+                }
+                return $0.comment.id < $1.comment.id
             }
             .prefix(3)
             .map { $0 }
     }
 
     private var fallbackMarkers: [DpMarker] {
-        markers
-            .filter { $0.paragraph >= 0 }
-            .sorted { $0.paragraph < $1.paragraph }
-            .prefix(3)
-            .map { $0 }
+        Array(normalizedMarkers.prefix(3))
     }
 
     private func quote(for paragraph: Int) -> String {
-        paragraphs.indices.contains(paragraph) ? paragraphs[paragraph] : ""
+        if paragraph < 0 { return chapterTitle }
+        return paragraphs.indices.contains(paragraph) ? paragraphs[paragraph] : ""
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text("本章说")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(theme.accentPurple)
-                Text("\(total)")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(theme.accentPurple)
-                Spacer()
-                Button {
-                    if !suppressTap { onOpenAll() }
-                } label: {
-                    HStack(spacing: 2) {
-                        Text("查看全部")
-                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(theme.text.opacity(0.55))
-                }
-                .buttonStyle(.plain)
-            }
-
-            if items.isEmpty {
-                ForEach(fallbackMarkers) { marker in
-                    Button {
-                        if !suppressTap { onOpen(marker) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text(marker.paragraph < 0 ? "章节标题" : "第 \(marker.paragraph + 1) 段")
-                                .font(.caption2)
-                                .foregroundStyle(theme.text.opacity(0.5))
-                            Text(quote(for: marker.paragraph))
-                                .font(.caption)
-                                .lineLimit(1)
-                                .foregroundStyle(theme.text.opacity(0.8))
-                            Spacer(minLength: 6)
-                            Text("\(marker.count) 条")
-                                .font(.caption2)
-                                .foregroundStyle(theme.text.opacity(0.5))
+        GlassEffectContainer {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 6) {
+                    Text("本章说")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(resolvedPalette.accent)
+                    Text("\(total)")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(resolvedPalette.secondaryText)
+                    if incomplete {
+                        Text("部分段未加载")
+                            .font(.caption2)
+                            .foregroundStyle(resolvedPalette.secondaryText)
+                        if let onRetry {
+                            Button("重试") { if !suppressTap { onRetry() } }
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(resolvedPalette.accent)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Spacer()
+                    Button {
+                        if !suppressTap { onOpenAll() }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("查看全部")
+                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(resolvedPalette.secondaryText)
                     }
                     .buttonStyle(.plain)
                 }
-            } else {
-                // 需求 3（定案 5）：一大玻璃卡内含三行，不再每条一张小卡；
-                // 相邻玻璃合并采样仍走 GlassEffectContainer（需求 2 管线）。
-                GlassEffectContainer {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(items) { item in
-                            Button {
-                                if !suppressTap { onOpen(item.marker) }
-                            } label: {
-                                chapterCommentRow(item)
+                if items.isEmpty {
+                    ForEach(fallbackMarkers) { marker in
+                        Button {
+                            if !suppressTap { onOpen(marker) }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(marker.paragraph < 0 ? "章节标题" : "第 \(marker.paragraph + 1) 段")
+                                    .font(.caption2)
+                                    .foregroundStyle(resolvedPalette.secondaryText)
+                                Text(quote(for: marker.paragraph))
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                    .foregroundStyle(resolvedPalette.text.opacity(0.85))
+                                Spacer(minLength: 6)
+                                Text("\(marker.count) 条")
+                                    .font(.caption2)
+                                    .foregroundStyle(resolvedPalette.secondaryText)
                             }
-                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .buttonStyle(.plain)
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .panghuGlass(cornerRadius: 18, tint: resolvedTint)
+                } else {
+                    ForEach(items) { item in
+                        Button {
+                            if !suppressTap { onOpen(item.marker) }
+                        } label: {
+                            chapterCommentRow(item)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .panghuGlass(cornerRadius: 18, tint: resolvedTint)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -395,39 +429,38 @@ struct ChapterCommentsSection: View {
                 } else {
                     Image(systemName: "person.crop.circle.fill")
                         .resizable()
-                        .foregroundStyle(theme.text.opacity(0.3))
+                        .foregroundStyle(resolvedPalette.text.opacity(0.3))
                 }
             }
-            .frame(width: 20, height: 20)
+            .frame(width: 28, height: 28)
             .clipShape(Circle())
         } else {
             Image(systemName: "person.crop.circle.fill")
-                .font(.system(size: 18))
-                .foregroundStyle(theme.text.opacity(0.3))
+                .resizable()
+                .frame(width: 28, height: 28)
+                .foregroundStyle(resolvedPalette.text.opacity(0.3))
         }
     }
 
-    /// 需求 3（定案 5）：大卡内的一行——头像 + 用户名 + 正文，点赞放右上；
-    /// 去掉“第 x 段”顶行、引用原文块与“查看段评”。
     private func chapterCommentRow(_ item: Item) -> some View {
         HStack(alignment: .top, spacing: 8) {
             avatar(for: item.comment)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.comment.user)
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(theme.text.opacity(0.7))
-                Text(item.comment.content)
+                    .foregroundStyle(resolvedPalette.secondaryText)
+                Text(item.comment.displayText)
                     .font(.footnote)
-                    .foregroundStyle(theme.text.opacity(0.88))
-                    .lineLimit(3)
+                    .foregroundStyle(resolvedPalette.text.opacity(0.9))
+                    .lineLimit(4)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 3) {
-                Image(systemName: "hand.thumbsup.fill").font(.system(size: 8))
+                Image(systemName: "hand.thumbsup").font(.system(size: 9))
                 Text(SharedNumberFormatters.likes(item.comment.agree)).font(.system(size: 10))
             }
-            .foregroundStyle(theme.accentPurple)
+            .foregroundStyle(resolvedPalette.secondaryText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -445,50 +478,74 @@ struct AllChapterCommentsSheet: View {
     let index: Int
     let markers: [DpMarker]
     let theme: ReaderTheme
+    var palette: ReaderPalette? = nil
+    var chapterTitle: String = ""
 
     @Environment(\.dismiss) private var dismiss
 
-    @State private var comments: [DpComment] = []
+    private struct Entry: Identifiable {
+        let marker: DpMarker
+        let comment: DpComment
+        var id: String { "\(marker.paragraph)|\(comment.id)" }
+    }
+
+    @State private var entries: [Entry] = []
     @State private var total = 0
     @State private var loading = true
     @State private var loadingMore = false
     @State private var error: String?
-    /// 打开时快照的段列表：后台刷新改了 markers 也不跟随变序。
     @State private var frozenMarkers: [DpMarker] = []
-    /// 每段已拉取条数（下一页的 offset）与是否还有余量。
-    @State private var fetchedCount: [Int: Int] = [:]
+    @State private var fetchedRawCount: [Int: Int] = [:]
     @State private var segmentHasMore: [Int: Bool] = [:]
+    @State private var failedParagraphs: [Int] = []
+    @State private var loadTask: Task<Void, Never>?
+    @State private var loadGeneration = 0
 
-    private var segments: [DpMarker] {
-        markers.filter { $0.paragraph >= 0 }.sorted { $0.paragraph < $1.paragraph }
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
     }
     private var activeMarkers: [DpMarker] {
-        frozenMarkers.isEmpty ? segments : frozenMarkers
+        frozenMarkers.isEmpty ? DpMarker.normalized(markers) : frozenMarkers
     }
     private var hasMore: Bool { segmentHasMore.values.contains(true) }
 
-    private static func sortComments(_ list: [DpComment]) -> [DpComment] {
+    private static func sortEntries(_ list: [Entry]) -> [Entry] {
         list.sorted {
-            if $0.agree != $1.agree { return $0.agree > $1.agree }
-            return $0.time > $1.time
+            if $0.comment.agree != $1.comment.agree { return $0.comment.agree > $1.comment.agree }
+            if $0.comment.time != $1.comment.time { return $0.comment.time > $1.comment.time }
+            if $0.marker.paragraph != $1.marker.paragraph {
+                return $0.marker.paragraph < $1.marker.paragraph
+            }
+            return $0.comment.id < $1.comment.id
         }
     }
 
     var body: some View {
         NavigationStack {
             Group {
-                if loading, comments.isEmpty, error == nil {
+                if loading, entries.isEmpty, error == nil {
                     VStack(spacing: 12) {
                         ProgressView()
                         Text("正在加载评论…")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(resolvedPalette.secondaryText)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error, comments.isEmpty {
-                    ErrorState(message: error) { Task { await load(reset: true) } }
-                } else if comments.isEmpty {
-                    EmptyStateView(icon: "text.bubble", title: "本章还没有讨论", message: "这个书源没有返回段评或本章说。")
+                } else if let error, entries.isEmpty {
+                    ErrorState(message: error) { startLoad(reset: true) }
+                } else if entries.isEmpty {
+                    EmptyStateView(
+                        icon: "text.bubble", title: "本章还没有讨论",
+                        message: failedParagraphs.isEmpty
+                            ? "这个书源没有返回段评或本章说。"
+                            : "部分段加载失败，可重试。"
+                    )
+                    if !failedParagraphs.isEmpty {
+                        Button("重试失败段") { startLoad(reset: false, retryFailed: true) }
+                    }
                 } else {
                     nativeList
                 }
@@ -500,32 +557,57 @@ struct AllChapterCommentsSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+            .background(resolvedPalette.sheetFill)
             .task {
-                if frozenMarkers.isEmpty { frozenMarkers = segments }
-                await load(reset: true)
+                if frozenMarkers.isEmpty { frozenMarkers = DpMarker.normalized(markers) }
+                startLoad(reset: true)
+            }
+            .onDisappear {
+                loadGeneration += 1
+                loadTask?.cancel()
+                loadTask = nil
             }
         }
-        .preferredColorScheme(theme.isDark ? .dark : .light)
+        .readerSheet(palette: resolvedPalette)
     }
 
     private var nativeList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                Text("共 \(total) 条 · 已显示 \(comments.count) 条")
+                Text("共 \(total) 条 · 已显示 \(entries.count) 条")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
-                ForEach(comments) { comment in
-                    DpCommentCard(
-                        comment: comment,
-                        theme: theme,
-                        mediaURL: { provider.mediaURL($0) }
-                    )
+                    .foregroundStyle(resolvedPalette.secondaryText)
+                if !failedParagraphs.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("\(failedParagraphs.count) 段加载失败")
+                            .font(.caption2)
+                            .foregroundStyle(resolvedPalette.secondaryText)
+                        Button("重试") { startLoad(reset: false, retryFailed: true) }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(resolvedPalette.accent)
+                            .disabled(loading || loadingMore)
+                    }
+                }
+                ForEach(entries) { entry in
+                    VStack(alignment: .leading, spacing: 4) {
+                        if entry.marker.paragraph < 0 {
+                            Text("章节标题")
+                                .font(.caption2)
+                                .foregroundStyle(resolvedPalette.secondaryText)
+                        }
+                        DpCommentCard(
+                            comment: entry.comment,
+                            theme: theme,
+                            palette: resolvedPalette,
+                            mediaURL: { provider.mediaURL($0) }
+                        )
+                    }
                 }
                 if loadingMore {
                     ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8)
                 } else if hasMore {
                     Button {
-                        Task { await load(reset: false) }
+                        startLoad(reset: false)
                     } label: {
                         Text("加载更多")
                             .font(.footnote.weight(.medium))
@@ -533,48 +615,90 @@ struct AllChapterCommentsSheet: View {
                             .padding(.vertical, 10)
                     }
                     .buttonStyle(.bordered)
+                    .disabled(loading)
                 }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(theme.background)
+        .background(resolvedPalette.sheetFill)
     }
 
-    /// 首屏：全部段各拉 sort:"hot" 10 条；续拉：只拉还有余量的段，各拉 6 条，
-    /// offset=该段已显示数。sort 一律用 hot，不混用 DpPanelView 默认的 default。
-    private func load(reset: Bool) async {
+    private func startLoad(reset: Bool, retryFailed: Bool = false) {
+        if reset {
+            if loading, loadTask != nil, !entries.isEmpty { return }
+        } else {
+            guard !loading, !loadingMore else { return }
+            guard retryFailed ? !failedParagraphs.isEmpty : hasMore else { return }
+        }
+        loadTask?.cancel()
+        loadGeneration += 1
+        let generation = loadGeneration
         let provider = provider
         let chapter = index
+        let snapshotMarkers = activeMarkers
+        loadTask = Task {
+            await load(
+                reset: reset, retryFailed: retryFailed, generation: generation,
+                provider: provider, chapter: chapter, snapshotMarkers: snapshotMarkers
+            )
+            if loadGeneration == generation { loadTask = nil }
+        }
+    }
+
+    private func load(
+        reset: Bool, retryFailed: Bool, generation: Int,
+        provider: any ReaderDataProvider, chapter: Int,
+        snapshotMarkers: [DpMarker]
+    ) async {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && loadGeneration == generation
+        }
         if reset {
             loading = true
             error = nil
-            comments = []
-            fetchedCount = [:]
+            entries = []
+            fetchedRawCount = [:]
             segmentHasMore = [:]
-            total = activeMarkers.reduce(0) { $0 + $1.count }
+            failedParagraphs = []
+            total = snapshotMarkers.reduce(0) { $0 + $1.count }
         } else {
-            guard hasMore, !loadingMore else { return }
             loadingMore = true
         }
-        let targets: [(marker: DpMarker, offset: Int, limit: Int)] = reset
-            ? activeMarkers.map { ($0, 0, 10) }
-            : activeMarkers
+        defer {
+            if isCurrent() {
+                loading = false
+                loadingMore = false
+            }
+        }
+        let targets: [(marker: DpMarker, offset: Int, limit: Int)]
+        if reset {
+            targets = snapshotMarkers.map { ($0, 0, 10) }
+        } else if retryFailed {
+            targets = snapshotMarkers
+                .filter { failedParagraphs.contains($0.paragraph) }
+                .map { ($0, fetchedRawCount[$0.paragraph] ?? 0, 10) }
+        } else {
+            targets = snapshotMarkers
                 .filter { segmentHasMore[$0.paragraph] == true }
-                .map { ($0, fetchedCount[$0.paragraph] ?? 0, 6) }
+                .map { ($0, fetchedRawCount[$0.paragraph] ?? 0, 6) }
+        }
         var failures: [String] = []
-        // 分批并行（每批 4 路），避免 N 段同时打后端（PF-04）；
-        // 单段失败跳过该段、不阻塞其他段；取消时直接停。
         var start = 0
         while start < targets.count {
-            if Task.isCancelled { break }
-            let end = min(start + 4, targets.count)
+            guard isCurrent() else { return }
+            let end = min(start + 8, targets.count)
             let chunk = Array(targets[start..<end])
             start = end
-            let part = await withTaskGroup(of: (DpMarker, DpPanelResult?, String?).self) { group in
+            let part = await withTaskGroup(
+                of: (DpMarker, DpPanelResult?, String?).self
+            ) { group in
                 for target in chunk {
                     group.addTask {
                         guard !Task.isCancelled else { return (target.marker, nil, nil) }
+                        guard await CommentRequestLimiter.shared.acquire(priority: .allComments) else {
+                            return (target.marker, nil, "已取消")
+                        }
                         do {
                             let panel = try await provider.paragraphCommentPanel(
                                 index: chapter,
@@ -583,10 +707,14 @@ struct AllChapterCommentsSheet: View {
                                 limit: target.limit,
                                 tab: "all",
                                 sort: "hot",
-                                panelURLHint: target.marker.url
+                                panelURLHint: target.marker.url,
+                                forceRefresh: retryFailed,
+                                priority: .allComments
                             )
+                            await MainActor.run { CommentRequestLimiter.shared.release() }
                             return (target.marker, panel, nil)
                         } catch {
+                            await MainActor.run { CommentRequestLimiter.shared.release() }
                             return (target.marker, nil, error.localizedDescription)
                         }
                     }
@@ -595,33 +723,46 @@ struct AllChapterCommentsSheet: View {
                 for await item in group { out.append(item) }
                 return out
             }
-            var merged = comments
+            guard isCurrent() else { return }
+            var merged = entries
             var seen = Set(merged.map(\.id))
+            var failed = Set(failedParagraphs)
             for (marker, panel, failure) in part {
                 if let failure {
                     failures.append(failure)
+                    failed.insert(marker.paragraph)
                     continue
                 }
                 guard let panel else { continue }
-                let valid = panel.comments.filter { !$0.content.isEmpty }
-                for comment in valid where seen.insert(comment.id).inserted {
-                    merged.append(comment)
-                }
-                let base = reset ? 0 : (fetchedCount[marker.paragraph] ?? 0)
-                fetchedCount[marker.paragraph] = base + valid.count
+                // offset 按原始列表坐标推进，不按去重/过滤后条数。
+                let base = reset ? 0 : (fetchedRawCount[marker.paragraph] ?? 0)
+                fetchedRawCount[marker.paragraph] = base + panel.comments.count
                 segmentHasMore[marker.paragraph] = panel.hasMore
+                let incomplete = panel.isStaleCache
+                    || panel.unavailableReason == "htmlOnly"
+                    || panel.unavailableReason == "unsupported"
+                if incomplete {
+                    failed.insert(marker.paragraph)
+                } else {
+                    failed.remove(marker.paragraph)
+                }
+                for comment in DpComment.normalized(panel.comments) {
+                    let entry = Entry(marker: marker, comment: comment)
+                    if seen.insert(entry.id).inserted {
+                        merged.append(entry)
+                    }
+                }
             }
-            comments = Self.sortComments(merged)
+            failedParagraphs = failed.sorted()
+            entries = Self.sortEntries(merged)
         }
-        if reset, comments.isEmpty, !failures.isEmpty {
+        if reset, entries.isEmpty, !failures.isEmpty {
             error = failures.first ?? provider.commentsUnavailableMessage
         }
-        loading = false
-        loadingMore = false
     }
 }
 
-/// 阅读器里的「神评论 / 本章说」面板：卡片图 + 章末讨论。
+/// 阅读器里的「热评 / 本章说」面板：卡片图 + 章末讨论。
 /// 滚动模式下正文里已经有同样的内容；卷页模式从这里进入。
 @MainActor
 struct ChapterDiscussSheet: View {
@@ -637,9 +778,19 @@ struct ChapterDiscussSheet: View {
     let theme: ReaderTheme
     let provider: any ReaderDataProvider
     let onShowAll: () -> Void
+    var palette: ReaderPalette? = nil
+    var incomplete: Bool = false
+    var onRetry: (() -> Void)? = nil
 
     @State private var panelMarker: DpMarker?
     @State private var panelQuote = ""
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
 
     var body: some View {
         NavigationStack {
@@ -652,8 +803,9 @@ struct ChapterDiscussSheet: View {
                             message: "这个书源没有返回段评或本章说。"
                         )
                     }
-                    ForEach(cards) { card in
-                        DpCardView(card: card, theme: theme, provider: provider)
+                    ForEach(Array(DpCard.normalized(cards).enumerated()), id: \.offset) { _, card in
+                        DpCardView(card: card, theme: theme, provider: provider,
+                                   palette: resolvedPalette)
                     }
                     if !markers.isEmpty {
                         ChapterCommentsSection(
@@ -663,14 +815,18 @@ struct ChapterDiscussSheet: View {
                             theme: theme,
                             provider: provider,
                             onOpen: { marker in open(marker) },
-                            onOpenAll: onShowAll
+                            onOpenAll: onShowAll,
+                            palette: resolvedPalette,
+                            chapterTitle: chapterTitle,
+                            incomplete: incomplete,
+                            onRetry: onRetry
                         )
                     }
                 }
                 .padding(16)
             }
-            .background(theme.background)
-            .navigationTitle("神评论 · 本章说")
+            .background(resolvedPalette.sheetFill)
+            .navigationTitle("热评 · 本章说")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -678,7 +834,7 @@ struct ChapterDiscussSheet: View {
                 }
             }
         }
-        .preferredColorScheme(theme.isDark ? .dark : .light)
+        .readerSheet(palette: resolvedPalette)
         .sheet(item: $panelMarker) { marker in
             DpPanelView(
                 provider: provider,
@@ -687,10 +843,11 @@ struct ChapterDiscussSheet: View {
                 marker: marker,
                 quote: panelQuote,
                 theme: theme,
+                palette: resolvedPalette,
                 cards: cards
             )
             .presentationDetents([.medium, .large])
-            .preferredColorScheme(theme.isDark ? .dark : .light)
+            .readerSheet(palette: resolvedPalette)
         }
     }
 
@@ -706,7 +863,7 @@ struct ChapterDiscussSheet: View {
     }
 }
 
-/// 一个段落的段评聚合；神评论取点赞最高的一条。
+/// 一个段落的段评聚合；热评取点赞最高的一条。
 /// PF-19：加 Equatable，后台刷新后只有内容确实变化时才赋值，避免重排。
 struct ParagraphDiscussion: Identifiable, Codable, Equatable {
     let marker: DpMarker
@@ -757,6 +914,14 @@ struct QuoteOriginalCard: View {
     let text: String
     let theme: ReaderTheme
     var lineLimit: Int? = nil
+    var palette: ReaderPalette? = nil
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -764,19 +929,19 @@ struct QuoteOriginalCard: View {
                 Image(systemName: "text.quote").font(.system(size: 9, weight: .semibold))
                 Text("引用原文").font(.system(size: 10, weight: .semibold))
             }
-            .foregroundStyle(theme.text.opacity(0.5))
+            .foregroundStyle(resolvedPalette.secondaryText)
             Text(text)
                 .font(.footnote)
-                .foregroundStyle(theme.text.opacity(0.82))
+                .foregroundStyle(resolvedPalette.text.opacity(0.85))
                 .lineLimit(lineLimit)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(resolvedPalette.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(theme.text.opacity(0.08))
+                .strokeBorder(resolvedPalette.text.opacity(0.08))
         )
     }
 }
@@ -788,6 +953,14 @@ struct CommentAvatarView: View {
     let theme: ReaderTheme
     let provider: (any ReaderDataProvider)?
     var size: CGFloat = 28
+    var palette: ReaderPalette? = nil
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
 
     var body: some View {
         Group {
@@ -798,13 +971,13 @@ struct CommentAvatarView: View {
                     } else {
                         Image(systemName: "person.crop.circle.fill")
                             .resizable()
-                            .foregroundStyle(theme.text.opacity(0.3))
+                            .foregroundStyle(resolvedPalette.text.opacity(0.3))
                     }
                 }
             } else {
                 Image(systemName: "person.crop.circle.fill")
                     .resizable()
-                    .foregroundStyle(theme.text.opacity(0.3))
+                    .foregroundStyle(resolvedPalette.text.opacity(0.3))
             }
         }
         .frame(width: size, height: size)
@@ -812,134 +985,106 @@ struct CommentAvatarView: View {
     }
 }
 
-/// 正文里紧跟对应段落的神评论：玻璃气泡卡片，点开该段的全部段评。
+/// 正文里紧跟对应段落的热评：玻璃气泡卡片，点开该段的全部段评。
 struct GodCommentCard: View {
     let comment: DpComment
     let theme: ReaderTheme
-    /// 真玻璃的 tint：nil 时用 theme.glassTint。
     var tint: Color? = nil
+    var palette: ReaderPalette? = nil
     let provider: (any ReaderDataProvider)?
     let onTap: () -> Void
 
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
+
     var body: some View {
         Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    CommentAvatarView(comment: comment, theme: theme, provider: provider, size: 28)
-                    Text("热评")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            theme.accentPurple,
-                            in: Capsule()
-                        )
-                    Spacer()
-                    Image(systemName: "hand.thumbsup.fill").font(.system(size: 9))
-                    Text(SharedNumberFormatters.likes(comment.agree)).font(.system(size: 10))
-                }
-                .foregroundStyle(theme.accentPurple)
-
-                Text(comment.content)
+            HStack(alignment: .center, spacing: 8) {
+                CommentAvatarView(comment: comment, theme: theme, provider: provider,
+                                  size: 28, palette: resolvedPalette)
+                Text("热评")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(resolvedPalette.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+                Text(comment.displayText)
                     .font(.callout)
-                    .foregroundStyle(theme.text)
-                    .lineLimit(2)
+                    .foregroundStyle(resolvedPalette.text)
+                    .lineLimit(1)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-
-                HStack(spacing: 4) {
-                    Text(comment.user)
-                        .font(.caption2)
-                        .foregroundStyle(theme.text.opacity(0.6))
-                    Spacer()
-                    Text("查看段评")
-                        .font(.caption2)
-                        .foregroundStyle(theme.text.opacity(0.5))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(theme.text.opacity(0.4))
-                }
             }
-            .padding(14)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .panghuGlass(cornerRadius: 18, tint: tint ?? theme.glassTint)
+            .panghuGlass(cornerRadius: 18, tint: tint ?? resolvedPalette.glassTint)
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel("热评：\(comment.displayText)")
     }
 }
 
-/// 卷页模式把神评论渲染成图片插进正文，这里是不带按钮/玻璃材质的画图版本。
+/// 卷页模式把热评渲染成图片插进正文，这里是不带按钮/玻璃材质的画图版本。
 struct GodCommentArtCard: View {
     let comment: DpComment
     let theme: ReaderTheme
     let width: CGFloat
     var targetHeight: CGFloat? = nil
-    /// 卷页位图底色：不透明取样色（需求 2 方案 ①），nil 时用主题派生值；
-    /// 不是真玻璃——ImageRenderer 离线渲染执行不了 backdrop 采样。
     var fill: Color? = nil
-    /// 头像位图：调用方从 URLCache 同步取（见 ReaderView.cachedAvatarImage），
-    /// 离线渲染等不到 AsyncImage；nil 时画占位圆。
+    var palette: ReaderPalette? = nil
     var avatarImage: UIImage? = nil
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                if let avatarImage {
-                    Image(uiImage: avatarImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 28, height: 28)
-                        .clipShape(Circle())
-                } else {
-                    Image(systemName: "person.crop.circle.fill")
-                        .resizable()
-                        .frame(width: 28, height: 28)
-                        .foregroundStyle(theme.text.opacity(0.3))
-                }
-                Text("热评")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(theme.accentPurple, in: Capsule())
-                Spacer()
-                Image(systemName: "hand.thumbsup.fill").font(.system(size: 9))
-                Text(SharedNumberFormatters.likes(comment.agree)).font(.system(size: 10))
-            }
-            .foregroundStyle(theme.accentPurple)
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
 
-            Text(comment.content)
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            if let avatarImage {
+                Image(uiImage: avatarImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 28, height: 28)
+                    .clipShape(Circle())
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable()
+                    .frame(width: 28, height: 28)
+                    .foregroundStyle(resolvedPalette.text.opacity(0.3))
+            }
+            Text("热评")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(resolvedPalette.accent)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+            Text(comment.displayText)
                 .font(.callout)
-                .foregroundStyle(theme.text)
-                .lineLimit(2)
+                .foregroundStyle(resolvedPalette.text)
+                .lineLimit(1)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 4) {
-                Text(comment.user)
-                    .font(.caption2)
-                    .foregroundStyle(theme.text.opacity(0.6))
-                Spacer()
-                Text("查看段评")
-                    .font(.caption2)
-                    .foregroundStyle(theme.text.opacity(0.5))
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(theme.text.opacity(0.4))
-            }
         }
-        .padding(14)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .frame(width: width, alignment: .leading)
         .frame(width: width, height: targetHeight, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(fill ?? theme.artCardFill)
+                .fill(fill ?? resolvedPalette.artFill)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(theme.text.opacity(0.12))
+                .strokeBorder(resolvedPalette.text.opacity(0.12))
         )
     }
 }
@@ -957,90 +1102,102 @@ struct Top3CommentsArtCard: View {
     let width: CGFloat
     var targetHeight: CGFloat? = nil
     var fill: Color? = nil
+    var palette: ReaderPalette? = nil
+    var incomplete: Bool = false
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 Text("本章说")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(theme.accentPurple)
+                    .foregroundStyle(resolvedPalette.accent)
                 Text("\(total)")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(theme.accentPurple)
+                    .foregroundStyle(resolvedPalette.secondaryText)
+                if incomplete {
+                    Text("部分段未加载")
+                        .font(.caption2)
+                        .foregroundStyle(resolvedPalette.secondaryText)
+                }
                 Spacer()
                 HStack(spacing: 2) {
                     Text("查看全部")
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                 }
                 .font(.caption2)
-                .foregroundStyle(theme.text.opacity(0.55))
+                .foregroundStyle(resolvedPalette.secondaryText)
             }
             if rows.isEmpty {
-                ForEach(fallbackRows, id: \.title) { row in
+                ForEach(Array(fallbackRows.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 8) {
                         Text(row.title)
                             .font(.caption2)
-                            .foregroundStyle(theme.text.opacity(0.5))
+                            .foregroundStyle(resolvedPalette.secondaryText)
                         Text(row.quote)
                             .font(.caption)
                             .lineLimit(1)
-                            .foregroundStyle(theme.text.opacity(0.8))
+                            .foregroundStyle(resolvedPalette.text.opacity(0.85))
                         Spacer(minLength: 6)
                         Text(row.countText)
                             .font(.caption2)
-                            .foregroundStyle(theme.text.opacity(0.5))
+                            .foregroundStyle(resolvedPalette.secondaryText)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(rows, id: \.comment.id) { row in
-                        HStack(alignment: .top, spacing: 8) {
-                            if let avatarImage = row.avatarImage {
-                                Image(uiImage: avatarImage)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 20, height: 20)
-                                    .clipShape(Circle())
-                            } else {
-                                Image(systemName: "person.crop.circle.fill")
-                                    .resizable()
-                                    .frame(width: 20, height: 20)
-                                    .foregroundStyle(theme.text.opacity(0.3))
-                            }
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(row.comment.user)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(theme.text.opacity(0.7))
-                                Text(row.comment.content)
-                                    .font(.footnote)
-                                    .foregroundStyle(theme.text.opacity(0.88))
-                                    .lineLimit(3)
-                                    .multilineTextAlignment(.leading)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            HStack(spacing: 3) {
-                                Image(systemName: "hand.thumbsup.fill").font(.system(size: 8))
-                                Text(SharedNumberFormatters.likes(row.comment.agree)).font(.system(size: 10))
-                            }
-                            .foregroundStyle(theme.accentPurple)
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    HStack(alignment: .top, spacing: 8) {
+                        if let avatarImage = row.avatarImage {
+                            Image(uiImage: avatarImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 28, height: 28)
+                                .clipShape(Circle())
+                        } else {
+                            Image(systemName: "person.crop.circle.fill")
+                                .resizable()
+                                .frame(width: 28, height: 28)
+                                .foregroundStyle(resolvedPalette.text.opacity(0.3))
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(row.comment.user)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(resolvedPalette.secondaryText)
+                            Text(row.comment.displayText)
+                                .font(.footnote)
+                                .foregroundStyle(resolvedPalette.text.opacity(0.9))
+                                .lineLimit(4)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        HStack(spacing: 3) {
+                            Image(systemName: "hand.thumbsup").font(.system(size: 9))
+                            Text(SharedNumberFormatters.likes(row.comment.agree))
+                                .font(.system(size: 10))
+                        }
+                        .foregroundStyle(resolvedPalette.secondaryText)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(fill ?? theme.artCardFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(theme.text.opacity(0.12))
-                )
             }
         }
+        .padding(14)
         .frame(width: width, alignment: .leading)
         .frame(width: width, height: targetHeight, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(fill ?? resolvedPalette.artFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(resolvedPalette.text.opacity(0.12))
+        )
     }
 }

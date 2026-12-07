@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 import WebKit
 
-/// 段评 / 本章说 / 神评论面板：对齐网页版的「全部 / 配图 / 配音 + 排序 + 楼中楼」，
+/// 段评 / 本章说 / 热评面板：对齐网页版的「全部 / 配图 / 配音 + 排序 + 楼中楼」，
 /// 拿不到 JSON 时退回后端代理的原网页（WKWebView），保证起点面板的交互仍然可用。
 @MainActor
 struct DpPanelView: View {
@@ -14,7 +14,15 @@ struct DpPanelView: View {
     let marker: DpMarker
     let quote: String
     let theme: ReaderTheme
+    var palette: ReaderPalette? = nil
     var cards: [DpCard] = []
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
 
     private struct ReplyState {
         var items: [DpReply] = []
@@ -39,6 +47,9 @@ struct DpPanelView: View {
     @State private var panelReloadToken = 0
     @State private var webLoaded = false
     @State private var replies: [String: ReplyState] = [:]
+    @State private var rawFetchedCount = 0
+    @State private var loadTask: Task<Void, Never>?
+    @State private var loadGeneration = 0
 
     var body: some View {
         NavigationStack {
@@ -46,7 +57,7 @@ struct DpPanelView: View {
                 if !panelHTML.isEmpty || !panelURL.isEmpty {
                     webPanel
                 } else if let error, comments.isEmpty {
-                    ErrorState(message: error) { Task { await load(reset: true) } }
+                    ErrorState(message: error) { startLoad(reset: true) }
                 } else {
                     nativePanel
                 }
@@ -59,13 +70,33 @@ struct DpPanelView: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        Task { await load(reset: true, force: true) }
+                        startLoad(reset: true, force: true)
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
                 }
             }
-            .task { await load(reset: true) }
+            .background(resolvedPalette.sheetFill)
+            .task { startLoad(reset: true) }
+            .onDisappear {
+                loadGeneration += 1
+                loadTask?.cancel()
+                loadTask = nil
+            }
+        }
+        .readerSheet(palette: resolvedPalette)
+    }
+
+    private func startLoad(reset: Bool, force: Bool = false) {
+        if !reset {
+            guard !loading, !loadingMore, hasMore else { return }
+        }
+        loadTask?.cancel()
+        loadGeneration += 1
+        let generation = loadGeneration
+        loadTask = Task {
+            await load(reset: reset, force: force, generation: generation)
+            if loadGeneration == generation { loadTask = nil }
         }
     }
 
@@ -74,8 +105,8 @@ struct DpPanelView: View {
     private var webPanel: some View {
         Group {
             if let url = provider.dpPageURL(panelURL: panelURL,
-                                            theme: theme == .dark ? "dark" : "light",
-                                            background: theme.hex) {
+                                            theme: resolvedPalette.isDark ? "dark" : "light",
+                                            background: resolvedPalette.sheetFill.hexString) {
                 ZStack {
                     if let snapshot = DpWebPrefetcher.shared.snapshot(for: url) {
                         Image(uiImage: snapshot)
@@ -83,12 +114,14 @@ struct DpPanelView: View {
                             .scaledToFill()
                             .clipped()
                     } else {
-                        Rectangle().fill(theme.background)
+                        Rectangle().fill(resolvedPalette.sheetFill)
                     }
                     DpWebView(
                         url: url,
                         injectTheme: provider.kind == .local,
-                        dark: theme.isDark,
+                        dark: resolvedPalette.isDark,
+                        backgroundHex: resolvedPalette.sheetFill.hexString,
+                        textHex: resolvedPalette.text.hexString,
                         reloadToken: panelReloadToken,
                         onLoaded: { webLoaded = true }
                     )
@@ -110,34 +143,36 @@ struct DpPanelView: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 header
                 if !quote.isEmpty {
-                    QuoteOriginalCard(text: quote, theme: theme)
+                    QuoteOriginalCard(text: quote, theme: theme, palette: resolvedPalette)
                 }
                 if loading, comments.isEmpty {
                     Text("正在加载评论…")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(resolvedPalette.secondaryText)
                 }
                 if !loading || !comments.isEmpty {
                     Text("共 \(total) 条 · 已显示 \(comments.count) 条")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(resolvedPalette.secondaryText)
                 }
 
                 if comments.isEmpty, let error {
-                    Text(error).font(.footnote).foregroundStyle(.secondary)
+                    Text(error).font(.footnote).foregroundStyle(resolvedPalette.secondaryText)
                 }
 
                 ForEach(comments) { comment in
                     DpCommentCard(
                         comment: comment,
                         theme: theme,
-                        mediaURL: { provider.mediaURL($0) }
-                    ) {
-                        Task { await toggleReplies(comment) }
-                    }
+                        palette: resolvedPalette,
+                        mediaURL: { provider.mediaURL($0) },
+                        onReplies: (provider.supportsCommentReplies || !comment.replies.isEmpty)
+                            ? { Task { await toggleReplies(comment) } }
+                            : nil
+                    )
                     .onAppear {
-                        if comment.id == comments.last?.id, hasMore, !loadingMore {
-                            Task { await load(reset: false) }
+                        if comment.id == comments.last?.id, hasMore, !loadingMore, !loading {
+                            startLoad(reset: false)
                         }
                     }
                     if let state = replies[comment.id], state.open {
@@ -149,7 +184,7 @@ struct DpPanelView: View {
                     ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8)
                 } else if hasMore {
                     Button {
-                        Task { await load(reset: false) }
+                        startLoad(reset: false)
                     } label: {
                         Text("加载更多段评")
                             .font(.footnote.weight(.medium))
@@ -162,7 +197,7 @@ struct DpPanelView: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(theme.background)
+        .background(resolvedPalette.sheetFill)
     }
 
     private var header: some View {
@@ -184,7 +219,7 @@ struct DpPanelView: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(theme.text.opacity(0.07), in: Capsule())
+                    .background(resolvedPalette.text.opacity(0.07), in: Capsule())
                 }
             }
         }
@@ -194,7 +229,7 @@ struct DpPanelView: View {
         Button {
             guard tab != value else { return }
             tab = value
-            Task { await load(reset: true) }
+            startLoad(reset: true)
         } label: {
             HStack(spacing: 3) {
                 Text(title)
@@ -203,7 +238,7 @@ struct DpPanelView: View {
             .font(.caption.weight(tab == value ? .semibold : .regular))
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
-            .background(tab == value ? theme.text.opacity(0.14) : theme.text.opacity(0.06), in: Capsule())
+            .background(tab == value ? resolvedPalette.accent.opacity(0.20) : resolvedPalette.text.opacity(0.06), in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -212,7 +247,7 @@ struct DpPanelView: View {
         Button {
             guard sort != value else { return }
             sort = value
-            Task { await load(reset: true) }
+            startLoad(reset: true)
         } label: {
             Label(title, systemImage: sort == value ? "checkmark" : "")
         }
@@ -232,26 +267,26 @@ struct DpPanelView: View {
             if state.loading && state.items.isEmpty {
                 ProgressView().frame(maxWidth: .infinity)
             } else {
-                ForEach(state.items) { reply in
+                ForEach(Array(DpReply.normalized(state.items).enumerated()), id: \.offset) { _, reply in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Text(reply.user).font(.caption2.weight(.semibold))
                             ForEach(reply.titles, id: \.self) { title in
                                 Text(title).font(.system(size: 9)).padding(.horizontal, 4)
-                                    .background(theme.text.opacity(0.1), in: Capsule())
+                                    .background(resolvedPalette.text.opacity(0.1), in: Capsule())
                             }
                             Spacer()
                             HStack(spacing: 2) {
-                                Image(systemName: "hand.thumbsup.fill").font(.system(size: 9))
+                                Image(systemName: "hand.thumbsup").font(.system(size: 9))
                                 Text(SharedNumberFormatters.likes(reply.agree))
                             }
                             .font(.system(size: 10))
-                            .foregroundStyle(theme.accentPurple)
+                            .foregroundStyle(resolvedPalette.secondaryText)
                         }
                         if !reply.quote.isEmpty {
-                            Text("「\(reply.quote)」").font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                            Text("「\(reply.quote)」").font(.caption2).foregroundStyle(resolvedPalette.secondaryText).lineLimit(2)
                         }
-                        Text(reply.content).font(.footnote).foregroundStyle(theme.text)
+                        Text(reply.content.isEmpty ? "[空回复]" : reply.content).font(.footnote).foregroundStyle(resolvedPalette.text)
                     }
                     .padding(.vertical, 4)
                 }
@@ -271,11 +306,18 @@ struct DpPanelView: View {
 
     // MARK: - 数据
 
-    private func load(reset: Bool, force: Bool = false) async {
+    private func load(reset: Bool, force: Bool = false, generation: Int) async {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && loadGeneration == generation
+        }
+        let identity = provider.commentCacheIdentity
+        let snapshotTab = tab
+        let snapshotSort = sort
         if reset {
             loading = true
             error = nil
             comments = []
+            rawFetchedCount = 0
             total = 0
             counts = .zero
             hasMore = false
@@ -285,65 +327,83 @@ struct DpPanelView: View {
             panelReloadToken += 1
             replies = [:]
             if !force,
-               let cached = ReaderCache.loadDpPanel(
-                   bookUrl: book.bookUrl,
-                   index: index,
-                   paragraph: marker.paragraph,
-                   tab: tab,
-                   sort: sort
+               let cached = await ReaderCache.loadDpPanelAsync(
+                   bookUrl: book.bookUrl, index: index,
+                   paragraph: marker.paragraph, tab: snapshotTab, sort: snapshotSort,
+                   identity: identity, panelURL: marker.url
                ) {
-                comments = cached.comments
+                guard isCurrent() else { return }
+                comments = DpComment.normalized(cached.comments)
+                rawFetchedCount = cached.comments.count
                 total = cached.total
-                counts = DpCounts(all: cached.all, img: cached.img, audio: cached.audio)
+                counts = DpCounts(all: cached.all, img: cached.img, audio: cached.audio).normalized
                 hasMore = cached.hasMore
-                loading = false
-                loadingMore = false
-                return
+                if cached.isFresh(tab: snapshotTab) {
+                    loading = false
+                    loadingMore = false
+                    return
+                }
+                // 过期缓存先显示，下面静默刷新第一页。
             }
         } else {
+            guard !loading, !loadingMore else { return }
             loadingMore = true
         }
+        defer {
+            if isCurrent() {
+                loading = false
+                loadingMore = false
+            }
+        }
+        guard await CommentRequestLimiter.shared.acquire(priority: .current) else { return }
+        let result: DpPanelResult
         do {
-            let result = try await provider.paragraphCommentPanel(
+            result = try await provider.paragraphCommentPanel(
                 index: index,
                 paragraph: marker.paragraph,
-                offset: reset ? 0 : comments.count,
+                offset: reset ? 0 : rawFetchedCount,
                 limit: reset ? 10 : 6,
-                tab: tab,
-                sort: sort,
-                panelURLHint: marker.url
+                tab: snapshotTab,
+                sort: snapshotSort,
+                panelURLHint: marker.url,
+                forceRefresh: force,
+                priority: .current
             )
-            if !result.comments.isEmpty {
-                comments = reset ? result.comments : comments + result.comments
-                total = max(result.total, comments.count)
-                if reset { counts = result.counts }
-                hasMore = result.hasMore
-                panelHTML = ""
-                panelURL = ""
-                ReaderCache.saveDpPanel(
-                    bookUrl: book.bookUrl,
-                    index: index,
-                    paragraph: marker.paragraph,
-                    tab: tab,
-                    sort: sort,
-                    comments: comments,
-                    total: total,
-                    counts: counts,
-                    hasMore: hasMore
-                )
-            } else if !result.html.isEmpty {
-                panelHTML = result.html
-                panelURL = result.panelURL
-            } else if !result.panelURL.isEmpty {
-                panelURL = result.panelURL
-            } else if reset {
+        } catch {
+            CommentRequestLimiter.shared.release()
+            if isCurrent(), reset, comments.isEmpty {
+                self.error = error.localizedDescription
+            }
+            return
+        }
+        CommentRequestLimiter.shared.release()
+        guard isCurrent() else { return }
+        if !result.comments.isEmpty || result.total == 0 && result.unavailableReason.isEmpty {
+            let page = DpComment.normalized(result.comments)
+            comments = reset ? page : DpComment.normalized(comments + page)
+            rawFetchedCount = reset ? result.comments.count : rawFetchedCount + result.comments.count
+            total = max(result.total, comments.count)
+            if reset { counts = result.counts.normalized }
+            hasMore = result.hasMore
+            panelHTML = ""
+            panelURL = ""
+            ReaderCache.saveDpPanel(
+                bookUrl: book.bookUrl, index: index,
+                paragraph: marker.paragraph, tab: snapshotTab, sort: snapshotSort,
+                comments: comments, total: total, counts: counts, hasMore: hasMore,
+                identity: identity, panelURL: marker.url
+            )
+            if reset, comments.isEmpty {
                 error = provider.commentsUnavailableMessage
             }
-        } catch {
-            if reset { self.error = error.localizedDescription }
+        } else if !result.html.isEmpty {
+            panelHTML = result.html
+            panelURL = result.panelURL
+        } else if !result.panelURL.isEmpty {
+            panelURL = result.panelURL
+        } else if reset, comments.isEmpty {
+            error = provider.commentsUnavailableMessage
         }
-        loading = false
-        loadingMore = false
     }
 
     private func toggleReplies(_ comment: DpComment) async {
@@ -354,6 +414,14 @@ struct DpPanelView: View {
             return
         }
         state.open = true
+        if !comment.replies.isEmpty {
+            state.items = DpReply.normalized(comment.replies)
+            state.total = comment.replies.count
+            state.hasMore = false
+            state.loading = false
+            replies[comment.id] = state
+            return
+        }
         state.loading = true
         replies[comment.id] = state
         await fetchReplies(comment: comment, page: 1, replace: true)
@@ -375,7 +443,7 @@ struct DpPanelView: View {
                 rootReviewId: comment.id,
                 page: page
             )
-            state.items = replace ? result.replies : state.items + result.replies
+            state.items = DpReply.normalized(replace ? result.replies : state.items + result.replies)
             state.total = result.total
             state.hasMore = result.hasMore
             state.page = page
@@ -396,8 +464,16 @@ struct DpPanelView: View {
 struct DpCommentCard: View {
     let comment: DpComment
     let theme: ReaderTheme
+    var palette: ReaderPalette? = nil
     let mediaURL: (String) -> URL?
     var onReplies: (() -> Void)? = nil
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0, forcePurpleAccent: theme == .lilac
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -406,12 +482,12 @@ struct DpCommentCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(comment.user).font(.caption.weight(.semibold))
-                        ForEach(comment.titles, id: \.self) { title in
+                        ForEach(Array(comment.titles.enumerated()), id: \.offset) { _, title in
                             Text(title)
                                 .font(.system(size: 9))
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
-                                .background(theme.text.opacity(0.1), in: Capsule())
+                                .background(resolvedPalette.text.opacity(0.1), in: Capsule())
                         }
                     }
                     HStack(spacing: 4) {
@@ -421,17 +497,15 @@ struct DpCommentCard: View {
                         Text(Self.timeText(comment.time))
                     }
                     .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(resolvedPalette.secondaryText)
                 }
                 Spacer()
             }
 
-            if !comment.content.isEmpty {
-                Text(comment.content)
-                    .font(.callout)
-                    .foregroundStyle(theme.text)
-                    .textSelection(.enabled)
-            }
+            Text(comment.displayText)
+                .font(.callout)
+                .foregroundStyle(resolvedPalette.text)
+                .textSelection(.enabled)
             if !comment.images.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -440,7 +514,7 @@ struct DpCommentCard: View {
                                 if let image = phase.image {
                                     image.resizable().scaledToFill()
                                 } else {
-                                    theme.text.opacity(0.06)
+                                    resolvedPalette.text.opacity(0.06)
                                 }
                             }
                             .frame(width: 120, height: 96)
@@ -450,12 +524,12 @@ struct DpCommentCard: View {
                 }
             }
             if !comment.audio.isEmpty, let url = mediaURL(comment.audio) {
-                DpAudioButton(url: url, seconds: comment.audioTime, tint: theme.text)
+                DpAudioButton(url: url, seconds: comment.audioTime, tint: resolvedPalette.accent)
             }
 
             HStack(spacing: 16) {
-                Label(SharedNumberFormatters.likes(comment.agree), systemImage: "hand.thumbsup.fill")
-                    .foregroundStyle(theme.accentPurple)
+                Label(SharedNumberFormatters.likes(comment.agree), systemImage: "hand.thumbsup")
+                    .foregroundStyle(resolvedPalette.secondaryText)
                 Label("\(comment.disagree)", systemImage: "hand.thumbsdown")
                 if comment.replyCount > 0 {
                     if let onReplies {
@@ -470,11 +544,15 @@ struct DpCommentCard: View {
                 Spacer()
             }
             .font(.system(size: 11))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(resolvedPalette.secondaryText)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        .panghuGlass(cornerRadius: 14, tint: resolvedPalette.glassTint)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(resolvedPalette.text.opacity(0.10))
+        )
     }
 
     private var avatar: some View {
@@ -484,11 +562,11 @@ struct DpCommentCard: View {
                     if let image = phase.image {
                         image.resizable().scaledToFill()
                     } else {
-                        Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+                        Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(resolvedPalette.secondaryText)
                     }
                 }
             } else {
-                Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+                Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(resolvedPalette.secondaryText)
             }
         }
         .frame(width: 30, height: 30)
@@ -555,15 +633,20 @@ private struct DpWebView: UIViewRepresentable {
     var html: String?
     var injectTheme = false
     var dark = false
+    var backgroundHex = "#FFFFFF"
+    var textHex = "#111111"
     var reloadToken = 0
     var onLoaded: () -> Void = {}
 
-    init(url: URL, injectTheme: Bool = false, dark: Bool = false, reloadToken: Int = 0,
-         onLoaded: @escaping () -> Void = {}) {
+    init(url: URL, injectTheme: Bool = false, dark: Bool = false,
+         backgroundHex: String = "#FFFFFF", textHex: String = "#111111",
+         reloadToken: Int = 0, onLoaded: @escaping () -> Void = {}) {
         self.url = url
         self.html = nil
         self.injectTheme = injectTheme
         self.dark = dark
+        self.backgroundHex = backgroundHex
+        self.textHex = textHex
         self.reloadToken = reloadToken
         self.onLoaded = onLoaded
     }
@@ -600,9 +683,8 @@ private struct DpWebView: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         if injectTheme {
-            let css = dark
-                ? "document.documentElement.style.colorScheme='dark';document.documentElement.style.background='#111';document.body.style.background='#111';document.body.style.color='#ddd';"
-                : "document.documentElement.style.colorScheme='light';"
+            let scheme = dark ? "dark" : "light"
+            let css = "document.documentElement.style.colorScheme='\(scheme)';document.documentElement.style.background='\(backgroundHex)';document.body.style.background='\(backgroundHex)';document.body.style.color='\(textHex)';"
             configuration.userContentController.addUserScript(WKUserScript(
                 source: css,
                 injectionTime: .atDocumentEnd,
