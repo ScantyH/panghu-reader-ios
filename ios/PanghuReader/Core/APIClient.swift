@@ -313,6 +313,14 @@ struct APIClient {
     }
 
     func saveBookmark(book: Book, index: Int, title: String) async throws {
+        // CT-B04：后端 saveBookmark 是纯 INSERT、无去重，同一章连点会存多条。
+        // 先查已有列表，同一章已有书签就直接返回（幂等），不再重复发请求。
+        // 列表拉不到时（断网等）仍按旧行为保存，避免离线加书签被静默吞掉；
+        // 后端按 bookUrl + chapterIndex 做 upsert 才是彻底修法。
+        if let existing = try? await bookmarks(),
+           existing.contains(where: { $0.bookUrl == book.bookUrl && $0.chapterIndex == index }) {
+            return
+        }
         try await postIgnoringResult("reader3/saveBookmark", body: [
             "bookUrl": book.bookUrl,
             "chapterIndex": index,
