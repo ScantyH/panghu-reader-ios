@@ -54,3 +54,24 @@ enum SharedDateFormatters {
         return string(date, with: monthDayTimeFormatter)
     }
 }
+
+/// 共享的 NumberFormatter：与日期格式化一样集中建一次、用锁串行化，
+/// 全工程点赞数统一走它（5,506），不再各自 `"\(agree)"` 裸插值。
+/// locale 固定 en_US_POSIX：千分位恒为半角逗号，不随系统语言变。
+enum SharedNumberFormatters {
+    private static let lock = NSLock()
+
+    private static let likesFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter
+    }()
+
+    /// 点赞数千分位，如 5506 → "5,506"；格式化失败时回落裸数字。
+    static func likes(_ value: Int) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return likesFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+}

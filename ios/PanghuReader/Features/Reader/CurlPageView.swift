@@ -231,15 +231,35 @@ struct CurlPageConfig {
     }
 
     static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26) -> NSAttributedString? {
-        let label = "\(count)"
+        // 需求 4：>99 显示 99+（链接里仍用原始 count，点按取段号不受影响）。
+        let label = count > 99 ? "99+" : "\(count)"
         let height = max(14, min(26, maxHeight))
         let font = UIFont.systemFont(ofSize: min(12, height * 0.46), weight: .semibold)
         let textWidth = (label as NSString).size(withAttributes: [.font: font]).width
         let width = 38 + textWidth
+        // 需求 4：尾巴占底部 tailHeight，总高不变（不改行高、不触发重排）；
+        // 胶囊体 = 总高 − 尾巴，文字/图标按胶囊体居中。
+        let tailHeight: CGFloat = 5
+        let bodyHeight = height - tailHeight
+        let cornerRadius = bodyHeight / 2
+        let tailTipX: CGFloat = 20
+        let tailHalfWidth: CGFloat = 6
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
         let image = renderer.image { _ in
-            let rect = CGRect(x: 0, y: 0, width: width, height: height)
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: height / 2)
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: cornerRadius, y: 0))
+            path.addLine(to: CGPoint(x: width - cornerRadius, y: 0))
+            path.addArc(withCenter: CGPoint(x: width - cornerRadius, y: cornerRadius), radius: cornerRadius, startAngle: -.pi / 2, endAngle: 0, clockwise: true)
+            path.addLine(to: CGPoint(x: width, y: bodyHeight - cornerRadius))
+            path.addArc(withCenter: CGPoint(x: width - cornerRadius, y: bodyHeight - cornerRadius), radius: cornerRadius, startAngle: 0, endAngle: .pi / 2, clockwise: true)
+            path.addLine(to: CGPoint(x: tailTipX + tailHalfWidth, y: bodyHeight))
+            path.addLine(to: CGPoint(x: tailTipX, y: height))
+            path.addLine(to: CGPoint(x: tailTipX - tailHalfWidth, y: bodyHeight))
+            path.addLine(to: CGPoint(x: cornerRadius, y: bodyHeight))
+            path.addArc(withCenter: CGPoint(x: cornerRadius, y: bodyHeight - cornerRadius), radius: cornerRadius, startAngle: .pi / 2, endAngle: .pi, clockwise: true)
+            path.addLine(to: CGPoint(x: 0, y: cornerRadius))
+            path.addArc(withCenter: CGPoint(x: cornerRadius, y: cornerRadius), radius: cornerRadius, startAngle: .pi, endAngle: .pi * 1.5, clockwise: true)
+            path.close()
             // 需求 2：近似玻璃——实色取样底 + 描边，不是真玻璃
             //（位图经 NSTextAttachment 进 TextKit，没有 backdrop 可采样）。
             fill.setFill()
@@ -248,10 +268,10 @@ struct CurlPageConfig {
             path.lineWidth = 1
             path.stroke()
             if let symbol = UIImage(systemName: "text.bubble")?.withTintColor(color.withAlphaComponent(0.65), renderingMode: .alwaysOriginal) {
-                symbol.draw(in: CGRect(x: 9, y: (height - 12) / 2, width: 12, height: 12))
+                symbol.draw(in: CGRect(x: 9, y: (bodyHeight - 12) / 2, width: 12, height: 12))
             }
             (label as NSString).draw(
-                at: CGPoint(x: 25, y: (height - font.lineHeight) / 2),
+                at: CGPoint(x: 25, y: (bodyHeight - font.lineHeight) / 2),
                 withAttributes: [.font: font, .foregroundColor: color.withAlphaComponent(0.7)]
             )
         }
@@ -489,7 +509,9 @@ enum CurlPaginator {
         // 注意：磁盘快照只存页范围（CurlLayoutDiskCache.PageRecord），不存位图，
         // key 里去掉背景不会让旧背景 baked 进缓存页；旧 v6 快照因 key 全量
         // 比对不上直接失效，不会串背景。
-        let key = "v7|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)"
+        // v8：段评气泡 99+ 封顶改变附件宽度（4 位数以上变窄）、加尾巴，
+        // 旧分页的 glyphRange 可能对不上新富文本，必须失效。
+        let key = "v8|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int(size.width))x\(Int(size.height))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int(config.firstPageTitleReserve))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(config.inlineCardWidth)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
             // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。

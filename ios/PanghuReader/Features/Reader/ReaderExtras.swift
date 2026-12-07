@@ -425,9 +425,9 @@ struct ChapterCommentsSection: View {
             }
             HStack(spacing: 3) {
                 Image(systemName: "hand.thumbsup.fill").font(.system(size: 8))
-                Text("\(item.comment.agree)").font(.system(size: 10))
+                Text(SharedNumberFormatters.likes(item.comment.agree)).font(.system(size: 10))
             }
-            .foregroundStyle(theme.text.opacity(0.5))
+            .foregroundStyle(theme.accentPurple)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -747,37 +747,70 @@ struct QuoteOriginalCard: View {
     }
 }
 
+/// 评论头像（神评卡用）：有头像 URL 时加载，无则占位圆；尺寸由调用方定。
+/// 本章说行的 avatar 是需求 3 的私有实现，保持不动，不与这里合并。
+struct CommentAvatarView: View {
+    let comment: DpComment
+    let theme: ReaderTheme
+    let provider: (any ReaderDataProvider)?
+    var size: CGFloat = 28
+
+    var body: some View {
+        Group {
+            if !comment.avatar.isEmpty, let url = provider?.mediaURL(comment.avatar) {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "person.crop.circle.fill")
+                            .resizable()
+                            .foregroundStyle(theme.text.opacity(0.3))
+                    }
+                }
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable()
+                    .foregroundStyle(theme.text.opacity(0.3))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+    }
+}
+
 /// 正文里紧跟对应段落的神评论：玻璃气泡卡片，点开该段的全部段评。
 struct GodCommentCard: View {
     let comment: DpComment
     let theme: ReaderTheme
     /// 真玻璃的 tint：nil 时用 theme.glassTint。
     var tint: Color? = nil
+    let provider: (any ReaderDataProvider)?
     let onTap: () -> Void
 
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Text("神评论")
+                    CommentAvatarView(comment: comment, theme: theme, provider: provider, size: 28)
+                    Text("热评")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(
-                            Color(red: 0.80, green: 0.29, blue: 0.25),
+                            theme.accentPurple,
                             in: Capsule()
                         )
                     Spacer()
                     Image(systemName: "hand.thumbsup.fill").font(.system(size: 9))
-                    Text("\(comment.agree)").font(.system(size: 10))
+                    Text(SharedNumberFormatters.likes(comment.agree)).font(.system(size: 10))
                 }
-                .foregroundStyle(theme.text.opacity(0.55))
+                .foregroundStyle(theme.accentPurple)
 
                 Text(comment.content)
                     .font(.callout)
                     .foregroundStyle(theme.text)
-                    .lineLimit(4)
+                    .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -812,26 +845,41 @@ struct GodCommentArtCard: View {
     /// 卷页位图底色：不透明取样色（需求 2 方案 ①），nil 时用主题派生值；
     /// 不是真玻璃——ImageRenderer 离线渲染执行不了 backdrop 采样。
     var fill: Color? = nil
+    /// 头像位图：调用方从 URLCache 同步取（见 ReaderView.cachedAvatarImage），
+    /// 离线渲染等不到 AsyncImage；nil 时画占位圆。
+    var avatarImage: UIImage? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("神评论")
+                if let avatarImage {
+                    Image(uiImage: avatarImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 28, height: 28)
+                        .clipShape(Circle())
+                } else {
+                    Image(systemName: "person.crop.circle.fill")
+                        .resizable()
+                        .frame(width: 28, height: 28)
+                        .foregroundStyle(theme.text.opacity(0.3))
+                }
+                Text("热评")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Color(red: 0.80, green: 0.29, blue: 0.25), in: Capsule())
+                    .background(theme.accentPurple, in: Capsule())
                 Spacer()
                 Image(systemName: "hand.thumbsup.fill").font(.system(size: 9))
-                Text("\(comment.agree)").font(.system(size: 10))
+                Text(SharedNumberFormatters.likes(comment.agree)).font(.system(size: 10))
             }
-            .foregroundStyle(theme.text.opacity(0.55))
+            .foregroundStyle(theme.accentPurple)
 
             Text(comment.content)
                 .font(.callout)
                 .foregroundStyle(theme.text)
-                .lineLimit(4)
+                .lineLimit(2)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
 

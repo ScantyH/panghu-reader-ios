@@ -476,9 +476,9 @@ struct ReaderDisplayPanel: View {
                 topPadding = 0
                 bottomPadding = 0
                 titleScale = 1.3
-                fontName = ""
+                fontName = "Songti SC"
                 textAlignment = "leading"
-                themeRaw = "paper"
+                themeRaw = "lilac"
                 turnMode = "curl"
                 convertMode = ""
                 showChapterHUD = true

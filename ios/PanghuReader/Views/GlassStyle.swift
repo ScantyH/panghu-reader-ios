@@ -25,6 +25,57 @@ extension View {
             self.glassEffect(.regular, in: Capsule())
         }
     }
+
+    /// 任意形状的玻璃（段评气泡用 DpBubbleShape），tint 语义同 panghuGlass。
+    @ViewBuilder
+    func panghuGlass<S: Shape>(shape: S, tint: Color? = nil) -> some View {
+        if let tint {
+            self.glassEffect(.regular.tint(tint), in: shape)
+        } else {
+            self.glassEffect(.regular, in: shape)
+        }
+    }
+}
+
+/// 段评气泡形状：胶囊 + 左下小尾巴（需求 4，对齐截图）。
+/// 尾巴占 shape 底部 tailHeight，调用方给内容加等量 bottom padding，
+/// 让文字居中在胶囊体内；tailTipX 是尾巴尖的横坐标。
+struct DpBubbleShape: Shape {
+    var tailHeight: CGFloat = 6
+    var tailWidth: CGFloat = 12
+    var tailTipX: CGFloat = 26
+
+    func path(in rect: CGRect) -> Path {
+        let bodyHeight = max(0, rect.height - tailHeight)
+        let r = max(0, min(bodyHeight, rect.width) / 2)
+        let w = rect.width
+        // 太窄时尾巴放不下，退化成普通胶囊，不画坏形状。
+        guard w > 2 * r + tailWidth + 2, bodyHeight > 0 else {
+            var fallback = Path()
+            fallback.addRoundedRect(in: rect, cornerSize: CGSize(width: r, height: r))
+            return fallback
+        }
+        let tipX = min(max(tailTipX, r + tailWidth / 2 + 1), w - r - tailWidth / 2 - 1)
+        // 与卷页 dpAttachment 同一条轮廓：单条闭合路径（含尾巴），描边
+        // 不会在尾巴根部多一条横线；用 UIBezierPath 构造，clockwise 语义
+        // 与 UIKit 一致（y 向下、角度递增即顺时针），不依赖 SwiftUI addArc
+        // 的方向约定。
+        let bezier = UIBezierPath()
+        bezier.move(to: CGPoint(x: r, y: 0))
+        bezier.addLine(to: CGPoint(x: w - r, y: 0))
+        bezier.addArc(withCenter: CGPoint(x: w - r, y: r), radius: r, startAngle: -.pi / 2, endAngle: 0, clockwise: true)
+        bezier.addLine(to: CGPoint(x: w, y: bodyHeight - r))
+        bezier.addArc(withCenter: CGPoint(x: w - r, y: bodyHeight - r), radius: r, startAngle: 0, endAngle: .pi / 2, clockwise: true)
+        bezier.addLine(to: CGPoint(x: tipX + tailWidth / 2, y: bodyHeight))
+        bezier.addLine(to: CGPoint(x: tipX, y: rect.height))
+        bezier.addLine(to: CGPoint(x: tipX - tailWidth / 2, y: bodyHeight))
+        bezier.addLine(to: CGPoint(x: r, y: bodyHeight))
+        bezier.addArc(withCenter: CGPoint(x: r, y: bodyHeight - r), radius: r, startAngle: .pi / 2, endAngle: .pi, clockwise: true)
+        bezier.addLine(to: CGPoint(x: 0, y: r))
+        bezier.addArc(withCenter: CGPoint(x: r, y: r), radius: r, startAngle: .pi, endAngle: .pi * 1.5, clockwise: true)
+        bezier.close()
+        return Path(bezier.cgPath)
+    }
 }
 
 extension Color {

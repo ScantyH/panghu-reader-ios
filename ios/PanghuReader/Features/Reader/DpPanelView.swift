@@ -241,7 +241,12 @@ struct DpPanelView: View {
                                     .background(theme.text.opacity(0.1), in: Capsule())
                             }
                             Spacer()
-                            Text("👍 \(reply.agree)").font(.system(size: 10)).foregroundStyle(.secondary)
+                            HStack(spacing: 2) {
+                                Image(systemName: "hand.thumbsup.fill").font(.system(size: 9))
+                                Text(SharedNumberFormatters.likes(reply.agree))
+                            }
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.accentPurple)
                         }
                         if !reply.quote.isEmpty {
                             Text("「\(reply.quote)」").font(.caption2).foregroundStyle(.secondary).lineLimit(2)
@@ -449,7 +454,8 @@ struct DpCommentCard: View {
             }
 
             HStack(spacing: 16) {
-                Label("\(comment.agree)", systemImage: "hand.thumbsup")
+                Label(SharedNumberFormatters.likes(comment.agree), systemImage: "hand.thumbsup.fill")
+                    .foregroundStyle(theme.accentPurple)
                 Label("\(comment.disagree)", systemImage: "hand.thumbsdown")
                 if comment.replyCount > 0 {
                     if let onReplies {

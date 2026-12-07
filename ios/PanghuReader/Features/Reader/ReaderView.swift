@@ -276,13 +276,16 @@ struct ReaderView: View {
 
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
-    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.paper.rawValue
+    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
     @AppStorage("reader.turnMode") private var turnMode = "curl"
     @AppStorage("reader.turnModeVersion") private var turnModeVersion = 0
+    /// 需求 4：默认主题/字体改过一次；只迁移仍停留在旧默认值（米黄/系统字体）
+    /// 的设备，明确选过其他主题/字体的不动。
+    @AppStorage("reader.appearanceDefaultVersion") private var appearanceDefaultVersion = 0
     @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
     @AppStorage("reader.textAlignment") private var textAlignment = "leading"
     @AppStorage("reader.titleScale") private var titleScale = 1.3
-    @AppStorage("reader.fontName") private var fontName = ""
+    @AppStorage("reader.fontName") private var fontName = "Songti SC"
 
     private var pageMode: Bool { turnMode != "scroll" }
     @AppStorage("reader.convert") private var convertMode = ""
@@ -313,9 +316,9 @@ struct ReaderView: View {
         if customBackground, customBackgrounds.isDark { return .blackboard }
         if let stored = ReaderTheme(rawValue: themeRaw) { return stored }
         // TH-L7："auto" 分支已删——全工程无任何处写 "auto"，跟随系统无入口，
-        // 留着只是死代码；非法 themeRaw 回落米黄时记一次日志，不再静默回落。
+        // 留着只是死代码；非法 themeRaw 回落淡紫（需求 4 默认主题）时记一次日志，不再静默回落。
         Self.logInvalidThemeRaw(themeRaw)
-        return .paper
+        return .lilac
     }
 
     /// 已记过日志的非法 themeRaw：theme 是高频计算属性，同一非法值只记一次。
@@ -324,7 +327,13 @@ struct ReaderView: View {
     private static func logInvalidThemeRaw(_ raw: String) {
         guard !loggedInvalidThemeRaws.contains(raw) else { return }
         loggedInvalidThemeRaws.insert(raw)
-        os_log("非法的 reader.theme 值 %{public}@，已回落到米黄", log: .default, type: .error, raw)
+        os_log("非法的 reader.theme 值 %{public}@，已回落到淡紫", log: .default, type: .error, raw)
+    }
+
+    /// 段评气泡数字：>99 显示 99+（需求 4，三处气泡共用；链接里的原始
+    /// count 与 marker.count 本身不变，只改显示）。
+    static func dpCountText(_ count: Int) -> String {
+        count > 99 ? "99+" : "\(count)"
     }
     private var chapterTitle: String {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
@@ -503,6 +512,14 @@ struct ReaderView: View {
             if turnModeVersion < 2 {
                 turnMode = "curl"
                 turnModeVersion = 2
+            }
+            // 需求 4：默认主题改淡紫、默认字体改宋体；只迁移一次，且只动
+            // 仍停留在旧默认值（米黄 / 系统字体）的设备，明确选过其他
+            // 主题/字体的不动；改完可在设置里随时换回。
+            if appearanceDefaultVersion < 1 {
+                if themeRaw == ReaderTheme.paper.rawValue { themeRaw = ReaderTheme.lilac.rawValue }
+                if fontName.isEmpty { fontName = "Songti SC" }
+                appearanceDefaultVersion = 1
             }
             // TH-L16：先记下进入前的方向掩码，再应用阅读器方向；
             // 退出时 restoreOrientation 恢复它，而不是强制回竖屏。
@@ -1389,9 +1406,11 @@ struct ReaderView: View {
     private func godCommentImage(_ comment: DpComment, width: CGFloat) -> UIImage? {
         guard width > 0 else { return nil }
         // 需求 2：缓存键加 glassv3 + 背景标识，tint/底色变了旧白图必须失效。
-        let cacheKey = "\(comment.id)|\(comment.content.prefix(24))|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)|glassv3|\(readerBackgroundKey)" as NSString
+        // 需求 4：徽标/头像/行数都变了，glassv3 → glassv4，旧图必须失效。
+        let cacheKey = "\(comment.id)|\(comment.content.prefix(24))|\(Int(width))|\(theme.rawValue)|\(fontSize)|\(lineHeight)|\(fontName)|glassv4|\(readerBackgroundKey)" as NSString
         if let cached = GodCommentImageCache.shared.object(forKey: cacheKey) { return cached }
-        let base = ImageRenderer(content: GodCommentArtCard(comment: comment, theme: theme, width: width, fill: cardArtFill))
+        let avatar = cachedAvatarImage(for: comment)
+        let base = ImageRenderer(content: GodCommentArtCard(comment: comment, theme: theme, width: width, fill: cardArtFill, avatarImage: avatar))
         base.scale = UIScreen.main.scale
         // 需求 2：isOpaque=false，圆角外透明区不再烤白；卡片内底色本身是
         // 不透明取样色（方案 ①），不依赖 alpha 合成。
@@ -1411,13 +1430,24 @@ struct ReaderView: View {
             theme: theme,
             width: width,
             targetHeight: targetHeight,
-            fill: cardArtFill
+            fill: cardArtFill,
+            avatarImage: avatar
         ))
         renderer.scale = UIScreen.main.scale
         renderer.isOpaque = false
         let result = renderer.uiImage ?? natural
         GodCommentImageCache.shared.setObject(result, forKey: cacheKey, cost: GodCommentImageCache.cost(of: result))
         return result
+    }
+
+    /// 卷页位图卡片的头像：ImageRenderer 离线渲染等不到 AsyncImage，只能同步读
+    /// URLCache 里已有的头像（看过面板、已加载过即有）；没有就返回 nil，
+    /// ArtCard 画占位圆。只读缓存、不发网络，不堵排版。
+    private func cachedAvatarImage(for comment: DpComment) -> UIImage? {
+        guard let provider, !comment.avatar.isEmpty,
+              let url = provider.mediaURL(comment.avatar),
+              let cached = URLCache.shared.cachedResponse(for: URLRequest(url: url)) else { return nil }
+        return UIImage(data: cached.data)
     }
 
     private func syncCurlPage(_ pages: [CurlPage], includeComments: Bool = false) {
@@ -1494,15 +1524,19 @@ struct ReaderView: View {
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "text.bubble")
-                                        Text("\(marker.count)")
+                                        Text(Self.dpCountText(marker.count))
                                     }
                                     .font(.callout.weight(.medium))
-                                    .foregroundStyle(theme.text.opacity(0.8))
+                                    .foregroundStyle(theme.text.opacity(0.85))
                                     .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
+                                    .padding(.top, 8)
+                                    // 需求 4：尾巴占 DpBubbleShape 底部 6pt，下 padding
+                                    // 补 6pt，文字居中在胶囊体内；描边与文字同走
+                                    // theme.text 管线（淡紫下即深紫灰系），不写死紫色。
+                                    .padding(.bottom, 14)
                                     // 需求 2：滚动模式是真玻璃，tint 跟随当前阅读背景。
-                                    .panghuGlassCapsule(tint: glassTint)
-                                    .overlay(Capsule().strokeBorder(theme.text.opacity(0.10)))
+                                    .panghuGlass(shape: DpBubbleShape(), tint: glassTint)
+                                    .overlay(DpBubbleShape().strokeBorder(theme.text.opacity(0.35)))
                                 }
                                 .buttonStyle(.plain)
                                 .background(
@@ -1520,7 +1554,7 @@ struct ReaderView: View {
                             }
                             if let discussion = discussionMap[offset],
                                let hot = discussion.hot {
-                                GodCommentCard(comment: hot, theme: theme, tint: glassTint) {
+                                GodCommentCard(comment: hot, theme: theme, tint: glassTint, provider: provider) {
                                     openDpPanel(discussion.marker)
                                 }
                                 .padding(.top, 2)
@@ -1816,13 +1850,15 @@ struct ReaderView: View {
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "text.bubble")
-                        Text("\(titleMarker.count)")
+                        Text(Self.dpCountText(titleMarker.count))
                     }
                     .font(.caption2)
                     .foregroundStyle(theme.text.opacity(0.65))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(theme.text.opacity(0.08), in: Capsule())
+                    // 需求 4：与段落气泡同走 theme.text 管线，补一道描边。
+                    .overlay(Capsule().strokeBorder(theme.text.opacity(0.35)))
                 }
                 .buttonStyle(.plain)
                 .background(
