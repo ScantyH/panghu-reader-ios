@@ -173,6 +173,11 @@ struct ReaderView: View {
     /// onPreferenceChange 收到该段偏移后再一次定位；2s 过期兜底。
     @State private var pendingRestoreTarget: Int?
     @State private var pendingRestoreTargetArmedAt = Date.distantPast
+    /// 最近一次旋转恢复已应用到的段落（PF-37）：偏好更新可能先于 onChange
+    /// 到达，旋转锚点已被提前应用过；onChange 再看到同一目标时跳过段首
+    /// 定位，不抵消段内偏移。2s 后过期，换章时清掉。
+    @State private var rotationAppliedParagraph: Int?
+    @State private var rotationAppliedAt = Date.distantPast
     /// 外观面板打开时的滚动位置快照；为 nil（从未滚动过）时退回段锚点恢复。
     @State private var appearanceScrollPoint: CGPoint?
     /// 设置面板打开时「会影响排版几何的屏幕设置」快照 key（方向/状态栏）。
@@ -1443,6 +1448,12 @@ struct ReaderView: View {
                 // 旋转恢复走待恢复分支：它要按段内 UTF-16 偏移定位，不能先按
                 // 段首贴顶，这里只 scrollTo 让锚点段布局。
                 restoreTarget = nil
+                // PF-37：旋转恢复若已被 updateTopParagraph 提前应用过（偏好更新
+                // 先于 onChange 到达），不再按段首重定位，避免抵消段内偏移。
+                if rotationAppliedParagraph == target,
+                   Date().timeIntervalSince(rotationAppliedAt) < 2 {
+                    return
+                }
                 if target < 0 {
                     pendingRestoreTarget = nil
                     proxy.scrollTo("title", anchor: .top)
@@ -2144,6 +2155,9 @@ struct ReaderView: View {
         let yInto = CGFloat(rotationAnchorUTF16Offset) / CGFloat(paragraphLength) * (nextTop - anchorTop)
         scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + anchorTop + yInto))
         rotationAnchorParagraph = nil
+        // PF-37：记下已应用到的段落，供 onChange 跳过重复的段首定位（见上）。
+        rotationAppliedParagraph = anchor
+        rotationAppliedAt = Date()
         return true
     }
 
@@ -2736,6 +2750,7 @@ struct ReaderView: View {
         // PF-37：换章后旧章的待恢复目标与旋转锚点失效，不能带到新章。
         pendingRestoreTarget = nil
         rotationAnchorParagraph = nil
+        rotationAppliedParagraph = nil
         // PF-06：正文内容哈希与总字数只在这里算一次（正文只在这里变），
         // 供分页正文缓存指纹与进度条复用；不放在每次 body 求值里重算。
         layoutBodyParagraphsHash = CurlLayoutDiskCache.sha256Hex(text)
