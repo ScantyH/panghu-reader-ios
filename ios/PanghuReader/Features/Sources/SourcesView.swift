@@ -26,6 +26,8 @@ struct SourcesView: View {
     @State private var editMode: EditMode = .inactive
     @State private var selection = Set<String>()
     @State private var showBatchDelete = false
+    /// 待确认删除的单个书源（左滑 / 长按菜单）：与批量删除一样先弹确认框。
+    @State private var deleteTarget: BookSourceRow?
     @State private var editingSource: BookSourceRow?
     @State private var debuggingSource: BookSourceRow?
     @State private var showNewGroup = false
@@ -314,7 +316,7 @@ struct SourcesView: View {
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button(role: .destructive) {
-                                        Task { await delete(source) }
+                                        deleteTarget = source
                                     } label: {
                                         Label("删除", systemImage: "trash")
                                     }
@@ -353,6 +355,18 @@ struct SourcesView: View {
                 Task { await batchDelete() }
             }
             Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除后需要重新导入才能恢复。")
+        }
+        .confirmationDialog("删除书源「\(deleteTarget?.bookSourceName ?? "")」？", isPresented: Binding(
+            get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let target = deleteTarget { Task { await delete(target) } }
+                deleteTarget = nil
+            }
+            Button("取消", role: .cancel) { deleteTarget = nil }
         } message: {
             Text("删除后需要重新导入才能恢复。")
         }
@@ -450,7 +464,7 @@ struct SourcesView: View {
                 Label("复制书源地址", systemImage: "doc.on.doc")
             }
             Button(role: .destructive) {
-                Task { await delete(source) }
+                deleteTarget = source
             } label: {
                 Label("删除书源", systemImage: "trash")
             }
