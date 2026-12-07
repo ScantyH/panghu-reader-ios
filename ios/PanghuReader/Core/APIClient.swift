@@ -283,10 +283,12 @@ struct APIClient {
         try await post("reader3/saveBook", body: bookDraft(book))
     }
 
+    /// CT-B12：以前 N 本书发 N 个单删请求，中途抛错即中断、剩余的不删。
+    /// 后端有现成的 reader3/deleteBooks 批量端点：body 直接传书数组
+    ///（[{bookUrl}]），一次删完，返回 {deleted}。
     func deleteBooks(_ books: [Book]) async throws {
-        for book in books {
-            try await postIgnoringResult("reader3/deleteBook", body: ["bookUrl": book.bookUrl])
-        }
+        guard !books.isEmpty else { return }
+        try await postIgnoringResult("reader3/deleteBooks", body: books.map { ["bookUrl": $0.bookUrl] })
     }
 
     func bookInfo(url: String, origin: String) async throws -> Book {
@@ -456,7 +458,23 @@ struct APIClient {
         try await post("reader3/register", body: ["username": username, "password": password])
     }
 
+    /// CT-B12：后端 setAvatar 只认 data:image/(png|jpeg|jpg|webp|gif);base64,
+    /// 且限 600KB；以前超限要等服务端报错才知道。发送前先校验格式与解码后体积。
+    /// 空串是“清除头像”（AccountView.removeAvatar 在用），放行。
     func setAvatar(dataURL: String) async throws -> String {
+        if !dataURL.isEmpty {
+            let pattern = #"^data:image/(png|jpe?g|webp|gif);base64,"#
+            guard dataURL.range(of: pattern, options: .regularExpression) != nil else {
+                throw APIError(message: "头像格式不支持，只支持 PNG/JPEG/WebP/GIF")
+            }
+            let base64 = String(dataURL.drop(while: { $0 != "," }).dropFirst())
+            guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else {
+                throw APIError(message: "头像数据无法解析")
+            }
+            guard data.count <= 600 * 1024 else {
+                throw APIError(message: "头像超过 600KB，请换一张小一点的图片")
+            }
+        }
         struct Result: Decodable { let avatar: String }
         let result: Result = try await post("reader3/setAvatar", body: ["avatar": dataURL])
         return result.avatar
