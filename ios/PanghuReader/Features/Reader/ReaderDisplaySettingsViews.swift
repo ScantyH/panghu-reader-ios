@@ -463,7 +463,9 @@ struct ReaderDisplayPanel: View {
                 firstLineIndent = 2
                 letterSpacing = 0.2
             }
-            Button("恢复默认阅读样式", role: .destructive) {
+            // TH-L14：只重置外观类值，不动屏幕设置（方向/亮度/常亮在「设置」里），
+            // 所以文案改为“恢复默认外观”，不再让人以为恢复全部；执行后关闭面板。
+            Button("恢复默认外观", role: .destructive) {
                 fontSize = 19
                 lineHeight = 1.9
                 paragraphSpacing = 0.85
@@ -487,6 +489,7 @@ struct ReaderDisplayPanel: View {
                 percentHUDAlign = "trailing"
                 customBackground = false
                 onApply()
+                dismiss()
             }
             .font(.subheadline)
             .padding(.top, 4)
