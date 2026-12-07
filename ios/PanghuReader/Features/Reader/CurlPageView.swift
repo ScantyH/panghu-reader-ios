@@ -804,6 +804,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
     @Binding var cancelBoundaryRequest: Int
     let onPageChanged: (Int, Int) -> Void
     let onBoundary: (Bool) -> Void
+    /// 跨章翻页触发时（问题 2-1/2-3）：外层把显示标题钉在旧章并淡出，
+    /// 等落点确认后（onPageChanged）再切到新章标题。
+    let onBoundaryTurnStarted: () -> Void
     let onCenterTap: () -> Void
     let onDpTap: (Int, Int) -> Void
     let onCardTap: (Int) -> Void
@@ -979,6 +982,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard !boundaryTurning, !turning, !isWaitingForBoundary, controller != nil else { return }
             boundaryTurning = true
             pendingBoundary = forward ? 1 : -1
+            // 问题 2-1/2-3：触发时先把显示标题钉在旧章（淡出在 2-3 里做），
+            // 新标题只在 rebuild 落点回调（onPageChanged）后才出现。
+            parent.onBoundaryTurnStarted()
             parent.onBoundary(forward)
             // 外层加载失败/没有相邻章节时，别把整个分页器卡死在等待状态。
             // 5 秒足够覆盖慢网络；预加载完成时通常 1 秒内就会重建。

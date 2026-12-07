@@ -248,6 +248,10 @@ struct ReaderView: View {
     @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
     @State private var showingCache = false
     @State private var titleScrolledOut = false
+    /// 标题行显示用的章节名（问题 2-1）：nil 时跟随 chapterTitle；跨章卷页
+    /// 等待期钉住旧章标题，loadChapter 换 index 时不立即跟随，只在
+    /// onPageChanged 按实际落点页结算后才切到新章。
+    @State private var displayedChapterTitle: String?
     @State private var discussions: [ParagraphDiscussion] = []
     @State private var discussionsFetchedChapter = -1
     /// 神评拉取进行中的章节：旧实现启动前就置 discussionsFetchedChapter，
@@ -309,6 +313,9 @@ struct ReaderView: View {
     private var chapterTitle: String {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
     }
+
+    /// 标题行实际显示的章节名：跨章卷页等待期显示旧章，平时与 chapterTitle 一致。
+    private var titleForDisplay: String { displayedChapterTitle ?? chapterTitle }
 
     /// 段评标记去重并按段落顺序排好，气泡/章末/全部段评都用它，避免重复段落导致顺序乱。
     /// PF-07：结果缓存进盒子——dpMarkers 只在段评回包/清章时变，访问却极频
@@ -507,6 +514,10 @@ struct ReaderView: View {
             if presented {
                 screenLayoutKeySnapshot = screenLayoutKey
             }
+        }
+        .onChange(of: cancelBoundaryRequest) { _ in
+            // 问题 2-1：跨章加载失败/取消后，显示标题回到当前章节，不残留新章标题。
+            restoreDisplayedTitleAfterCancelledBoundary()
         }
         .onChange(of: dpLayoutFingerprint) { _ in
             // 段评/卡片回填改变了排版：滚动模式没有分页器替它重算页码，
@@ -1075,6 +1086,8 @@ struct ReaderView: View {
                             curlAnchorIsComments = displayPages[page].kind == .comments
                         }
                         scheduleSave()
+                        // 问题 2-1：以实际落点页结算显示标题（跨章翻页完成时才切到新章）。
+                        settleDisplayedTitle()
                     },
                     onBoundary: { forward in
                         let target = forward ? index + 1 : index - 1
@@ -1091,6 +1104,9 @@ struct ReaderView: View {
                                 if let message = error, !message.isEmpty { notice = message }
                             }
                         }
+                    },
+                    onBoundaryTurnStarted: {
+                        beginBoundaryTitleTransition()
                     },
                     onCenterTap: {
                         if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
@@ -1604,6 +1620,25 @@ struct ReaderView: View {
         return titleScrolledOut
     }
 
+    /// 跨章卷页触发时（问题 2-1/2-3）：把显示标题钉在旧章上，翻页动画完成前
+    /// 不跟随新 index；落点确认后由 settleDisplayedTitle() 切到新章。
+    /// 触发时 index 仍是旧章，chapterTitle 就是旧章标题，直接钉住即可。
+    private func beginBoundaryTitleTransition() {
+        displayedChapterTitle = chapterTitle
+    }
+
+    /// 以实际落点页结算显示标题（问题 2-1）：onPageChanged 在翻页动画完成后
+    /// 才调到，此时 index 已是落点章节；章内翻页时标题不变，这行是空操作。
+    private func settleDisplayedTitle() {
+        displayedChapterTitle = chapterTitle
+    }
+
+    /// 跨章加载失败/取消（问题 2-1）：显示标题回到跟随当前章节，
+    /// 不残留新章标题。
+    private func restoreDisplayedTitleAfterCancelledBoundary() {
+        displayedChapterTitle = nil
+    }
+
     private var scrollHUDReservedBottom: CGFloat {
         guard turnMode == "scroll", showPercentHUD || showPageHUD, !showChrome else { return 0 }
         return 24
@@ -1654,7 +1689,7 @@ struct ReaderView: View {
     }
 
     private var chapterHUD: some View {
-        Text(chapterTitle)
+        Text(titleForDisplay)
             .font(.caption.weight(.medium))
             .lineLimit(1)
             .foregroundStyle(theme.text.opacity(0.62))
@@ -1673,7 +1708,7 @@ struct ReaderView: View {
     /// 标题文字本身不拦截手势（翻页/呼出控制条照常），只有段评气泡按钮可点。
     private var bigChapterTitle: some View {
         HStack(alignment: .center, spacing: 10) {
-            Text(chapterTitle)
+            Text(titleForDisplay)
                 .font(bodyFont(size: fontSize * titleScale).weight(.bold))
                 .lineLimit(1)
                 .foregroundStyle(theme.text)
@@ -2779,6 +2814,9 @@ struct ReaderView: View {
                 return
             }
             index = next
+            // 问题 2-1：非跨章翻页的换章（目录/搜索/续读等）显示标题直接跟随新章；
+            // 跨章翻页时 boundaryLoadTarget 非空，显示标题仍钉在旧章，等 onPageChanged 结算。
+            if boundaryLoadTarget == nil { displayedChapterTitle = chapterTitle }
             wantsLastPage = startAtEnd && turnMode != "scroll"
             showingCache = false
             titleScrolledOut = false
@@ -2831,6 +2869,9 @@ struct ReaderView: View {
             // PF-01：转换后文本按转换 key 单独缓存，简体与繁体互不串味。
             ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text, convert: convertMode)
             index = next
+            // 问题 2-1：非跨章翻页的换章显示标题直接跟随新章；跨章翻页时
+            // boundaryLoadTarget 非空，显示标题仍钉在旧章，等 onPageChanged 结算。
+            if boundaryLoadTarget == nil { displayedChapterTitle = chapterTitle }
             wantsLastPage = startAtEnd && turnMode != "scroll"
             showingCache = false
             titleScrolledOut = false
@@ -2871,6 +2912,9 @@ struct ReaderView: View {
                 }
                 Diagnostics.shared.record("CACHE", "第 \(next + 1) 章使用本地缓存")
                 index = next
+                // 问题 2-1：非跨章翻页的换章显示标题直接跟随新章；跨章翻页时
+                // boundaryLoadTarget 非空，显示标题仍钉在旧章，等 onPageChanged 结算。
+                if boundaryLoadTarget == nil { displayedChapterTitle = chapterTitle }
                 wantsLastPage = startAtEnd && turnMode != "scroll"
                 let cachedText = (provider.kind == .local
                     && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
@@ -3991,6 +4035,8 @@ struct ReaderView: View {
             layoutBodyParagraphsHash = ""
             cachedTotalChars = 0
             index = 0
+            // 问题 2-1：换源失败已清空章节，显示标题也回到跟随数据，不留旧章标题。
+            displayedChapterTitle = nil
             loadedBookUrl = ""
             loadedIndex = nil
             showSourceSwitch = false
