@@ -371,6 +371,9 @@ struct ReaderView: View {
                 turnMode = "curl"
                 turnModeVersion = 2
             }
+            // TH-L16：先记下进入前的方向掩码，再应用阅读器方向；
+            // 退出时 restoreOrientation 恢复它，而不是强制回竖屏。
+            ReaderScreenController.shared.recordEntryMask()
             applyScreenSettings()
             // TH-L6：自定义背景文件丢失/损坏时标志仍为 true，会显示纸面主题、
             // 面板里却亮着“自定义”选中态——文件不在了就把标志复位回主题背景。

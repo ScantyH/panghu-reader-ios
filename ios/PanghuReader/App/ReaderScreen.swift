@@ -33,10 +33,18 @@ final class ReaderScreenController {
     static let shared = ReaderScreenController()
 
     private(set) var mask: UIInterfaceOrientationMask = .portrait
+    /// 进入阅读器前 App 的方向掩码（TH-L16）：退出时恢复它，而不是强制回竖屏。
+    /// 只在进入时记一次（entryMask 为空时），面板内改方向不覆盖。
+    private(set) var entryMask: UIInterfaceOrientationMask?
     private(set) var homeIndicatorHidden = false
     static var homeIndicatorSwizzled = false
 
     private init() {}
+
+    /// 进入阅读器时调用：在 applyOrientation 覆盖 mask 之前记下进入前的掩码。
+    func recordEntryMask() {
+        if entryMask == nil { entryMask = mask }
+    }
 
     func applyOrientation(_ raw: String) {
         mask = (ReaderOrientation(rawValue: raw) ?? .system).mask
@@ -44,7 +52,8 @@ final class ReaderScreenController {
     }
 
     func restoreOrientation() {
-        mask = .portrait
+        mask = entryMask ?? .portrait
+        entryMask = nil
         applyGeometry()
     }
 
