@@ -251,6 +251,19 @@ struct ReaderView: View {
     @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
     @State private var showingCache = false
     @State private var titleScrolledOut = false
+    /// 滚动恢复期间标题切换的暂缓窗口（问题 2-5）：restoreTarget /
+    /// pendingRestoreTarget / 旋转锚点生效时，handleScroll 只记下最新 y，
+    /// 不立即切换 titleScrolledOut；窗口结束后按最终 y 结算一次。
+    @State private var titleSwitchSuppressUntil = Date.distantPast
+    @State private var titleSettlePendingY: CGFloat?
+    @State private var titleSettleTask: Task<Void, Never>?
+    /// 标题行显示用的章节名（问题 2-1）：nil 时跟随 chapterTitle；跨章卷页
+    /// 等待期钉住旧章标题，loadChapter 换 index 时不立即跟随，只在
+    /// onPageChanged 按实际落点页结算后才切到新章。
+    @State private var displayedChapterTitle: String?
+    /// 标题行显示标题的不透明度（问题 2-3）：跨章卷页触发时先降到 0，
+    /// 落点确认后再淡回 1；只作用在标题文字上，不碰返回箭头与控制条动画。
+    @State private var displayedTitleOpacity = 1.0
     @State private var discussions: [ParagraphDiscussion] = []
     @State private var discussionsFetchedChapter = -1
     /// 神评拉取进行中的章节：旧实现启动前就置 discussionsFetchedChapter，
@@ -312,6 +325,9 @@ struct ReaderView: View {
     private var chapterTitle: String {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
     }
+
+    /// 标题行实际显示的章节名：跨章卷页等待期显示旧章，平时与 chapterTitle 一致。
+    private var titleForDisplay: String { displayedChapterTitle ?? chapterTitle }
 
     /// 段评标记去重并按段落顺序排好，气泡/章末/全部段评都用它，避免重复段落导致顺序乱。
     /// PF-07：结果缓存进盒子——dpMarkers 只在段评回包/清章时变，访问却极频
@@ -510,6 +526,10 @@ struct ReaderView: View {
             if presented {
                 screenLayoutKeySnapshot = screenLayoutKey
             }
+        }
+        .onChange(of: cancelBoundaryRequest) { _ in
+            // 问题 2-1：跨章加载失败/取消后，显示标题回到当前章节，不残留新章标题。
+            restoreDisplayedTitleAfterCancelledBoundary()
         }
         .onChange(of: dpLayoutFingerprint) { _ in
             // 段评/卡片回填改变了排版：滚动模式没有分页器替它重算页码，
@@ -1079,6 +1099,8 @@ struct ReaderView: View {
                             curlAnchorIsComments = displayPages[page].kind == .comments
                         }
                         scheduleSave()
+                        // 问题 2-1：以实际落点页结算显示标题（跨章翻页完成时才切到新章）。
+                        settleDisplayedTitle()
                     },
                     onBoundary: { forward in
                         let target = forward ? index + 1 : index - 1
@@ -1095,6 +1117,9 @@ struct ReaderView: View {
                                 if let message = error, !message.isEmpty { notice = message }
                             }
                         }
+                    },
+                    onBoundaryTurnStarted: {
+                        beginBoundaryTitleTransition()
                     },
                     onCenterTap: {
                         if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
@@ -1557,6 +1582,9 @@ struct ReaderView: View {
             )
             .onChange(of: restoreTarget) { target in
                 guard let target else { return }
+                // 问题 2-5：滚动复位（翻章/续读/搜索跳转/旋转恢复）期间暂缓标题切换，
+                // 待 scrollTo / ScrollPosition 落稳后再按最终 y 结算一次。
+                suppressTitleSwitch()
                 // PF-37：滚动恢复统一为单次 ScrollPosition 替换，不再 0.12s + 0.3s
                 // 两段定时器盲等。目标段已布局时直接按内容坐标一次定位；
                 // 未布局时 scrollTo 一次触发布局，布局就绪后由 updateTopParagraph
@@ -1611,6 +1639,33 @@ struct ReaderView: View {
         return titleScrolledOut
     }
 
+    /// 跨章卷页触发时（问题 2-1/2-3）：把显示标题钉在旧章上，翻页动画完成前
+    /// 不跟随新 index；落点确认后由 settleDisplayedTitle() 切到新章。
+    /// 触发时 index 仍是旧章，chapterTitle 就是旧章标题，直接钉住即可。
+    /// 同时把显示标题先淡出（turnMode == "none" 时跨章是瞬切，无动画可配合，不淡出）。
+    private func beginBoundaryTitleTransition() {
+        displayedChapterTitle = chapterTitle
+        guard turnMode != "none" else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 0 }
+    }
+
+    /// 以实际落点页结算显示标题（问题 2-1）：onPageChanged 在翻页动画完成后
+    /// 才调到，此时 index 已是落点章节；章内翻页时标题不变，这行是空操作。
+    /// 落点确认后把淡出的标题淡回（问题 2-3）；未淡出时不产生多余动画事务。
+    private func settleDisplayedTitle() {
+        displayedChapterTitle = chapterTitle
+        guard displayedTitleOpacity < 1 else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 1 }
+    }
+
+    /// 跨章加载失败/取消（问题 2-1）：显示标题回到跟随当前章节，
+    /// 不残留新章标题；若触发时已淡出，一并淡回（问题 2-3）。
+    private func restoreDisplayedTitleAfterCancelledBoundary() {
+        displayedChapterTitle = nil
+        guard displayedTitleOpacity < 1 else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 1 }
+    }
+
     private var scrollHUDReservedBottom: CGFloat {
         guard turnMode == "scroll", showPercentHUD || showPageHUD, !showChrome else { return 0 }
         return 24
@@ -1643,10 +1698,22 @@ struct ReaderView: View {
                 .allowsHitTesting(false)
             if bigChapterTitleVisible {
                 bigChapterTitle
+                    // 问题 2-3：跨章卷页时标题先淡出、落点后再淡入；只作用在标题文字上，
+                    // 返回箭头（overlay）不受影响，控制条动画（showChrome）也互不叠乘。
+                    .opacity(displayedTitleOpacity)
+                    // 问题 2-2：大→小不再只换字体，旧标题淡出、新标题淡入（交叉淡化）。
+                    .id("title-big")
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else if showChapterHUD, smallChapterTitleVisible {
                 chapterHUD
+                    .opacity(displayedTitleOpacity)
+                    .id("title-small")
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
+        // 问题 2-2：大小标题切换用 0.2s 缓动交叉淡化（卷页与滚动共用，
+        // bigChapterTitleVisible 在滚动模式下即 !titleScrolledOut）。
+        .animation(.easeInOut(duration: 0.2), value: bigChapterTitleVisible)
         .overlay(alignment: .leading) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
@@ -1661,7 +1728,7 @@ struct ReaderView: View {
     }
 
     private var chapterHUD: some View {
-        Text(chapterTitle)
+        Text(titleForDisplay)
             .font(.caption.weight(.medium))
             .lineLimit(1)
             .foregroundStyle(theme.text.opacity(0.62))
@@ -1680,7 +1747,7 @@ struct ReaderView: View {
     /// 标题文字本身不拦截手势（翻页/呼出控制条照常），只有段评气泡按钮可点。
     private var bigChapterTitle: some View {
         HStack(alignment: .center, spacing: 10) {
-            Text(chapterTitle)
+            Text(titleForDisplay)
                 .font(bodyFont(size: fontSize * titleScale).weight(.bold))
                 .lineLimit(1)
                 .foregroundStyle(theme.text)
@@ -2234,10 +2301,16 @@ struct ReaderView: View {
                 pendingRestoreTarget = nil
                 rotationAnchorParagraph = nil
             } else if rotationAnchorParagraph == pending {
-                if applyRotationAnchor() { pendingRestoreTarget = nil }
+                if applyRotationAnchor() {
+                    pendingRestoreTarget = nil
+                    // 问题 2-5：旋转锚点定位会再次改写滚动位置，暂缓标题切换，落稳后结算。
+                    suppressTitleSwitch()
+                }
             } else if let minY = values[pending], let point = scrollPosition.point {
                 scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + minY))
                 pendingRestoreTarget = nil
+                // 问题 2-5：待恢复目标定位会再次改写滚动位置，暂缓标题切换，落稳后结算。
+                suppressTitleSwitch()
             }
             // 目标段仍未布局：等下一次偏好更新，不盲等定时器。
         }
@@ -2460,6 +2533,9 @@ struct ReaderView: View {
         pendingRestoreTarget = anchor
         pendingRestoreTargetArmedAt = Date()
         restoreTarget = anchor
+        // 问题 2-5：旋转恢复期间暂缓标题切换（restoreTarget 与旧值相同时
+        // onChange 不触发，这里直接暂缓）；待锚点定位落稳后再按最终 y 结算一次。
+        suppressTitleSwitch()
         // 旋转/分屏后页码统计也要按新尺寸重算，否则底栏数字继续沿用旧尺寸。
         refreshPageStats()
     }
@@ -2786,6 +2862,9 @@ struct ReaderView: View {
                 return
             }
             index = next
+            // 问题 2-1：非跨章翻页的换章（目录/搜索/续读等）显示标题直接跟随新章；
+            // 跨章翻页时 boundaryLoadTarget 非空，显示标题仍钉在旧章，等 onPageChanged 结算。
+            if boundaryLoadTarget == nil { displayedChapterTitle = chapterTitle }
             wantsLastPage = startAtEnd && turnMode != "scroll"
             showingCache = false
             titleScrolledOut = false
@@ -2838,6 +2917,9 @@ struct ReaderView: View {
             // PF-01：转换后文本按转换 key 单独缓存，简体与繁体互不串味。
             ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text, convert: convertMode)
             index = next
+            // 问题 2-1：非跨章翻页的换章显示标题直接跟随新章；跨章翻页时
+            // boundaryLoadTarget 非空，显示标题仍钉在旧章，等 onPageChanged 结算。
+            if boundaryLoadTarget == nil { displayedChapterTitle = chapterTitle }
             wantsLastPage = startAtEnd && turnMode != "scroll"
             showingCache = false
             titleScrolledOut = false
@@ -2878,6 +2960,9 @@ struct ReaderView: View {
                 }
                 Diagnostics.shared.record("CACHE", "第 \(next + 1) 章使用本地缓存")
                 index = next
+                // 问题 2-1：非跨章翻页的换章显示标题直接跟随新章；跨章翻页时
+                // boundaryLoadTarget 非空，显示标题仍钉在旧章，等 onPageChanged 结算。
+                if boundaryLoadTarget == nil { displayedChapterTitle = chapterTitle }
                 wantsLastPage = startAtEnd && turnMode != "scroll"
                 let cachedText = (provider.kind == .local
                     && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
@@ -3065,14 +3150,51 @@ struct ReaderView: View {
         }
     }
 
+    /// 滚动标题收起/展开的双阈值回滞（问题 2-4）：向下越过
+    /// -bigTitleReserve - 6 才收起，向上回到 -bigTitleReserve + 6 才展开，
+    /// 阈值附近来回晃不再反复横跳。2-5 的恢复期结算也复用它。
+    private func applyTitleScrollHysteresis(y: CGFloat) {
+        if titleScrolledOut {
+            if y > -bigTitleReserve + 6 { titleScrolledOut = false }
+        } else if y < -bigTitleReserve - 6 {
+            titleScrolledOut = true
+        }
+    }
+
+    /// 暂缓标题切换（问题 2-5）：恢复/旋转引发的滚动复位期间，标题不跟随
+    /// 中间位置反复横跳；0.35s 后按抑制期内最后一次 y 结算一次。
+    /// 只暂缓标题，控制条自动收起/展开不受影响。
+    private func suppressTitleSwitch() {
+        titleSwitchSuppressUntil = Date().addingTimeInterval(0.35)
+        titleSettleTask?.cancel()
+        titleSettleTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            titleSettleTask = nil
+            settleTitleSwitch()
+        }
+    }
+
+    /// 恢复期结束：按抑制期内最后一次滚动位置结算标题（问题 2-5）。
+    /// 期间没有收到滚动位置时不做任何事，标题保持原状。
+    private func settleTitleSwitch() {
+        guard let y = titleSettlePendingY else { return }
+        titleSettlePendingY = nil
+        applyTitleScrollHysteresis(y: y)
+    }
+
     /// 向下滚动累积到一定距离就收起控制条，往上滑再出现；点屏幕中间也能手动切换。
     private func handleScroll(_ y: CGFloat) {
         defer { lastScrollY = y }
         lastScrollAt = Date()
         // 滚过标题占位高度（与流内占位、分页预留共用 bigTitleReserve）就算标题滚出：
         // 浮层大标题隐藏，切回同位置的小章节名 HUD。默认字号下约 40pt。
-        let out = y < -bigTitleReserve
-        if out != titleScrolledOut { titleScrolledOut = out }
+        if Date() < titleSwitchSuppressUntil {
+            // 问题 2-5：恢复/旋转复位期间暂缓切换，只记最新位置，落稳后结算一次。
+            titleSettlePendingY = y
+        } else {
+            applyTitleScrollHysteresis(y: y)
+        }
         guard lastScrollY != 0 else { return }
         let delta = y - lastScrollY
         if delta < -6 {
@@ -3998,6 +4120,8 @@ struct ReaderView: View {
             layoutBodyParagraphsHash = ""
             cachedTotalChars = 0
             index = 0
+            // 问题 2-1：换源失败已清空章节，显示标题也回到跟随数据，不留旧章标题。
+            displayedChapterTitle = nil
             loadedBookUrl = ""
             loadedIndex = nil
             showSourceSwitch = false
