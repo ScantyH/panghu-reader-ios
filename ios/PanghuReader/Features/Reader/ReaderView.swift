@@ -2183,11 +2183,12 @@ struct ReaderView: View {
             // 让同一行文字回到同一屏幕位置。scrollPosition 尚未有值（从未滚动过）
             // 时退回段锚点恢复。
             if let target = appearanceScrollPoint {
-                scrollPosition.point = target
+                // ScrollPosition.point 是只读属性：整体替换成带目标点的新值。
+                scrollPosition = ScrollPosition(point: target)
                 // 布局未稳定时设置可能被钳制：0.35 秒后核对一次，偏差仍大就再设一次（仅一次）。
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     if let current = scrollPosition.point, abs(current.y - target.y) > 2 {
-                        scrollPosition.point = target
+                        scrollPosition = ScrollPosition(point: target)
                     }
                 }
             } else {
