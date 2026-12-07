@@ -108,6 +108,11 @@ struct ReaderView: View {
     @State private var scrollDownAccum: CGFloat = 0
     @State private var scrollUpAccum: CGFloat = 0
     @State private var lastScrollAt = Date.distantPast
+    /// 本地最后一次保存进度的时间戳（毫秒，与 Progress.updatedAt 同单位）：
+    /// 跨设备同步只跟随比它新的进度，旧进度不能把正在读的人拉走。
+    @State private var lastLocalSaveAtMs = 0
+    /// 最后一次接受的远程同步进度的时间戳（毫秒）：已跟随过的进度不再重复跟随。
+    @State private var lastAcceptedAtMs = 0
     @State private var loadingChapter = false
     @State private var turnSnapshot: UIImage?
     @State private var turnOffset: CGFloat = 0
@@ -1870,6 +1875,15 @@ struct ReaderView: View {
         }
     }
 
+    /// 远程进度水位：只有 updatedAt 比它新的进度才值得跟随。
+    /// book.durChapterTime 只是打开时的书架快照，本地保存成功后不会更新，
+    /// 所以还要和本地最后一次保存/接受同步的时间戳取最大。
+    /// 注意：updatedAt 是服务端毫秒时间戳，本地时间戳是设备时间；设备时钟
+    /// 落后服务端时水位偏低，仍可能跟随一份旧进度（见 CT-B01 的时钟问题）。
+    private var remoteProgressWatermarkMs: Int {
+        max(book.durChapterTime, lastLocalSaveAtMs, lastAcceptedAtMs)
+    }
+
     private func saveProgress(force: Bool = false) {
         guard let provider,
               !chapters.isEmpty,
@@ -1885,6 +1899,8 @@ struct ReaderView: View {
             // 换源/切线路会把 loadedBookUrl 清空，旧书进度不能再写到新书上。
             guard loadedBookUrl == bookUrl else { return }
             await provider.saveProgress(index: chapterIndex, position: position, chapterTitle: title)
+            // 保存发出后刷新本地水位：之后到达的、比这次保存旧的远程进度不再跟随。
+            lastLocalSaveAtMs = Int(Date().timeIntervalSince1970 * 1000)
         }
     }
 
@@ -2023,6 +2039,7 @@ struct ReaderView: View {
             } else if let latest = await provider.progress(),
                       latest.index != target || latest.position != book.durChapterPos {
                 // 打开时先以最新进度为准（另一台设备可能刚读过）
+                lastAcceptedAtMs = latest.updatedAt
                 target = lowestPaced(latest.index, chapters.count)
                 await loadChapter(target, restorePosition: latest.position, restoring: true)
                 if latest.index != book.durChapterIndex {
@@ -2424,7 +2441,9 @@ struct ReaderView: View {
                 guard !Task.isCancelled else { return }
                 if let latest = await provider.progress(),
                    latest.index != index,
-                   latest.updatedAt > book.durChapterTime {
+                   latest.updatedAt > remoteProgressWatermarkMs,
+                   Date().timeIntervalSince(lastScrollAt) > 3 {
+                    lastAcceptedAtMs = latest.updatedAt
                     await loadChapter(latest.index, restorePosition: latest.position, restoring: true)
                 }
                 // SSE 断了就借轮询顺手重连，保证网页端进度仍能实时推过来
@@ -2446,9 +2465,14 @@ struct ReaderView: View {
     private func handleRemote(_ progress: Progress) {
         guard progress.bookUrl == book.bookUrl else { return }
         guard progress.device != "app:ios" else { return }
+        // 只跟随比本地水位新的进度：SSE 重连/轮询重发旧进度时不再把人拉走。
+        guard progress.updatedAt > remoteProgressWatermarkMs else { return }
         let label = progress.device.hasPrefix("app") ? "手机端" : "网页端"
         Diagnostics.shared.record("SYNC", "收到\(label)进度 index=\(progress.index) pos=\(progress.position)")
         if progress.index != index {
+            // 跨章跟随同样要等用户停手几秒，否则正在读的人会被突然拽走。
+            guard Date().timeIntervalSince(lastScrollAt) > 3 else { return }
+            lastAcceptedAtMs = progress.updatedAt
             showSyncBanner("已同步\(label)进度：第 \(progress.index + 1) 章")
             Task { await loadChapter(progress.index, restorePosition: progress.position, restoring: true) }
             return
@@ -2457,6 +2481,7 @@ struct ReaderView: View {
         guard Date().timeIntervalSince(lastScrollAt) > 3 else { return }
         let target = paragraphIndex(for: progress.position)
         guard target != topParagraph else { return }
+        lastAcceptedAtMs = progress.updatedAt
         showSyncBanner("已同步\(label)阅读位置")
         restoreTarget = target
     }
