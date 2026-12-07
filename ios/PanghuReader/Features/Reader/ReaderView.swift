@@ -1130,7 +1130,7 @@ struct ReaderView: View {
         parts.append(fontName)
         parts.append(String(paragraphSpacing))
         parts.append(String(letterSpacing))
-        parts.append(String(UIScreen.main.scale))
+        parts.append("\(UIScreen.main.scale)")
         parts.append(discussionsCompleteChapter == index ? "complete" : "incomplete")
         parts.append(discussionsFailedParagraphs.map(String.init).joined(separator: ","))
         return ReaderArtIdentity.hash(parts)
@@ -1512,12 +1512,16 @@ struct ReaderView: View {
     }
 
     private func artKey(_ fields: [String], width: CGFloat) -> String {
-        "artv5|" + ReaderArtIdentity.hash(fields + [
-            String(Int((width * 100).rounded())),
-            theme.rawValue, palette.signature, readerBackgroundKey,
-            String(fontSize), String(lineHeight), fontName,
-            String(UIScreen.main.scale),
-        ])
+        var parts: [String] = fields
+        parts.append(String(Int((width * 100).rounded())))
+        parts.append(theme.rawValue)
+        parts.append(palette.signature)
+        parts.append(readerBackgroundKey)
+        parts.append(String(fontSize))
+        parts.append(String(lineHeight))
+        parts.append(fontName)
+        parts.append("\(UIScreen.main.scale)")
+        return "artv5|" + ReaderArtIdentity.hash(parts)
     }
 
     private func inlineDpCardImage(_ cards: [DpCard], width: CGFloat, images: [String: UIImage]? = nil) -> UIImage? {
@@ -3079,7 +3083,7 @@ struct ReaderView: View {
                   let newIndex = fresh.firstIndex(where: { $0.title == currentTitle }) else { return }
             // 标题/地址变化的章节正文缓存失效：旧正文可能是换源/纠错前的版本。
             for i in differing {
-                ReaderCache.clearChapter(bookUrl: bookUrl, index: i, identity: provider?.commentCacheIdentity ?? "")
+                ReaderCache.clearChapter(bookUrl: bookUrl, index: i, identity: provider.commentCacheIdentity)
             }
             chapters = fresh
             ReaderCache.saveTOC(bookUrl: bookUrl, chapters: fresh)
@@ -3188,7 +3192,7 @@ struct ReaderView: View {
                 : cached.text
             if ReaderKeyPrompt.isPrompt(cachedText) {
                 // 旧缓存里是密钥占位：删掉这一章，继续走网络重试。
-                ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next, identity: provider?.commentCacheIdentity ?? "")
+                ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)
             } else {
                 applyContent(cachedText)
                 loadedBookUrl = book.bookUrl
@@ -3280,7 +3284,7 @@ struct ReaderView: View {
                     ? LocalDpParser.parse(cached.text).text
                     : cached.text
                 if ReaderKeyPrompt.isPrompt(cachedText) {
-                    ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next, identity: provider?.commentCacheIdentity ?? "")
+                    ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)
                 } else {
                     applyContent(cachedText)
                     loadedBookUrl = book.bookUrl
@@ -3527,7 +3531,7 @@ struct ReaderView: View {
                     discussionsTask = nil
                 }
             }
-            func isCurrent() -> Bool {
+            @MainActor func isCurrent() -> Bool {
                 !Task.isCancelled
                     && discussionsGeneration == generation
                     && chapter == index
@@ -3703,7 +3707,7 @@ struct ReaderView: View {
                     paragraphCommentsTask = nil
                 }
             }
-            func isCurrent() -> Bool {
+            @MainActor func isCurrent() -> Bool {
                 !Task.isCancelled
                     && paragraphCommentsGeneration == generation
                     && chapter == index
@@ -4236,6 +4240,7 @@ struct ReaderView: View {
         guard provider.book.bookUrl == providerBookUrl else { return }
 
         if let dpResult {
+            var dpResult = dpResult
             let markers = DpMarker.normalized(dpResult.markers)
             let cards = provider.kind == .server ? DpCard.normalized(dpResult.cards) : []
             dpResult = DpCommentsResult(markers: markers, cards: cards,
