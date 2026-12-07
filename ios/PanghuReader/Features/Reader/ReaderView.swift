@@ -83,6 +83,9 @@ struct ReaderView: View {
     @State private var syncBanner: String?
     @State private var bannerTask: Task<Void, Never>?
     @State private var dpMarkers: [DpMarker] = []
+    /// sortedMarkers 的缓存盒子（PF-07）：盒子是引用类型，@State 只存引用，
+    /// 缓存在结构体反复重建的 body 求值之间保持有效。
+    @State private var sortedMarkersBox = SortedMarkersBox()
     @State private var dpCards: [DpCard] = []
     @State private var dpCardImages: [String: UIImage] = [:]
     @State private var dpBubbleFrames: [Int: CGRect] = [:]
@@ -226,20 +229,22 @@ struct ReaderView: View {
     }
 
     /// 段评标记去重并按段落顺序排好，气泡/章末/全部段评都用它，避免重复段落导致顺序乱。
-    private var sortedMarkers: [DpMarker] {
-        var counts: [Int: Int] = [:]
-        for marker in dpMarkers {
-            counts[marker.paragraph, default: 0] += marker.count
-        }
-        return counts
-            .map { entry in
-                DpMarker(
-                    paragraph: entry.key,
-                    count: entry.value,
-                    url: dpMarkers.first { $0.paragraph == entry.key }?.url
-                )
-            }
-            .sorted { $0.paragraph < $1.paragraph }
+    /// PF-07：结果缓存进盒子——dpMarkers 只在段评回包/清章时变，访问却极频
+    ///（curlLayoutBody、plainOffset 每段一次）。盒子用数组 == 做失效判断
+    ///（DpMarker 是 Hashable，逐元素比较 O(M) 且常量极小），命中直接返回，
+    /// 不再每访问一次就重建 dict + 线性扫 + 排序。
+    private var sortedMarkers: [DpMarker] { sortedMarkersBox.markers(for: dpMarkers) }
+
+    /// 段号 → marker / 卡片组 / 讨论：每轮循环只建一次、循环内 O(1) 查（PF-07）。
+    /// 注意它们是计算属性，每次访问都重建——调用方每轮只取一次，不要每段取一次。
+    private var markerByParagraph: [Int: DpMarker] {
+        Dictionary(uniqueKeysWithValues: sortedMarkers.map { ($0.paragraph, $0) })
+    }
+    private var cardsByParagraph: [Int: [DpCard]] {
+        Dictionary(grouping: dpCards, by: \.paragraph)
+    }
+    private var discussionByParagraph: [Int: ParagraphDiscussion] {
+        Dictionary(uniqueKeysWithValues: discussions.map { ($0.marker.paragraph, $0) })
     }
     private var progressFraction: Double {
         guard !chapters.isEmpty else { return 0 }
@@ -838,24 +843,30 @@ struct ReaderView: View {
             }
         }
 
+        // PF-07：三张表每轮只建一次，循环内 O(1) 查；原来每段各做一次
+        // first(where:)/filter 线性扫，是 O(P·M) 起步的重复计算。
+        let markers = markerByParagraph
+        let cards = cardsByParagraph
+        let discussionsByParagraph = discussionByParagraph
+
         for (offset, paragraph) in paragraphs.enumerated() {
             appendText(paragraph, paragraph: offset)
-            if let marker = sortedMarkers.first(where: { $0.paragraph == offset }) {
+            if let marker = markers[offset] {
                 appendText(" 💬\(marker.count)/\(offset)", paragraph: offset)
             }
-            let paragraphCards = dpCards.filter { $0.paragraph == offset }
+            let paragraphCards = cards[offset] ?? []
             if let image = inlineDpCardImage(paragraphCards, width: cardWidth) {
                 cardImages[offset] = image
                 cardIdentities[offset] = "dp:" + CurlLayoutDiskCache.stableHash(paragraphCards.map(\.src).joined(separator: "|"))
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
-            } else if let discussion = discussions.first(where: { $0.marker.paragraph == offset }),
+            } else if let discussion = discussionsByParagraph[offset],
                       let hot = discussion.hot,
                       let image = godCommentImage(hot, width: cardWidth) {
                 cardImages[offset] = image
                 cardIdentities[offset] = "god:\(hot.id)"
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             } else if !paragraphCards.isEmpty
-                        || discussions.contains(where: { $0.marker.paragraph == offset && $0.hot != nil }) {
+                        || discussionsByParagraph[offset]?.hot != nil {
                 // 有卡片数据但图还没出来：这次排的是无卡片版，别写入磁盘缓存。
                 cardsPending = true
             }
@@ -2083,38 +2094,38 @@ struct ReaderView: View {
     /// 两段之间出现（章末没有）；段评气泡按实际拼入的 " 💬{count}/{段号}" 全长计
     /// （6–12 个 UTF-16 单位，随数字位数变，不是固定 2）；神评卡片按实际拼入的
     /// "\n\u{0003}CARD{段号}\u{0003}" 全长计（8–11 个单位，不是固定 2）。
-    /// 卡片只在图真正能渲染时才进正文（见 hasInlineCardMarker）：图未到时
-    /// curlLayoutBody 不拼 CARD 标记，这里也不计长度，否则锚点偏大。
-    /// 只做恢复/保存的换算，不参与排版。
+    /// 卡片只在图真正能渲染时才进正文：图未到时 curlLayoutBody 不拼 CARD 标记，
+    /// 这里也不计长度，否则锚点偏大。只做恢复/保存的换算，不参与排版。
     private func plainOffset(ofParagraph paragraph: Int) -> Int {
         let p = max(0, min(paragraph, paragraphs.count))
+        // PF-07：查表一次建好再循环——原来每段调一次 sortedMarkers（全量重建）
+        // 加一次逐段扫 dpCards 的卡片入版判断，是 O(P·M) 的重复计算。
+        let markers = markerByParagraph
+        // 与 curlLayoutBody 完全一致的卡片入版判断：只有卡片图真正能渲染出来，
+        // 正文里才有 CARD 标记。段评卡片要求全部原图已在 dpCardImages 里
+        //（inlineDpCardImage 的放行条件）；神评卡片是本地渲染、无需等图，
+        // 有 hot 讨论即入版。
+        var cardParagraphs = Set<Int>()
+        for (paragraph, cards) in cardsByParagraph where !cards.isEmpty {
+            if cards.allSatisfy({ dpCardImages[$0.src] != nil }) {
+                cardParagraphs.insert(paragraph)
+            }
+        }
+        for discussion in discussions where discussion.hot != nil {
+            cardParagraphs.insert(discussion.marker.paragraph)
+        }
         var offset = 0
         for i in 0..<p {
             offset += (paragraphs[i] as NSString).length
-            if let marker = sortedMarkers.first(where: { $0.paragraph == i }) {
+            if let marker = markers[i] {
                 offset += (" 💬\(marker.count)/\(i)" as NSString).length
             }
-            if hasInlineCardMarker(at: i) {
+            if cardParagraphs.contains(i) {
                 offset += ("\n\u{0003}CARD\(i)\u{0003}" as NSString).length
             }
             if i + 1 < paragraphs.count { offset += 1 } // 段间 "\n"
         }
         return offset
-    }
-
-    /// 与 curlLayoutBody 完全一致的卡片入版判断：只有卡片图真正能渲染出来，
-    /// 正文里才有 CARD 标记。段评卡片要求全部原图已在 dpCardImages 里
-    /// （inlineDpCardImage 的放行条件）；神评卡片是本地渲染、无需等图，
-    /// 有 hot 讨论即入版。图还没到时正文里没有标记，这里也不计长度。
-    private func hasInlineCardMarker(at paragraph: Int) -> Bool {
-        var hasCards = false
-        var allImagesReady = true
-        for card in dpCards where card.paragraph == paragraph {
-            hasCards = true
-            if dpCardImages[card.src] == nil { allImagesReady = false }
-        }
-        if hasCards, allImagesReady { return true }
-        return discussions.contains(where: { $0.marker.paragraph == paragraph && $0.hot != nil })
     }
 
     /// 旋转/分屏导致阅读区尺寸变化：滚动模式按顶段恢复（分页模式走分页器的
@@ -3335,6 +3346,36 @@ private final class OffsetsBox {
 
 private final class GodCommentImageCache {
     static let shared = NSCache<NSString, UIImage>()
+}
+
+/// sortedMarkers 的缓存盒子（PF-07）：重建逻辑与旧计算属性完全一致
+///（去重计数 + 取每段第一个 marker 的 url + 按段号排序），只是重建时机
+/// 从“每次访问”改为“dpMarkers 变化时”。
+private final class SortedMarkersBox {
+    private var source: [DpMarker] = []
+    private var result: [DpMarker] = []
+    private var valid = false
+
+    func markers(for dpMarkers: [DpMarker]) -> [DpMarker] {
+        if valid, source == dpMarkers { return result }
+        var counts: [Int: Int] = [:]
+        for marker in dpMarkers {
+            counts[marker.paragraph, default: 0] += marker.count
+        }
+        let built = counts
+            .map { entry in
+                DpMarker(
+                    paragraph: entry.key,
+                    count: entry.value,
+                    url: dpMarkers.first { $0.paragraph == entry.key }?.url
+                )
+            }
+            .sorted { $0.paragraph < $1.paragraph }
+        source = dpMarkers
+        result = built
+        valid = true
+        return built
+    }
 }
 
 private struct ScrollOffsetKey: PreferenceKey {
