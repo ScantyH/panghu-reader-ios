@@ -28,6 +28,22 @@ final class CurlChapterLayout {
     let palette: ReaderPalette?
     let pages: [CurlPage]
     let textLength: Int
+    /// 1.9.98：本章行内气泡附件（段号 → 附件），init 时枚举 storage 一次建成。
+    /// withBackground 复用同一份 storage 时登记的是同一批附件对象，
+    /// 揭示进度天然共享；新排版（新 storage）则从 0 开始，由 Coordinator
+    /// 按已揭示状态整批置满，不重播淡入。
+    let bubbleAttachments: [Int: DpBubbleAttachment]
+
+    /// 把指定段的气泡揭示进度置为 progress（0…1），返回是否找到附件。
+    /// 只改附件的透明度图、不改 bounds，layoutManager 不重新排版；
+    /// 调用方负责对可见页 setNeedsDisplay。快照里没有的段（本章无槽位）
+    /// 返回 false，调用方直接跳过——评论到了也不在本章现排。
+    @discardableResult
+    func setBubbleReveal(_ paragraph: Int, progress: CGFloat) -> Bool {
+        guard let attachment = bubbleAttachments[paragraph] else { return false }
+        attachment.revealProgress = min(1, max(0, progress))
+        return true
+    }
 
     /// 这一页正文第一行的实际顶部：各页统一用常规上边距。
     /// 1.9.96：标题进正文流——标题是第 1 页正文的第一行，不再给浮层
@@ -105,64 +121,6 @@ final class CurlChapterLayout {
         return CGPoint(x: point.x - left, y: point.y - top)
     }
 
-    /// 段落末尾气泡在指定页上的锚点（页视图坐标系）：返回末行行框，
-    /// x 为末字形右缘、y 为行顶、height 为行高。段落末行不在该页上时返回 nil。
-    /// 纯正文排版下 storage 与正文一一对应，plain 偏移可直接换算字形位置；
-    /// 换算口径与 CurlTextPageView.draw 的绘制变换一致（水平偏移 + 行间距均摊）。
-    /// 调用方（ReaderView 覆盖层）按此行框把气泡贴在末字形之后，不参与排版。
-    /// 1.9.94：`end` 是段落末字符的 plain 偏移（含端点，与
-    /// curlParagraphLastCharOffset / Top-3 的 total - 1 同口径）——旧实现
-    /// 又减 1，锚点落在倒数第二个字形上；末两字跨行时锚点整整错一行，
-    /// 气泡就贴到段落中间行甚至压字上（1.9.93 录屏 f_040/f_100）。
-    func bubbleLineRect(plainEndOffset end: Int, on page: CurlPage, bounds: CGSize) -> CGRect? {
-        guard end >= 0, end < storage.length else { return nil }
-        let glyphIndex = layoutManager.glyphIndexForCharacter(at: end)
-        guard NSLocationInRange(glyphIndex, page.glyphRange) else { return nil }
-        let lines = renderedLines(for: page)
-        guard let first = lines.first,
-              let lineOffset = lines.firstIndex(where: { NSLocationInRange(glyphIndex, $0.glyphRange) }) else { return nil }
-        let line = lines[lineOffset]
-        let glyphRect = layoutManager.boundingRect(
-            forGlyphRange: NSRange(location: glyphIndex, length: 1), in: textContainer)
-        let gap = lineGapExtra(for: page, lines: lines, boundsHeight: bounds.height)
-        let x = horizontalOffset(for: bounds.width) + glyphRect.maxX
-        let y = topInset(for: page) + (line.rect.minY - first.rect.minY) + CGFloat(lineOffset) * gap
-        return CGRect(x: x, y: y, width: 0, height: line.rect.height)
-    }
-
-    /// 段落末行之后一行的信息（页视图坐标系）：下一行的字形带与最右字形 x。
-    /// 末行已是页内最后一行时返回 nil。调用方（ReaderView 覆盖层）用它判断
-    /// 行下气泡会不会压到下一行正文——下一行文本够不到气泡左缘才能贴行下。
-    /// 口径与 bubbleLineRect 同一套变换（水平偏移 + 行间距均摊）。
-    /// 1.9.94：`end` 与 bubbleLineRect 同口径（末字符偏移，含端点），不再减 1。
-    struct CurlNextLine {
-        /// 下一行字形带顶边（页视图坐标）。
-        var top: CGFloat
-        /// 下一行字形带底边（页视图坐标）。
-        var bottom: CGFloat
-        /// 下一行最右字形右缘（页视图坐标）。
-        var maxX: CGFloat
-    }
-
-    func nextLine(afterPlainEndOffset end: Int, on page: CurlPage, bounds: CGSize) -> CurlNextLine? {
-        guard end >= 0, end < storage.length else { return nil }
-        let glyphIndex = layoutManager.glyphIndexForCharacter(at: end)
-        guard NSLocationInRange(glyphIndex, page.glyphRange) else { return nil }
-        let lines = renderedLines(for: page)
-        guard let first = lines.first,
-              let lineOffset = lines.firstIndex(where: { NSLocationInRange(glyphIndex, $0.glyphRange) }),
-              lineOffset + 1 < lines.count else { return nil }
-        let next = lines[lineOffset + 1]
-        let used = layoutManager.boundingRect(forGlyphRange: next.glyphRange, in: textContainer)
-        let gap = lineGapExtra(for: page, lines: lines, boundsHeight: bounds.height)
-        let y = topInset(for: page) + (next.rect.minY - first.rect.minY) + CGFloat(lineOffset + 1) * gap
-        return CurlNextLine(
-            top: y,
-            bottom: y + next.rect.height,
-            maxX: horizontalOffset(for: bounds.width) + used.maxX
-        )
-    }
-
     /// 背景只影响绘制、不影响分页（PF-09）：同一份排版换背景时，
     /// 复用同一份 storage/layoutManager/textContainer/pages，只换背景字段，不重新分页。
     func withBackground(image: UIImage?, dim: Double) -> CurlChapterLayout {
@@ -200,6 +158,57 @@ final class CurlChapterLayout {
         self.palette = palette
         self.pages = pages
         self.textLength = storage.length
+        var found: [Int: DpBubbleAttachment] = [:]
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length), options: []) { value, _, _ in
+            if let bubble = value as? DpBubbleAttachment {
+                found[bubble.paragraph] = bubble
+            }
+        }
+        self.bubbleAttachments = found
+    }
+}
+
+/// 段评气泡的行内附件（1.9.98）：气泡是排版文本里的一个字符，随段落
+/// 末行一起排版，永不压字。baseImage 是开章快照的条数渲出的位图；
+/// 揭示动画只改透明度、不改 bounds，所以淡入不触发布局。
+/// 绘制时 layoutManager 调 image(forBounds:...) 取图——这里按揭示进度
+/// 返回带透明度的版本；进度 0 时返回全透明图（槽位仍占排版位置，
+/// 画出来什么都没有，不留“有字没气泡”的错位）。
+final class DpBubbleAttachment: NSTextAttachment {
+    let paragraph: Int
+    let baseImage: UIImage
+    /// 揭示进度 0…1：0 全透明、1 全显。只影响绘制取图，不影响排版。
+    var revealProgress: CGFloat = 0
+    /// 按 0.05 步进缓存的淡入图：动画 5 步只渲 5 张，不每帧重渲。
+    private var fadedCache: [Int: UIImage] = [:]
+
+    init(paragraph: Int, baseImage: UIImage) {
+        self.paragraph = paragraph
+        self.baseImage = baseImage
+        super.init(data: nil, ofType: nil)
+        self.image = baseImage
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?, characterIndex charIndex: Int) -> UIImage? {
+        let progress = min(1, max(0, revealProgress))
+        if progress >= 1 { return baseImage }
+        let step = Int((progress * 20).rounded())
+        if let cached = fadedCache[step] { return cached }
+        let rendered = Self.faded(baseImage, alpha: CGFloat(step) / 20)
+        fadedCache[step] = rendered
+        return rendered
+    }
+
+    private static func faded(_ image: UIImage, alpha: CGFloat) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+            // alpha 0 时画出来就是全透明同尺寸图，占位还在。
+            image.draw(at: .zero, blendMode: .normal, alpha: alpha)
+        }
     }
 }
 
@@ -320,8 +329,9 @@ struct CurlPageConfig {
                 withAttributes: [.font: font, .foregroundColor: color]
             )
         }
-        let attachment = NSTextAttachment()
-        attachment.image = image
+        // 1.9.98：气泡附件——揭示动画只改透明度图、不改 bounds，
+        // 淡入不触发布局；段号记在附件上，供揭示登记用。
+        let attachment = DpBubbleAttachment(paragraph: paragraph, baseImage: image)
         attachment.bounds = CGRect(x: 0, y: -(height - font.lineHeight) / 2, width: width, height: height)
         let attributed = NSMutableAttributedString(attachment: attachment)
         attributed.addAttribute(.link, value: "panghu-dp://\(count)/\(paragraph)", range: NSRange(location: 0, length: attributed.length))
@@ -581,10 +591,13 @@ enum CurlPaginator {
         // v15：标题进正文流、热评/本章说卡片恢复内联（1.9.96）——排版
         // 文本从纯正文变成标题前缀 + CARD 标记文本，浮层标题预留已删，
         // 旧快照必须失效。
+        // v16：段评气泡行内化（1.9.98）——排版文本在段末拼 💬 标记，
+        // makeAttributed 把它换成气泡附件，字形范围与页边界都变了，
+        // 旧快照必须失效。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v15|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
+        let key = "v16|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
             // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。
@@ -885,8 +898,9 @@ enum CurlPaginator {
         // 只是末两页断行位置变了。末页本身已是最后一页，
         // 行间距均摊为 0，均分后两页仍按各自首行顶部排列。
         // 1.9.92：2 页章也均分——先算容量：前半必须塞得进第一页
-        // （带标题预留，容量 maxRows - reserveRows），后半塞得进普通页
-        // （容量 maxRows）；均分后超页就不做，宁可留白页也不把正文裁掉。
+        // （1.9.96 起各页容量一致，都是 maxRows，不再扣标题预留），
+        // 后半塞得进普通页（容量 maxRows）；均分后超页就不做，
+        // 宁可留白页也不把正文裁掉。
         if pages.count >= 2 {
             let lastPage = pages[pages.count - 1]
             let prevPage = pages[pages.count - 2]
@@ -903,11 +917,13 @@ enum CurlPaginator {
                 layoutManager.enumerateLineFragments(forGlyphRange: combined) { rect, _, _, glyphRange, _ in
                     fragments.append((glyphRange, rect))
                 }
+                // 1.9.98：1.9.96 删 reserveRows 时漏了这里——各页容量
+                // 早就一致（标题进流后第一页不再扣预留），2 页章的前半
+                // 页容量就是 maxRows，不再减不存在的 reserveRows。
+                // （此前引用了已删的标识符，编不过；本版顺手修掉。）
                 if fragments.count >= 2 {
                     let split = fragments.count / 2
-                    // 2 页章的前半页就是第一页（容量 maxRows - reserveRows）；
-                    // 3 页以上时前半是中间页（容量 maxRows）。
-                    let prevCapacity = pages.count == 2 ? maxRows - reserveRows : maxRows
+                    let prevCapacity = maxRows
                     if split <= prevCapacity, fragments.count - split <= maxRows {
                         let firstGlyphEnd = NSMaxRange(fragments[split - 1].glyphRange)
                         let secondGlyphStart = fragments[split].glyphRange.location
@@ -994,14 +1010,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
     /// 段评/卡片/讨论数据指纹（段数、卡片数、讨论数、卡片图数）：只改讨论内容时
     /// 正文 layout 不变、页数也不变，但章末 Top-3 卡片的内容变了，同样要重建。
     let contentRevision: String
-    /// 翻页进行中状态变化：外层在翻页动画期间把覆盖层气泡藏起来，
-    /// 避免旧页气泡浮在卷起的页面上；动画结束（或 3 秒自愈）后恢复。
-    let onTurningChanged: (Bool) -> Void
-    /// 1.9.94：分页器当前实际显示的章节键（Coordinator 在 rebuild 真正
-    /// 执行时异步回写，暂存未执行时不写）。外层气泡覆盖层只在它等于当前章
-    /// 时才显示——重建被暂存/遗弃期间分页器仍画旧章，气泡绝不能按新章
-    /// 排版往旧正文上贴（1.9.93 录屏 f_040/f_100/f_131 的压字根因之一）。
-    @Binding var displayedChapterKey: String
+    /// 1.9.98：已揭示的行内气泡段号（外层 revealedCommentParagraphs）。
+    /// Coordinator 据此做逐段淡入；布局换了整批直接置满，不重播。
+    let revealedBubbles: Set<Int>
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1098,8 +1109,12 @@ struct CurlPagerView: UIViewControllerRepresentable {
             return
         }
         let target = currentIndex < 0 ? max(0, pages.count - 1) : currentIndex
+        // 1.9.98：行内气泡揭示——外层 revealedCommentParagraphs 变了就
+        // 在这里跟进淡入；重建分支已在 rebuild 末尾跟进过一次，这里
+        // 只处理无重建的常规路径（评论到达）。
         // 注意：不要把下面 sync(animated: false) 改成 true——sync 同时服务
         // 定位／重排恢复，那些场景一旦带动画每次重排都会无故卷一页。
+        context.coordinator.applyRevealedBubbles(revealedBubbles, animated: true)
         context.coordinator.sync(to: target, animated: false)
     }
 
@@ -1112,13 +1127,12 @@ struct CurlPagerView: UIViewControllerRepresentable {
         var turning = false
         var turnStartedAt: Date?
 
-        /// 翻页状态唯一入口：改 flag 的同时通知外层（覆盖层气泡翻页时隐藏），
-        /// 避免某处直接赋值漏通知、气泡永久消失。
+        /// 翻页状态唯一入口：只改 flag 与计时。1.9.98 前这里还通知外层
+        /// 在翻页动画期间藏覆盖层气泡——气泡已进流、不再需要藏，回调已删。
         private func setTurning(_ value: Bool) {
             guard turning != value else { return }
             turning = value
             turnStartedAt = value ? Date() : nil
-            parent.onTurningChanged(value)
         }
 
         private var boundaryTurning = false
@@ -1171,6 +1185,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
         var layoutIdentity: ObjectIdentifier?
         var layoutPageStarts: [Int] = []
         var contentRevision = ""
+        /// 1.9.98：行内气泡揭示的已跟进状态——上次应用到的段号集合与布局标识。
+        /// 布局换了整批直接置满；同布局只跟进新增段，逐只淡入。
+        var lastRevealedBubbles: Set<Int> = []
+        var lastBubbleLayout: ObjectIdentifier?
 
         var pageCount: Int { pageList.count }
 
@@ -1194,14 +1212,6 @@ struct CurlPagerView: UIViewControllerRepresentable {
             self.layoutIdentity = ObjectIdentifier(parent.layout)
             self.layoutPageStarts = pages.map(\.start)
             self.contentRevision = parent.contentRevision
-            // 1.9.94：重建真正执行时才回写显示章节键（异步，外层据此决定
-            // 气泡覆盖层能不能显示）。暂存分支不写——分页器仍画旧章时，
-            // 显示键必须留在旧章，气泡才不会按新章排版贴到旧正文上。
-            let displayedKey = incomingKey
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.parent.displayedChapterKey = displayedKey
-            }
             pageList = pages
             pageControllers.removeAll()
             guard let controller, !pages.isEmpty else { return }
@@ -1228,6 +1238,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
                     }
                     self.finishTurn()
                 }
+                // 1.9.98：新布局的气泡按已揭示状态直接置满（跨章翻页不重播淡入）。
+                applyRevealedBubbles(parent.revealedBubbles, animated: false)
                 return
             }
 
@@ -1254,6 +1266,63 @@ struct CurlPagerView: UIViewControllerRepresentable {
                     self.parent.currentIndex = index
                     self.parent.onPageChanged(index, start)
                 }
+            }
+            // 1.9.98：新布局的气泡按已揭示状态直接置满（外观/尺寸重排不重播淡入）。
+            applyRevealedBubbles(parent.revealedBubbles, animated: false)
+        }
+
+        /// 1.9.98 行内气泡揭示：外层把已揭示段号集合传进来，这里只跟进
+        /// 增量；布局换了（新开章/外观重排）整批直接置满，不重播淡入。
+        /// 淡入只改附件透明度、不改 bounds，layoutManager 不重新排版。
+        func applyRevealedBubbles(_ revealed: Set<Int>, animated: Bool) {
+            let layout = parent.layout
+            let layoutID = ObjectIdentifier(layout)
+            if lastBubbleLayout != layoutID {
+                lastBubbleLayout = layoutID
+                lastRevealedBubbles = []
+                for paragraph in revealed {
+                    layout.setBubbleReveal(paragraph, progress: 1)
+                }
+                lastRevealedBubbles = revealed
+                refreshVisiblePages()
+                return
+            }
+            let newly = revealed.subtracting(lastRevealedBubbles)
+            guard !newly.isEmpty else { return }
+            lastRevealedBubbles = revealed
+            if !animated {
+                for paragraph in newly {
+                    layout.setBubbleReveal(paragraph, progress: 1)
+                }
+                refreshVisiblePages()
+                return
+            }
+            for paragraph in newly {
+                animateBubbleReveal(paragraph, layout: layout, layoutID: layoutID)
+            }
+        }
+
+        /// 单只气泡 0.25 秒淡入（5 步 × 50ms，与旧覆盖层 easeOut(0.25) 同口径；
+        /// 外层已按约 0.15 秒间隔逐段揭示，这里只负责单只的淡入）。
+        /// 每步改附件透明度并重绘可见页；布局换了或该段被取消揭示时停掉。
+        private func animateBubbleReveal(_ paragraph: Int, layout: CurlChapterLayout, layoutID: ObjectIdentifier) {
+            for step in 1...5 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(step) * 0.05) { [weak self] in
+                    guard let self,
+                          ObjectIdentifier(self.parent.layout) == layoutID,
+                          self.lastRevealedBubbles.contains(paragraph) else { return }
+                    layout.setBubbleReveal(paragraph, progress: CGFloat(step) / 5)
+                    self.refreshVisiblePages()
+                }
+            }
+        }
+
+        /// 可见页重绘：附件透明度改了只影响绘制，调 setNeedsDisplay 即可，
+        /// 不重建分页器、不重排。
+        private func refreshVisiblePages() {
+            guard let controller else { return }
+            for vc in controller.viewControllers ?? [] {
+                vc.view.setNeedsDisplay()
             }
         }
 

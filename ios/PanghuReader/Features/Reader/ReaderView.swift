@@ -233,13 +233,6 @@ struct ReaderView: View {
     @State private var turnOpacity: Double = 1
     @State private var turnForward = true
     @State private var curlPageIndex = 0
-    /// 卷页翻页动画进行中（CurlPagerView 回调）：覆盖层气泡翻页时隐藏，
-    /// 避免旧页气泡浮在卷起的页面上。
-    @State private var curlTurning = false
-    /// 1.9.94：分页器当前实际显示的章节键（CurlPagerView 在 rebuild 真正
-    /// 执行时异步回写）。气泡/本章说覆盖层只在它等于当前章时显示——
-    /// 重建被暂存/遗弃期间分页器仍画旧章，绝不能按新章排版贴气泡。
-    @State private var displayedCurlChapterKey = ""
     @State private var curlViewSize: CGSize = .zero
     @State private var discussionsLoadedChapter = -1
     @State private var boundaryRequest = 0
@@ -253,9 +246,10 @@ struct ReaderView: View {
     @State private var curlReflowRevision = 0
     /// 1.9.96：开章排版快照——开章时同步读盘上缓存拼出的一份评论/卡片
     /// 材料（段评标记/卡片、热评、Top-3 状态、卡片原图），只供分页器
-    /// body 构建与 plainOffset 用。评论到达只更新 live 态（气泡覆盖层、
-    /// 滚动模式、面板），绝不写这份快照、绝不碰分页器——当章排版只由
+    /// body 构建与 plainOffset 用。评论到达只更新 live 态（滚动模式、
+    /// 面板），绝不写这份快照、绝不碰分页器——当章排版只由
     /// 开章时这一份快照决定，网络数据引起的排版变化推迟到下一章。
+    /// 1.9.98：卷页气泡也是这份快照拼的——有标记的段在段末留气泡槽位。
     @State private var layoutExtrasSnapshot = LayoutExtrasSnapshot()
     /// 1.9.91 纯正文分页：页码/页数只由正文与排版参数决定，段评/热评/卡片图
     /// 不再进指纹——评论到了不再触发 .task 重跑与分页器重建，页码不再乱跳。
@@ -1214,25 +1208,14 @@ struct ReaderView: View {
     }
 
 
-    /// 1.9.91 纯正文分页：只拼段落文本（段间 "\n"），不拼气泡后缀、
-    /// 不拼热评卡片、不拼章末 Top-3——评论、卡片、本章说一律改走覆盖层
-    ///（卷页见 curlCommentOverlay，滚动见 content 里的段后视图），
-    /// 到了只贴上去，绝不改正文、不改页数、不改当前页。
-    /// size 参数保留（调用方签名不变），纯正文不再用它算卡片宽。
     /// 排版文本的标题前缀（1.9.96，第 5 条）：行首全角空格 + 章节名 +
     /// 两个换行。标题是正文流的第一段（段号 -1），makeAttributed 按
     /// config.title 把它排成粗体大字行。长度按 UTF-16 计，与 plain 系
-    /// 换算同口径。-1 气泡（标题段评入口）不拼进前缀，仍走覆盖层——
-    /// 气泡行内化是 1.9.98 的事。
+    /// 换算同口径。标题段气泡（-1）由 buildChapterLayoutBody 在标题后
+    /// 拼 💬 标记进流（1.9.98），不在这个纯前缀里。
     private static func titlePrefixText(title: String) -> String {
         guard !title.isEmpty else { return "" }
         return "　" + title + "\n\n"
-    }
-
-    /// 当前章标题前缀长度（UTF-16 字符数）：body 坐标与 plain 坐标的
-    /// 换算只差这一份；前缀只由标题决定，与快照/评论无关。
-    private var curlTitlePrefixLength: Int {
-        (Self.titlePrefixText(title: chapterTitle) as NSString).length
     }
 
     /// 排版快照指纹：决定 body 的快照输入（标记、卡片、热评内容、Top-3
@@ -1390,12 +1373,13 @@ struct ReaderView: View {
         return AvatarImageStore.shared.image(for: url)
     }
 
-    /// 卷页排版文本的唯一构建口径（1.9.96，第 4/5/7 条）：标题前缀 +
-    /// 段落文本 + CARD 标记。正式排版（curlLayoutBody）与预热
-    /// （prewarmLayout）共用这一份，两边 key 才能对上、预热才有效。
-    /// 输入只来自开章快照（正式）或预热时拉到的那份数据（预热）——
-    /// 评论到达不改这里，绝不重排。段评气泡（💬 后缀）不进流，
-    /// 仍走覆盖层（到 1.9.98 气泡行内化时再进流）。
+    /// 卷页排版文本的唯一构建口径（1.9.96，第 4/5/7 条；1.9.98 气泡进流）：
+    /// 标题前缀 + 段落文本 + 段末 💬 气泡标记 + CARD 标记。正式排版
+    /// （curlLayoutBody）与预热（prewarmLayout）共用这一份，两边 key
+    /// 才能对上、预热才有效。输入只来自开章快照（正式）或预热时拉到的
+    /// 那份数据（预热）——评论到达不改这里，绝不重排。段评气泡是排版
+    /// 文本里的 💬 标记，makeAttributed 把它换成气泡附件，随段末行
+    /// 一起排版；快照里没有的段不拼标记、不留槽位。
     private func buildChapterLayoutBody(
         paragraphs: [String],
         title: String,
@@ -1421,8 +1405,20 @@ struct ReaderView: View {
             }
         }
 
+        // PF-07：段评标记查表每轮只建一次，循环内 O(1) 查。
+        let markerByParagraph = Dictionary(
+            DpMarker.normalized(markers).map { ($0.paragraph, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
         // 标题前缀：正文流第一段（段号 -1），排成粗体大字行。
-        let titlePrefix = Self.titlePrefixText(title: title)
+        // 1.9.98：标题段气泡进流——贴在标题文字后、空行之前，随标题行
+        // 一起排版；快照里没有标题段评时不拼、不留槽位。
+        var titlePrefix = Self.titlePrefixText(title: title)
+        if !title.isEmpty,
+           let titleMarker = markerByParagraph[-1], titleMarker.count > 0 {
+            titlePrefix = "　" + title + "💬\(titleMarker.count)/-1" + "\n\n"
+        }
         let titlePrefixLength = (titlePrefix as NSString).length
         if !titlePrefix.isEmpty {
             appendText(titlePrefix, paragraph: -1)
@@ -1437,6 +1433,14 @@ struct ReaderView: View {
 
         for (offset, paragraph) in paragraphs.enumerated() {
             appendText(paragraph, paragraph: offset)
+            // 1.9.98：段评气泡进流——有段评的段在段末拼一个 💬 标记，
+            // makeAttributed 把它换成气泡附件，随段末行一起排版，永不压字。
+            // 只认开章快照：快照里没有的段（首次拉取、以前没缓存）本章
+            // 不留槽位，评论到了也不现排，等下一章或重排时再进流。
+            // 条数为 0 不拼——“0”气泡没有信息，点进去也是空面板。
+            if let marker = markerByParagraph[offset], marker.count > 0 {
+                appendText("💬\(marker.count)/\(offset)", paragraph: offset)
+            }
             // 段后卡片：热评卡优先、图卡兜底（与滚动模式同一口径）。
             // 只认传入的 sourceImages——图没到就不进流，不等、不重排。
             let paragraphCards = visibleCards(for: offset, from: cardsByParagraph[offset] ?? [])
@@ -1501,10 +1505,6 @@ struct ReaderView: View {
         config.cardsPending = cardsPending
         return config
     }
-
-    /// 当前章的分页器章节键（与 curlPager 传入的 chapterKey 同口径）：
-    /// 覆盖层门控用它比对分页器实际显示的章节键。
-    private var currentCurlChapterKey: String { "\(book.bookUrl)#\(index)" }
 
     private var curlPager: some View {
         let baseConfig = curlLayoutConfig(title: chapterTitle)
@@ -1586,7 +1586,10 @@ struct ReaderView: View {
                     },
                     onDpTap: { _, paragraph in
                         lastDPTap = Date()
-                        if let marker = sortedMarkers.first(where: { $0.paragraph == paragraph }) {
+                        // 1.9.98：点气泡先进 live 标记；快照有、live 还没有的段
+                        // （评论刚到、标记还没回填）用快照标记开面板，别点着没反应。
+                        if let marker = sortedMarkers.first(where: { $0.paragraph == paragraph })
+                            ?? DpMarker.normalized(layoutExtrasSnapshot.markers).first(where: { $0.paragraph == paragraph }) {
                             openDpPanel(marker)
                         }
                     },
@@ -1620,8 +1623,7 @@ struct ReaderView: View {
                         }
                     },
                     contentRevision: dpLayoutFingerprint,
-                    onTurningChanged: { curlTurning = $0 },
-                    displayedChapterKey: $displayedCurlChapterKey
+                    revealedBubbles: revealedCommentParagraphs
                 )
                 .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)-\(styleRevision)") {
                     // task id 显式加入 styleRevision（TH-M1）：外观/设置改动触发重排时，
@@ -1667,156 +1669,6 @@ struct ReaderView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.base)
         .ignoresSafeArea()
-        // 1.9.91 评论覆盖层：气泡贴在当前页段落末尾、本章说贴在末页空白处，
-        // 与正文分页完全脱钩——评论到了只在这里贴上去，不碰 layout、不改页数。
-        .overlay { curlCommentOverlay(layout: layout, pages: displayPages) }
-    }
-
-    /// 1.9.91 卷页模式评论覆盖层（问题 2/3）：气泡与本章说不再烤进 TextKit
-    /// 排版，改贴在正文页上方的 SwiftUI 层，与分页完全脱钩——
-    /// 评论到了只在这里出现/逐个淡入，不改 layout、不改总页数、不改当前页。
-    /// 定位用 CurlChapterLayout.bubbleLineRect：与 CurlTextPageView.draw
-    /// 同一套容器→屏幕变换（水平偏移 + pageTopInset + 行 gap），
-    /// 段落末行末字形的右下方就是气泡锚点。
-    /// 翻页动画期间隐藏（curlTurning），避免气泡跟着旧页残影走；
-    /// 气泡样式与滚动模式段后气泡同一套（dpCountText + DpBubbleShape 玻璃气泡）。
-    private func curlCommentOverlay(layout: CurlChapterLayout, pages: [CurlPage]) -> some View {
-        GeometryReader { proxy in
-            let bounds = proxy.size
-            let pageIndex = min(max(0, curlPageIndex), max(0, pages.count - 1))
-            ZStack(alignment: .topLeading) {
-                // 1.9.94 门控：只在分页器实际显示的就是当前章时贴气泡——
-                // 重建被暂存/遗弃期间分页器仍画旧章，当前章的锚点贴上去
-                // 就是压字（1.9.93 录屏 f_040/f_100/f_131）。对不上时宁可
-                // 不显示气泡，也绝不压字；重建执行后回写即恢复显示。
-                if !curlTurning, !pages.isEmpty, pageIndex < pages.count,
-                   displayedCurlChapterKey == currentCurlChapterKey {
-                    let page = pages[pageIndex]
-                    ForEach(curlOverlayMarkers(), id: \.paragraph) { marker in
-                        let endOffset = curlParagraphLastCharOffset(marker.paragraph)
-                        if let rect = layout.bubbleLineRect(
-                            plainEndOffset: endOffset,
-                            on: page, bounds: bounds
-                        ) {
-                            let placement = curlBubblePlacement(
-                                lineRect: rect,
-                                nextLine: layout.nextLine(afterPlainEndOffset: endOffset, on: page, bounds: bounds),
-                                bounds: bounds, layout: layout
-                            )
-                            Button {
-                                lastDPTap = Date()
-                                dpPanelQuote = marker.paragraph == -1 ? chapterTitle
-                                    : (paragraphs.indices.contains(marker.paragraph)
-                                        ? paragraphs[marker.paragraph] : "")
-                                dpPanelTarget = marker
-                            } label: {
-                                if placement.compact {
-                                    // 小数字芯片（模板式）：末行与下一行都写满、行下也
-                                    // 没空位时才用，只占行尾一小截，不盖两行正文。
-                                    Text(Self.dpCountText(marker.count))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(palette.accent)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(palette.accent.opacity(0.16), in: Capsule())
-                                        .overlay(Capsule().strokeBorder(palette.accent.opacity(0.5)))
-                                } else {
-                                    Text(Self.dpCountText(marker.count))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.accent)
-                                        .padding(.horizontal, 10)
-                                        .padding(.top, 5)
-                                        .padding(.bottom, 11)
-                                        .panghuGlass(shape: DpBubbleShape(), tint: palette.glassTint)
-                                        .overlay(DpBubbleShape().strokeBorder(palette.accent.opacity(0.55)))
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            // 落点见 curlBubblePlacement：全尺寸气泡只落在确认无正文
-                            // 的位置（同行行尾空白或行下空白），不再“宁可轻压正文也不出页”。
-                            .position(placement.center)
-                            .opacity(isCommentRevealed(marker.paragraph) ? 1 : 0)
-                            .scaleEffect(isCommentRevealed(marker.paragraph) ? 1 : 0.6)
-                            .animation(.easeOut(duration: 0.25), value: isCommentRevealed(marker.paragraph))
-                        }
-                    }
-                }
-            }
-            .frame(width: bounds.width, height: bounds.height)
-        }
-        .allowsHitTesting(!curlTurning)
-    }
-
-    /// 段号合法的气泡标记：标题段（-1）与正文段（0..<段数）。
-    /// 1.9.96：标题进正文流，-1 气泡也随标题进覆盖层（锚在标题末字，
-    /// 见 curlParagraphLastCharOffset），不再挂在已删的 chapterHUD 上。
-    /// 页筛选不在这里做：body 字符偏移（UTF-16）与 glyphRange 长度不能
-    /// 直接混算（emoji 一个字形占 2 个 UTF-16 单位），页内判断交给
-    /// bubbleLineRect——末字符不在该页上时它返回 nil，循环里的 if let 过滤掉。
-    private func curlOverlayMarkers() -> [DpMarker] {
-        sortedMarkers.filter { marker in
-            marker.paragraph == -1
-                || (marker.paragraph >= 0 && marker.paragraph < paragraphs.count)
-        }
-    }
-
-    /// 段落末字符的 body 偏移（UTF-16 坐标，与 plainOffset 同系）：
-    /// 段首 body 偏移 + 本段 UTF-16 长度 - 1。
-    /// 不用 plainOffset(p+1)-1——多段章里那会落在段间 "\n" 上。
-    /// 标题段（-1）：标题末字在 body 里的偏移 = 标题 UTF-16 长度
-    /// （前缀 "　" 占 1 位，标题字从 1 开始，末字在 1 + len - 1 = len）。
-    private func curlParagraphLastCharOffset(_ paragraph: Int) -> Int {
-        if paragraph == -1 {
-            return (chapterTitle as NSString).length
-        }
-        guard paragraphs.indices.contains(paragraph) else { return 0 }
-        return plainOffset(ofParagraph: paragraph)
-            + (paragraphs[paragraph] as NSString).length - 1
-    }
-
-    /// 卷页气泡落点（1.9.92 防压字）：`lineRect` 是段落末行行框
-    /// （x 为末字形右缘、y 为行顶、height 为行高），`nextLine` 是同页下一行
-    /// （无下一行表示末行已是页内最后一行）。按顺序找第一个不压字的位置：
-    /// 1. 同行右侧放整气泡——末行通常没写满，行尾空白处没有正文；
-    /// 2. 行下空白放整气泡——下一行文本够不到气泡左缘，或末行在页底且下方够高；
-    /// 3. 同行右侧放小数字芯片——末行尾部只剩一点空位；
-    /// 4. 末行在页底时行下边距放小芯片——下方是空白边距，无正文可压；
-    /// 5. 兜底：小芯片贴同行右缘——只有末行与下一行都写满时才到这里，
-    /// 芯片最多轻触末字形尾缘，远小于旧的 64×32 玻璃气泡压两行正文。
-    /// 旧策略“宁可轻压正文也不出页”已废弃：全尺寸气泡只落在确认无正文的位置。
-    private func curlBubblePlacement(
-        lineRect rect: CGRect,
-        nextLine: CurlChapterLayout.CurlNextLine?,
-        bounds: CGSize,
-        layout: CurlChapterLayout
-    ) -> (center: CGPoint, compact: Bool) {
-        let textRight = layout.horizontalOffset(for: bounds.width) + layout.textContainer.size.width
-        let bubbleW: CGFloat = 64, bubbleH: CGFloat = 32
-        let chipW: CGFloat = 34, chipH: CGFloat = 20
-        let freeRight = textRight - rect.maxX
-        // 1. 同行右侧放整气泡：左右各留 6pt，上下与行对齐，落在行尾空白里。
-        if freeRight >= bubbleW + 6 {
-            return (CGPoint(x: rect.maxX + 6 + bubbleW / 2, y: rect.midY), false)
-        }
-        // 2. 行下空白放整气泡：右缘钳在页宽 -8；下一行文本够不到钳制后的
-        // 左缘才算安全；末行在页底时下方是空白边距，够高就能放。
-        let belowLeft = min(rect.maxX + 6, bounds.width - bubbleW - 8)
-        let belowBottom = rect.maxY + 4 + bubbleH
-        if belowBottom <= bounds.height - 8,
-           nextLine.map({ $0.maxX <= belowLeft }) ?? true {
-            return (CGPoint(x: belowLeft + bubbleW / 2, y: rect.maxY + 4 + bubbleH / 2), false)
-        }
-        // 3. 同行右侧放小芯片。
-        if freeRight >= chipW + 4 {
-            return (CGPoint(x: rect.maxX + 4 + chipW / 2, y: rect.midY), true)
-        }
-        // 4. 末行在页底：行下边距放小芯片（下方空白，无正文可压）。
-        if nextLine == nil, bounds.height - rect.maxY >= chipH + 4 {
-            let chipCenterX = min(rect.maxX + 4 + chipW / 2, bounds.width - chipW / 2 - 8)
-            return (CGPoint(x: chipCenterX, y: rect.maxY + 2 + chipH / 2), true)
-        }
-        // 5. 兜底：小芯片贴同行右缘。
-        return (CGPoint(x: bounds.width - chipW / 2 - 8, y: rect.midY), true)
     }
 
     private func loadDpCardImages() {
@@ -3535,18 +3387,33 @@ struct ReaderView: View {
     }
 
     /// 1.9.90 评论动画展开：新到的气泡/卡片按段落从上往下逐个淡入展开
-    ///（缩放 0.6→1 + 透明度 0→1，间隔约 0.15 秒，总时长封顶约 1.2 秒）；
-    /// 1.9.91：卷页模式气泡是覆盖层视图（见 curlCommentOverlay），与滚动模式
-    /// 同一套逐个淡入，不再整页淡入。已展开过的不重播；换章由 applyContent 清掉状态。
+    ///（间隔约 0.15 秒，总时长封顶约 1.2 秒）；1.9.98：卷页气泡是行内
+    /// 附件，淡入由分页器 Coordinator 做（改附件透明度、不重排），滚动
+    /// 模式仍是 SwiftUI 视图透明度/缩放动画。已展开过的不重播；
+    /// 换章由 applyContent 清掉状态。
     private func revealNewCommentsAnimated() {
         let chapter = index
         let bookUrl = book.bookUrl
         commentRevealGeneration += 1
         let generation = commentRevealGeneration
         var pending: [Int] = []
-        if markerByParagraph[-1] != nil, !revealedCommentParagraphs.contains(-1) { pending.append(-1) }
-        for marker in sortedMarkers where marker.paragraph >= 0 && !revealedCommentParagraphs.contains(marker.paragraph) {
-            pending.append(marker.paragraph)
+        // 1.9.98：揭示名单 = live 标记 ∪ 快照标记。快照有槽位的段即使
+        // live 标记还没回填（或网络回来的标记变了），也要揭示——槽位已
+        // 在排版里占了位置，不揭示就留一个透明占位；显示的条数是快照数，
+        // 下次开章再按新快照纠正。Top-3 键只认 live 态，不进快照。
+        let snapshotParagraphs = Set(
+            DpMarker.normalized(layoutExtrasSnapshot.markers)
+                .filter { $0.count > 0 }
+                .map(\.paragraph)
+        )
+        let liveParagraphs = Set(sortedMarkers.map(\.paragraph))
+        if (markerByParagraph[-1] != nil || snapshotParagraphs.contains(-1)),
+           !revealedCommentParagraphs.contains(-1) {
+            pending.append(-1)
+        }
+        for paragraph in liveParagraphs.union(snapshotParagraphs).sorted()
+        where paragraph >= 0 && !revealedCommentParagraphs.contains(paragraph) {
+            pending.append(paragraph)
         }
         let top3Key = paragraphs.count
         if !sortedMarkers.isEmpty, !discussions.isEmpty, !revealedCommentParagraphs.contains(top3Key) {
@@ -3556,7 +3423,7 @@ struct ReaderView: View {
         // 滚动模式：评论是段后内流视图，到达时会把下方内容顶下去。先记下
         // 当前顶段的屏内位置，布局更新后按位移量补偿 scrollPosition，
         // 正在看的那段不动、不顶走当前页（锚点在 updateTopParagraph 里消费）。
-        // 卷页模式评论只走覆盖层，不改排版、不改页，这里不做任何事——
+        // 卷页模式评论是行内附件，不改排版、不改页，这里不做任何事——
         // 旧的整页先隐再淡入已删除：它是 d_028（5.7 秒）整页变暗的来源。
         if turnMode == "scroll" {
             scrollCommentAnchorParagraph = topParagraph
