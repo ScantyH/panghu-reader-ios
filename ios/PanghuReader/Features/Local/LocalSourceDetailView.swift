@@ -17,6 +17,8 @@ struct LocalSourceDetailView: View {
     @State private var checking = false
     @State private var checkResult: String?
     @State private var showVars = false
+    /// 书源自带的扩展内容（发现地址 / 登录地址 / 随源规则 / 扩展字段），只展示。
+    @State private var extensionItems: [SourcePack.ExtensionItem] = []
 
     var body: some View {
         Form {
@@ -46,6 +48,19 @@ struct LocalSourceDetailView: View {
                 TextField("备注（可留空）", text: $comment, axis: .vertical)
                     .lineLimit(2...6)
                 Button("保存备注") { saveComment() }
+            }
+
+            if !extensionItems.isEmpty {
+                Section("扩展") {
+                    ForEach(extensionItems) { item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(.caption2).foregroundStyle(.secondary)
+                            Text(item.value).font(.caption).textSelection(.enabled)
+                        }
+                    }
+                } footer: {
+                    Text("书源自带内容，随源导入导出；只展示，不改书源解析规则。")
+                }
             }
 
             Section {
@@ -152,6 +167,7 @@ struct LocalSourceDetailView: View {
             name = source.name
             key = OfflineSourceVars.key(for: source.bookSourceUrl)
             comment = Self.comment(from: source.rawJSON)
+            extensionItems = Self.extensionItems(from: source.rawJSON, sourceURL: source.bookSourceUrl)
         }
         .sheet(isPresented: $showJSON) {
             LocalSourceEditorView(source: source)
@@ -275,5 +291,15 @@ struct LocalSourceDetailView: View {
         guard let data = raw.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "" }
         return dict["bookSourceComment"] as? String ?? ""
+    }
+
+    /// 扩展板块：书源原始 JSON 里的扩展内容 + 随源附带的规则（只留本地规则列表里还存在的名）。
+    private static func extensionItems(from raw: String, sourceURL: String) -> [SourcePack.ExtensionItem] {
+        guard let data = raw.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        let currentNames = Set(LocalReplaceRulesStore.shared.rules.map(\.name))
+        let attached = SourcePack.attachedRuleNames(forSourceURL: sourceURL)
+            .filter { currentNames.contains($0) }
+        return SourcePack.extensionItems(from: dict, attachedRuleNames: attached)
     }
 }

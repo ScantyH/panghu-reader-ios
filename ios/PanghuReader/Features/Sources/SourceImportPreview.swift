@@ -6,7 +6,9 @@ struct SourceImportPreview: View {
     let items: [Any]
     let existingURLs: Set<String>
     let sourceLabel: String
-    let onImport: ([Any]) -> Void
+    /// 书源包里附带的替换规则（老格式没有，为空时不显示相关板块）。
+    let attachedRules: [ReplaceRule] = []
+    let onImport: ([Any], [ReplaceRule]) -> Void
 
     @State private var selected: Set<String> = []
     @State private var customGroup = false
@@ -15,6 +17,7 @@ struct SourceImportPreview: View {
     @State private var preserveGroup = true
     @State private var preserveEnabled = true
     @State private var showNotes = false
+    @State private var importRules = true
 
     private struct Row: Identifiable {
         let id: String
@@ -92,6 +95,23 @@ struct SourceImportPreview: View {
                     Toggle("保留原分组", isOn: $preserveGroup)
                     Toggle("保留原启用状态", isOn: $preserveEnabled)
                     Toggle("显示书源备注", isOn: $showNotes)
+                }
+
+                if !attachedRules.isEmpty {
+                    Section("附带的替换规则（\(attachedRules.count) 条）") {
+                        Toggle("同时导入附带的替换规则", isOn: $importRules)
+                        ForEach(attachedRules) { rule in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(rule.name).font(.subheadline)
+                                Text("/\(rule.pattern)/ → \(rule.replacement.isEmpty ? "（空）" : rule.replacement)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    } footer: {
+                        Text("只导入本机没有的规则，同名规则不覆盖已有规则。")
+                    }
                 }
 
                 Section("有效书源（\(validRows.count)）") {
@@ -211,7 +231,7 @@ struct SourceImportPreview: View {
             }
             return dict
         }
-        onImport(chosen)
+        onImport(chosen, importRules ? attachedRules : [])
         dismiss()
     }
 

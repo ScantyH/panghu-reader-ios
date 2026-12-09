@@ -16,6 +16,8 @@ struct SourceDetailView: View {
     @State private var message: String?
     @State private var name: String
     @State private var comment = ""
+    /// 书源自带的扩展内容（发现地址 / 登录地址 / 随源规则 / 扩展字段），只展示。
+    @State private var extensionItems: [SourcePack.ExtensionItem] = []
     /// PF-32：详情页拉到的规则 JSON 只取一次、缓存在这里：loadInfo 只为
     /// 读名字/备注，saveInfo 复用同一份，不再保存时重拉一次。
     /// 注意：名字初值已来自列表页传进的 BookSourceRow；备注不在
@@ -46,6 +48,19 @@ struct SourceDetailView: View {
                 TextEditor(text: $comment)
                     .frame(minHeight: 70)
                     .textInputAutocapitalization(.never)
+            }
+
+            if !extensionItems.isEmpty {
+                Section("扩展") {
+                    ForEach(extensionItems) { item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(.caption2).foregroundStyle(.secondary)
+                            Text(item.value).font(.caption).textSelection(.enabled)
+                        }
+                    }
+                } footer: {
+                    Text("书源自带内容，随源导入导出；只展示，不改书源解析规则。")
+                }
             }
 
             Section("书源地址") {
@@ -161,11 +176,23 @@ struct SourceDetailView: View {
         guard let client = session.client else { return }
         if let raw = cachedRaw {
             applyRawInfo(raw)
+            await loadExtensionItems(raw: raw)
             return
         }
         guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl) as? [String: Any] else { return }
         cachedRaw = raw
         applyRawInfo(raw)
+        await loadExtensionItems(raw: raw)
+    }
+
+    /// 扩展板块：书源原始 JSON 里的扩展内容 + 随源附带的规则（只留现在规则列表里还存在的名）。
+    private func loadExtensionItems(raw: [String: Any]) async {
+        guard let client = session.client else { return }
+        let current = (try? await client.replaceRules()) ?? []
+        let currentNames = Set(current.map(\.name))
+        let attached = SourcePack.attachedRuleNames(forSourceURL: source.bookSourceUrl)
+            .filter { currentNames.contains($0) }
+        extensionItems = SourcePack.extensionItems(from: raw, attachedRuleNames: attached)
     }
 
     private func applyRawInfo(_ raw: [String: Any]) {

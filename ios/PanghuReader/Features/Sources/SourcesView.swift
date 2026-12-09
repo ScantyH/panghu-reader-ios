@@ -114,9 +114,10 @@ struct SourcesView: View {
             SourceImportPreview(
                 items: payload.items,
                 existingURLs: Set(sources.map(\.bookSourceUrl)),
-                sourceLabel: payload.label
-            ) { chosen in
-                importTask = Task { await performImport(chosen) }
+                sourceLabel: payload.label,
+                attachedRules: payload.attachedRules
+            ) { chosen, rules in
+                importTask = Task { await performImport(chosen, attachedRules: rules) }
             }
         }
         .sheet(item: $editingSource) { source in
@@ -190,25 +191,27 @@ struct SourcesView: View {
                     // 后面的会覆盖前面的，用户最终只看到最后一个文件，前面静默丢失。
                     let parsed = await Task.detached(priority: .userInitiated) {
                         var allItems: [Any] = []
+                        var allRules: [ReplaceRule] = []
                         var labels: [String] = []
                         var failed: [String] = []
                         for url in urls {
                             do {
-                                let items = try Self.parseImportFile(url)
+                                let (items, rules) = try Self.parseImportFile(url)
                                 allItems.append(contentsOf: items)
+                                allRules.append(contentsOf: rules)
                                 labels.append(url.lastPathComponent)
                             } catch {
                                 failed.append(url.lastPathComponent)
                             }
                         }
-                        return (allItems, labels, failed)
+                        return (allItems, SourcePack.deduped(allRules), labels, failed)
                     }.value
-                    let (allItems, labels, failed) = parsed
+                    let (allItems, allRules, labels, failed) = parsed
                     if !allItems.isEmpty {
                         let label = labels.count == 1
                             ? labels[0]
                             : "\(labels.count) 个文件，共 \(allItems.count) 个书源"
-                        pendingImport = SourceImportPayload(items: allItems, label: label)
+                        pendingImport = SourceImportPayload(items: allItems, label: label, attachedRules: allRules)
                     }
                     if !failed.isEmpty {
                         message = "以下文件没有解析出书源，已跳过：\(failed.joined(separator: "、"))"
@@ -564,6 +567,11 @@ struct SourcesView: View {
                     Label("检测书源密钥", systemImage: "key.viewfinder")
                 }
                 Button {
+                    Task { await exportSources() }
+                } label: {
+                    Label("导出书源文件", systemImage: "square.and.arrow.up")
+                }
+                Button {
                     showGroupManager = true
                 } label: {
                     Label("管理分组", systemImage: "folder")
@@ -780,7 +788,8 @@ struct SourcesView: View {
 
     /// 解析单个书源文件（只解析、不弹预览），供多文件合并预览共用。
     /// PF-30：nonisolated，后台解析任务可直接调用，不触主线程。
-    private nonisolated static func parseImportFile(_ url: URL) throws -> [Any] {
+    /// 胖虎书源包会同时拆出附带的替换规则，老格式 rules 为空。
+    private nonisolated static func parseImportFile(_ url: URL) throws -> (items: [Any], rules: [ReplaceRule]) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
@@ -788,11 +797,11 @@ struct SourcesView: View {
               let json = try? JSONSerialization.jsonObject(with: normalizedData) else {
             throw LocalLibraryError.message("不是有效的书源 JSON（gzip/zip 备份请先在文件 App 解压）")
         }
-        let normalized = Self.normalizeSources(json)
-        guard !normalized.isEmpty else {
+        let (items, rules) = SourcePack.split(json)
+        guard !items.isEmpty else {
             throw LocalLibraryError.message("文件里没有可导入的书源")
         }
-        return normalized
+        return (items, rules)
     }
     private func importFromClipboard() async {
         guard let text = UIPasteboard.general.string,
@@ -805,11 +814,11 @@ struct SourcesView: View {
                   let json = try? JSONSerialization.jsonObject(with: data) else {
                 throw LocalLibraryError.message("剪贴板内容不是有效 JSON")
             }
-            let normalized = Self.normalizeSources(json)
+            let (normalized, rules) = SourcePack.split(json)
             guard !normalized.isEmpty else {
                 throw LocalLibraryError.message("剪贴板里没有可导入的书源")
             }
-            pendingImport = SourceImportPayload(items: normalized, label: "剪贴板")
+            pendingImport = SourceImportPayload(items: normalized, label: "剪贴板", attachedRules: rules)
         } catch {
             message = error.localizedDescription
         }
@@ -818,12 +827,12 @@ struct SourcesView: View {
     private func importFromQR(_ code: String) async {
         guard let client = session.client else { return }
         do {
-            let normalized = try await resolveSourceCode(code, client: client)
+            let (normalized, rules) = try await resolveSourceCode(code, client: client)
             guard !normalized.isEmpty else {
                 throw LocalLibraryError.message("二维码里没有可导入的书源")
             }
             showQRImport = false
-            let payload = SourceImportPayload(items: normalized, label: "扫码 / 相册")
+            let payload = SourceImportPayload(items: normalized, label: "扫码 / 相册", attachedRules: rules)
             // 直接赋值：0.4 秒延迟曾让连续导入互相覆盖；只留一次主线程派发，
             // 避开“扫码页正在关闭时弹预览”的 SwiftUI 时序问题。
             DispatchQueue.main.async {
@@ -838,7 +847,7 @@ struct SourcesView: View {
     /// 失败时停下，已导入的批次保留（后端 saveBookSources 按批 upsert，
     /// 重试只重发剩余部分即可）。核对：后端 saveBookSources 接受数组
     /// body、无需新接口，前端循环调单条批量导入即可。
-    private func performImport(_ items: [Any]) async {
+    private func performImport(_ items: [Any], attachedRules: [ReplaceRule] = []) async {
         guard let client = session.client else { return }
         guard !items.isEmpty else { return }
         busy = true
@@ -866,20 +875,43 @@ struct SourcesView: View {
         }
         await load(force: true)
         showURLImport = false
+        // 附带的替换规则：书源导完再合，只加本机没有的名字，不覆盖已有同名规则。
+        // 取消或书源批次失败时不合规则，避免用户没拿到书源却多了一堆规则。
+        var ruleNote = ""
+        if !attachedRules.isEmpty && !failedBatch && !Task.isCancelled {
+            do {
+                let existing = (try? await client.replaceRules()) ?? []
+                let merged = SourcePack.merged(existing: existing, attached: attachedRules)
+                if merged.added > 0 {
+                    try await client.saveReplaceRules(merged.all)
+                    let urls = items.compactMap { ($0 as? [String: Any])?["bookSourceUrl"] as? String }
+                    SourcePack.recordAttachedRules(attachedRules.map(\.name), forSourceURLs: urls)
+                    ruleNote = "，同时导入 \(merged.added) 条替换规则"
+                    if merged.added < attachedRules.count {
+                        ruleNote += "（\(attachedRules.count - merged.added) 条同名已跳过）"
+                    }
+                } else {
+                    ruleNote = "，附带的替换规则都已存在，未重复导入"
+                }
+            } catch {
+                ruleNote = "，替换规则导入失败：\(error.localizedDescription)"
+            }
+        }
         if Task.isCancelled {
             message = "已取消导入，已导入 \(imported) 个、剩余 \(items.count - imported) 个未导入"
         } else if failedBatch {
             message = "已导入 \(imported) 个，第 \(imported + 1) 个起的批次导入失败，可重试剩余部分"
         } else {
-            message = "已导入 \(items.count) 个书源"
+            message = "已导入 \(items.count) 个书源\(ruleNote)"
             promptForMissingKeys()
         }
     }
 
-    private func resolveSourceCode(_ code: String, client: APIClient) async throws -> [Any] {
+    private func resolveSourceCode(_ code: String, client: APIClient) async throws -> (items: [Any], rules: [ReplaceRule]) {
         let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("http://") || text.hasPrefix("https://") {
-            return try await client.readRemoteSources(url: text)
+            let items = try await client.readRemoteSources(url: text)
+            return SourcePack.splitItems(items)
         }
         if text.hasPrefix("legado://") {
             guard let components = URLComponents(string: text),
@@ -889,11 +921,11 @@ struct SourcesView: View {
             let decoded = raw.removingPercentEncoding ?? raw
             if let data = Data(base64Encoded: decoded),
                let json = try? JSONSerialization.jsonObject(with: data) {
-                return Self.normalizeSources(json)
+                return SourcePack.split(json)
             }
             if let data = decoded.data(using: .utf8),
                let json = try? JSONSerialization.jsonObject(with: data) {
-                return Self.normalizeSources(json)
+                return SourcePack.split(json)
             }
             throw LocalLibraryError.message("legado 导入链接内容不是有效 JSON")
         }
@@ -901,7 +933,7 @@ struct SourcesView: View {
               let json = try? JSONSerialization.jsonObject(with: data) else {
             throw LocalLibraryError.message("二维码/文本不是有效 JSON")
         }
-        return Self.normalizeSources(json)
+        return SourcePack.split(json)
     }
 
     private func batchSetEnabled(_ enabled: Bool) async {
@@ -1186,11 +1218,6 @@ struct SourcesView: View {
             : "已删除 \(succeeded) 个、\(failed) 个失败，未删除的仍保留在选择里"
     }
 
-    /// 和后端一致：数组、{sources:[…]}、单个书源对象都接受。
-    private nonisolated static func normalizeSources(_ json: Any) -> [Any] {
-        SourceImportSupport.objects(json).filter { $0 is [String: Any] }
-    }
-
     private func delete(_ source: BookSourceRow) async {
         guard let client = session.client else { return }
         do {
@@ -1207,6 +1234,56 @@ struct SourcesView: View {
             try await client.deleteInvalidSources()
             await load(force: true)
             message = "已清理失效书源"
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    /// 导出全部书源：原始 JSON + 当前替换规则，打成一个胖虎书源包。
+    /// 之前导出 sheet 挂在那里但没有入口，这次把入口接上。
+    /// 某个书源读不到原始 JSON 时整包不导出，提示失败，不出半截文件。
+    private func exportSources() async {
+        guard let client = session.client else { return }
+        await load()
+        guard !sources.isEmpty else {
+            message = "没有可导出的书源"
+            return
+        }
+        busy = true
+        defer { busy = false }
+        let rules = (try? await client.replaceRules()) ?? []
+        var raws: [[String: Any]] = []
+        var failed = 0
+        // 5 路并行读原始 JSON（和批量移组同一并发口径）。
+        var index = 0
+        while index < sources.count {
+            let chunk = Array(sources[index..<min(index + 5, sources.count)])
+            index += chunk.count
+            await withTaskGroup(of: [String: Any]?.self) { group in
+                for source in chunk {
+                    group.addTask {
+                        guard let raw = try? await client.bookSourceRaw(url: source.bookSourceUrl) as? [String: Any] else { return nil }
+                        return raw
+                    }
+                }
+                for await raw in group {
+                    if let raw { raws.append(raw) } else { failed += 1 }
+                }
+            }
+        }
+        guard failed == 0, !raws.isEmpty else {
+            message = failed == 0 ? "没有可导出的书源" : "有 \(failed) 个书源读取失败，未导出"
+            return
+        }
+        let pack = SourcePack.pack(sources: raws, rules: rules)
+        guard let data = try? JSONSerialization.data(withJSONObject: pack, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else {
+            message = "生成导出文件失败"
+            return
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("panghu-sources.json")
+        do {
+            try data.write(to: url, options: .atomic)
+            exportURL = url
         } catch {
             message = error.localizedDescription
         }
@@ -1230,13 +1307,14 @@ struct SourcesView: View {
         busy = true
         do {
             let items = try await client.readRemoteSources(url: text)
-            guard !items.isEmpty else {
+            let (normalized, rules) = SourcePack.splitItems(items)
+            guard !normalized.isEmpty else {
                 busy = false
                 message = "链接里没有解析到书源"
                 return
             }
             showURLImport = false
-            let payload = SourceImportPayload(items: items, label: text)
+            let payload = SourceImportPayload(items: normalized, label: text, attachedRules: rules)
             // 直接赋值：0.4 秒延迟曾让连续导入互相覆盖；只留一次主线程派发，
             // 避开“导入页正在关闭时弹预览”的 SwiftUI 时序问题。
             DispatchQueue.main.async {
@@ -1255,5 +1333,7 @@ private struct SourceImportPayload: Identifiable {
     let id = UUID()
     let items: [Any]
     let label: String
+    /// 书源包里附带的替换规则（老格式没有，为空）。
+    let attachedRules: [ReplaceRule] = []
 }
 

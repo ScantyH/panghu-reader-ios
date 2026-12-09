@@ -540,6 +540,14 @@ struct ReplaceRule: Identifiable, Decodable, Hashable {
         replacement = container.flexString(.replacement) ?? ""
         isRegex = (try? container.decodeIfPresent(Bool.self, forKey: .isRegex)) ?? true
     }
+
+    /// 供书源包、本地规则互转用（自定义 Decodable init 会盖掉 memberwise init）。
+    init(name: String, pattern: String, replacement: String, isRegex: Bool) {
+        self.name = name
+        self.pattern = pattern
+        self.replacement = replacement
+        self.isRegex = isRegex
+    }
 }
 
 struct UserRow: Identifiable, Decodable, Hashable {

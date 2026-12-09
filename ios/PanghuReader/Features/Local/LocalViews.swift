@@ -44,6 +44,8 @@ private struct LocalSourceImportPayload: Identifiable {
     let id = UUID()
     let items: [Any]
     let name: String
+    /// 书源包里附带的替换规则（老格式没有，为空）。
+    let attachedRules: [ReplaceRule] = []
 }
 
 struct LocalSourcesView: View {
@@ -291,6 +293,7 @@ struct LocalSourcesView: View {
             MultiDocumentPicker { urls in
                 importing = false
                 var items: [Any] = []
+                var packRules: [ReplaceRule] = []
                 var failed: [String] = []
                 for url in urls {
                     let scoped = url.startAccessingSecurityScopedResource()
@@ -298,9 +301,10 @@ struct LocalSourcesView: View {
                     do {
                         let data = try Data(contentsOf: url)
                         let json = try JSONSerialization.jsonObject(with: data)
-                        let parsed = Self.normalizeSourceObjects(json)
+                        let (parsed, rules) = SourcePack.split(json)
                         if parsed.isEmpty { failed.append(url.lastPathComponent) }
                         items.append(contentsOf: parsed)
+                        packRules.append(contentsOf: rules)
                     } catch {
                         failed.append(url.lastPathComponent)
                     }
@@ -309,7 +313,7 @@ struct LocalSourcesView: View {
                     message = failed.isEmpty ? "文件里没有可导入的书源" : "读取失败：\(failed.joined(separator: "、"))"
                     return
                 }
-                let payload = LocalSourceImportPayload(items: items, name: urls.count == 1 ? (urls.first?.lastPathComponent ?? "导入的书源.json") : "导入的书源（\(urls.count) 个文件）")
+                let payload = LocalSourceImportPayload(items: items, name: urls.count == 1 ? (urls.first?.lastPathComponent ?? "导入的书源.json") : "导入的书源（\(urls.count) 个文件）", attachedRules: SourcePack.deduped(packRules))
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     pendingImport = payload
                 }
@@ -539,11 +543,11 @@ struct LocalSourcesView: View {
                                       let json = try? JSONSerialization.jsonObject(with: data) else {
                                     throw LocalLibraryError.message("粘贴内容不是有效 JSON")
                                 }
-                                let items = Self.normalizeSourceObjects(json)
+                                let (items, packRules) = SourcePack.split(json)
                                 guard !items.isEmpty else {
                                     throw LocalLibraryError.message("没有可导入的书源")
                                 }
-                                let payload = LocalSourceImportPayload(items: items, name: "粘贴的书源.json")
+                                let payload = LocalSourceImportPayload(items: items, name: "粘贴的书源.json", attachedRules: packRules)
                                 showPasteJSON = false
                                 pastedJSON = ""
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -567,11 +571,28 @@ struct LocalSourcesView: View {
             SourceImportPreview(
                 items: payload.items,
                 existingURLs: Set(sourceStore.sources.map(\.bookSourceUrl)),
-                sourceLabel: payload.name
-            ) { chosen in
+                sourceLabel: payload.name,
+                attachedRules: payload.attachedRules
+            ) { chosen, rules in
                 do {
                     let item = try store.importObjects(chosen, name: payload.name)
-                    finishImport(item)
+                    // 附带的替换规则：只加本机没有的名字，不覆盖已有同名规则。
+                    var extraMessage = ""
+                    if !rules.isEmpty {
+                        let localRules = rules.map {
+                            LocalReplaceRule(id: UUID().uuidString, name: $0.name, pattern: $0.pattern, replacement: $0.replacement, isRegex: $0.isRegex)
+                        }
+                        let added = LocalReplaceRulesStore.shared.mergeImported(localRules)
+                        let urls = chosen.compactMap { ($0 as? [String: Any])?["bookSourceUrl"] as? String }
+                        SourcePack.recordAttachedRules(rules.map(\.name), forSourceURLs: urls)
+                        if added > 0 {
+                            extraMessage = "，同时导入 \(added) 条替换规则"
+                            if added < rules.count { extraMessage += "（\(rules.count - added) 条同名已跳过）" }
+                        } else {
+                            extraMessage = "，附带的替换规则都已存在"
+                        }
+                    }
+                    finishImport(item, extraMessage: extraMessage)
                 } catch {
                     message = error.localizedDescription
                 }
@@ -611,12 +632,12 @@ struct LocalSourcesView: View {
                       let json = try? JSONSerialization.jsonObject(with: data) else {
                     throw LocalLibraryError.message("二维码内容不是有效 JSON")
                 }
-                let items = Self.normalizeSourceObjects(json)
+                let (items, packRules) = SourcePack.split(json)
                 guard !items.isEmpty else {
                     throw LocalLibraryError.message("二维码里没有可导入的书源")
                 }
                 showQRImport = false
-                let payload = LocalSourceImportPayload(items: items, name: "扫码导入的书源.json")
+                let payload = LocalSourceImportPayload(items: items, name: "扫码导入的书源.json", attachedRules: packRules)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     pendingImport = payload
                 }
@@ -626,11 +647,7 @@ struct LocalSourcesView: View {
         }
     }
 
-    private static func normalizeSourceObjects(_ json: Any) -> [Any] {
-        SourceImportSupport.objects(json).filter { $0 is [String: Any] }
-    }
-
-    private func finishImport(_ item: LocalSourceFile) {
+    private func finishImport(_ item: LocalSourceFile, extraMessage: String = "") {
         OfflineSourceStore.shared.reload()
         // 刚导入的书源直接启用，避免历史 enabledIDs 里没有它们导致搜索 0 结果。
         OfflineSourceStore.shared.enableAllExecutable()
@@ -640,9 +657,9 @@ struct LocalSourcesView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 editingSource = keySource
             }
-            message = "已保存《\(item.name)》，\(item.count) 条；该源需要密钥，请填写后使用"
+            message = "已保存《\(item.name)》，\(item.count) 条\(extraMessage)；该源需要密钥，请填写后使用"
         } else {
-            message = "已保存《\(item.name)》，\(item.count) 条"
+            message = "已保存《\(item.name)》，\(item.count) 条\(extraMessage)"
         }
     }
 
@@ -680,7 +697,12 @@ struct LocalSourcesView: View {
             guard let data = source.rawJSON.data(using: .utf8) else { return nil }
             return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: objects, options: [.prettyPrinted, .sortedKeys]) else { return }
+        // 规则随源走：本地替换规则一起打进包，导入时按名合并、不覆盖同名规则。
+        let localRules = LocalReplaceRulesStore.shared.rules.map {
+            ReplaceRule(name: $0.name, pattern: $0.pattern, replacement: $0.replacement, isRegex: $0.isRegex)
+        }
+        let pack = SourcePack.pack(sources: objects, rules: localRules)
+        guard let data = try? JSONSerialization.data(withJSONObject: pack, options: [.prettyPrinted, .sortedKeys]) else { return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("panghu-sources.json")
         do {
             try data.write(to: url, options: .atomic)
@@ -803,12 +825,12 @@ struct LocalSourcesView: View {
         do {
             let (data, name) = try await store.fetchRemoteData(urlString: remoteURL)
             let json = try JSONSerialization.jsonObject(with: data)
-            let items = Self.normalizeSourceObjects(json)
+            let (items, packRules) = SourcePack.split(json)
             guard !items.isEmpty else {
                 throw LocalLibraryError.message("订阅里没有可导入的书源")
             }
             showRemote = false
-            let payload = LocalSourceImportPayload(items: items, name: name)
+            let payload = LocalSourceImportPayload(items: items, name: name, attachedRules: packRules)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 pendingImport = payload
             }

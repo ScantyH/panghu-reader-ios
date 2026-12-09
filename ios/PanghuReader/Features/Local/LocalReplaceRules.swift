@@ -44,6 +44,19 @@ final class LocalReplaceRulesStore: ObservableObject {
         save()
     }
 
+    /// 合并导入的规则：只加本机没有的名字，不覆盖已有同名规则；返回新加条数。
+    func mergeImported(_ imported: [LocalReplaceRule]) -> Int {
+        var names = Set(rules.map(\.name))
+        var added = 0
+        for rule in imported where !rule.name.isEmpty && !rule.pattern.isEmpty && !names.contains(rule.name) {
+            names.insert(rule.name)
+            rules.append(rule)
+            added += 1
+        }
+        if added > 0 { save() }
+        return added
+    }
+
     func apply(_ text: String) -> String {
         guard !rules.isEmpty else { return text }
         var result = text
