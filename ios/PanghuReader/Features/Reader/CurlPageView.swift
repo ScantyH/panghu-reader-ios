@@ -132,6 +132,38 @@ final class CurlChapterLayout {
         return CGRect(x: x, y: y, width: 0, height: line.rect.height)
     }
 
+    /// 段落末行之后一行的信息（页视图坐标系）：下一行的字形带与最右字形 x。
+    /// 末行已是页内最后一行时返回 nil。调用方（ReaderView 覆盖层）用它判断
+    /// 行下气泡会不会压到下一行正文——下一行文本够不到气泡左缘才能贴行下。
+    /// 口径与 bubbleLineRect 同一套变换（水平偏移 + 行间距均摊）。
+    struct CurlNextLine {
+        /// 下一行字形带顶边（页视图坐标）。
+        var top: CGFloat
+        /// 下一行字形带底边（页视图坐标）。
+        var bottom: CGFloat
+        /// 下一行最右字形右缘（页视图坐标）。
+        var maxX: CGFloat
+    }
+
+    func nextLine(afterPlainEndOffset end: Int, on page: CurlPage, bounds: CGSize) -> CurlNextLine? {
+        guard end > 0, end <= storage.length else { return nil }
+        let glyphIndex = layoutManager.glyphIndexForCharacter(at: end - 1)
+        guard NSLocationInRange(glyphIndex, page.glyphRange) else { return nil }
+        let lines = renderedLines(for: page)
+        guard let first = lines.first,
+              let lineOffset = lines.firstIndex(where: { NSLocationInRange(glyphIndex, $0.glyphRange) }),
+              lineOffset + 1 < lines.count else { return nil }
+        let next = lines[lineOffset + 1]
+        let used = layoutManager.boundingRect(forGlyphRange: next.glyphRange, in: textContainer)
+        let gap = lineGapExtra(for: page, lines: lines, boundsHeight: bounds.height)
+        let y = topInset(for: page) + (next.rect.minY - first.rect.minY) + CGFloat(lineOffset + 1) * gap
+        return CurlNextLine(
+            top: y,
+            bottom: y + next.rect.height,
+            maxX: horizontalOffset(for: bounds.width) + used.maxX
+        )
+    }
+
     /// 背景只影响绘制、不影响分页（PF-09）：同一份排版换背景时，
     /// 复用同一份 storage/layoutManager/textContainer/pages，只换背景字段，不重新分页。
     func withBackground(image: UIImage?, dim: Double) -> CurlChapterLayout {
@@ -856,10 +888,12 @@ enum CurlPaginator {
         // 1.9.91 章末空白页：固定行数分页下，末页只剩几行时会单独占一页、
         // 大半页空白（作者单章、章末短段）。末页行数不足三分之一页时，
         // 把最后两页按行数均分：总页数不变、页首仍按字符偏移锚点恢复，
-        // 只是末两页断行位置变了。只在 >= 3 页时做：两页的章里第一页有
-        // 标题预留、容量更小，均分可能把它撑爆；末页本身已是最后一页，
+        // 只是末两页断行位置变了。末页本身已是最后一页，
         // 行间距均摊为 0，均分后两页仍按各自首行顶部排列。
-        if pages.count >= 3 {
+        // 1.9.92：2 页章也均分——先算容量：前半必须塞得进第一页
+        // （带标题预留，容量 maxRows - reserveRows），后半塞得进普通页
+        // （容量 maxRows）；均分后超页就不做，宁可留白页也不把正文裁掉。
+        if pages.count >= 2 {
             let lastPage = pages[pages.count - 1]
             let prevPage = pages[pages.count - 2]
             var lastLineCount = 0
@@ -877,31 +911,36 @@ enum CurlPaginator {
                 }
                 if fragments.count >= 2 {
                     let split = fragments.count / 2
-                    let firstGlyphEnd = NSMaxRange(fragments[split - 1].glyphRange)
-                    let secondGlyphStart = fragments[split].glyphRange.location
-                    let secondGlyphEnd = NSMaxRange(fragments[fragments.count - 1].glyphRange)
-                    // 新倒数第二页：首行不变，pageTop 沿用旧值。
-                    let newPrev = makePage(
-                        glyphStart: prevPage.glyphRange.location,
-                        glyphEnd: firstGlyphEnd,
-                        pageTop: prevPage.pageTop,
-                        charStart: layoutManager.characterIndexForGlyph(at: prevPage.glyphRange.location),
-                        plainMap: plainMap,
-                        paragraphMap: paragraphMap
-                    )
-                    // 新末页：首行是第二半的第一行；段前间距按主循环口径折进 pageTop。
-                    let gapBeforeSecond = max(0, fragments[split].rect.minY - fragments[split - 1].rect.maxY)
-                    let secondPageTop = fragments[split].rect.minY - (gapBeforeSecond / lineHeight) * lineHeight
-                    let newLast = makePage(
-                        glyphStart: secondGlyphStart,
-                        glyphEnd: secondGlyphEnd,
-                        pageTop: max(0, secondPageTop),
-                        charStart: layoutManager.characterIndexForGlyph(at: secondGlyphStart),
-                        plainMap: plainMap,
-                        paragraphMap: paragraphMap
-                    )
-                    pages[pages.count - 2] = newPrev
-                    pages[pages.count - 1] = newLast
+                    // 2 页章的前半页就是第一页（容量 maxRows - reserveRows）；
+                    // 3 页以上时前半是中间页（容量 maxRows）。
+                    let prevCapacity = pages.count == 2 ? maxRows - reserveRows : maxRows
+                    if split <= prevCapacity, fragments.count - split <= maxRows {
+                        let firstGlyphEnd = NSMaxRange(fragments[split - 1].glyphRange)
+                        let secondGlyphStart = fragments[split].glyphRange.location
+                        let secondGlyphEnd = NSMaxRange(fragments[fragments.count - 1].glyphRange)
+                        // 新倒数第二页：首行不变，pageTop 沿用旧值。
+                        let newPrev = makePage(
+                            glyphStart: prevPage.glyphRange.location,
+                            glyphEnd: firstGlyphEnd,
+                            pageTop: prevPage.pageTop,
+                            charStart: layoutManager.characterIndexForGlyph(at: prevPage.glyphRange.location),
+                            plainMap: plainMap,
+                            paragraphMap: paragraphMap
+                        )
+                        // 新末页：首行是第二半的第一行；段前间距按主循环口径折进 pageTop。
+                        let gapBeforeSecond = max(0, fragments[split].rect.minY - fragments[split - 1].rect.maxY)
+                        let secondPageTop = fragments[split].rect.minY - (gapBeforeSecond / lineHeight) * lineHeight
+                        let newLast = makePage(
+                            glyphStart: secondGlyphStart,
+                            glyphEnd: secondGlyphEnd,
+                            pageTop: max(0, secondPageTop),
+                            charStart: layoutManager.characterIndexForGlyph(at: secondGlyphStart),
+                            plainMap: plainMap,
+                            paragraphMap: paragraphMap
+                        )
+                        pages[pages.count - 2] = newPrev
+                        pages[pages.count - 1] = newLast
+                    }
                 }
             }
         }

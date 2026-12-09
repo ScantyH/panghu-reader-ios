@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 本地模式下「书源网络书」的详情页：从书架 / 书籍与分组点进来。
 struct LocalSourceBookDetailView: View {
@@ -9,6 +10,10 @@ struct LocalSourceBookDetailView: View {
     @State private var showReader = false
     @State private var showDelete = false
     @State private var message: String?
+    /// 1.9.92：封面放大从点按的封面起跳——封面屏幕坐标 + 内存缓存封面图，
+    /// 与书架/详情页同一套（见 BookOpeningView）。
+    @State private var coverFrame: CGRect?
+    @State private var zoomImage: UIImage?
     /// PF-15：本机缓存章节数，只在出现/缓存变化时刷新一次，不再每次 body 求值全量扫盘。
     @State private var cachedChapters = 0
 
@@ -71,7 +76,10 @@ struct LocalSourceBookDetailView: View {
             Text("只从书架移除，已缓存的章节会保留在「章节缓存」里。")
         }
         .fullScreenCover(isPresented: $showReader) {
-            BookOpeningView(coverURL: coverURL, title: book.name) {
+            BookOpeningView(
+                coverURL: coverURL, title: book.name,
+                sourceFrame: coverFrame, coverImage: zoomImage
+            ) {
                 if book.mediaType != 0 {
                     LocalMediaBrowserView(book: book.searchBook)
                 } else {
@@ -99,6 +107,7 @@ struct LocalSourceBookDetailView: View {
                 .frame(width: 112, height: 150)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { coverFrame = $0 }
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(book.name)
@@ -133,7 +142,9 @@ struct LocalSourceBookDetailView: View {
     private var actions: some View {
         HStack(spacing: 12) {
             Button {
-                showReader = true
+                zoomImage = coverURL.flatMap { CoverCache.shared.cached($0) }
+                // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 BookOpeningView.presentWithoutSlide）。
+                BookOpeningView.presentWithoutSlide { showReader = true }
             } label: {
                 Label(book.progressIndex > 0 ? "继续阅读" : "开始阅读", systemImage: "book")
                     .font(.headline)

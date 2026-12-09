@@ -53,7 +53,7 @@ struct BookOpeningView<Content: View>: View {
                         x: zoomed ? screen.midX : source.midX,
                         y: zoomed ? screen.midY : source.midY
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: zoomed ? 0 : 6, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: zoomed ? 0 : 24, style: .continuous))
                     .opacity(faded ? 0 : 1)
                     .allowsHitTesting(false)
                     .zIndex(50)
@@ -64,7 +64,10 @@ struct BookOpeningView<Content: View>: View {
             image = coverImage ?? coverURL.flatMap { CoverCache.shared.cached($0) }
             guard image != nil else { return }
             withAnimation(.easeOut(duration: 0.38)) { zoomed = true }
-            withAnimation(.easeIn(duration: 0.16).delay(0.22)) { faded = true }
+            // 1.9.92：封面淡出提前到 0.15 秒——模板的三点脉冲在放大的卡片里
+            // 全程可见，胖虎的脉冲在阅读器底色上、会被放大的封面盖住；
+            // 提前淡出让底下的脉冲/正文早 0.07 秒露出来，转场里就有反馈。
+            withAnimation(.easeIn(duration: 0.16).delay(0.15)) { faded = true }
             try? await Task.sleep(nanoseconds: 450_000_000)
             done = true
         }

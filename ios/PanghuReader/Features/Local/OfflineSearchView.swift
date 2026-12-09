@@ -16,6 +16,9 @@ struct OfflineSearchView: View {
     @State private var message: String?
     @State private var opening: OfflineSearchBook?
     @State private var previewBook: OfflineSearchBook?
+    /// 1.9.92：搜索结果卡片封面的屏幕坐标（按 bookUrl 记），点卡片进详情、
+    /// 再从详情进阅读器时，放大从当初点按的那张封面起跳。
+    @State private var coverFrames: [String: CGRect] = [:]
     @AppStorage("local.search.selectedSources") private var selectedSourceRaw = ""
     @AppStorage("local.search.precise") private var preciseSearch = false
     @AppStorage("local.search.concurrency") private var searchConcurrency = 6
@@ -139,7 +142,16 @@ struct OfflineSearchView: View {
                 }
             }
             .fullScreenCover(item: $opening) { book in
-                BookOpeningView(coverURL: URL(string: book.coverUrl), title: book.name) {
+                BookOpeningView(
+                    coverURL: URL(string: book.coverUrl), title: book.name,
+                    sourceFrame: coverFrames[book.bookUrl],
+                    // 离线封面走自己的 OfflineCoverCache（带 Referer 下载），
+                    // CoverCache 里查不到，必须在这里同步取出来传进去，
+                    // 否则 BookOpeningView 拿不到图、放大动画直接没了。
+                    coverImage: OfflineCoverCache.shared.object(
+                        forKey: "\(book.coverUrl)|\(book.referer)" as NSString
+                    )
+                ) {
                     if book.mediaType != 0 {
                         LocalMediaBrowserView(book: book)
                     } else {
@@ -197,7 +209,7 @@ struct OfflineSearchView: View {
                     Button {
                         previewBook = book
                     } label: {
-                        LocalSearchCard(book: book)
+                        LocalSearchCard(book: book) { coverFrames[book.bookUrl] = $0 }
                     }
                     .buttonStyle(PressableCardStyle())
                     .contextMenu {
@@ -384,6 +396,8 @@ struct OfflineSearchView: View {
 
 private struct LocalSearchCard: View {
     let book: OfflineSearchBook
+    /// 封面屏幕坐标上报（1.9.92：放大从点按的封面起跳）。
+    var onCoverFrame: ((CGRect) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -392,6 +406,9 @@ private struct LocalSearchCard: View {
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
+                    onCoverFrame?($0)
+                }
             Text(book.name)
                 .font(.footnote.weight(.semibold))
                 .lineLimit(2, reservesSpace: true)

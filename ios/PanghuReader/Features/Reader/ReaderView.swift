@@ -198,6 +198,9 @@ struct ReaderView: View {
     /// 顶段 @State 写入 100ms 合批一次；段落位置盒子（不参与渲染）仍每次都写。
     @State private var topParagraphThrottleDeadline = Date.distantPast
     @State private var pendingTopParagraphValues: [Int: CGFloat]?
+    /// 节流器里攒着的那份快照是何时收到的：评论锚点只认装配之后的上报，
+    /// 布局变化前上报、装配后才送达的旧快照不能消耗锚点（见 updateTopParagraph）。
+    @State private var pendingTopParagraphReceivedAt = Date.distantPast
     @State private var topParagraphFlushTask: Task<Void, Never>?
     /// 本地最后一次保存进度的时间戳（毫秒，与 Progress.updatedAt 同单位）：
     /// 跨设备同步只跟随比它新的进度，旧进度不能把正在读的人拉走。
@@ -1380,33 +1383,47 @@ struct ReaderView: View {
                 if !curlTurning, !pages.isEmpty, pageIndex < pages.count {
                     let page = pages[pageIndex]
                     ForEach(curlOverlayMarkers(), id: \.paragraph) { marker in
+                        let endOffset = curlParagraphLastCharOffset(marker.paragraph)
                         if let rect = layout.bubbleLineRect(
-                            plainEndOffset: curlParagraphLastCharOffset(marker.paragraph),
+                            plainEndOffset: endOffset,
                             on: page, bounds: bounds
                         ) {
+                            let placement = curlBubblePlacement(
+                                lineRect: rect,
+                                nextLine: layout.nextLine(afterPlainEndOffset: endOffset, on: page, bounds: bounds),
+                                bounds: bounds, layout: layout
+                            )
                             Button {
                                 lastDPTap = Date()
                                 dpPanelQuote = paragraphs.indices.contains(marker.paragraph)
                                     ? paragraphs[marker.paragraph] : ""
                                 dpPanelTarget = marker
                             } label: {
-                                Text(Self.dpCountText(marker.count))
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.accent)
-                                    .padding(.horizontal, 10)
-                                    .padding(.top, 5)
-                                    .padding(.bottom, 11)
-                                    .panghuGlass(shape: DpBubbleShape(), tint: palette.glassTint)
-                                    .overlay(DpBubbleShape().strokeBorder(palette.accent.opacity(0.55)))
+                                if placement.compact {
+                                    // 小数字芯片（模板式）：末行与下一行都写满、行下也
+                                    // 没空位时才用，只占行尾一小截，不盖两行正文。
+                                    Text(Self.dpCountText(marker.count))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(palette.accent.opacity(0.16), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(palette.accent.opacity(0.5)))
+                                } else {
+                                    Text(Self.dpCountText(marker.count))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                        .padding(.horizontal, 10)
+                                        .padding(.top, 5)
+                                        .padding(.bottom, 11)
+                                        .panghuGlass(shape: DpBubbleShape(), tint: palette.glassTint)
+                                        .overlay(DpBubbleShape().strokeBorder(palette.accent.opacity(0.55)))
+                                }
                             }
                             .buttonStyle(.plain)
-                            // position 取中心点：气泡约 64pt 宽、32pt 高，中心落在末字形
-                            // 右侧 6pt、下方 4pt 处；右缘钳在页宽 -8，底缘钳在页底 -8，
-                            // 末行在页底时宁可轻压正文也不出页。
-                            .position(
-                                x: min(rect.maxX + 38, bounds.width - 40),
-                                y: min(rect.maxY + 20, bounds.height - 24)
-                            )
+                            // 落点见 curlBubblePlacement：全尺寸气泡只落在确认无正文
+                            // 的位置（同行行尾空白或行下空白），不再“宁可轻压正文也不出页”。
+                            .position(placement.center)
                             .opacity(isCommentRevealed(marker.paragraph) ? 1 : 0)
                             .scaleEffect(isCommentRevealed(marker.paragraph) ? 1 : 0.6)
                             .animation(.easeOut(duration: 0.25), value: isCommentRevealed(marker.paragraph))
@@ -1498,6 +1515,51 @@ struct ReaderView: View {
               let rect = layout.bubbleLineRect(plainEndOffset: total - 1, on: page, bounds: bounds)
         else { return bounds.height }
         return rect.maxY + 8
+    }
+
+    /// 卷页气泡落点（1.9.92 防压字）：`lineRect` 是段落末行行框
+    /// （x 为末字形右缘、y 为行顶、height 为行高），`nextLine` 是同页下一行
+    /// （无下一行表示末行已是页内最后一行）。按顺序找第一个不压字的位置：
+    /// 1. 同行右侧放整气泡——末行通常没写满，行尾空白处没有正文；
+    /// 2. 行下空白放整气泡——下一行文本够不到气泡左缘，或末行在页底且下方够高；
+    /// 3. 同行右侧放小数字芯片——末行尾部只剩一点空位；
+    /// 4. 末行在页底时行下边距放小芯片——下方是空白边距，无正文可压；
+    /// 5. 兜底：小芯片贴同行右缘——只有末行与下一行都写满时才到这里，
+    /// 芯片最多轻触末字形尾缘，远小于旧的 64×32 玻璃气泡压两行正文。
+    /// 旧策略“宁可轻压正文也不出页”已废弃：全尺寸气泡只落在确认无正文的位置。
+    private func curlBubblePlacement(
+        lineRect rect: CGRect,
+        nextLine: CurlChapterLayout.CurlNextLine?,
+        bounds: CGSize,
+        layout: CurlChapterLayout
+    ) -> (center: CGPoint, compact: Bool) {
+        let textRight = layout.horizontalOffset(for: bounds.width) + layout.textContainer.size.width
+        let bubbleW: CGFloat = 64, bubbleH: CGFloat = 32
+        let chipW: CGFloat = 34, chipH: CGFloat = 20
+        let freeRight = textRight - rect.maxX
+        // 1. 同行右侧放整气泡：左右各留 6pt，上下与行对齐，落在行尾空白里。
+        if freeRight >= bubbleW + 6 {
+            return (CGPoint(x: rect.maxX + 6 + bubbleW / 2, y: rect.midY), false)
+        }
+        // 2. 行下空白放整气泡：右缘钳在页宽 -8；下一行文本够不到钳制后的
+        // 左缘才算安全；末行在页底时下方是空白边距，够高就能放。
+        let belowLeft = min(rect.maxX + 6, bounds.width - bubbleW - 8)
+        let belowBottom = rect.maxY + 4 + bubbleH
+        if belowBottom <= bounds.height - 8,
+           nextLine.map({ $0.maxX <= belowLeft }) ?? true {
+            return (CGPoint(x: belowLeft + bubbleW / 2, y: rect.maxY + 4 + bubbleH / 2), false)
+        }
+        // 3. 同行右侧放小芯片。
+        if freeRight >= chipW + 4 {
+            return (CGPoint(x: rect.maxX + 4 + chipW / 2, y: rect.midY), true)
+        }
+        // 4. 末行在页底：行下边距放小芯片（下方空白，无正文可压）。
+        if nextLine == nil, bounds.height - rect.maxY >= chipH + 4 {
+            let chipCenterX = min(rect.maxX + 4 + chipW / 2, bounds.width - chipW / 2 - 8)
+            return (CGPoint(x: chipCenterX, y: rect.maxY + 2 + chipH / 2), true)
+        }
+        // 5. 兜底：小芯片贴同行右缘。
+        return (CGPoint(x: bounds.width - chipW / 2 - 8, y: rect.midY), true)
     }
 
     private func loadDpCardImages() {
@@ -2075,11 +2137,12 @@ struct ReaderView: View {
 
     /// 1.9.91 进度显示：全书 921 章时第 5 章约 0.5%，旧的 Int(*100) 截断
     /// 成 0%，全程 0% 不动就是这么来的——分数本身一直在动，只是显示截断了。
-    /// <10% 显示一位小数（0.5%），>=10% 显示整数，避免小数点后无意义抖动。
+    /// 1.9.92：<10% 显示两位小数（0.54%），章内翻页时百分比也会动，
+    /// 接近模板连续位置感；>=10% 仍显示整数，避免小数点后无意义抖动。
     private var progressPercentText: String {
         let percent = progressFraction * 100
         if percent < 10 {
-            return String(format: "%.1f%%", percent)
+            return String(format: "%.2f%%", percent)
         }
         return "\(Int(percent))%"
     }
@@ -2562,22 +2625,24 @@ struct ReaderView: View {
         let now = Date()
         guard now < topParagraphThrottleDeadline else {
             topParagraphThrottleDeadline = now.addingTimeInterval(0.1)
-            updateTopParagraph(values)
+            updateTopParagraph(values, receivedAt: now)
             return
         }
         pendingTopParagraphValues = values
+        pendingTopParagraphReceivedAt = now
         guard topParagraphFlushTask == nil else { return }
         topParagraphFlushTask = Task {
             try? await Task.sleep(nanoseconds: 100_000_000)
             topParagraphFlushTask = nil
             if let pending = pendingTopParagraphValues {
+                let receivedAt = pendingTopParagraphReceivedAt
                 pendingTopParagraphValues = nil
-                updateTopParagraph(pending)
+                updateTopParagraph(pending, receivedAt: receivedAt)
             }
         }
     }
 
-    private func updateTopParagraph(_ values: [Int: CGFloat]) {
+    private func updateTopParagraph(_ values: [Int: CGFloat], receivedAt: Date = Date()) {
         // 段落位置只存进不参与渲染的盒子：每次滚动都写 @State 会让整个正文重新求值
         offsetsBox.values = values
         // PF-37：待恢复分支——布局就绪后一次定位。放在顶段守卫之前：
@@ -2605,9 +2670,16 @@ struct ReaderView: View {
         // 装配时下移了，就把滚动位置同量下移，正在看的那段回到原屏内位置。
         // 一次生效、2 秒过期；锚点段不在视口里（未布局）时不补偿、不消耗，
         // 等下一次上报。只在滚动模式生效，卷页模式评论走覆盖层不顶内容。
+        // 1.9.92 竞态修复：节流器会把布局变化前上报的快照攒 100ms 再送达，
+        // 那份旧快照里的顶段位置还是评论插入前的，delta ≈ 0 是假的——
+        // 若按旧代码直接消耗锚点，布局更新后的上报再来时锚点已没了，
+        // 顶段会被评论顶下去。快照收到时间早于装配时间时不动锚点，
+        // 等布局更新后的上报再消费；其余顶段更新照常走。
         if turnMode == "scroll", let anchor = scrollCommentAnchorParagraph {
             if Date().timeIntervalSince(scrollCommentAnchorArmedAt) > 2 {
                 scrollCommentAnchorParagraph = nil
+            } else if receivedAt < scrollCommentAnchorArmedAt {
+                // 陈旧快照：不补偿、不消耗锚点。
             } else if let minY = values[anchor],
                       let anchorOffset = scrollCommentAnchorOffset,
                       let point = scrollPosition.point {
@@ -3762,7 +3834,10 @@ struct ReaderView: View {
             dpFetchChapter = -1
         }
         if result == nil {
-            result = try? await provider.paragraphComments(index: chapter)
+            // 1.9.92：直拉同样 8 秒竞速（与 refreshParagraphComments 同一套
+            // helper），不等 APIClient 40 秒超时——这里是秒开后的静默刷新，
+            // 拖住了一样是气泡迟迟不出。
+            result = await fetchParagraphCommentsWithTimeout(index: chapter, provider: provider)
         }
         if let result {
             let markers = DpMarker.normalized(result.markers)
@@ -3776,7 +3851,8 @@ struct ReaderView: View {
             guard !Task.isCancelled else { return (markers, cards) }
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled else { return (markers, cards) }
-            if let retry = try? await provider.paragraphComments(index: chapter) {
+            // 1.9.92：这里也是直拉，同样 8 秒竞速。
+            if let retry = await fetchParagraphCommentsWithTimeout(index: chapter, provider: provider) {
                 let retryMarkers = DpMarker.normalized(retry.markers)
                 let retryCards = provider.kind == .server ? DpCard.normalized(retry.cards) : []
                 if !retryMarkers.isEmpty || !retryCards.isEmpty {
@@ -4169,6 +4245,24 @@ struct ReaderView: View {
         }
     }
 
+    /// 评论直拉 8 秒竞速：超时返回 nil，不等 APIClient 40 秒超时；
+    /// 调用方按空结果走 15 秒重试。请求本身随任务取消。
+    /// 口径与正文 8 秒竞速（fetchContentWithTimeout）一致。
+    private func fetchParagraphCommentsWithTimeout(index: Int, provider: any ReaderDataProvider) async -> DpCommentsResult? {
+        await withTaskGroup(of: DpCommentsResult?.self) { group in
+            group.addTask { try? await provider.paragraphComments(index: index) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                return nil
+            }
+            for await value in group {
+                group.cancelAll()
+                return value
+            }
+            return nil
+        }
+    }
+
     /// 正文拉取 8 秒竞速：超时返回 nil；请求本身失败则把错误带回给调用方
     /// （调用方按超时/失败分别兜底）。底层请求随任务取消，绝不一直等。
     private func fetchContentWithTimeout(index: Int, convert: String?, provider: any ReaderDataProvider) async -> Result<String, Error>? {
@@ -4253,8 +4347,10 @@ struct ReaderView: View {
             // 1.9.91：预取 5 秒竞速超时不是“已拉取”——超时后必须继续直接拉。
             // 旧代码用 consumedPrefetch 直接跳过后续拉取，任务结束、标记仍空、
             // 本章还标为已完成，就是无缓存章气泡全程不出的根因之一。
+            // 1.9.92：直拉本身也加 8 秒竞速，不等 APIClient 40 秒超时——
+            // 超时按空结果走，后面 15 秒重试会再补一次。
             if result == nil {
-                result = try? await provider.paragraphComments(index: chapter)
+                result = await fetchParagraphCommentsWithTimeout(index: chapter, provider: provider)
             }
             guard isCurrent() else { return }
             if let result {
@@ -4280,7 +4376,9 @@ struct ReaderView: View {
                     if provider.kind == .server, !hadCache {
                         try? await Task.sleep(nanoseconds: 1_200_000_000)
                         guard isCurrent() else { return }
-                        if let retry = try? await provider.paragraphComments(index: chapter),
+                        // 1.9.92：这里也是直拉，同样 8 秒竞速，别等 40 秒超时
+                        // 拖住后面的 15 秒重试。
+                        if let retry = await fetchParagraphCommentsWithTimeout(index: chapter, provider: provider),
                            !retry.markers.isEmpty || !retry.cards.isEmpty {
                             let retryMarkers = DpMarker.normalized(retry.markers)
                             let retryCards = DpCard.normalized(retry.cards)
