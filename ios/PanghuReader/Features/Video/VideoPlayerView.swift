@@ -351,7 +351,7 @@ struct VideoPlayerView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(episode.title)
                                     .font(.subheadline)
-                                    .foregroundStyle(isCurrent ? .accentColor : .primary)
+                                    .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
                                     .lineLimit(1)
                                 HStack(spacing: 6) {
                                     Text(episode.duration > 0

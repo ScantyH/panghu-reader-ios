@@ -79,7 +79,8 @@ enum CustomFontStore {
         if !registered {
             // 同一文件已注册过不算失败（重导同一字体）；其他错误才删文件报错。
             let code = cfError.map { CFErrorGetCode($0.takeRetainedValue()) }
-            if code != kCTFontManagerErrorAlreadyRegistered {
+            // kCTFontManagerErrorAlreadyRegistered（= 105）已在新 SDK 里移除，改用数值比对。
+            if code != 105 {
                 try? FileManager.default.removeItem(at: destination)
                 return .failure(ImportError.registerFailed)
             }

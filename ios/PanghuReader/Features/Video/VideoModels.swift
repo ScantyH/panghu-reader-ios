@@ -30,6 +30,8 @@ struct VideoEpisode: Identifiable, Codable, Hashable {
 
     /// 这一集有没有能播的视频（本地文件或远程地址）。
     var hasVideo: Bool { localFileName != nil || !(remoteURL ?? "").isEmpty }
+    /// 已下载 = 本地已有文件（与 AudiobookEpisode 同口径）。
+    var isDownloaded: Bool { localFileName != nil }
     var isLocal: Bool { localFileName != nil }
     var hasDanmaku: Bool { !(danmakuFileName ?? "").isEmpty }
 }
