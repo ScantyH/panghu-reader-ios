@@ -266,12 +266,15 @@ struct ExploreFeedSection: View {
 
     @State private var previewBook: OfflineSearchBook?
     @State private var opening: OfflineSearchBook?
+    /// 1.9.106：本节实测宽度（onGeometryChange 量到，分屏/旋转后会变），
+    /// 网格列数按它算；量到之前按 3 列先排一帧。
+    @State private var sectionWidth: CGFloat = 0
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-    ]
+    /// 1.9.106（第 22 条）：发现网格按实际宽度算列数（见 iPadLayout），
+    /// iPhone 宽度算出来正好是现在的 3 列，外观不变。
+    private var columns: [GridItem] {
+        iPadLayout.gridColumns(for: max(280, sectionWidth - 40), compact: false, spacing: 14)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -305,6 +308,10 @@ struct ExploreFeedSection: View {
                     }
                 }
                 .padding(.horizontal, 20)
+                // 1.9.106：量本节实际宽度，列数随宽度变（分屏/旋转后重算）。
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _, newWidth in
+                    if abs(newWidth - sectionWidth) > 1 { sectionWidth = newWidth }
+                }
                 if let error = loader.errorText, !loader.books.isEmpty {
                     Text(error)
                         .font(.footnote)

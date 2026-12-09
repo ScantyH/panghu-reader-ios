@@ -237,6 +237,15 @@ struct ReaderView: View {
     @State private var turnForward = true
     @State private var curlPageIndex = 0
     @State private var curlViewSize: CGSize = .zero
+    /// 1.9.106：阅读器真实视口尺寸（窗口宽高，由 onReaderSizeChange 记录）。
+    /// 点按分区、翻页快照动画用它，不用 UIScreen.main.bounds——分屏时
+    /// 屏幕宽 ≠ 窗口宽，分区会错位、快照会超宽。
+    @State private var readerViewportSize: CGSize = .zero
+    /// 1.9.106：视口宽（分屏/旋转后的窗口宽），没量到时退回屏幕宽；iPhone
+    /// 全屏下两者相等，行为不变。
+    private var readerViewportWidth: CGFloat {
+        readerViewportSize.width > 1 ? readerViewportSize.width : UIScreen.main.bounds.width
+    }
     @State private var discussionsLoadedChapter = -1
     @State private var boundaryRequest = 0
     @State private var cancelBoundaryRequest = 0
@@ -580,7 +589,8 @@ struct ReaderView: View {
                 Image(uiImage: turnSnapshot)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: UIScreen.main.bounds.width, height: UIScreen.main.bounds.height)
+                    // 1.9.106：快照就是按窗口截的，按视口尺寸放，分屏时不再超宽。
+                    .frame(width: readerViewportWidth, height: readerViewportSize.height > 1 ? readerViewportSize.height : UIScreen.main.bounds.height)
                     .offset(x: turnOffset)
                     .rotation3DEffect(
                         .degrees(turnRotation),
@@ -1142,10 +1152,16 @@ struct ReaderView: View {
 
     /// 与 curlPager 完全相同的分页尺寸：用分页控制器实际量到的页高，
     /// 还没量到时退回屏幕尺寸。
+    /// 1.9.106：iPad 上正文列宽封顶 680pt——CurlChapterLayout.horizontalOffset
+    /// 已把分页宽与页面实际宽的差平均分到左右，点按换算同口径，正文自动居中；
+    /// iPhone 不封顶。分页键里含尺寸，iPad 首开按封顶宽重排一次。
     private func curlLayoutSize(config: CurlPageConfig) -> CGSize {
         let screen = UIScreen.main.bounds.size
+        let availableWidth = (curlViewSize.width > 1 ? curlViewSize.width : screen.width) - config.textInsets.left - config.textInsets.right
+        var textWidth = max(120, availableWidth)
+        if iPadLayout.isPad { textWidth = min(textWidth, iPadLayout.maxReadingTextWidth) }
         return CGSize(
-            width: max(120, (curlViewSize.width > 1 ? curlViewSize.width : screen.width) - config.textInsets.left - config.textInsets.right),
+            width: textWidth,
             // 用分页控制器实际量到的页高来分页。
             height: max(160, (curlViewSize.height > 1 ? curlViewSize.height : screen.height) - config.textInsets.top - config.textInsets.bottom)
         )
@@ -2038,11 +2054,14 @@ struct ReaderView: View {
                 .animation(.easeInOut(duration: 0.18), value: index)
                 // 先占满 ScrollView 可用宽度，再叠加左右 padding；
                 // 否则 LazyVStack 只按内容理想宽度收缩，右边会多出一截空白。
-                .frame(maxWidth: .infinity, alignment: .leading)
+                // 1.9.106：iPad 上内层列宽封顶 680pt、外层再居中，横屏不拉满整屏；
+                // iPhone 上内层仍是 .infinity、外层居中满宽列不变。
+                .frame(maxWidth: iPadLayout.isPad ? iPadLayout.maxReadingTextWidth : .infinity, alignment: .leading)
                 .padding(.leading, leftPadding)
                 .padding(.trailing, rightPadding)
                 .padding(.top, CGFloat(topPadding) + windowSafeAreaInsets.top)
                 .padding(.bottom, CGFloat(bottomPadding) + windowSafeAreaInsets.bottom + scrollHUDReservedBottom)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             .coordinateSpace(name: "reader")
             // 精确滚动位置绑定（TH-M8）：面板关闭时按打开时的偏移精确恢复，
@@ -2624,7 +2643,9 @@ struct ReaderView: View {
                 return
             }
             let x = point.x
-            let width = UIScreen.main.bounds.width
+            // 1.9.106：分区按真实视口宽算，分屏时窗口比屏幕窄，旧代码按
+            // 屏幕宽算会把右侧分区推出窗口外。
+            let width = readerViewportWidth
             if x < width * 0.3 {
                 if pageMode {
                     pageBackward()
@@ -2671,7 +2692,8 @@ struct ReaderView: View {
         turnOffset = 0
         turnRotation = 0
         turnOpacity = 1
-        let width = UIScreen.main.bounds.width
+        // 1.9.106：滑出距离按视口宽算（分屏时窗口比屏幕窄）。
+        let width = readerViewportWidth
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
             withAnimation(.easeInOut(duration: 0.38)) {
                 switch turnMode {
@@ -3025,6 +3047,9 @@ struct ReaderView: View {
     /// 旋转/分屏导致阅读区尺寸变化：滚动模式按顶段恢复（分页模式走分页器的
     /// onSizeChange 回调，这里不重复处理，避免两次重定位）。
     private func onReaderSizeChange(from oldSize: CGSize, to newSize: CGSize) {
+        // 1.9.106：先记视口尺寸（两种模式都要，分屏/旋转后点按分区与
+        // 翻页快照动画靠它）；再走滚动模式的旋转恢复。
+        if newSize.width > 1, newSize.height > 1 { readerViewportSize = newSize }
         guard turnMode == "scroll",
               oldSize != .zero, newSize != .zero,
               abs(newSize.width - oldSize.width) > 1 || abs(newSize.height - oldSize.height) > 1 else { return }

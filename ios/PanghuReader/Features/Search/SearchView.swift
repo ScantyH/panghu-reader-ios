@@ -39,15 +39,18 @@ struct SearchView: View {
     /// 结果总数软上限 500 本。
     @State private var hitLimitReached = false
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-    ]
+    /// 1.9.106（第 22 条）：搜索结果网格按实际宽度算列数（见 iPadLayout），
+    /// iPhone 宽度算出来正好是现在的 3 列，外观不变。
+    private func searchGridColumns(for width: CGFloat) -> [GridItem] {
+        iPadLayout.gridColumns(for: width, compact: false, spacing: 14)
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            // 1.9.106：GeometryReader 量实际宽度（分屏/旋转后会变）。
+            GeometryReader { geo in
+                let gridWidth = max(280, geo.size.width - 40)
+                ScrollView {
                 if let error, hits.isEmpty {
                     ErrorState(message: error) { runSearch() }
                 } else if hits.isEmpty {
@@ -63,7 +66,7 @@ struct SearchView: View {
                         }
                     }
                 } else {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                    LazyVGrid(columns: searchGridColumns(for: gridWidth), alignment: .leading, spacing: 22) {
                         ForEach(hits) { hit in
                             NavigationLink(value: hit.asBook) {
                                 SearchCard(hit: hit, coverURL: coverURL(for: hit))
@@ -114,6 +117,7 @@ struct SearchView: View {
                     sourceScope: $sourceScope,
                     selectedRaw: $selectedSourceRaw
                 )
+            }
             }
         }
     }

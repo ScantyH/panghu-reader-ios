@@ -30,11 +30,11 @@ struct OfflineSearchView: View {
     @State private var autoSearchTask: Task<Void, Never>?
     private let initialSourceID: String?
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-    ]
+    /// 1.9.106（第 22 条）：搜索结果网格按实际宽度算列数（见 iPadLayout），
+    /// iPhone 宽度算出来正好是现在的 3 列，外观不变。
+    private func searchGridColumns(for width: CGFloat) -> [GridItem] {
+        iPadLayout.gridColumns(for: width, compact: false, spacing: 14)
+    }
 
     init(initialSourceID: String? = nil) {
         self.initialSourceID = initialSourceID
@@ -85,9 +85,12 @@ struct OfflineSearchView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                content
-            }
+            // 1.9.106：GeometryReader 量实际宽度（分屏/旋转后会变）。
+            GeometryReader { geo in
+                let gridWidth = max(280, geo.size.width - 40)
+                ScrollView {
+                    content(gridWidth: gridWidth)
+                }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("搜索")
             .navigationBarTitleDisplayMode(.inline)
@@ -172,11 +175,12 @@ struct OfflineSearchView: View {
             } message: {
                 Text(message ?? "")
             }
+            }
         }
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(gridWidth: CGFloat) -> some View {
         if searching && results.isEmpty {
             EmptyStateView(
                 icon: "magnifyingglass",
@@ -211,7 +215,7 @@ struct OfflineSearchView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+            LazyVGrid(columns: searchGridColumns(for: gridWidth), alignment: .leading, spacing: 22) {
                 ForEach(results) { book in
                     Button {
                         previewBook = book

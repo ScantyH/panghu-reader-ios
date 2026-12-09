@@ -12,11 +12,11 @@ struct SourceExploreView: View {
     @State private var error: String?
     @State private var loadTask: Task<Void, Never>?
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-    ]
+    /// 1.9.106（第 22 条）：探索网格按实际宽度算列数（见 iPadLayout），
+    /// iPhone 宽度算出来正好是现在的 3 列，外观不变。
+    private func exploreGridColumns(for width: CGFloat) -> [GridItem] {
+        iPadLayout.gridColumns(for: width, compact: false, spacing: 14)
+    }
 
     var body: some View {
         Group {
@@ -25,28 +25,32 @@ struct SourceExploreView: View {
             } else if kinds.isEmpty {
                 ErrorState(message: error ?? "这个书源没有配置探索分类") { Task { await loadKinds() } }
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        kindChips
-                        if loadingBooks {
-                            ProgressView().frame(maxWidth: .infinity).padding(.top, 30)
-                        } else if let error, books.isEmpty {
-                            Text(error).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 20)
-                        } else if books.isEmpty {
-                            EmptyStateView(icon: "square.grid.2x2", title: "还没有内容", message: "选一个分类试试。")
-                        } else {
-                            LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
-                                ForEach(books) { book in
-                                    NavigationLink(value: book.asBook(origin: source.bookSourceUrl, originName: source.bookSourceName)) {
-                                        card(book)
+                // 1.9.106：GeometryReader 量实际宽度（分屏/旋转后会变）。
+                GeometryReader { geo in
+                    let gridWidth = max(280, geo.size.width - 40)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            kindChips
+                            if loadingBooks {
+                                ProgressView().frame(maxWidth: .infinity).padding(.top, 30)
+                            } else if let error, books.isEmpty {
+                                Text(error).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 20)
+                            } else if books.isEmpty {
+                                EmptyStateView(icon: "square.grid.2x2", title: "还没有内容", message: "选一个分类试试。")
+                            } else {
+                                LazyVGrid(columns: exploreGridColumns(for: gridWidth), alignment: .leading, spacing: 22) {
+                                    ForEach(books) { book in
+                                        NavigationLink(value: book.asBook(origin: source.bookSourceUrl, originName: source.bookSourceName)) {
+                                            card(book)
+                                        }
+                                        .buttonStyle(PressableCardStyle())
                                     }
-                                    .buttonStyle(PressableCardStyle())
                                 }
+                                .padding(.horizontal, 20)
                             }
-                            .padding(.horizontal, 20)
                         }
+                        .padding(.bottom, 28)
                     }
-                    .padding(.bottom, 28)
                 }
             }
         }

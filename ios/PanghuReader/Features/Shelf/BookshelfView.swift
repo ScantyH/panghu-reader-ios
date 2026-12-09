@@ -63,18 +63,21 @@ struct BookshelfView: View {
         _cachedContinueBook = State(initialValue: visible.first { $0.durChapterTime > 0 } ?? visible.first)
     }
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-        GridItem(.flexible(), spacing: 14, alignment: .top),
-    ]
+    /// 1.9.106（第 22 条）：书架网格按实际宽度算列数（见 iPadLayout），
+    /// iPhone 宽度算出来正好是现在的 3 / 4 列，外观不变。
+    private func shelfGridColumns(for width: CGFloat, compact: Bool) -> [GridItem] {
+        iPadLayout.gridColumns(for: width, compact: compact, spacing: compact ? 10 : 14)
+    }
 
-    private let compactColumns = [
-        GridItem(.flexible(), spacing: 10, alignment: .top),
-        GridItem(.flexible(), spacing: 10, alignment: .top),
-        GridItem(.flexible(), spacing: 10, alignment: .top),
-        GridItem(.flexible(), spacing: 10, alignment: .top),
-    ]
+    /// 大屏内容列居中封顶（1.9.106）：列宽超过 720 时居中；宽度不足 720 时
+    /// 两侧 Spacer 为 0，外观与现在完全一致。
+    private func centeredColumn<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            content().frame(maxWidth: iPadLayout.maxContentColumnWidth)
+            Spacer(minLength: 0)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -197,7 +200,11 @@ struct BookshelfView: View {
     // MARK: - 内容
 
     private var shelf: some View {
-        ScrollView {
+        // 1.9.106：GeometryReader 量实际宽度（分屏/旋转后会变），网格列数
+        // 按宽度算；iPhone 上量出来就是现在的 3 / 4 列。
+        GeometryReader { geo in
+            let contentWidth = max(280, geo.size.width - 40)
+            ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 HStack(alignment: .center) {
                     Text("书架")
@@ -270,25 +277,31 @@ struct BookshelfView: View {
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 if let continueBook, !showShelfSearch {
-                    ContinueReadingCard(
-                        book: continueBook,
-                        coverURL: coverURL(for: continueBook),
-                        localBook: session.localMode
-                            ? (localLookup[continueBook.bookUrl] ?? ShelfBridge.localBook(for: continueBook.bookUrl))
-                            : nil,
-                        sourceBook: session.localMode
-                            ? (sourceLookup[continueBook.bookUrl] ?? ShelfBridge.sourceBook(for: continueBook.bookUrl))
-                            : nil
-                    )
+                    centeredColumn {
+                        ContinueReadingCard(
+                            book: continueBook,
+                            coverURL: coverURL(for: continueBook),
+                            localBook: session.localMode
+                                ? (localLookup[continueBook.bookUrl] ?? ShelfBridge.localBook(for: continueBook.bookUrl))
+                                : nil,
+                            sourceBook: session.localMode
+                                ? (sourceLookup[continueBook.bookUrl] ?? ShelfBridge.sourceBook(for: continueBook.bookUrl))
+                                : nil
+                        )
+                    }
                 }
                 if let audiobook = audiobookStore.continueListeningBook, !showShelfSearch {
-                    ContinueListeningCard(book: audiobook) {
-                        showAudiobookPlayer = true
+                    centeredColumn {
+                        ContinueListeningCard(book: audiobook) {
+                            showAudiobookPlayer = true
+                        }
                     }
                 }
                 if let video = videoStore.continueWatchingSeries, !showShelfSearch {
-                    ContinueWatchingCard(series: video) {
-                        showVideoPlayer = true
+                    centeredColumn {
+                        ContinueWatchingCard(series: video) {
+                            showVideoPlayer = true
+                        }
                     }
                 }
                 groupChips
@@ -324,17 +337,19 @@ struct BookshelfView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 80)
                 } else if viewMode == 1 {
-                    LazyVStack(spacing: 0) {
-                        ForEach(pagedBooks) { book in
-                            bookItem(book, asRow: true)
-                                .onAppear { loadMoreIfNeeded(book) }
-                            Divider().padding(.leading, 86)
+                    centeredColumn {
+                        LazyVStack(spacing: 0) {
+                            ForEach(pagedBooks) { book in
+                                bookItem(book, asRow: true)
+                                    .onAppear { loadMoreIfNeeded(book) }
+                                Divider().padding(.leading, 86)
+                            }
                         }
+                        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
-                    .background(Color(uiColor: .secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 } else {
-                    LazyVGrid(columns: viewMode == 2 ? compactColumns : columns, alignment: .leading, spacing: viewMode == 2 ? 14 : 22) {
+                    LazyVGrid(columns: shelfGridColumns(for: contentWidth, compact: viewMode == 2), alignment: .leading, spacing: viewMode == 2 ? 14 : 22) {
                         ForEach(pagedBooks) { book in
                             bookItem(book, asRow: false)
                                 .onAppear { loadMoreIfNeeded(book) }
@@ -354,6 +369,7 @@ struct BookshelfView: View {
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 28)
+        }
         }
     }
 

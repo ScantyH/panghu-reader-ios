@@ -26,7 +26,9 @@ struct ExploreHomeView: View {
                         Task { await reloadFeed(forceRefresh: true) }
                     }
                 }
-                .frame(maxWidth: 640)
+                // 1.9.106：发现页内容列 iPad 上放宽到 920（原来 640），
+                // 两侧留白不再过大；网格列数见 ExploreFeedSection。
+                .frame(maxWidth: iPadLayout.isPad ? iPadLayout.maxExploreColumnWidth : 640)
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 28)
             }
