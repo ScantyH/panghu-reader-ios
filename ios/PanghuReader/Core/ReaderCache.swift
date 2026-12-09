@@ -279,6 +279,31 @@ enum ReaderCache {
         }
     }
 
+    /// 手机本地进度快照：每次保存进度时，服务端一份、手机本地一份（带设备
+    /// 时间戳）。服务端保存失败、被拒、没发出去时，下次打开仍能回到这章；
+    /// 服务端那份更新时再以服务端为准（打开时按 updatedAt 取较新的那个）。
+    /// 与后端缓存完全分开：只读手机本地，不碰后端。
+    struct LocalProgress: Codable {
+        var index: Int
+        var position: Int
+        var chapterTitle: String
+        var updatedAt: Int
+    }
+
+    private static let localProgressPrefix = "ReaderLocalProgress."
+
+    static func saveLocalProgress(bookUrl: String, index: Int, position: Int, chapterTitle: String, updatedAt: Int) {
+        let progress = LocalProgress(index: index, position: position, chapterTitle: chapterTitle, updatedAt: updatedAt)
+        guard let data = try? JSONEncoder().encode(progress) else { return }
+        UserDefaults.standard.set(data, forKey: localProgressPrefix + hash([bookUrl]))
+    }
+
+    static func loadLocalProgress(bookUrl: String) -> LocalProgress? {
+        guard let data = UserDefaults.standard.data(forKey: localProgressPrefix + hash([bookUrl])),
+              let progress = try? JSONDecoder().decode(LocalProgress.self, from: data) else { return nil }
+        return progress
+    }
+
     /// 本地书源的原始正文（含段评 `<img>` 等标记）。统一阅读器展示的是清洗后的正文，
     /// 但段评定位、图片地址仍需要原始内容，单独存一份避免被清洗后的缓存覆盖。
     /// key 与 payload 都带来源身份和版本，切源/切线路后旧 raw 不再命中。
