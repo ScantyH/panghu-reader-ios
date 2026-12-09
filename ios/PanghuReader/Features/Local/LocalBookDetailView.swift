@@ -155,8 +155,8 @@ struct LocalBookDetailView: View {
         HStack(spacing: 12) {
             Button {
                 zoomImage = coverURL.flatMap { CoverCache.shared.cached($0) }
-                // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 BookOpeningView.presentWithoutSlide）。
-                BookOpeningView.presentWithoutSlide { showReader = true }
+                // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 presentWithoutSlide，顶层函数）。
+                presentWithoutSlide { showReader = true }
             } label: {
                 Label(book.progressIndex > 0 ? "继续阅读" : "开始阅读", systemImage: "book")
                     .frame(maxWidth: .infinity)

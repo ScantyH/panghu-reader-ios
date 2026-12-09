@@ -916,8 +916,8 @@ private struct ContinueReadingCard: View {
     var body: some View {
         Button {
             zoomImage = coverURL.flatMap { CoverCache.shared.cached($0) }
-            // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 BookOpeningView.presentWithoutSlide）。
-            BookOpeningView.presentWithoutSlide { showReader = true }
+            // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 presentWithoutSlide，顶层函数）。
+            presentWithoutSlide { showReader = true }
         } label: {
             HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {

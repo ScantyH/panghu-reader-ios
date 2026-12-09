@@ -174,8 +174,8 @@ struct BookDetailView: View {
         VStack(spacing: 12) {
             Button {
                 zoomImage = session.client?.coverURL(for: detail).flatMap { CoverCache.shared.cached($0) }
-                // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 BookOpeningView.presentWithoutSlide）。
-                BookOpeningView.presentWithoutSlide { showReader = true }
+                // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 presentWithoutSlide，顶层函数）。
+                presentWithoutSlide { showReader = true }
             } label: {
                 Text(detail.durChapterTime > 0 ? "继续阅读" : "开始阅读")
                     .font(.body.weight(.semibold))

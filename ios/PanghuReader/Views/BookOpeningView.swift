@@ -74,18 +74,20 @@ struct BookOpeningView<Content: View>: View {
     }
 }
 
-extension BookOpeningView {
-    /// 1.9.91：只留封面放大过渡，去掉底下那层上滑。fullScreenCover 默认带
-    /// 上滑动画，与内部的封面放大同时跑，就是 d_006 三层重叠的来源。
-    /// 调用方在置 showReader = true（或 opening = book）时用它：先关掉
-    /// UIKit 隐式动画再改状态，下一帧再恢复——封面放大本身的 withAnimation
-    /// 不受影响。配合 cover 上的 .transaction { $0.disablesAnimations = true }
-    /// 双保险；所有进阅读器的入口（书架、详情、本地书、书签、离线搜索）走同一套。
-    static func presentWithoutSlide(_ present: @escaping () -> Void) {
-        UIView.setAnimationsEnabled(false)
-        present()
-        Task { @MainActor in
-            UIView.setAnimationsEnabled(true)
-        }
+/// 1.9.91：只留封面放大过渡，去掉底下那层上滑。fullScreenCover 默认带
+/// 上滑动画，与内部的封面放大同时跑，就是 d_006 三层重叠的来源。
+/// 调用方在置 showReader = true（或 opening = book）时用它：先关掉
+/// UIKit 隐式动画再改状态，下一帧再恢复——封面放大本身的 withAnimation
+/// 不受影响。配合 cover 上的 .transaction { $0.disablesAnimations = true }
+/// 双保险；所有进阅读器的入口（书架、详情、本地书、书签、离线搜索）走同一套。
+/// 注意：1.9.93 改成顶层函数——之前是 BookOpeningView extension 里的静态
+/// 方法，但 BookOpeningView 是泛型 struct（BookOpeningView<Content: View>），
+/// 方法本身没用到 Content，编译器推不出泛型参数，xcodebuild 报
+/// generic parameter 'Content' could not be inferred（1.9.92 构建退出码 65）。
+func presentWithoutSlide(_ present: @escaping () -> Void) {
+    UIView.setAnimationsEnabled(false)
+    present()
+    Task { @MainActor in
+        UIView.setAnimationsEnabled(true)
     }
 }
