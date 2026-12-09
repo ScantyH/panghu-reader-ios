@@ -178,6 +178,13 @@ final class CustomReaderThemeStore: ObservableObject {
         save()
     }
 
+    /// 1.9.115：本地备份恢复——整表替换（调用方已验过解码），写盘后刷新列表。
+    /// 正在用的自定义主题若不在新表里，调用方负责把 reader.theme 切回来源主题。
+    func restore(themes newThemes: [CustomReaderTheme]) {
+        themes = newThemes
+        save()
+    }
+
     /// 导出：写一份胖虎 JSON 到临时目录，返回文件 URL（给 ShareLink 用）。
     func exportFile(for theme: CustomReaderTheme) -> URL? {
         let encoder = JSONEncoder()

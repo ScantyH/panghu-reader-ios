@@ -11,8 +11,8 @@ struct SettingsSearchView: View {
 
     private enum Destination {
         case account, appAppearance, readerAppearance, sources, bookmarks, rss,
-             replaceRules, preloadCache, bookGroups, warehouse, chapterCache,
-             storageUsage, serverCache, backup, about, diagnostics, switchServer
+             replaceRules, preloadCache, bookGroups, warehouse, storage,
+             backup, about, diagnostics, switchServer
     }
 
     private struct Entry: Identifiable {
@@ -25,7 +25,7 @@ struct SettingsSearchView: View {
     }
 
     private var entries: [Entry] {
-        var list: [Entry] = [
+        let list: [Entry] = [
             Entry(title: "阅读外观", keywords: "外观 字体 字号 行距 段距 翻页 动画 背景 亮度 标题 简繁 加载动画 菜单",
                   icon: "textformat", section: "阅读", destination: .readerAppearance),
             Entry(title: "外观主题", keywords: "外观 主题 浅色 深色 夜间 自定义",
@@ -44,10 +44,8 @@ struct SettingsSearchView: View {
                   icon: "folder.badge.plus", section: "数据", destination: .bookGroups),
             Entry(title: "书仓管理", keywords: "书仓 仓库 文件 导入书 TXT PDF",
                   icon: "books.vertical", section: "数据", destination: .warehouse),
-            Entry(title: "章节缓存", keywords: "章节缓存 缓存 清缓存",
-                  icon: "internaldrive", section: "数据", destination: .chapterCache),
-            Entry(title: "存储用量", keywords: "存储 用量 空间 大小",
-                  icon: "chart.pie", section: "数据", destination: .storageUsage),
+            Entry(title: "存储", keywords: "存储 用量 空间 大小 章节缓存 服务端缓存 清缓存",
+                  icon: "internaldrive", section: "数据", destination: .storage),
             Entry(title: "备份与恢复", keywords: "备份 恢复 WebDAV 导出 导入备份",
                   icon: "externaldrive", section: "数据", destination: .backup),
             Entry(title: "关于与版本信息", keywords: "关于 版本 更新",
@@ -57,14 +55,6 @@ struct SettingsSearchView: View {
             Entry(title: "切换后端 / 本地模式", keywords: "切换 后端 本地模式 服务器 实例 地址",
                   icon: "arrow.triangle.2.circlepath", section: "服务器", destination: .switchServer),
         ]
-        // 服务端缓存只在后端模式有入口，本地模式不列。
-        if !session.localMode {
-            list.insert(
-                Entry(title: "服务端缓存", keywords: "服务端缓存 后端缓存",
-                      icon: "externaldrive.badge.icloud", section: "数据", destination: .serverCache),
-                at: list.firstIndex(where: { $0.destination == .backup }) ?? list.count
-            )
-        }
         return list
     }
 
@@ -140,9 +130,7 @@ struct SettingsSearchView: View {
         case .bookGroups: BookGroupsView()
         case .warehouse:
             if session.localMode { LocalBooksView() } else { WarehouseView() }
-        case .chapterCache: CacheView()
-        case .storageUsage: StorageUsageView()
-        case .serverCache: ServerCacheView()
+        case .storage: StorageView()
         case .backup:
             if session.localMode { LocalBackupView() } else { BackupView() }
         case .about: AboutView()

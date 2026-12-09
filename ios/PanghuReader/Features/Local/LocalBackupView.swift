@@ -1,7 +1,15 @@
 import SwiftUI
 
+/// 本地备份（1.9.115，第 2 条借鉴：备份完整度对齐模板“一键完整备份”）。
+/// v1 已有：本地书、分组、封面、书源文件、书签、替换规则、RSS、书源网络书。
+/// v2 新增（全部可选，老 v1 备份照样能解出来，缺的字段恢复时不动）：
+/// 自定义主题、听书配置、阅读/书架/搜索设置、搜索历史。
+/// 不进备份的：WebDAV 地址与密码（备份目的地与凭证不该进备份文件）、
+/// 章节缓存正文（体积大，恢复后按需重拉）、统计（服务端算的）、
+/// 有声书/视频（条目指向本机媒体文件，光备条目没用）、
+/// 密钥类（MiMo API Key、CustomTTS 里带 auth/key/token 的请求头）。
 struct LocalBackupPayload: Codable {
-    var version: Int = 1
+    var version: Int = 2
     var createdAt: Double
     var books: [LocalBook]
     var groups: [String]
@@ -12,6 +20,195 @@ struct LocalBackupPayload: Codable {
     var rssFeeds: [String]? = nil
     /// 书源网络书（本地模式搜索后加入书架的书）。
     var sourceBooks: [LocalSourceBook]? = nil
+    /// “我的主题”（1.9.100 自定义主题，Application Support 里的 themes.json）。
+    var customThemes: [CustomReaderTheme]? = nil
+    /// 听书配置（1.9.102 / 1.9.109）：引擎、音色、语速、定时与三路服务配置。
+    var tts: LocalTTSBackup? = nil
+    /// 阅读/书架/搜索设置（reader.* 等 AppStorage 键，只存用户改过的）。
+    var settings: LocalSettingsSnapshot? = nil
+    /// 搜索历史（最近 10 个关键词，后端与本地搜索共用同一份）。
+    var searchHistory: [String]? = nil
+}
+
+/// 听书配置快照（1.9.115）。密钥不进备份：MiMo 的 apiKey 备份时强制置空，
+/// CustomTTS 里名字含 auth/key/token 的请求头备份时去掉；恢复时原有密钥保留。
+struct LocalTTSBackup: Codable {
+    var engine: String?
+    var rate: Double?
+    var voice: String?
+    var edgeVoice: String?
+    var dialogueVoice: String?
+    var dialogueDistinction: Bool?
+    var prefetchNext: Bool?
+    var skipSilence: Bool?
+    var followReading: Bool?
+    var continuousReading: Bool?
+    var stopAtChapterEnd: Bool?
+    var sleepMinutes: Int?
+    var http: HttpTTSConfig?
+    var custom: CustomTTSConfig?
+    var mimo: MiMoTTSConfig?
+}
+
+/// 阅读/书架/搜索设置快照（1.9.115）：只存 UserDefaults 里有值的键，
+/// 恢复时只写备份里有的键，不动其它设置。
+/// 不进备份的：webdav.*（备份目的地与密码）、*Version（迁移标记）、
+/// search.history（上面单独字段）、tts.*（上面单独存）。
+struct LocalSettingsSnapshot: Codable {
+    var strings: [String: String] = [:]
+    var doubles: [String: Double] = [:]
+    var ints: [String: Int] = [:]
+    var bools: [String: Bool] = [:]
+}
+
+enum LocalBackupExtras {
+    // MARK: - 设置键清单（按 UserDefaults 里的实际类型分桶）
+
+    static let stringKeys = [
+        "reader.theme", "reader.textAlignment", "reader.turnMode",
+        "reader.pageHUDAlign", "reader.percentHUDAlign", "reader.loadingStyle",
+        "reader.fontName", "reader.convert", "reader.menu.progressMode",
+        "reader.screen.orientation", "shelf.progressStyle",
+        "search.scope", "search.group", "search.source", "search.selectedSources",
+        "local.search.selectedSources", "rss.activeGroup",
+    ]
+    static let doubleKeys = [
+        "reader.fontSize", "reader.lineHeight", "reader.paragraphSpacing",
+        "reader.letterSpacing", "reader.firstLineIndent",
+        "reader.leftPadding", "reader.rightPadding", "reader.topPadding", "reader.bottomPadding",
+        "reader.titleScale", "reader.loadingSize", "reader.loadingSpeed",
+        "reader.preloadThreshold", "reader.screen.brightness",
+    ]
+    static let intKeys = [
+        "reader.preloadCount", "shelf.viewMode", "shelf.activeGroup",
+        "search.concurrency", "local.search.concurrency",
+    ]
+    static let boolKeys = [
+        "reader.showPageHUD", "reader.showPercentHUD", "reader.customBackground",
+        "reader.menu.toc", "reader.menu.settings", "reader.menu.appearance",
+        "reader.menu.prevChapter", "reader.menu.nextChapter",
+        "reader.screen.showBrightness", "reader.screen.keepAwake",
+        "reader.screen.hideStatusBar", "reader.screen.hideHomeIndicator",
+        "reader.screen.followSystemBrightness",
+        "search.precise", "local.search.precise",
+    ]
+
+    static func snapshotSettings() -> LocalSettingsSnapshot? {
+        let defaults = UserDefaults.standard
+        var snapshot = LocalSettingsSnapshot()
+        for key in stringKeys {
+            if let value = defaults.string(forKey: key) { snapshot.strings[key] = value }
+        }
+        for key in doubleKeys {
+            if defaults.object(forKey: key) != nil { snapshot.doubles[key] = defaults.double(forKey: key) }
+        }
+        for key in intKeys {
+            if defaults.object(forKey: key) != nil { snapshot.ints[key] = defaults.integer(forKey: key) }
+        }
+        for key in boolKeys {
+            if defaults.object(forKey: key) != nil { snapshot.bools[key] = defaults.bool(forKey: key) }
+        }
+        guard !snapshot.strings.isEmpty || !snapshot.doubles.isEmpty
+                || !snapshot.ints.isEmpty || !snapshot.bools.isEmpty else { return nil }
+        return snapshot
+    }
+
+    static func restoreSettings(_ snapshot: LocalSettingsSnapshot) {
+        let defaults = UserDefaults.standard
+        for (key, value) in snapshot.strings { defaults.set(value, forKey: key) }
+        for (key, value) in snapshot.doubles { defaults.set(value, forKey: key) }
+        for (key, value) in snapshot.ints { defaults.set(value, forKey: key) }
+        for (key, value) in snapshot.bools { defaults.set(value, forKey: key) }
+    }
+
+    // MARK: - 听书配置
+
+    static func snapshotTTS() -> LocalTTSBackup? {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: "tts.engine") != nil
+                || defaults.object(forKey: "tts.rate") != nil
+                || defaults.object(forKey: "tts.voice") != nil
+                || defaults.object(forKey: "tts.edgeVoice") != nil
+                || defaults.object(forKey: "tts.dialogueVoice") != nil
+                || TTSServiceStore.load(HttpTTSConfig.self, key: TTSServiceStore.httpKey) != nil
+                || TTSServiceStore.load(CustomTTSConfig.self, key: TTSServiceStore.customKey) != nil
+                || TTSServiceStore.load(MiMoTTSConfig.self, key: TTSServiceStore.mimoKey) != nil
+        else { return nil }
+        var backup = LocalTTSBackup()
+        backup.engine = defaults.string(forKey: "tts.engine")
+        if defaults.object(forKey: "tts.rate") != nil { backup.rate = defaults.double(forKey: "tts.rate") }
+        backup.voice = defaults.string(forKey: "tts.voice")
+        backup.edgeVoice = defaults.string(forKey: "tts.edgeVoice")
+        backup.dialogueVoice = defaults.string(forKey: "tts.dialogueVoice")
+        if defaults.object(forKey: "tts.dialogueDistinction") != nil { backup.dialogueDistinction = defaults.bool(forKey: "tts.dialogueDistinction") }
+        if defaults.object(forKey: "tts.prefetchNext") != nil { backup.prefetchNext = defaults.bool(forKey: "tts.prefetchNext") }
+        if defaults.object(forKey: "tts.skipSilence") != nil { backup.skipSilence = defaults.bool(forKey: "tts.skipSilence") }
+        if defaults.object(forKey: "tts.followReading") != nil { backup.followReading = defaults.bool(forKey: "tts.followReading") }
+        if defaults.object(forKey: "tts.continuousReading") != nil { backup.continuousReading = defaults.bool(forKey: "tts.continuousReading") }
+        if defaults.object(forKey: "tts.stopAtChapterEnd") != nil { backup.stopAtChapterEnd = defaults.bool(forKey: "tts.stopAtChapterEnd") }
+        if defaults.object(forKey: "tts.sleepMinutes") != nil { backup.sleepMinutes = defaults.integer(forKey: "tts.sleepMinutes") }
+        backup.http = TTSServiceStore.load(HttpTTSConfig.self, key: TTSServiceStore.httpKey)
+        if var custom = TTSServiceStore.load(CustomTTSConfig.self, key: TTSServiceStore.customKey) {
+            // 带凭证的请求头不进备份（名字含 auth/key/token 的都去掉）。
+            custom.headers = custom.headers.filter {
+                let name = $0.name.lowercased()
+                return !name.contains("auth") && !name.contains("key") && !name.contains("token")
+            }
+            backup.custom = custom
+        }
+        if var mimo = TTSServiceStore.load(MiMoTTSConfig.self, key: TTSServiceStore.mimoKey) {
+            mimo.apiKey = ""
+            backup.mimo = mimo
+        }
+        return backup
+    }
+
+    static func restoreTTS(_ backup: LocalTTSBackup) {
+        let defaults = UserDefaults.standard
+        if let value = backup.engine { defaults.set(value, forKey: "tts.engine") }
+        if let value = backup.rate { defaults.set(value, forKey: "tts.rate") }
+        if let value = backup.voice { defaults.set(value, forKey: "tts.voice") }
+        if let value = backup.edgeVoice { defaults.set(value, forKey: "tts.edgeVoice") }
+        if let value = backup.dialogueVoice { defaults.set(value, forKey: "tts.dialogueVoice") }
+        if let value = backup.dialogueDistinction { defaults.set(value, forKey: "tts.dialogueDistinction") }
+        if let value = backup.prefetchNext { defaults.set(value, forKey: "tts.prefetchNext") }
+        if let value = backup.skipSilence { defaults.set(value, forKey: "tts.skipSilence") }
+        if let value = backup.followReading { defaults.set(value, forKey: "tts.followReading") }
+        if let value = backup.continuousReading { defaults.set(value, forKey: "tts.continuousReading") }
+        if let value = backup.stopAtChapterEnd { defaults.set(value, forKey: "tts.stopAtChapterEnd") }
+        if let value = backup.sleepMinutes { defaults.set(value, forKey: "tts.sleepMinutes") }
+        if let http = backup.http, let data = try? JSONEncoder().encode(http) {
+            defaults.set(data, forKey: TTSServiceStore.httpKey)
+        }
+        if let custom = backup.custom, let data = try? JSONEncoder().encode(custom) {
+            defaults.set(data, forKey: TTSServiceStore.customKey)
+        }
+        if let mimo = backup.mimo, let data = try? JSONEncoder().encode(mimo) {
+            // 备份里的 apiKey 恒为空：有现成密钥时保留，不用空串覆盖。
+            if mimo.apiKey.isEmpty,
+               let current = TTSServiceStore.load(MiMoTTSConfig.self, key: TTSServiceStore.mimoKey),
+               !current.apiKey.isEmpty {
+                var merged = mimo
+                merged.apiKey = current.apiKey
+                if let mergedData = try? JSONEncoder().encode(merged) {
+                    defaults.set(mergedData, forKey: TTSServiceStore.mimoKey)
+                    return
+                }
+            }
+            defaults.set(data, forKey: TTSServiceStore.mimoKey)
+        }
+    }
+
+    // MARK: - 搜索历史
+
+    static func snapshotSearchHistory() -> [String]? {
+        let history = SearchHistoryStore.history(from: UserDefaults.standard.string(forKey: "search.history") ?? "")
+        return history.isEmpty ? nil : history
+    }
+
+    static func restoreSearchHistory(_ history: [String]) {
+        UserDefaults.standard.set(history.joined(separator: "\n"), forKey: "search.history")
+    }
 }
 
 enum LocalWebDAVClient {
@@ -65,6 +262,7 @@ struct LocalBackupView: View {
     @ObservedObject private var replaceRules = LocalReplaceRulesStore.shared
     @ObservedObject private var rss = LocalRssStore.shared
     @ObservedObject private var sourceShelf = LocalSourceShelf.shared
+    @StateObject private var customThemes = CustomReaderThemeStore.shared
 
     @AppStorage("webdav.url") private var url = ""
     @AppStorage("webdav.username") private var username = ""
@@ -106,7 +304,7 @@ struct LocalBackupView: View {
                 }
                 .disabled(busy || url.trimmingCharacters(in: .whitespaces).isEmpty)
             } footer: {
-                Text("备份包含本地书（正文、进度、封面）、书源网络书书架、分组、书源文件和书签；恢复会覆盖当前本地数据。")
+                Text("备份包含本地书（正文、进度、封面）、书源网络书书架、分组、书源文件、书签、替换规则、RSS、我的主题、听书配置、阅读设置与搜索历史；恢复会覆盖当前本地数据。")
             }
         }
         .navigationTitle("本地备份")
@@ -117,7 +315,7 @@ struct LocalBackupView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("恢复后当前本地书、分组、书源和书签会被覆盖。")
+            Text("恢复后当前本地书、分组、书源、书签、主题、听书与阅读设置会被覆盖。")
         }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
@@ -142,7 +340,11 @@ struct LocalBackupView: View {
                 bookmarks: bookmarks.bookmarks,
                 replaceRules: replaceRules.rules,
                 rssFeeds: rss.feedURLs,
-                sourceBooks: sourceShelf.books
+                sourceBooks: sourceShelf.books,
+                customThemes: customThemes.themes.isEmpty ? nil : customThemes.themes,
+                tts: LocalBackupExtras.snapshotTTS(),
+                settings: LocalBackupExtras.snapshotSettings(),
+                searchHistory: LocalBackupExtras.snapshotSearchHistory()
             )
             let data = try JSONEncoder().encode(payload)
             try await LocalWebDAVClient.upload(
@@ -173,8 +375,23 @@ struct LocalBackupView: View {
             replaceRules.replaceAll(payload.replaceRules ?? [])
             rss.replaceFeedURLs(payload.rssFeeds ?? [])
             sourceShelf.restore(payload.sourceBooks ?? [])
+            if let themes = payload.customThemes { customThemes.restore(themes: themes) }
+            if let tts = payload.tts { LocalBackupExtras.restoreTTS(tts) }
+            if let settings = payload.settings { LocalBackupExtras.restoreSettings(settings) }
+            if let history = payload.searchHistory { LocalBackupExtras.restoreSearchHistory(history) }
+            // 正用着的自定义主题若不在恢复后的表里，切回默认主题，别留一个指不到的 custom:<id>。
+            // 放设置恢复之后：备份里的 reader.theme 若也指向缺失主题，这里一并兜底。
+            if payload.customThemes != nil || payload.settings != nil {
+                let themeRaw = UserDefaults.standard.string(forKey: "reader.theme") ?? ""
+                if let id = CustomReaderThemeStore.id(from: themeRaw), customThemes.theme(id: id) == nil {
+                    UserDefaults.standard.set(ReaderTheme.lilac.rawValue, forKey: "reader.theme")
+                }
+            }
             OfflineSourceStore.shared.reload()
-            message = "已恢复 \(payload.books.count + (payload.sourceBooks?.count ?? 0)) 本书、\(payload.sources.count) 个书源文件"
+            var restored = "已恢复 \(payload.books.count + (payload.sourceBooks?.count ?? 0)) 本书、\(payload.sources.count) 个书源文件"
+            if let themes = payload.customThemes { restored += "、\(themes.count) 个自定义主题" }
+            if payload.tts != nil || payload.settings != nil { restored += "、听书与阅读设置" }
+            message = restored
         } catch {
             message = error.localizedDescription
         }

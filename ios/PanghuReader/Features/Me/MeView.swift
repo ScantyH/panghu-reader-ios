@@ -130,21 +130,9 @@ struct MeView: View {
                         Label("书仓管理", systemImage: "books.vertical")
                     }
                     NavigationLink {
-                        CacheView()
+                        StorageView()
                     } label: {
-                        Label("章节缓存", systemImage: "internaldrive")
-                    }
-                    NavigationLink {
-                        StorageUsageView()
-                    } label: {
-                        Label("存储用量", systemImage: "chart.pie")
-                    }
-                    if !session.localMode {
-                        NavigationLink {
-                            ServerCacheView()
-                        } label: {
-                            Label("服务端缓存", systemImage: "externaldrive.badge.icloud")
-                        }
+                        Label("存储", systemImage: "internaldrive")
                     }
                     NavigationLink {
                         if session.localMode { LocalBackupView() } else { BackupView() }
