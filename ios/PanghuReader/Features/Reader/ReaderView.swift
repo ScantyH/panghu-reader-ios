@@ -86,6 +86,15 @@ struct ReaderView: View {
     /// 旧章遮罩：正文已到手、评论还没齐时界面停在旧章（半透明）叠转圈。
     /// 1.9.89 正文先上屏后不再置起，只保留抢占时清掉它的复位（见 loadChapter）。
     @State private var assemblingChapter = false
+    /// 1.9.90 评论动画展开：气泡/卡片按段落逐个淡入（缩放 0.6→1 + 透明度 0→1），
+    /// 正文先出、评论后到；换章时由 applyContent 清掉。
+    @State private var revealedCommentParagraphs: Set<Int> = []
+    @State private var commentRevealGeneration = 0
+    @State private var commentRevealTask: Task<Void, Never>?
+    @State private var commentsRevealedOnce = false
+    /// 卷页模式评论初到时的整页淡入（卷页是 TextKit 烘焙页，气泡无法逐个做视图动画）。
+    @State private var curlPagesVisible = true
+    @State private var curlFadeTask: Task<Void, Never>?
     @State private var error: String?
     @State private var showTOC = false
     @State private var showSettings = false
@@ -416,6 +425,7 @@ struct ReaderView: View {
             Group {
                 if turnMode != "scroll" {
                     curlPager.id(styleRevision)
+                        .opacity(curlPagesVisible ? 1 : 0)
                 } else {
                     content
                 }
@@ -513,7 +523,7 @@ struct ReaderView: View {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
-            if loading && (paragraphs.isEmpty || assemblingChapter) { ProgressView().tint(palette.text.opacity(0.5)) }
+            if loading && paragraphs.isEmpty { ThreeDotPulse(tint: palette.text.opacity(0.5)) }
             if let error, paragraphs.isEmpty {
                 ErrorState(message: error) { Task { await loadChapters() } }
             }
@@ -1305,7 +1315,7 @@ struct ReaderView: View {
         let displayPages = layout.pages
         return Group {
             if displayPages.isEmpty {
-                ProgressView().tint(palette.text.opacity(0.5))
+                ThreeDotPulse(tint: palette.text.opacity(0.5))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 CurlPagerView(
@@ -1698,6 +1708,9 @@ struct ReaderView: View {
                                         .padding(.bottom, 11)
                                         .panghuGlass(shape: DpBubbleShape(), tint: palette.glassTint)
                                         .overlay(DpBubbleShape().strokeBorder(palette.accent.opacity(0.55)))
+                                        .opacity(isCommentRevealed(-1) ? 1 : 0)
+                                        .scaleEffect(isCommentRevealed(-1) ? 1 : 0.6)
+                                        .animation(.easeOut(duration: 0.25), value: isCommentRevealed(-1))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1735,6 +1748,9 @@ struct ReaderView: View {
                                     .padding(.bottom, 11)
                                     .panghuGlass(shape: DpBubbleShape(), tint: palette.glassTint)
                                     .overlay(DpBubbleShape().strokeBorder(palette.accent.opacity(0.55)))
+                                    .opacity(isCommentRevealed(offset) ? 1 : 0)
+                                    .scaleEffect(isCommentRevealed(offset) ? 1 : 0.6)
+                                    .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
                                 }
                                 .buttonStyle(.plain)
                                 .background(
@@ -1754,6 +1770,9 @@ struct ReaderView: View {
                             if discussionMap[offset]?.hot == nil {
                                 ForEach(visibleCards(for: offset, from: cardMap[offset] ?? [])) { card in
                                     DpCardView(card: card, theme: theme, provider: provider, tint: glassTint, palette: palette, onRetry: { refreshParagraphComments() })
+                                        .opacity(isCommentRevealed(offset) ? 1 : 0)
+                                        .scaleEffect(isCommentRevealed(offset) ? 1 : 0.98)
+                                        .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
                                 }
                             }
                             if shouldShowHot(paragraph: offset, cards: visibleCards(for: offset, from: cardMap[offset] ?? []), hot: discussionMap[offset]?.hot),
@@ -1763,6 +1782,9 @@ struct ReaderView: View {
                                     openDpPanel(discussion.marker)
                                 }
                                 .padding(.top, 2)
+                                .opacity(isCommentRevealed(offset) ? 1 : 0)
+                                .scaleEffect(isCommentRevealed(offset) ? 1 : 0.98)
+                                .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
                             }
                         }
                         .id(offset)
@@ -1804,6 +1826,9 @@ struct ReaderView: View {
                             onRetry: { fetchChapterComments(sortedMarkers, force: true) }
                         )
                         .padding(.top, 10)
+                        .opacity(isCommentRevealed(paragraphs.count) ? 1 : 0)
+                        .scaleEffect(isCommentRevealed(paragraphs.count) ? 1 : 0.98)
+                        .animation(.easeOut(duration: 0.25), value: isCommentRevealed(paragraphs.count))
                     }
                     Button {
                         lastDPTap = Date()
@@ -3217,12 +3242,13 @@ struct ReaderView: View {
         cacheFallback: Bool,
         noticeMessage: String? = nil
     ) async -> Bool {
-        let extras = await buildChapterExtrasFromCacheOnly(chapter: next, provider: provider, bookUrl: book.bookUrl)
+        // 1.9.90 首屏只出正文：不再等盘上段评/热评/卡片图拼 extras；
+        // 评论由 applyContent 触发的回填与静默刷新随后接进来并动画展开。
         let presented = await presentChapterWithExtras(
             text: text, next: next, generation: generation,
             targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
             startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-            extras: extras, cacheFallback: cacheFallback, noticeMessage: noticeMessage
+            cacheFallback: cacheFallback, noticeMessage: noticeMessage
         )
         if presented {
             refreshChapterExtrasSilently(chapter: next, provider: provider, bookUrl: book.bookUrl)
@@ -3273,7 +3299,8 @@ struct ReaderView: View {
     }
 
     /// 正文先上屏的那一半：状态一次写完、只排一次版。
-    /// 秒开快路与网络正文共用，卷页与滚动两模式也共用；评论随后回填。
+    /// 1.9.90 首屏只出正文（卷页与滚动两模式共用）；评论随后由回填与静默刷新
+    /// 接进来并动画展开，不在这里写。
     private func presentChapterWithExtras(
         text: String,
         next: Int,
@@ -3283,7 +3310,6 @@ struct ReaderView: View {
         startAtEnd: Bool,
         restorePosition: Int?,
         restoring: Bool,
-        extras: AssembledChapterExtras,
         cacheFallback: Bool,
         noticeMessage: String? = nil
     ) async -> Bool {
@@ -3300,22 +3326,9 @@ struct ReaderView: View {
         showingCache = cacheFallback
         titleScrolledOut = false
         applyContent(text)
-        // applyContent 会清掉段评状态并触发旧的增量回填；下面一次把组装好
-        // 的数据写回去，同一轮状态更新只排一次版。回填任务读到缓存已新鲜、
-        // discussionsCompleteChapter 已定稿，会直接早退，不再改内嵌卡片。
-        dpMarkers = extras.markers
-        dpCards = extras.cards
-        discussions = extras.discussions
-        discussionsLoadedChapter = next
-        discussionsCompleteChapter = next
-        discussionsFetchedChapter = next
-        discussionsFailedParagraphs = extras.failedParagraphs
-        discussionsMarkerFingerprint = ReaderCache.markerFingerprint(extras.markers)
-        dpCardImages = extras.cardImages
-        failedDpCardNamespaces = extras.failedCardNamespaces
-        // 头像不参与首屏定稿（尺寸固定 24，占位不换行高）：后台预取，
-        // 到了只换卡片位图里的头像，不重排。
-        prefetchHotAvatars()
+        // 1.9.90 首屏只出正文：这里不再写段评/热评/卡片图（也不标 discussions
+        // 已定稿，否则回填会早退）；applyContent 已触发回填，评论随后接进来
+        // 并动画展开（见 revealNewCommentsAnimated）。
         loadedBookUrl = book.bookUrl
         loadedIndex = next
         topParagraph = 0
@@ -3343,6 +3356,55 @@ struct ReaderView: View {
         if let noticeMessage { notice = noticeMessage }
         startPreload(after: next)
         return true
+    }
+
+    /// 评论是否已展开到可见（气泡/卡片按段落逐个淡入的开关）。
+    private func isCommentRevealed(_ paragraph: Int) -> Bool {
+        revealedCommentParagraphs.contains(paragraph)
+    }
+
+    /// 1.9.90 评论动画展开：新到的气泡/卡片按段落从上往下逐个淡入展开
+    ///（缩放 0.6→1 + 透明度 0→1，间隔约 0.15 秒，总时长封顶约 1.2 秒）；
+    /// 卷页模式气泡 baked 进 TextKit 页内无法逐个做动画，初到时整页淡入一次。
+    /// 已展开过的不重播；换章由 applyContent 清掉状态。
+    private func revealNewCommentsAnimated() {
+        let chapter = index
+        let bookUrl = book.bookUrl
+        commentRevealGeneration += 1
+        let generation = commentRevealGeneration
+        var pending: [Int] = []
+        if markerByParagraph[-1] != nil, !revealedCommentParagraphs.contains(-1) { pending.append(-1) }
+        for marker in sortedMarkers where marker.paragraph >= 0 && !revealedCommentParagraphs.contains(marker.paragraph) {
+            pending.append(marker.paragraph)
+        }
+        let top3Key = paragraphs.count
+        if !sortedMarkers.isEmpty, !discussions.isEmpty, !revealedCommentParagraphs.contains(top3Key) {
+            pending.append(top3Key)
+        }
+        guard !pending.isEmpty else { return }
+        let firstArrival = !commentsRevealedOnce
+        commentsRevealedOnce = true
+        // 卷页模式：评论初到时整页先隐再淡入（位置由重排锚点恢复，不顶走当前页）。
+        if turnMode != "scroll", firstArrival, !paragraphs.isEmpty {
+            curlPagesVisible = false
+            curlFadeTask?.cancel()
+            curlFadeTask = Task {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard !Task.isCancelled, generation == commentRevealGeneration, chapter == index, book.bookUrl == bookUrl else { return }
+                withAnimation(.easeInOut(duration: 0.35)) { curlPagesVisible = true }
+            }
+        }
+        commentRevealTask?.cancel()
+        let interval = min(0.15, 1.2 / Double(max(1, pending.count)))
+        commentRevealTask = Task {
+            for (i, paragraph) in pending.enumerated() {
+                if i > 0 { try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000)) }
+                guard !Task.isCancelled, generation == commentRevealGeneration, chapter == index, book.bookUrl == bookUrl else { return }
+                withAnimation(.easeOut(duration: 0.25)) {
+                    revealedCommentParagraphs.insert(paragraph)
+                }
+            }
+        }
     }
 
     private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false, ignoringCache: Bool = false) async {
@@ -3395,13 +3457,12 @@ struct ReaderView: View {
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
         let expectedTitle = chapters.indices.contains(next) ? chapters[next].title : ""
-        // 秒开：手机本地缓存有就认（正文 + 盘上段评/热评 + 已有卡片图），
-        // 直接按缓存上屏，不等任何网络；后台再静默刷新，变了才换。
+        // 1.9.90 秒开只认正文：盘上有正文就直接上屏，不等段评/热评/卡片图；
+        // 评论由回填与静默刷新随后接进来并动画展开。
         // 没缓存、是密钥占位、或被强制忽略缓存时，继续走下面。
         if !ignoringCache, localFileBook == nil,
            let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next, convert: convertMode),
-           cached.title.isEmpty || cached.title == expectedTitle,
-           let fastExtras = await cachedCompleteExtras(chapter: next, provider: provider, bookUrl: book.bookUrl) {
+           cached.title.isEmpty || cached.title == expectedTitle {
             guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
                 loading = false
                 return
@@ -3415,7 +3476,7 @@ struct ReaderView: View {
                     text: cachedText, next: next, generation: generation,
                     targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
                     startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-                    extras: fastExtras, cacheFallback: false
+                    cacheFallback: false
                 )
                 if presented {
                     refreshChapterExtrasSilently(chapter: next, provider: provider, bookUrl: book.bookUrl)
@@ -3540,6 +3601,13 @@ struct ReaderView: View {
         discussionsFailedParagraphs = []
         discussionsMarkerFingerprint = ""
         discussionsLoadedChapter = -1
+        // 1.9.90 评论动画展开状态随换章清掉：新章正文先出，气泡/卡片再逐个淡入。
+        revealedCommentParagraphs = []
+        commentRevealTask?.cancel()
+        commentRevealGeneration += 1
+        commentsRevealedOnce = false
+        curlFadeTask?.cancel()
+        curlPagesVisible = true
         // 先清掉上一章的段评再算页码统计：统计用的正文含气泡/卡片，
         // 用旧章的段评数据会算错本章页数。
         refreshPageStats()
@@ -3700,71 +3768,6 @@ struct ReaderView: View {
     }
 
     /// 超时兜底：只用本地缓存拼一份，不发网络，先开读。
-    private func buildChapterExtrasFromCacheOnly(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) async -> AssembledChapterExtras {
-        let identity = provider.commentCacheIdentity
-        let dp = await ReaderCache.loadDPAsync(bookUrl: bookUrl, index: chapter, identity: identity)
-        let markers = DpMarker.normalized(dp?.markers ?? [])
-        let cards = provider.kind == .server ? DpCard.normalized(dp?.cards ?? []) : []
-        var discussions: [ParagraphDiscussion] = []
-        var failedParagraphs: [Int] = []
-        if let cached = await ReaderCache.loadDiscussionsAsync(bookUrl: bookUrl, index: chapter, identity: identity),
-           cached.markerFingerprint == ReaderCache.markerFingerprint(markers) {
-            discussions = cached.discussions
-            failedParagraphs = cached.failedParagraphs
-        }
-        let images = await fetchCardImagesFromStoreOnly(cards: cards, provider: provider)
-        return AssembledChapterExtras(
-            markers: markers,
-            cards: cards,
-            discussions: discussions,
-            complete: true,
-            failedParagraphs: failedParagraphs,
-            cardImages: images.images,
-            failedCardNamespaces: images.failed
-        )
-    }
-
-    /// 秒开判定（1.9.89 放宽）：手机本地缓存有就认——段评/热评只要盘上有
-    /// 且指纹对得上，不问 24 小时新鲜度；卡片图缺了也不拦，有几张上几张，
-    /// 缺的由上屏后的 loadDpCardImages() 后台补。过期数据由后台静默刷新负责
-    /// 更新，绝不为等新鲜而挡住开读。
-    /// 本地模式与后端模式的缓存靠 commentCacheIdentity 分开，各用各的。
-    private func cachedCompleteExtras(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) async -> AssembledChapterExtras? {
-        let identity = provider.commentCacheIdentity
-        guard let dp = await ReaderCache.loadDPAsync(bookUrl: bookUrl, index: chapter, identity: identity) else { return nil }
-        let markers = DpMarker.normalized(dp.markers)
-        let cards = provider.kind == .server ? DpCard.normalized(dp.cards) : []
-        let fingerprint = ReaderCache.markerFingerprint(markers)
-        var discussions: [ParagraphDiscussion] = []
-        var failedParagraphs: [Int] = []
-        if !markers.isEmpty {
-            guard let cached = await ReaderCache.loadDiscussionsAsync(bookUrl: bookUrl, index: chapter, identity: identity),
-                  cached.markerFingerprint == fingerprint else { return nil }
-            discussions = cached.discussions
-            failedParagraphs = cached.failedParagraphs
-        }
-        let reference = UIColor(palette.artFill)
-        let accent = UIColor(palette.accent)
-        var images: [String: UIImage] = [:]
-        for card in cards {
-            let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
-            if let image = DpCardImageStore.shared.cleanedImage(
-                namespace: namespace, reference: reference, accent: accent
-            ) {
-                images[card.src] = image
-            }
-        }
-        return AssembledChapterExtras(
-            markers: markers,
-            cards: cards,
-            discussions: discussions,
-            complete: true,
-            failedParagraphs: failedParagraphs,
-            cardImages: images,
-            failedCardNamespaces: []
-        )
-    }
-
     /// 秒开后的后台静默刷新：重新拉一份最新材料，只有标记指纹、热评
     /// 条数、失败段或卡片图真变了才一次写回；没变就不碰状态、不重排。
     /// 用户已翻走、或已有更新的开章请求，就直接丢弃。
@@ -3792,6 +3795,7 @@ struct ReaderView: View {
             dpCardImages = fresh.cardImages
             failedDpCardNamespaces = fresh.failedCardNamespaces
             prefetchHotAvatars()
+            revealNewCommentsAnimated()
         }
     }
 
@@ -4083,6 +4087,7 @@ struct ReaderView: View {
                     }
                 }
                 if cached.isFresh() {
+                    revealNewCommentsAnimated()
                     discussionsFetchedChapter = chapter
                     return
                 }
@@ -4112,6 +4117,7 @@ struct ReaderView: View {
             }
             if discussions != merged { discussions = merged }
             discussionsLoadedChapter = chapter
+            revealNewCommentsAnimated()
             discussionsFailedParagraphs = result.failedParagraphs
             if result.complete {
                 discussionsCompleteChapter = chapter
@@ -4299,6 +4305,7 @@ struct ReaderView: View {
                     dpCards = cards
                     loadDpCardImages()
                     prefetchDpWebPages(for: markers, provider: provider)
+                    revealNewCommentsAnimated()
                 }
                 if !markers.isEmpty { fetchChapterComments(markers) }
                 // 后端新鲜缓存（含空）可信；本地新鲜空缓存不得挡住正文解析标记。
@@ -4331,6 +4338,7 @@ struct ReaderView: View {
                         loadDpCardImages()
                         prefetchDpWebPages(for: markers, provider: provider)
                         if !markers.isEmpty { fetchChapterComments(markers) }
+                        revealNewCommentsAnimated()
                     }
                     // 本地从 DP 缓存返回的结果带 cacheSavedAt，不重写自续期。
                     if result.cacheSavedAt == nil {
@@ -4350,6 +4358,7 @@ struct ReaderView: View {
                             dpMarkers = retryMarkers
                             dpCards = retryCards
                             loadDpCardImages()
+                            revealNewCommentsAnimated()
                             if retry.cacheSavedAt == nil {
                                 ReaderCache.saveDP(
                                     bookUrl: currentBook.bookUrl, index: chapter,
@@ -5395,6 +5404,29 @@ private struct DPBubbleFrameKey: PreferenceKey {
     static var defaultValue: [Int: CGRect] = [:]
     static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+/// 轻量三点脉冲加载态（竞品录屏同款体感）：阅读器底色上的三个圆点依次明暗，
+/// 只在正文还没出来时出现，绝不盖住正文。
+private struct ThreeDotPulse: View {
+    var tint: Color
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 8) {
+                ForEach(0..<3) { i in
+                    let phase = (t * 1.1 + Double(i) / 3.0).truncatingRemainder(dividingBy: 1.0)
+                    let glow = 0.5 - 0.5 * cos(phase * 2 * Double.pi)
+                    Circle()
+                        .fill(tint)
+                        .frame(width: 8, height: 8)
+                        .opacity(0.35 + 0.65 * glow)
+                        .scaleEffect(0.8 + 0.2 * glow)
+                }
+            }
+        }
     }
 }
 

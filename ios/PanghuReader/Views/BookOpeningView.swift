@@ -1,18 +1,72 @@
 import SwiftUI
+import UIKit
 
-/// 打开书籍直接进入阅读界面，不做开场/翻书动画。
+/// 打开书籍的转场：封面从点按处放大、圆角过渡进阅读器（竞品录屏同款体感）。
+/// 转场期间阅读器底色先出，封面放大到位后淡出；封面图取不到时只做淡入，不挡阅读。
 struct BookOpeningView<Content: View>: View {
     let coverURL: URL?
     let title: String
+    /// 点按时封面的屏幕坐标（global）；不传时从屏幕中心放大。
+    let sourceFrame: CGRect?
+    /// 点按时已缓存的封面图（同步取到才有放大动画）；不传时按 coverURL 查内存缓存。
+    let coverImage: UIImage?
     let content: Content
 
-    init(coverURL: URL?, title: String, @ViewBuilder content: () -> Content) {
+    init(
+        coverURL: URL?,
+        title: String,
+        sourceFrame: CGRect? = nil,
+        coverImage: UIImage? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
         self.coverURL = coverURL
         self.title = title
+        self.sourceFrame = sourceFrame
+        self.coverImage = coverImage
         self.content = content()
     }
 
+    @State private var zoomed = false
+    @State private var faded = false
+    @State private var done = false
+    @State private var image: UIImage?
+
     var body: some View {
-        content
+        ZStack {
+            content
+            if let image, !done {
+                let screen = UIScreen.main.bounds
+                let source = sourceFrame ?? CGRect(
+                    x: (screen.width - 120) / 2,
+                    y: (screen.height - 160) / 2,
+                    width: 120,
+                    height: 160
+                )
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(
+                        width: zoomed ? screen.width : source.width,
+                        height: zoomed ? screen.height : source.height
+                    )
+                    .position(
+                        x: zoomed ? screen.midX : source.midX,
+                        y: zoomed ? screen.midY : source.midY
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: zoomed ? 0 : 6, style: .continuous))
+                    .opacity(faded ? 0 : 1)
+                    .allowsHitTesting(false)
+                    .zIndex(50)
+            }
+        }
+        .transition(.opacity)
+        .task {
+            image = coverImage ?? coverURL.flatMap { CoverCache.shared.cached($0) }
+            guard image != nil else { return }
+            withAnimation(.easeOut(duration: 0.38)) { zoomed = true }
+            withAnimation(.easeIn(duration: 0.16).delay(0.22)) { faded = true }
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            done = true
+        }
     }
 }

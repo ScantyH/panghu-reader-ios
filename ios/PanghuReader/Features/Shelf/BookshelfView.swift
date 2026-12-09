@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct BookshelfView: View {
     @EnvironmentObject private var session: Session
@@ -909,9 +910,14 @@ private struct ContinueReadingCard: View {
     let localBook: LocalBook?
     let sourceBook: LocalSourceBook?
     @State private var showReader = false
+    @State private var coverFrame: CGRect?
+    @State private var zoomImage: UIImage?
 
     var body: some View {
-        Button { showReader = true } label: {
+        Button {
+            zoomImage = coverURL.flatMap { CoverCache.shared.cached($0) }
+            withAnimation(.easeOut(duration: 0.3)) { showReader = true }
+        } label: {
             HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(book.name)
@@ -948,6 +954,7 @@ private struct ContinueReadingCard: View {
                     .frame(width: 94, height: 126)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { coverFrame = $0 }
             }
             .padding(20)
             .background(Color(uiColor: .secondarySystemGroupedBackground),
@@ -955,16 +962,23 @@ private struct ContinueReadingCard: View {
         }
         .buttonStyle(PressableCardStyle())
         .fullScreenCover(isPresented: $showReader) {
-            if let localBook {
-                ReaderView(localFileBook: localBook)
-            } else if let sourceBook {
-                if sourceBook.mediaType != 0 {
-                    LocalMediaBrowserView(book: sourceBook.searchBook)
+            BookOpeningView(
+                coverURL: coverURL,
+                title: book.name,
+                sourceFrame: coverFrame,
+                coverImage: zoomImage
+            ) {
+                if let localBook {
+                    ReaderView(localFileBook: localBook)
+                } else if let sourceBook {
+                    if sourceBook.mediaType != 0 {
+                        LocalMediaBrowserView(book: sourceBook.searchBook)
+                    } else {
+                        ReaderView(localBook: sourceBook.searchBook)
+                    }
                 } else {
-                    ReaderView(localBook: sourceBook.searchBook)
+                    ReaderView(book: book)
                 }
-            } else {
-                ReaderView(book: book)
             }
         }
     }

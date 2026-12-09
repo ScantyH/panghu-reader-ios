@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct BookDetailView: View {
     @EnvironmentObject private var session: Session
@@ -12,6 +13,8 @@ struct BookDetailView: View {
     @State private var showEdit = false
     @State private var infoMessage: String?
     @State private var showReader = false
+    @State private var coverFrame: CGRect?
+    @State private var zoomImage: UIImage?
     @State private var exportFile: ExportFile?
 
     init(book: Book) {
@@ -129,6 +132,7 @@ struct BookDetailView: View {
                 .frame(width: 112, height: 150)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { coverFrame = $0 }
             VStack(alignment: .leading, spacing: 8) {
                 Text(detail.name).font(.title3.weight(.semibold)).lineLimit(2)
                 Text(detail.author).font(.subheadline).foregroundStyle(.secondary)
@@ -169,7 +173,8 @@ struct BookDetailView: View {
     private var actions: some View {
         VStack(spacing: 12) {
             Button {
-                showReader = true
+                zoomImage = session.client?.coverURL(for: detail).flatMap { CoverCache.shared.cached($0) }
+                withAnimation(.easeOut(duration: 0.3)) { showReader = true }
             } label: {
                 Text(detail.durChapterTime > 0 ? "继续阅读" : "开始阅读")
                     .font(.body.weight(.semibold))
@@ -182,7 +187,9 @@ struct BookDetailView: View {
             .fullScreenCover(isPresented: $showReader) {
                 BookOpeningView(
                     coverURL: session.client?.coverURL(for: detail),
-                    title: detail.name
+                    title: detail.name,
+                    sourceFrame: coverFrame,
+                    coverImage: zoomImage
                 ) {
                     ReaderView(book: detail)
                 }
