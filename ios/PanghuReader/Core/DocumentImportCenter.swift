@@ -26,6 +26,17 @@ final class DocumentImportCenter: ObservableObject {
         lastAt = now
 
         let ext = url.pathExtension.lowercased()
+        // 音频文件 → 导入有声书。
+        if AudiobookStore.audioExtensions.contains(ext) {
+            Task {
+                if let book = await AudiobookStore.shared.importAudioFiles([url]) {
+                    message = "已导入有声书《\(book.title)》，共 \(book.episodes.count) 集"
+                } else {
+                    message = "导入音频失败"
+                }
+            }
+            return
+        }
         if bookExtensions.contains(ext), ext != "txt" {
             importBook(url)
             return

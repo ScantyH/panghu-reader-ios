@@ -5,6 +5,8 @@ struct BookshelfView: View {
     @EnvironmentObject private var session: Session
     @ObservedObject private var library = LocalLibrary.shared
     @ObservedObject private var sourceShelf = LocalSourceShelf.shared
+    @ObservedObject private var audiobookStore = AudiobookStore.shared
+    @State private var showAudiobookPlayer = false
     @State private var books: [Book] = []
     @State private var groups: [BookGroup] = []
     @AppStorage("shelf.activeGroup") private var activeGroup = 0
@@ -142,6 +144,13 @@ struct BookshelfView: View {
             .sheet(isPresented: $showGroupManager, onDismiss: { Task { await load() } }) {
                 groupManager
             }
+            .sheet(isPresented: $showAudiobookPlayer) {
+                if let book = audiobookStore.continueListeningBook {
+                    NavigationStack {
+                        AudiobookPlayerView(bookID: book.id)
+                    }
+                }
+            }
             .alert("提示", isPresented: Binding(
                 get: { updateMessage != nil },
                 set: { if !$0 { updateMessage = nil } }
@@ -239,6 +248,11 @@ struct BookshelfView: View {
                             ? (sourceLookup[continueBook.bookUrl] ?? ShelfBridge.sourceBook(for: continueBook.bookUrl))
                             : nil
                     )
+                }
+                if let audiobook = audiobookStore.continueListeningBook, !showShelfSearch {
+                    ContinueListeningCard(book: audiobook) {
+                        showAudiobookPlayer = true
+                    }
                 }
                 groupChips
                 if books.isEmpty {

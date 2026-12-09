@@ -63,6 +63,11 @@ struct MeView: View {
                         Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
                     }
                     NavigationLink {
+                        AudiobookListView()
+                    } label: {
+                        Label("有声书", systemImage: "headphones")
+                    }
+                    NavigationLink {
                         if session.localMode { LocalReplaceRulesView() } else { ReplaceRulesView() }
                     } label: {
                         Label("替换规则", systemImage: "wand.and.stars")

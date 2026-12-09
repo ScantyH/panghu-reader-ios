@@ -55,6 +55,7 @@
 				<string>public.json</string>
 				<string>public.text</string>
 				<string>public.data</string>
+				<string>public.audio</string>
 				<string>org.idpf.epub-container</string>
 				<string>com.adobe.pdf</string>
 			</array>
@@ -68,6 +69,13 @@
 				<string>mobi</string>
 				<string>azw3</string>
 				<string>azw</string>
+				<string>mp3</string>
+				<string>m4a</string>
+				<string>m4b</string>
+				<string>flac</string>
+				<string>wav</string>
+				<string>aac</string>
+				<string>ogg</string>
 			</array>
 		</dict>
 	</array>
