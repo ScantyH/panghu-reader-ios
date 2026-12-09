@@ -12,11 +12,15 @@ final class AudiobookStore: ObservableObject {
     @Published private(set) var books: [Audiobook] = []
     /// 下载进度：集 id → 0...1（下载中才有值）。
     @Published private(set) var downloadProgress: [UUID: Double] = [:]
+    /// 下载失败的集：集 id → 原因（点重试可再下）。
+    @Published private(set) var downloadFailed: [UUID: String] = [:]
+    /// 下载中的提示（如“服务器不支持断点续传，已从头下载”），成功/失败/取消后清除。
+    @Published private(set) var downloadNotes: [UUID: String] = [:]
 
     /// 导入支持的音频扩展名（与 DocumentImportCenter 共用）。
     static let audioExtensions: Set<String> = ["mp3", "m4a", "m4b", "aac", "flac", "wav", "ogg", "opus"]
 
-    private let downloader = AudiobookDownloader()
+    private let downloader = MediaBackgroundDownloader.shared
     private var saveTask: Task<Void, Never>?
 
     private var baseDir: URL {
@@ -33,15 +37,33 @@ final class AudiobookStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([Audiobook].self, from: data) {
             books = decoded
         }
-        downloader.onProgress = { [weak self] episodeID, progress in
-            Task { @MainActor in self?.downloadProgress[episodeID] = progress }
+        // 1.9.111：下载走共享后台会话（切后台继续下、杀 App 可恢复、断点续传）。
+        downloader.registerHandler(.audiobook, handler: MediaDownloadHandler(
+            onProgress: { [weak self] key, progress in
+                Task { @MainActor in self?.downloadProgress[key.episodeID] = progress }
+            },
+            onFinished: { [weak self] key, fileURL, suggestedName in
+                Task { @MainActor in self?.finishDownload(episodeID: key.episodeID, fileURL: fileURL, suggestedName: suggestedName) }
+            },
+            onFailed: { [weak self] key, reason in
+                Task { @MainActor in
+                    self?.downloadProgress.removeValue(forKey: key.episodeID)
+                    self?.downloadNotes.removeValue(forKey: key.episodeID)
+                    self?.downloadFailed[key.episodeID] = reason
+                }
+            },
+            onRestored: { [weak self] key, progress in
+                Task { @MainActor in self?.downloadProgress[key.episodeID] = progress }
+            },
+            onResumeUnsupported: { [weak self] key in
+                Task { @MainActor in self?.downloadNotes[key.episodeID] = "服务器不支持断点续传，已从头下载" }
+            }
+        ))
+        // 领走上次下载完、但 App 被杀前没收尾的任务。
+        for pending in downloader.drainPendingFinishes(for: .audiobook) {
+            finishDownload(episodeID: pending.episodeID, fileURL: URL(fileURLWithPath: pending.stagedPath), suggestedName: pending.suggestedName)
         }
-        downloader.onFinished = { [weak self] episodeID, fileURL, suggestedName in
-            Task { @MainActor in self?.finishDownload(episodeID: episodeID, fileURL: fileURL, suggestedName: suggestedName) }
-        }
-        downloader.onFailed = { [weak self] episodeID in
-            Task { @MainActor in self?.downloadProgress.removeValue(forKey: episodeID) }
-        }
+        downloader.restoreTasks()
     }
 
     func book(id: UUID) -> Audiobook? {
@@ -208,13 +230,16 @@ final class AudiobookStore: ObservableObject {
     // MARK: - 下载
 
     /// 下载一集（远程地址的集；本地已有的直接跳过）。
+    /// 后台会话：已有续传数据就断点续传，没有就从头下。
     func download(episode: AudiobookEpisode, in book: Audiobook) {
         guard episode.localFileName == nil,
               let remote = episode.remoteURL, !remote.isEmpty,
               let url = URL(string: remote) else { return }
         guard downloadProgress[episode.id] == nil else { return }
+        downloadFailed.removeValue(forKey: episode.id)
+        downloadNotes.removeValue(forKey: episode.id)
         downloadProgress[episode.id] = 0
-        downloader.download(url: url, episodeID: episode.id)
+        downloader.download(url: url, key: MediaDownloadKey(kind: .audiobook, ownerID: book.id, episodeID: episode.id))
     }
 
     /// 整本缓存：逐集下载还没本地文件的集。
@@ -224,9 +249,34 @@ final class AudiobookStore: ObservableObject {
         }
     }
 
+    /// 失败后重试：有续传数据就接着下，没有就从头下。
+    func retryDownload(episodeID: UUID) {
+        guard let book = books.first(where: { $0.episodes.contains { $0.id == episodeID } }),
+              let episode = book.episodes.first(where: { $0.id == episodeID }) else { return }
+        downloadFailed.removeValue(forKey: episodeID)
+        download(episode: episode, in: book)
+    }
+
+    /// 取消下载：续传数据留着，下次点下载能接着下。
     func cancelDownload(episodeID: UUID) {
-        downloader.cancel(episodeID: episodeID)
+        if let book = books.first(where: { $0.episodes.contains { $0.id == episodeID } }) {
+            downloader.cancel(key: MediaDownloadKey(kind: .audiobook, ownerID: book.id, episodeID: episodeID))
+        }
         downloadProgress.removeValue(forKey: episodeID)
+        downloadNotes.removeValue(forKey: episodeID)
+    }
+
+    /// 本书已下载文件总字节数（下载管理页用）。
+    func downloadedBytes(bookID: UUID) -> Int64 {
+        let dir = baseDir.appendingPathComponent(bookID.uuidString, isDirectory: true)
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]
+        ) else { return 0 }
+        return urls.reduce(0) { total, url in
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else { return total }
+            return total + Int64(values.fileSize ?? 0)
+        }
     }
 
     private func finishDownload(episodeID: UUID, fileURL: URL, suggestedName: String?) {
@@ -234,6 +284,7 @@ final class AudiobookStore: ObservableObject {
         guard let bookIndex = books.firstIndex(where: { $0.episodes.contains { $0.id == episodeID } }),
               let episodeIndex = books[bookIndex].episodes.firstIndex(where: { $0.id == episodeID }) else {
             try? FileManager.default.removeItem(at: fileURL)
+            downloader.clearPendingFinish(episodeID: episodeID)
             return
         }
         let book = books[bookIndex]
@@ -256,6 +307,9 @@ final class AudiobookStore: ObservableObject {
             return
         }
         books[bookIndex].episodes[episodeIndex].localFileName = dest.lastPathComponent
+        downloader.clearPendingFinish(episodeID: episodeID)
+        downloadFailed.removeValue(forKey: episodeID)
+        downloadNotes.removeValue(forKey: episodeID)
         Task {
             let duration = await Self.audioDuration(of: dest)
             self.updateEpisodeDuration(bookID: book.id, episodeID: episodeID, duration: duration)

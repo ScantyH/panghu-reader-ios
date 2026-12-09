@@ -10,6 +10,12 @@ struct MeView: View {
     @State private var showMCP = false
     @StateObject private var mcpNavigator = MCPNavigator.shared
     @ObservedObject private var avatars = UserAvatarStore.shared
+    // 1.9.111：下载管理入口右端显示进行中的任务数。
+    @ObservedObject private var audioStore = AudiobookStore.shared
+    @ObservedObject private var videoStore = VideoStore.shared
+    private var activeDownloadCount: Int {
+        audioStore.downloadProgress.count + videoStore.downloadProgress.count
+    }
     // 1.9.110：外观跟 reader.theme 走（与阅读器同一套选中状态）；
     // app.appearance（跟随系统/浅色/深色）退役，深色由主题的 isDark 决定。
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
@@ -85,6 +91,19 @@ struct MeView: View {
                         VideoListView()
                     } label: {
                         Label("视频", systemImage: "film")
+                    }
+                    NavigationLink {
+                        DownloadCenterView()
+                    } label: {
+                        HStack {
+                            Label("下载管理", systemImage: "arrow.down.circle")
+                            Spacer()
+                            if activeDownloadCount > 0 {
+                                Text("\(activeDownloadCount) 个任务")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     NavigationLink {
                         if session.localMode { LocalReplaceRulesView() } else { ReplaceRulesView() }

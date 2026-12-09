@@ -179,6 +179,7 @@ struct AudiobookPlayerView: View {
                             isCurrent: player.currentBook?.id == book.id && player.currentEpisodeIndex == index,
                             isPlaying: player.currentBook?.id == book.id && player.currentEpisodeIndex == index && player.isPlaying,
                             downloadProgress: store.downloadProgress[episode.id],
+                            downloadError: store.downloadFailed[episode.id],
                             onTap: {
                                 if player.currentBook?.id == book.id && player.currentEpisodeIndex == index {
                                     player.toggle()
@@ -208,6 +209,8 @@ private struct AudiobookEpisodeRow: View {
     let isCurrent: Bool
     let isPlaying: Bool
     let downloadProgress: Double?
+    /// 下载失败原因（有值 = 下载失败，显示重试按钮）。
+    let downloadError: String?
     let onTap: () -> Void
     let onDownload: () -> Void
     let onDeleteDownload: () -> Void
@@ -256,6 +259,15 @@ private struct AudiobookEpisodeRow: View {
                 ProgressView(value: progress)
                     .progressViewStyle(.circular)
                     .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+        } else if downloadError != nil {
+            // 下载失败：点一下重试（有续传数据就接着下，没有就从头下）。
+            Button {
+                AudiobookStore.shared.retryDownload(episodeID: episode.id)
+            } label: {
+                Image(systemName: "arrow.clockwise.circle")
+                    .foregroundStyle(.red)
             }
             .buttonStyle(.plain)
         } else if episode.isDownloaded {

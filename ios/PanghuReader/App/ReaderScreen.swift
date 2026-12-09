@@ -102,6 +102,16 @@ final class PanghuAppDelegate: NSObject, UIApplicationDelegate {
         }
         return true
     }
+
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        // 1.9.111：后台下载会话完成时系统唤醒 App，把收尾回调交给下载引擎；
+        // 引擎重建会话后系统派发挂起的下载事件，全部处理完才调 completionHandler。
+        MediaBackgroundDownloader.shared.setBackgroundCompletionHandler(completionHandler, for: identifier)
+    }
 }
 
 extension UIViewController {

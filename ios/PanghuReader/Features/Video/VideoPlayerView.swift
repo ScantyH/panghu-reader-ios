@@ -368,6 +368,7 @@ struct VideoPlayerView: View {
                                 .foregroundStyle(.secondary)
                             }
                             Spacer()
+                            downloadControl(for: episode, in: series)
                         }
                         .padding(.vertical, 6)
                     }
@@ -380,7 +381,57 @@ struct VideoPlayerView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { showEpisodes = false }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        store.downloadAll(series: series)
+                    } label: {
+                        Label("缓存整本", systemImage: "arrow.down.circle")
+                    }
+                    .disabled(!series.episodes.contains { $0.remoteURL != nil && $0.localFileName == nil })
+                }
             }
+        }
+    }
+
+    /// 选集行右侧的下载控制：下载中（进度圈，点一下取消）、失败（点一下重试）、
+    /// 已下载（菜单删文件）、远程未下载（点一下下载）。本地导入的集不显示。
+    @ViewBuilder
+    private func downloadControl(for episode: VideoEpisode, in series: VideoSeries) -> some View {
+        if let progress = store.downloadProgress[episode.id] {
+            Button {
+                store.cancelDownload(episodeID: episode.id)
+            } label: {
+                ProgressView(value: progress)
+                    .progressViewStyle(.circular)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+        } else if store.downloadFailed[episode.id] != nil {
+            Button {
+                store.retryDownload(episodeID: episode.id)
+            } label: {
+                Image(systemName: "arrow.clockwise.circle")
+                    .foregroundStyle(.red)
+            }
+            .buttonStyle(.plain)
+        } else if episode.isDownloaded {
+            Menu {
+                Button("删除已下载视频", role: .destructive) {
+                    store.deleteLocalFile(seriesID: series.id, episodeID: episode.id)
+                }
+            } label: {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(.green)
+            }
+            .buttonStyle(.plain)
+        } else if episode.remoteURL != nil {
+            Button {
+                store.download(episode: episode, in: series)
+            } label: {
+                Image(systemName: "arrow.down.circle")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
         }
     }
 
