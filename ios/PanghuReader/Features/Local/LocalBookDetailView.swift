@@ -321,6 +321,11 @@ struct LocalBookEditView: View {
         updated.author = author.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.intro = intro
         updated.group = group?.isEmpty == true ? nil : group
+        if updated.group != current.group {
+            // 手动改了分组：记下来，自动分组以后不再动这本书。
+            ShelfGroupRuleStore.shared.markManual(
+                bookUrl: ShelfBridge.url(for: current), scope: "local")
+        }
         library.update(updated)
         current = updated
         onSaved(updated)

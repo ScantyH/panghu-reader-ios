@@ -10,6 +10,26 @@ struct LocalBookGroupManagerView: View {
     @State private var renameText = ""
     @State private var message: String?
 
+    /// 按规则整理现有书籍：只动没手动移过分组的书；已在目标分组里的不重复移。
+    /// 本地文件书与书源网络书共用同一套分组名。
+    private func organize() async -> (organized: Int, skipped: Int) {
+        let store = ShelfGroupRuleStore.shared
+        let books = ShelfBridge.snapshot().books
+        let result = store.plan(for: books, groups: library.groups, scope: "local")
+        var moved = 0
+        for (book, name) in result.apply {
+            if ShelfBridge.groupName(for: book.group) == name { continue }
+            if let local = ShelfBridge.localBook(for: book.bookUrl) {
+                library.setGroup(name, for: local)
+                moved += 1
+            } else if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
+                LocalSourceShelf.shared.setGroup(name, for: source)
+                moved += 1
+            }
+        }
+        return (moved, result.skippedManual)
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -42,6 +62,11 @@ struct LocalBookGroupManagerView: View {
                 } footer: {
                     Text("删除分组不会删除书籍。")
                 }
+                ShelfGroupRuleSection(
+                    groups: library.groups,
+                    scope: "local",
+                    organize: { await organize() }
+                )
             }
             .navigationTitle("书架分组")
             .navigationBarTitleDisplayMode(.inline)

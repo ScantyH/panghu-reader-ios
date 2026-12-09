@@ -645,18 +645,25 @@ struct BookshelfView: View {
         }
     }
 
-    private func move(_ book: Book, to groupId: Int) async {        if session.localMode {
+    private func move(_ book: Book, to groupId: Int) async {
+        // 手动移组：记下来，自动分组以后不再动这本书。
+        let scope = ShelfBridge.orderScope(session: session)
+        if session.localMode {
             let name = groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil
             if let local = ShelfBridge.localBook(for: book.bookUrl) {
                 library.setGroup(name, for: local)
             } else if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
                 sourceShelf.setGroup(name, for: source)
             }
+            ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: scope)
             await load()
             return
         }
         guard let client = session.client else { return }
-        try? await client.saveBookGroupId(bookUrl: book.bookUrl, groupId: groupId)
+        do {
+            try await client.saveBookGroupId(bookUrl: book.bookUrl, groupId: groupId)
+            ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: scope)
+        } catch { }
         await load()
     }
 
@@ -667,6 +674,8 @@ struct BookshelfView: View {
             selecting = false
             return
         }
+        // 手动移组：记下来，自动分组以后不再动这些书。
+        let scope = ShelfBridge.orderScope(session: session)
         if session.localMode {
             let name = groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil
             for book in targets {
@@ -675,12 +684,16 @@ struct BookshelfView: View {
                 } else if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
                     sourceShelf.setGroup(name, for: source)
                 }
+                ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: scope)
             }
         } else if let client = session.client {
             do {
                 let result = try await client.saveBookGroupIds(
                     bookUrls: targets.map(\.bookUrl), groupId: groupId
                 )
+                for book in targets where !result.notFound.contains(book.bookUrl) {
+                    ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: scope)
+                }
                 if !result.notFound.isEmpty {
                     // 批量移组只写了其中一部分：书架上找不到的书没动过，
                     // 保留它们的选择并提示，不退出选择模式，方便用户重试。
@@ -693,7 +706,10 @@ struct BookshelfView: View {
             } catch let error as APIError where error.isNotFound {
                 // 老后端（2.0.15）没有批量端点：逐个走旧接口。
                 for book in targets {
-                    try? await client.saveBookGroupId(bookUrl: book.bookUrl, groupId: groupId)
+                    do {
+                        try await client.saveBookGroupId(bookUrl: book.bookUrl, groupId: groupId)
+                        ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: scope)
+                    } catch { }
                 }
             } catch {
                 // 批量移组整体失败：书没动过（随后 load() 会刷新确认），

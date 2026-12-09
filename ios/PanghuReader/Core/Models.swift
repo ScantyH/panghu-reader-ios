@@ -182,6 +182,14 @@ struct Book: Identifiable, Hashable, Codable {
 
     var id: String { bookUrl }
 
+    /// 后端模式的本地上传书：origin 是 local://txt|epub|docx|mobi|pdf
+    ///（与后端 reader3.js 的 isLocalBook 同口径）。这类书的目录来自本地
+    /// 文件重识别，没有对应书源，绝不能走书源规则取目录。
+    var isLocalUpload: Bool {
+        origin.range(of: "^local://(txt|epub|docx|mobi|pdf)$",
+                     options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     enum CodingKeys: String, CodingKey {
         case bookUrl, name, author, kind, intro, coverUrl, customCoverUrl, origin, originName
         case tocUrl, group, totalChapterNum, durChapterIndex, durChapterPos, durChapterTime

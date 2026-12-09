@@ -316,6 +316,17 @@ struct BookDetailView: View {
         do {
             detail = try await client.saveBook(detail)
             inShelf = true
+            // 自动分组：新书按规则归组（只对未分组的新书；手动移组不受影响）。
+            if detail.group == 0 {
+                let store = ShelfGroupRuleStore.shared
+                let scope = ShelfBridge.orderScope(session: session)
+                if let name = store.targetGroupName(for: detail.ruleSubject,
+                                                    groups: groups.map(\.groupName), scope: scope),
+                   let target = groups.first(where: { $0.groupName == name }) {
+                    try? await client.saveBookGroupId(bookUrl: detail.bookUrl, groupId: target.groupId)
+                    detail.group = target.groupId
+                }
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -326,6 +337,9 @@ struct BookDetailView: View {
         guard let client = session.client else { return }
         do {
             try await client.saveBookGroupId(bookUrl: detail.bookUrl, groupId: groupId)
+            // 手动移组：记下来，自动分组以后不再动这本书。
+            ShelfGroupRuleStore.shared.markManual(
+                bookUrl: detail.bookUrl, scope: ShelfBridge.orderScope(session: session))
             detail.group = groupId
         } catch {
             self.error = error.localizedDescription

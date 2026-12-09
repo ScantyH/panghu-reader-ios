@@ -141,6 +141,11 @@ struct EditBookView: View {
         updated.group = group
         do {
             let saved = try await client.saveBook(updated)
+            if group != book.group {
+                // 手动改了分组：记下来，自动分组以后不再动这本书。
+                ShelfGroupRuleStore.shared.markManual(
+                    bookUrl: book.bookUrl, scope: ShelfBridge.orderScope(session: session))
+            }
             onSaved(saved)
             NotificationCenter.default.post(name: .phShelfChanged, object: nil)
             dismiss()

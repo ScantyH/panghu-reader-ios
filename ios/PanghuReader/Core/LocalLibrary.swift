@@ -450,6 +450,11 @@ final class LocalLibrary: ObservableObject {
                   let name = saveCoverData(jpeg) {
             book.coverFile = name
         }
+        // 自动分组：新导入的书按规则归组（只对新书；手动移组不受影响）。
+        if let name = ShelfGroupRuleStore.shared.targetGroupName(
+            for: book.ruleSubject, groups: groups, scope: "local") {
+            book.group = name
+        }
         books.insert(book, at: 0)
         dirtyContentBookIDs.insert(book.id)
         save()

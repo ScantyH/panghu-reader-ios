@@ -403,7 +403,9 @@ struct APIClient {
     func chapters(book: Book, refresh: Bool = false, timeout: TimeInterval? = nil) async throws -> [Chapter] {
         var body: [String: Any] = ["bookUrl": book.bookUrl]
         if !book.tocUrl.isEmpty { body["tocUrl"] = book.tocUrl }
-        if !book.origin.isEmpty { body["bookSourceUrl"] = book.origin }
+        // 本地上传书没有对应书源：不把 origin 当 bookSourceUrl 发过去，
+        // 否则后端目录缓存一空，就会拿 local:// 去建书源规则引擎取目录，必然失败。
+        if !book.origin.isEmpty, !book.isLocalUpload { body["bookSourceUrl"] = book.origin }
         if refresh { body["refresh"] = true }
         return try await post("reader3/getChapterList", body: body, timeout: timeout, idempotent: true)
     }

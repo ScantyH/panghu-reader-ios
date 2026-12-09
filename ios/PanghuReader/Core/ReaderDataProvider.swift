@@ -133,11 +133,26 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     func chapters() async throws -> [Chapter] {
-        try await client.chapters(book: book)
+        do {
+            return try await client.chapters(book: book)
+        } catch let error as APIError where book.isLocalUpload
+            && error.message.contains("书源不存在") {
+            // 本地上传书：服务端目录缓存丢了（比如清过本书缓存），getChapterList
+            // 会拿 local:// 去建书源规则引擎，必然报“书源不存在”；改走服务端
+            // 本地重识别（与后端 chapter-title.js 同规则），再取一次目录。
+            _ = try await client.reparseBookToc(bookUrl: book.bookUrl)
+            return try await client.chapters(book: book)
+        }
     }
 
     func refreshChapters() async throws -> [Chapter] {
-        try await client.chapters(book: book, refresh: true)
+        if book.isLocalUpload {
+            // 本地书的目录只来自本地文件，不会像书源那样新增章节；
+            // refresh=true 会让后端跳过缓存、拿 local:// 去建书源规则引擎，
+            // 本地书永远走不通，所以直接取缓存目录，不重识别。
+            return try await client.chapters(book: book)
+        }
+        return try await client.chapters(book: book, refresh: true)
     }
 
     func content(index: Int, convert: String?) async throws -> String {

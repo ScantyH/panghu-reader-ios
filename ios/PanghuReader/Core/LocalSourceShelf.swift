@@ -142,6 +142,19 @@ final class LocalSourceShelf: ObservableObject {
             return existing
         }
         let savedIndex = UserDefaults.standard.integer(forKey: Self.progressKeyPrefix + search.bookUrl)
+        // 自动分组：新书按规则归组（只对新书；手动移组不受影响）。
+        var group: String? = nil
+        do {
+            let subject = GroupRuleSubject(
+                bookUrl: search.bookUrl,
+                originName: search.sourceName,
+                durChapterIndex: max(0, savedIndex),
+                durChapterPos: 0,
+                totalChapterNum: 0
+            )
+            group = ShelfGroupRuleStore.shared.targetGroupName(
+                for: subject, groups: LocalLibrary.shared.groups, scope: "local")
+        }
         let book = LocalSourceBook(
             name: search.name,
             author: search.author,
@@ -155,7 +168,7 @@ final class LocalSourceShelf: ObservableObject {
             sourceName: search.sourceName,
             referer: search.referer,
             mediaType: search.mediaType,
-            group: nil,
+            group: group,
             progressIndex: max(0, savedIndex),
             progressTitle: "",
             chapterCount: 0,

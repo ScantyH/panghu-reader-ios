@@ -247,6 +247,8 @@ struct LocalSourceBookDetailView: View {
 
     private func move(to group: String?) {
         shelf.setGroup(group, for: book)
+        // 手动移组：记下来，自动分组以后不再动这本书。
+        ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: "local")
         refresh()
         message = "已移到「\(group ?? "未分组")」"
     }
