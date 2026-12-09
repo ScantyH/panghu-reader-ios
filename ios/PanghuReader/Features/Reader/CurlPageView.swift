@@ -925,6 +925,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: UIPageViewController, context: Context) {
         context.coordinator.parent = self
+        // turning 卡死自愈：翻页开始超过 3 秒未结束，强制复位并重新同步画面。
+        context.coordinator.recoverStuckTurn()
         if boundaryRequest != 0 {
             let forward = boundaryRequest > 0
             DispatchQueue.main.async {
@@ -973,10 +975,42 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private var pageList: [CurlPage] = []
         private var pageControllers: [Int: UIViewController] = [:]
         private var current = 0
-        private var turning = false
+        var turning = false
+        var turnStartedAt: Date?
         private var boundaryTurning = false
         private var pendingBoundary: Int?
         private var queuedTarget: Int?
+        /// 翻页进行中到达的重建请求：先暂存，等翻页结束再执行。
+        /// 翻页中途重建会打断进行中的卷页动画、丢掉完成回调，turning
+        /// 永远不复位，之后点按只进排队、画面定住，页码却照常走。
+        private var pendingRebuild: (pages: [CurlPage], current: Int, chapterKey: String)?
+
+        /// 翻页结束后的统一收尾：复位 turning，执行暂存的重建。
+        private func finishTurn() {
+            turning = false
+            turnStartedAt = nil
+            if let pending = pendingRebuild {
+                pendingRebuild = nil
+                rebuild(pages: pending.pages, current: pending.current, chapterKey: pending.chapterKey)
+            }
+        }
+
+        /// turning 卡死自愈：翻页开始超过 3 秒仍未结束，强制复位并
+        /// 按外层绑定的页码重新同步画面，避免画面定住、页码照走。
+        /// 阈值取 3 秒而不是 1 秒：慢慢卷页、半道停住也可能超过 1 秒，
+        /// 不能把正常的手势拖拽当成卡死拽回去；真卡死是永久的，3 秒
+        /// 照样能愈合。
+        func recoverStuckTurn() {
+            guard turning,
+                  let started = turnStartedAt,
+                  Date().timeIntervalSince(started) > 3 else { return }
+            turning = false
+            turnStartedAt = nil
+            let target = parent.currentIndex < 0
+                ? max(0, pageList.count - 1)
+                : min(max(0, parent.currentIndex), max(0, pageList.count - 1))
+            sync(to: target, animated: false)
+        }
         var chapterKey = ""
         var isWaitingForBoundary: Bool { pendingBoundary != nil }
         var lastSize: CGSize = .zero
@@ -994,6 +1028,12 @@ struct CurlPagerView: UIViewControllerRepresentable {
         }
 
         func rebuild(pages: [CurlPage], current: Int, chapterKey: String) {
+            // 翻页进行中不重建：setViewControllers 会打断进行中的动画，
+            // 完成回调丢了 turning 就卡死。先暂存，等翻页结束再执行。
+            if turning || boundaryTurning {
+                pendingRebuild = (pages: pages, current: current, chapterKey: chapterKey)
+                return
+            }
             let incomingKey = chapterKey
             let pending = pendingBoundary
             pendingBoundary = nil
@@ -1011,20 +1051,28 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 // 跨章时不在旧页上做假动画：等下一章真实页面准备好，
                 // 再用同一个系统分页控制器从旧页翻到真实的新页/上一章最后一页。
                 let target = pending > 0 ? 0 : pages.count - 1
-                self.current = target
-                parent.currentIndex = target
                 turning = true
+                turnStartedAt = Date()
+                let targetVC = pageController(for: target)
                 controller.setViewControllers(
-                    [pageController(for: target)],
+                    [targetVC],
                     direction: pending > 0 ? .forward : .reverse,
                     animated: parent.turnMode != "none"
-                ) { [weak self] _ in
+                ) { [weak self] finished in
                     guard let self else { return }
-                    self.turning = false
+                    // 动画被打断就不要写状态：页码不能超前于画面，
+                    // 否则出现“画面定在这一页、左下角页码却走了”。
+                    guard finished,
+                          self.controller?.viewControllers?.first === targetVC else {
+                        self.finishTurn()
+                        return
+                    }
+                    self.current = target
                     self.parent.currentIndex = target
                     if pages.indices.contains(target) {
                         self.parent.onPageChanged(target, pages[target].start)
                     }
+                    self.finishTurn()
                 }
                 return
             }
@@ -1081,15 +1129,22 @@ struct CurlPagerView: UIViewControllerRepresentable {
             let target = min(max(0, index), pageList.count - 1)
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
             turning = true
-            controller.setViewControllers([pageController(for: target)], direction: direction, animated: animated) { [weak self] _ in
+            turnStartedAt = Date()
+            let targetVC = pageController(for: target)
+            controller.setViewControllers([targetVC], direction: direction, animated: animated) { [weak self] finished in
                 guard let self else { return }
+                guard finished,
+                      self.controller?.viewControllers?.first === targetVC else {
+                    self.finishTurn()
+                    return
+                }
                 let changed = self.current != target
                 self.current = target
-                self.turning = false
                 if changed {
                     self.parent.currentIndex = target
                     self.parent.onPageChanged(target, self.pageList[target].start)
                 }
+                self.finishTurn()
             }
         }
 
@@ -1120,7 +1175,15 @@ struct CurlPagerView: UIViewControllerRepresentable {
         }
 
         private func index(of viewController: UIViewController) -> Int? {
-            pageControllers.first(where: { $0.value === viewController })?.key
+            if let found = pageControllers.first(where: { $0.value === viewController })?.key {
+                return found
+            }
+            // 重建清掉页控制器缓存后，当前可见页可能不在缓存里：
+            // 按页首偏移兜底定位，否则滑动手势拿不到上一页/下一页，滑了没反应。
+            if let textVC = viewController as? CurlTextPageController {
+                return pageList.firstIndex(where: { $0.start == textVC.page.start })
+            }
+            return nil
         }
 
         private func go(to index: Int) {
@@ -1143,17 +1206,24 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard let controller, !pageList.isEmpty else { return }
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
             turning = true
-            controller.setViewControllers([pageController(for: target)], direction: direction, animated: parent.turnMode != "none") { [weak self] _ in
+            turnStartedAt = Date()
+            let targetVC = pageController(for: target)
+            controller.setViewControllers([targetVC], direction: direction, animated: parent.turnMode != "none") { [weak self] finished in
                 guard let self else { return }
+                // 动画被打断不写状态，页码不超前于画面。
+                guard finished,
+                      self.controller?.viewControllers?.first === targetVC else {
+                    self.finishTurn()
+                    return
+                }
                 self.current = target
-                self.turning = false
                 self.parent.currentIndex = target
                 self.parent.onPageChanged(target, self.pageList[target].start)
-                if let next = self.queuedTarget {
-                    self.queuedTarget = nil
-                    if next != self.current {
-                        self.startGo(to: next)
-                    }
+                let next = self.queuedTarget
+                self.queuedTarget = nil
+                self.finishTurn()
+                if let next, next != self.current {
+                    self.startGo(to: next)
                 }
             }
         }
@@ -1176,13 +1246,26 @@ struct CurlPagerView: UIViewControllerRepresentable {
 
         func pageViewController(
             _ pageViewController: UIPageViewController,
+            willTransitionTo pendingViewControllers: [UIViewController]
+        ) {
+            // 手势翻页开始也记 turning：重建撞上进行中的手势翻页同样会打断动画。
+            turning = true
+            turnStartedAt = Date()
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
             didFinishAnimating finished: Bool,
             previousViewControllers: [UIViewController],
             transitionCompleted completed: Bool
         ) {
             guard completed,
                   let vc = pageViewController.viewControllers?.first,
-                  let index = index(of: vc) else { return }
+                  let index = index(of: vc) else {
+                // 手势翻页被取消/没落点：只复位 turning、执行暂存重建，不写页码。
+                if !completed { finishTurn() }
+                return
+            }
             current = index
             parent.currentIndex = index
             parent.onPageChanged(index, pageList[index].start)
@@ -1190,6 +1273,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             // 程序翻页，手势动画不走 startGo）；只消费一次，取完就清。
             let next = queuedTarget
             queuedTarget = nil
+            finishTurn()
             if let next, next != index {
                 startGo(to: next)
             }

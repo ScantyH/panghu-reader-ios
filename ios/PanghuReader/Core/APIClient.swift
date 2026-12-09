@@ -989,6 +989,22 @@ struct APIClient {
         ], idempotent: true)
     }
 
+    /// 整章热评批量接口：一次请求带回全部段的热评首条。
+    /// 老后端没有这个接口时抛错，调用方回退到逐段拉取。
+    func chapterHotComments(
+        book: Book,
+        index: Int,
+        paragraphs: [Int],
+        limit: Int = 1
+    ) async throws -> ChapterHotCommentsResult {
+        try await post("reader3/getChapterHotComments", body: [
+            "bookUrl": book.bookUrl,
+            "index": index,
+            "paragraphs": paragraphs,
+            "limit": limit,
+        ], idempotent: true)
+    }
+
     func paragraphCommentPanel(
         book: Book,
         index: Int,

@@ -44,6 +44,9 @@ protocol ReaderDataProvider: AnyObject {
     func deleteChapterNote(id: String) async throws
 
     func paragraphComments(index: Int) async throws -> DpCommentsResult
+    /// 整章热评批量拉取（后端模式）：一次请求带回全部段的热评首条。
+    /// 默认实现抛错，调用方回退到逐段拉取；本地书源没有批量接口，走默认实现。
+    func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
                                tab: String, sort: String, panelURLHint: String?,
                                forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult
@@ -66,6 +69,10 @@ enum ReaderProviderKind: Equatable {
 extension ReaderDataProvider {
     func refreshChapters() async throws -> [Chapter] {
         try await chapters()
+    }
+
+    func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult {
+        throw ReaderProviderError.unsupported
     }
 
     /// 兼容既有调用点的默认不强制刷新；需要绕过 raw 面板缓存时显式传 true。
@@ -92,10 +99,12 @@ enum ReaderKeyPrompt {
 
 enum ReaderProviderError: LocalizedError {
     case needKey
+    case unsupported
 
     var errorDescription: String? {
         switch self {
         case .needKey: return "这个书源需要密钥，请到书源管理填写后再阅读"
+        case .unsupported: return "当前书源不支持这个操作"
         }
     }
 }
@@ -228,6 +237,10 @@ final class BackendReaderDataProvider: ReaderDataProvider {
 
     func paragraphComments(index: Int) async throws -> DpCommentsResult {
         try await client.paragraphComments(book: book, index: index)
+    }
+
+    func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult {
+        try await client.chapterHotComments(book: book, index: index, paragraphs: paragraphs, limit: limit)
     }
 
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,

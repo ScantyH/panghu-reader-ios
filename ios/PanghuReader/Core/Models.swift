@@ -864,6 +864,23 @@ struct DpCommentsResult: Decodable {
     }
 }
 
+/// 整章热评批量接口的返回：一次请求带回全部段的热评首条。
+/// 老后端没有这个接口时调用方会抛错、回退到逐段拉取。
+struct ChapterHotCommentsResult: Decodable {
+    let discussions: [ParagraphDiscussion]
+    let failedParagraphs: [Int]
+
+    enum CodingKeys: String, CodingKey { case discussions, failedParagraphs }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        discussions = ParagraphDiscussion.normalized(
+            (try? container.decodeIfPresent([ParagraphDiscussion].self, forKey: .discussions)) ?? []
+        )
+        failedParagraphs = (try? container.decodeIfPresent([Int].self, forKey: .failedParagraphs)) ?? []
+    }
+}
+
 struct DpComment: Identifiable, Codable, Hashable {
     let id: String
     let user: String

@@ -1082,12 +1082,12 @@ struct GodCommentCard: View {
         Button(action: onTap) {
             HStack(alignment: .center, spacing: 8) {
                 CommentAvatarView(comment: comment, theme: theme, provider: provider,
-                                  size: 28, palette: resolvedPalette)
+                                  size: 24, palette: resolvedPalette)
                 Text("热评")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(resolvedPalette.accent)
                     .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
+                    .padding(.vertical, 2)
                     .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
                 Text(comment.displayText)
                     .font(.callout)
@@ -1097,7 +1097,7 @@ struct GodCommentCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .panghuGlass(cornerRadius: 18, tint: tint ?? resolvedPalette.glassTint)
         }
@@ -1130,19 +1130,19 @@ struct GodCommentArtCard: View {
                 Image(uiImage: avatarImage)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 28, height: 28)
+                    .frame(width: 24, height: 24)
                     .clipShape(Circle())
             } else {
                 Image(systemName: "person.crop.circle.fill")
                     .resizable()
-                    .frame(width: 28, height: 28)
+                    .frame(width: 24, height: 24)
                     .foregroundStyle(resolvedPalette.text.opacity(0.3))
             }
             Text("热评")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(resolvedPalette.accent)
                 .padding(.horizontal, 7)
-                .padding(.vertical, 3)
+                .padding(.vertical, 2)
                 .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
             Text(comment.displayText)
                 .font(.callout)
@@ -1152,7 +1152,7 @@ struct GodCommentArtCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 6)
         .frame(width: width, alignment: .leading)
         .frame(width: width, height: targetHeight, alignment: .leading)
         .background(ArtCardBackground(fill: fill ?? resolvedPalette.artFill, palette: resolvedPalette))
