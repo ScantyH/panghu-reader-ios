@@ -13,6 +13,9 @@ struct SearchView: View {
     @AppStorage("search.selectedSources") private var selectedSourceRaw = ""
     @AppStorage("search.precise") private var preciseSearch = false
     @AppStorage("search.concurrency") private var searchConcurrency = 6
+    /// 1.9.97：搜索历史（第 14 条），后端与本地搜索共用同一份。
+    @AppStorage("search.history") private var searchHistoryRaw = ""
+    private var searchHistory: [String] { SearchHistoryStore.history(from: searchHistoryRaw) }
     @State private var showScope = false
     @State private var showSourcePicker = false
     @State private var searching = false
@@ -48,11 +51,17 @@ struct SearchView: View {
                 if let error, hits.isEmpty {
                     ErrorState(message: error) { runSearch() }
                 } else if hits.isEmpty {
-                    EmptyStateView(
-                        icon: searching ? "magnifyingglass" : "sparkle.magnifyingglass",
-                        title: searching ? "正在搜索…" : (searched ? "没有找到" : "搜索书籍"),
-                        message: searching ? "多个书源并发搜索，结果会陆续出现。" : "输入书名或作者，回车开始跨书源搜索。"
-                    )
+                    VStack(spacing: 0) {
+                        EmptyStateView(
+                            icon: searching ? "magnifyingglass" : "sparkle.magnifyingglass",
+                            title: searching ? "正在搜索…" : (searched ? "没有找到" : "搜索书籍"),
+                            message: searching ? "多个书源并发搜索，结果会陆续出现。" : "输入书名或作者，回车开始跨书源搜索。"
+                        )
+                        if !searching, !searchHistory.isEmpty,
+                           query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            searchHistorySection
+                        }
+                    }
                 } else {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                         ForEach(hits) { hit in
@@ -202,8 +211,8 @@ struct SearchView: View {
         // 不再把已停用的源从选择里删掉，只在搜索时跳过。
     }
 
-    private func runSearch() {
-        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func runSearch(key overrideKey: String? = nil) {
+        let key = (overrideKey ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         // PF-20：去掉 !searching 守卫——搜索中按回车直接重搜，不再静默
         // 忽略。stream.start() 内部先调 stop()，旧会话的晚到回调由
         // generation 令牌丢弃，不会污染新搜索。
@@ -239,6 +248,7 @@ struct SearchView: View {
         sourceError = nil
         resetResults()
         currentKey = key
+        SearchHistoryStore.record(key, raw: &searchHistoryRaw)
         stream.start(
             baseURL: client.baseURL,
             token: client.token,
@@ -347,6 +357,42 @@ struct SearchView: View {
             pendingHits = []
             if !queued.isEmpty { append(queued) }
         }
+    }
+
+    /// 1.9.97：搜索历史（第 14 条）——没输关键词时列在空态下面，
+    /// 点一下直接搜；只在真正开始搜索时记，不记没发出去的词。
+    private var searchHistorySection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("搜索历史").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button("清除") { SearchHistoryStore.clear(raw: &searchHistoryRaw) }
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            ForEach(searchHistory, id: \.self) { word in
+                Button {
+                    query = word
+                    runSearch(key: word)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .foregroundStyle(.secondary)
+                        Text(word).lineLimit(1)
+                        Spacer()
+                        Image(systemName: "arrow.up.left")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.bottom, 20)
     }
 
     @ViewBuilder

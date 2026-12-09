@@ -111,6 +111,11 @@ struct MeView: View {
 
                 Section("设置") {
                     NavigationLink {
+                        SettingsSearchView()
+                    } label: {
+                        Label("设置搜索", systemImage: "magnifyingglass")
+                    }
+                    NavigationLink {
                         AboutView()
                     } label: {
                         Label("关于与版本信息", systemImage: "info.circle")

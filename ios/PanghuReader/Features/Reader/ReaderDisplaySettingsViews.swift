@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 
 /// 阅读页「外观」：所有会改变阅读界面显示的内容都集中在这里。
 struct ReaderDisplayPanel: View {
@@ -34,11 +35,33 @@ struct ReaderDisplayPanel: View {
     @State private var photoItem: PhotosPickerItem?
     /// 自定义背景上传失败时弹提示（TH-M5）。
     @State private var backgroundError = false
+    /// 1.9.97：用户导入的字体（第 16 条），打开面板时读一遍目录。
+    @State private var customFonts: [CustomFontStore.FontInfo] = []
+    @State private var showFontPicker = false
+    @State private var fontImportError: String?
+
+    /// 系统自带字体候选（显示名，PostScript 名）：运行时按 UIFont 能否
+    /// 实例化过滤，名字写错或本机没有的直接不出现，不会悄悄回落系统字体。
+    private let systemFontOptions: [(title: String, name: String)] = [
+        ("黑体", "STHeiti SC"),
+        ("兰亭黑", "Lantinghei SC"),
+        ("圆体", "Yuanti SC"),
+        ("魏碑", "Weibei SC"),
+        ("行楷", "Xingkai SC"),
+        ("翩翩体", "HanziPen SC"),
+        ("Georgia", "Georgia"),
+        ("Times", "Times New Roman"),
+    ]
+
+    private var availableSystemFonts: [(title: String, name: String)] {
+        systemFontOptions.filter { UIFont(name: $0.name, size: 12) != nil }
+    }
 
     private let backgrounds: [ReaderTheme] = [.paper, .paper1, .paper2, .mist, .leaf, .white, .green, .gray, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
     private let turnModes: [(id: String, title: String, icon: String)] = [
         ("cover", "覆盖", "rectangle.on.rectangle"),
         ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),
+        ("fade", "淡入", "rectangle.dashed"),
         ("curl", "仿真", "book.pages"),
         ("scroll", "滚动", "arrow.up.and.down"),
         ("none", "无动", "rectangle"),
@@ -77,6 +100,47 @@ struct ReaderDisplayPanel: View {
                 .padding(.horizontal, 18)
                 .padding(.bottom, 34)
             }
+        }
+        .onAppear { customFonts = CustomFontStore.customFonts() }
+        .sheet(isPresented: $showFontPicker) {
+            MultiDocumentPicker(
+                contentTypes: [.font, .item],
+                onPick: { urls in
+                    showFontPicker = false
+                    importFonts(urls)
+                },
+                onCancel: { showFontPicker = false }
+            )
+        }
+        .alert("导入字体失败", isPresented: Binding(
+            get: { fontImportError != nil },
+            set: { if !$0 { fontImportError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(fontImportError ?? "")
+        }
+    }
+
+    /// 导入选中的字体文件：成功一个就切到它（立刻看得到效果），失败的
+    /// 只记一条错误弹提示，不中断其他文件。
+    private func importFonts(_ urls: [URL]) {
+        var firstImported: String?
+        var failures: [String] = []
+        for url in urls {
+            switch CustomFontStore.importFont(from: url) {
+            case .success(let info):
+                if firstImported == nil { firstImported = info.name }
+            case .failure(let error):
+                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        customFonts = CustomFontStore.customFonts()
+        if let firstImported { fontName = firstImported }
+        if let firstFailure = failures.first {
+            fontImportError = failures.count > 1
+                ? firstFailure + "\n（另有 \(failures.count - 1) 个文件失败）"
+                : firstFailure
         }
     }
 
@@ -313,12 +377,41 @@ struct ReaderDisplayPanel: View {
                         Text("宋体").tag("Songti SC")
                         Text("楷体").tag("Kaiti SC")
                         Text("苹方").tag("PingFang SC")
+                        ForEach(availableSystemFonts, id: \.name) { font in
+                            Text(font.title).tag(font.name)
+                        }
+                        ForEach(customFonts, id: \.name) { font in
+                            Text(font.display).tag(font.name)
+                        }
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                // 1.9.97：导入字体文件（第 16 条）——ttf / otf / ttc，
+                // 导进来立刻切到它；删掉正用的字体时换回宋体。
+                HStack {
+                    Text("导入字体")
+                    Spacer()
+                    Button("选择文件…") { showFontPicker = true }
+                        .font(.subheadline)
+                }
+                .foregroundStyle(.secondary)
+                ForEach(customFonts, id: \.name) { font in
+                    HStack {
+                        Text(font.display).font(.subheadline)
+                        Spacer()
+                        Button(role: .destructive) {
+                            CustomFontStore.deleteFont(named: font.name)
+                            if fontName == font.name { fontName = "Songti SC" }
+                            customFonts = CustomFontStore.customFonts()
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
 
             sliderRow("字号", value: $fontSize, range: 10...40, display: "\(Int(fontSize))")

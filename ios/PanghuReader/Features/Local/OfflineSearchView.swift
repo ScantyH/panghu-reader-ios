@@ -22,6 +22,9 @@ struct OfflineSearchView: View {
     @AppStorage("local.search.selectedSources") private var selectedSourceRaw = ""
     @AppStorage("local.search.precise") private var preciseSearch = false
     @AppStorage("local.search.concurrency") private var searchConcurrency = 6
+    /// 1.9.97：搜索历史（第 14 条），后端与本地搜索共用同一份。
+    @AppStorage("search.history") private var searchHistoryRaw = ""
+    private var searchHistory: [String] { SearchHistoryStore.history(from: searchHistoryRaw) }
     @State private var showSourcePicker = false
     @State private var showSourcesSheet = false
     @State private var autoSearchTask: Task<Void, Never>?
@@ -197,6 +200,10 @@ struct OfflineSearchView: View {
                         .padding(.horizontal, 28)
                         .padding(.bottom, 30)
                 }
+                if !searching, !searchHistory.isEmpty,
+                   keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    searchHistorySection
+                }
             }
         } else {
             Text("搜索范围：\(scopeSummary) · 共 \(scopeURLs.count) 个书源")
@@ -229,6 +236,42 @@ struct OfflineSearchView: View {
             .padding(.top, 8)
             statusFooter
         }
+    }
+
+    /// 1.9.97：搜索历史（第 14 条）——没输关键词时列在空态下面，
+    /// 点一下直接搜（与后端搜索共用同一份历史）。
+    private var searchHistorySection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("搜索历史").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button("清除") { SearchHistoryStore.clear(raw: &searchHistoryRaw) }
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            ForEach(searchHistory, id: \.self) { word in
+                Button {
+                    keyword = word
+                    runSearch(keyword: word)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .foregroundStyle(.secondary)
+                        Text(word).lineLimit(1)
+                        Spacer()
+                        Image(systemName: "arrow.up.left")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.bottom, 20)
     }
 
     @ToolbarContentBuilder
@@ -323,8 +366,8 @@ struct OfflineSearchView: View {
         }
     }
 
-    private func runSearch() {
-        let word = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func runSearch(keyword overrideKeyword: String? = nil) {
+        let word = (overrideKeyword ?? keyword).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !word.isEmpty, !searching else { return }
         let rawSelection = selectedURLs
         if rawSelection.isEmpty {
@@ -351,6 +394,7 @@ struct OfflineSearchView: View {
         searched = true
         errors = []
         results = []
+        SearchHistoryStore.record(word, raw: &searchHistoryRaw)
         store.searchStreaming(
             word,
             group: nil,

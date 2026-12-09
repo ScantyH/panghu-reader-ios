@@ -1008,6 +1008,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIPageViewController {
+        // 翻页方式（1.9.97）：curl 用系统 pageCurl；其余分页模式都走
+        // .scroll 底子——slide 本来就是滑动，fade/none 的动画在
+        // Coordinator.animateTurn 里按模式自己做，不靠系统过渡。
         let transition: UIPageViewController.TransitionStyle = turnMode == "curl" ? .pageCurl : .scroll
         let controller = UIPageViewController(
             transitionStyle: transition,
@@ -1019,6 +1022,24 @@ struct CurlPagerView: UIViewControllerRepresentable {
         controller.delegate = context.coordinator
         controller.view.backgroundColor = UIColor(layout.theme.background)
         context.coordinator.controller = controller
+        if turnMode == "fade" || turnMode == "none" {
+            // 淡入/无动画：系统手势会按滑动过渡拖页，与模式冲突。
+            // 禁掉后用离散滑动手势按模式翻页（点按分区走子页自己的
+            // tap 手势，不受影响）；curl/slide/cover 保持原生手势。
+            for recognizer in controller.gestureRecognizers ?? [] {
+                recognizer.isEnabled = false
+            }
+            let swipeLeft = UISwipeGestureRecognizer(
+                target: context.coordinator, action: #selector(Coordinator.handleSwipeLeft)
+            )
+            swipeLeft.direction = .left
+            let swipeRight = UISwipeGestureRecognizer(
+                target: context.coordinator, action: #selector(Coordinator.handleSwipeRight)
+            )
+            swipeRight.direction = .right
+            controller.view.addGestureRecognizer(swipeLeft)
+            controller.view.addGestureRecognizer(swipeRight)
+        }
         context.coordinator.rebuild(pages: pages, current: currentIndex, chapterKey: chapterKey)
         let coordinator = context.coordinator
         let callback = onSizeChange
@@ -1191,11 +1212,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 let target = pending > 0 ? 0 : pages.count - 1
                 setTurning(true)
                 let targetVC = pageController(for: target)
-                controller.setViewControllers(
-                    [targetVC],
-                    direction: pending > 0 ? .forward : .reverse,
-                    animated: parent.turnMode != "none"
-                ) { [weak self] finished in
+                animateTurn(to: targetVC, direction: pending > 0 ? .forward : .reverse) { [weak self] finished in
                     guard let self else { return }
                     // 动画被打断就不要写状态：页码不能超前于画面，
                     // 否则出现“画面定在这一页、左下角页码却走了”。
@@ -1353,12 +1370,58 @@ struct CurlPagerView: UIViewControllerRepresentable {
             startGo(to: target)
         }
 
+        /// 按当前翻页方式执行一次页面切换（1.9.97）：curl/slide/cover 用系统
+        /// 动画；fade 先瞬切、再把旧页快照淡出（0.25 秒）；none 瞬切。
+        /// completion 与 setViewControllers 同口径（是否完成）。
+        private func animateTurn(
+            to targetVC: UIViewController,
+            direction: UIPageViewController.NavigationDirection,
+            completion: @escaping (Bool) -> Void
+        ) {
+            guard let controller else { completion(false); return }
+            guard parent.turnMode == "fade" else {
+                controller.setViewControllers(
+                    [targetVC], direction: direction,
+                    animated: parent.turnMode != "none", completion: completion
+                )
+                return
+            }
+            let snapshot = controller.view.snapshotView(afterScreenUpdates: false)
+            controller.setViewControllers([targetVC], direction: direction, animated: false)
+            guard let snapshot else { completion(true); return }
+            snapshot.frame = controller.view.bounds
+            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            controller.view.addSubview(snapshot)
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut], animations: {
+                snapshot.alpha = 0
+            }, completion: { _ in
+                snapshot.removeFromSuperview()
+                completion(true)
+            })
+        }
+
+        /// fade/none 模式的离散滑动：系统手势已禁用，左滑下一页、右滑
+        /// 上一页，走到边界时走跨章翻页（与点按分区同口径）。
+        @objc func handleSwipeLeft() { swipeTurn(forward: true) }
+        @objc func handleSwipeRight() { swipeTurn(forward: false) }
+
+        private func swipeTurn(forward: Bool) {
+            let logical = queuedTarget ?? current
+            if forward {
+                if logical + 1 < pageList.count { go(to: logical + 1) }
+                else { performBoundaryTurn(forward: true) }
+            } else {
+                if logical > 0 { go(to: logical - 1) }
+                else { performBoundaryTurn(forward: false) }
+            }
+        }
+
         private func startGo(to target: Int) {
             guard let controller, !pageList.isEmpty else { return }
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
             setTurning(true)
             let targetVC = pageController(for: target)
-            controller.setViewControllers([targetVC], direction: direction, animated: parent.turnMode != "none") { [weak self] finished in
+            animateTurn(to: targetVC, direction: direction) { [weak self] finished in
                 guard let self else { return }
                 // 动画被打断不写状态，页码不超前于画面。
                 guard finished,

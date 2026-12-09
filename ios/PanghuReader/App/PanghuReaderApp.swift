@@ -9,6 +9,8 @@ struct PanghuReaderApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // 1.9.97：用户导入的字体是进程级注册，启动时重新注册一遍。
+        CustomFontStore.registerAll()
         URLCache.shared = URLCache(
             memoryCapacity: 64 * 1024 * 1024,
             diskCapacity: 512 * 1024 * 1024,
