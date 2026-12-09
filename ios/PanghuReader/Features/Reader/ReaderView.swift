@@ -91,10 +91,6 @@ struct ReaderView: View {
     @State private var revealedCommentParagraphs: Set<Int> = []
     @State private var commentRevealGeneration = 0
     @State private var commentRevealTask: Task<Void, Never>?
-    @State private var commentsRevealedOnce = false
-    /// 卷页模式评论初到时的整页淡入（卷页是 TextKit 烘焙页，气泡无法逐个做视图动画）。
-    @State private var curlPagesVisible = true
-    @State private var curlFadeTask: Task<Void, Never>?
     @State private var error: String?
     @State private var showTOC = false
     @State private var showSettings = false
@@ -164,6 +160,16 @@ struct ReaderView: View {
     /// PF-27：段评刷新任务句柄，切章/重复触发时取消旧任务，
     /// 避免旧任务的 1.2s 等待空转。
     @State private var dpRefreshTask: Task<Void, Never>?
+    /// 段评回填失败后的单次延迟重试（1.9.91 问题 4）：预取超时 + 直接拉取
+    /// 也失败时，15 秒后若仍在同章且仍无标记，再跑一次回填；每章最多一次。
+    @State private var dpRetryTask: Task<Void, Never>?
+    @State private var dpRetryDoneChapter = -1
+    /// 滚动模式评论插入锚点（1.9.91 问题 3）：气泡/卡片在当前段上方插入时
+    /// 会把正文往下顶；评论到达时记下顶段的屏内位置，布局更新后按位移量
+    /// 补偿滚动，不顶走当前段。
+    @State private var scrollCommentAnchorParagraph: Int?
+    @State private var scrollCommentAnchorOffset: CGFloat?
+    @State private var scrollCommentAnchorArmedAt = Date.distantPast
     /// PF-08：卡片图批量下载任务句柄，切章时取消，半成品不回填旧章。
     @State private var dpCardImagesTask: Task<Void, Never>?
     /// PF-08：预加载阶段下载失败的卡片图（key 为“章#src”），本章预热不再
@@ -205,6 +211,9 @@ struct ReaderView: View {
     @State private var turnOpacity: Double = 1
     @State private var turnForward = true
     @State private var curlPageIndex = 0
+    /// 卷页翻页动画进行中（CurlPagerView 回调）：覆盖层气泡翻页时隐藏，
+    /// 避免旧页气泡浮在卷起的页面上。
+    @State private var curlTurning = false
     @State private var curlViewSize: CGSize = .zero
     @State private var discussionsLoadedChapter = -1
     @State private var boundaryRequest = 0
@@ -216,22 +225,13 @@ struct ReaderView: View {
     @State private var curlPageStartOffset = 0
     /// 尺寸变化/段评回填等重排计数：.task 靠它重新按页首锚点定位。
     @State private var curlReflowRevision = 0
-    /// 段评/卡片数据指纹：异步回填改变排版时，.task 靠它重新按页首锚点定位。
+    /// 1.9.91 纯正文分页：页码/页数只由正文与排版参数决定，段评/热评/卡片图
+    /// 不再进指纹——评论到了不再触发 .task 重跑与分页器重建，页码不再乱跳。
+    /// 与 layoutBodyFingerprint 同一份口径（正文哈希 + 尺寸 + 主题/字体）。
     private var dpLayoutFingerprint: String {
-        ReaderArtIdentity.hash([
-            ReaderCache.markerFingerprint(dpMarkers),
-            DpCard.normalized(dpCards).map { "\($0.paragraph)|\($0.src)|\($0.alt)" }.joined(separator: ","),
-            ParagraphDiscussion.normalized(discussions).map {
-                "\($0.marker.paragraph)|" + $0.comments.map(\.id).joined(separator: ",")
-            }.joined(separator: ";"),
-            dpCardImages.keys.sorted().joined(separator: ","),
-            palette.signature,
-            String(avatarRevision),
-            String(glassTintRevision),
-            // Top-3 空态变化（加载中→真空态/部分失败→有 Top-3）会改变章末卡片高度，
-            // 必须进指纹，否则 .task 不重跑、卷页不按新页首锚点重定位。
-            currentTop3State.keyPart,
-        ])
+        let config = curlLayoutConfig()
+        let size = curlLayoutSize(config: config)
+        return layoutBodyFingerprint(size: size)
     }
     /// 外观面板打开时的排版参数快照 key；关闭时与当前 key 比较，没变就不重排。
     @State private var appearanceKeySnapshot: String?
@@ -425,7 +425,6 @@ struct ReaderView: View {
             Group {
                 if turnMode != "scroll" {
                     curlPager.id(styleRevision)
-                        .opacity(curlPagesVisible ? 1 : 0)
                 } else {
                     content
                 }
@@ -1063,47 +1062,22 @@ struct ReaderView: View {
         )
     }
 
-    /// 与 curlPager 完全相同的分页正文（含段评气泡、神评卡片）：
-    /// 滚动模式的页码统计也要按这份正文分页，否则页数与翻页模式对不上。
-    /// 同时返回卡片身份与“图未加载完”标记，供分页缓存键（RC-M9）使用。
+    /// 与 curlPager 完全相同的分页正文（1.9.91 纯正文）：只有段落文本按
+    /// "\n" 拼起来，不含段评气泡、神评卡片、本章说——评论到了不再重排，
+    /// 卷页与滚动两模式的页码统计都按这份正文算，页数恒定。
     /// PF-06：结果缓存——指纹命中时直接返回，不再逐段拼全文、逐 UTF-16
-    /// 建 paragraphMap、反复渲染卡片图；指纹见 layoutBodyFingerprint。
+    /// 建 paragraphMap；指纹见 layoutBodyFingerprint。
     /// textHash 随正文只算一次，供分页键复用（PF-39），不再每次全文 SHA-256。
-    private func curlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, textHash: String) {
+    private func curlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], textHash: String) {
         let key = layoutBodyFingerprint(size: size)
         if layoutBodyCacheBox.key == key, let cached = layoutBodyCacheBox.body {
             return cached
         }
         let built = buildCurlLayoutBody(size: size)
-        let result = (built.text, built.paragraphMap, built.cardImages, built.cardWidth, built.cardIdentities, built.cardsPending, CurlLayoutDiskCache.sha256Hex(built.text))
+        let result = (built.text, built.paragraphMap, CurlLayoutDiskCache.sha256Hex(built.text))
         layoutBodyCacheBox.key = key
         layoutBodyCacheBox.body = result
         return result
-    }
-
-    /// 分页正文缓存的失效指纹（PF-06）：必须覆盖全部输入，漏任何一项都会
-    /// 沿用旧正文/旧分页——段落（内容哈希，applyContent 时算好）、标记
-    ///（段号:条数）、卡片（段号:原图字节数）、讨论（段号:神评 id）、卡片图
-    ///（每张原图是否已到，按 dpCards 顺序的就绪位图）、尺寸（卡片宽随之变）、
-    /// 卡片渲染参数（主题/字号/行距/字体，inlineDpCardImage 与 godCommentImage
-    /// 的缓存键就含这四项）。dpCardImages 本身不进指纹：同一 src 恒对应
-    /// 同一张图，就绪与否已由位图覆盖；跨章时正文哈希一定变，不会串章。
-    /// 章末 Top-3 卡片：discussions 项只含每段 hot.id，Top-3 是全局排序结果——
-    /// 某段第 2、3 名评论的 agree 变化不会体现在 hot.id 里，所以单独加
-    /// Top-3 的内容签名，否则内容变了正文缓存命中旧版、卡片图不更新。
-    private func avatarToken(for comment: DpComment) -> String {
-        guard let provider, !comment.avatar.isEmpty,
-              let url = provider.mediaURL(comment.avatar) else { return "none" }
-        return AvatarImageStore.shared.image(for: url) == nil
-            ? "missing:\(AvatarImageStore.token(for: url))"
-            : "ready:\(AvatarImageStore.token(for: url))"
-    }
-
-    private func cardImageToken(_ card: DpCard) -> String {
-        let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
-        if dpCardImages[card.src] != nil { return "ready:\(namespace)" }
-        if failedDpCardNamespaces.contains(namespace) { return "failed:\(namespace)" }
-        return "pending:\(namespace)"
     }
 
     /// DpCard 与热评同段优先级：有原生热评时本地渲染卡优先，图卡让位
@@ -1134,48 +1108,35 @@ struct ReaderView: View {
         return DpCardImageStore.shared.isChapterDiscussionCard(namespace: namespace) ?? false
     }
 
-    /// 去掉章节级讨论图卡后的段卡片：滚动/卷页/prewarm/plainOffset 共用同一口径，
-    /// 否则 CARD 标记与正文偏移对不上；shouldShowHot 也必须传过滤后的卡片，
-    /// 否则只剩章节卡的段会被当成“有图卡兜底”，本地热评卡出不来。
+    /// 去掉章节级讨论图卡后的段卡片：滚动模式段后图卡/热评卡共用同一口径；
+    /// shouldShowHot 也必须传过滤后的卡片，否则只剩章节卡的段会被当成
+    /// “有图卡兜底”，本地热评卡出不来。
     private func visibleCards(for paragraph: Int, from cards: [DpCard]? = nil) -> [DpCard] {
         let all = cards ?? (cardsByParagraph[paragraph] ?? [])
         return all.filter { !isChapterDiscussionCard($0) }
     }
 
     private func layoutBodyFingerprint(size: CGSize) -> String {
-        let markers = sortedMarkers.map { "\($0.paragraph)|\($0.count)|\($0.url ?? "")" }
-        let cards = DpCard.normalized(dpCards).map {
-            ReaderArtIdentity.card($0, imageToken: cardImageToken($0))
-        }
-        let discussionSignature = ParagraphDiscussion.normalized(discussions).map { discussion in
-            "\(discussion.marker.paragraph)|" + discussion.comments.map {
-                ReaderArtIdentity.comment($0, avatarToken: avatarToken(for: $0))
-            }.joined(separator: ",")
-        }
+        // 1.9.91 纯正文分页：只覆盖排版输入——正文（内容哈希，applyContent
+        // 时算好）、尺寸、主题/背景、字号/行距/字体。段评标记、卡片、讨论、
+        // 卡片图一律不进指纹：正文是纯文本，评论到了正文与分页都不变，
+        // 旧指纹命中即复用，不重排、不触发 .task 重跑。
         var parts: [String] = []
         parts.append(layoutBodyParagraphsHash)
         parts.append(book.bookUrl)
         parts.append(String(index))
         parts.append(chapterTitle)
-        parts.append(markers.joined(separator: ";"))
-        parts.append(cards.joined(separator: ";"))
-        parts.append(discussionSignature.joined(separator: ";"))
-        parts.append(top3Signature(discussions: discussions))
         parts.append(String(Int((size.width * 100).rounded())))
         parts.append(String(Int((size.height * 100).rounded())))
         parts.append(theme.rawValue)
         parts.append(palette.signature)
         parts.append(readerBackgroundKey)
-        parts.append(String(glassTintRevision))
-        parts.append(String(avatarRevision))
         parts.append(String(fontSize))
         parts.append(String(lineHeight))
         parts.append(fontName)
         parts.append(String(paragraphSpacing))
         parts.append(String(letterSpacing))
         parts.append("\(UIScreen.main.scale)")
-        parts.append(discussionsCompleteChapter == index ? "complete" : "incomplete")
-        parts.append(discussionsFailedParagraphs.map(String.init).joined(separator: ","))
         return ReaderArtIdentity.hash(parts)
     }
 
@@ -1212,24 +1173,16 @@ struct ReaderView: View {
             .map { $0 }
     }
 
-    /// Top-3 内容签名：id + 点赞数 + 内容前缀，三者任一变了卡片图都必须重渲、
-    /// 分页必须失效；只拼 hot.id 会漏掉第 2、3 名的 agree 变化。
-    private func top3Signature(discussions: [ParagraphDiscussion]) -> String {
-        ReaderArtIdentity.hash(top3Items(discussions: discussions).map {
-            "\($0.marker.paragraph)|" + ReaderArtIdentity.comment(
-                $0.comment, avatarToken: avatarToken(for: $0.comment)
-            )
-        })
-    }
 
-    private func buildCurlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool) {
+    /// 1.9.91 纯正文分页：只拼段落文本（段间 "\n"），不拼气泡后缀、
+    /// 不拼热评卡片、不拼章末 Top-3——评论、卡片、本章说一律改走覆盖层
+    ///（卷页见 curlCommentOverlay，滚动见 content 里的段后视图），
+    /// 到了只贴上去，绝不改正文、不改页数、不改当前页。
+    /// size 参数保留（调用方签名不变），纯正文不再用它算卡片宽。
+    private func buildCurlLayoutBody(size: CGSize) -> (text: String, paragraphMap: [Int]) {
+        _ = size
         var bodyText = ""
         var paragraphMap: [Int] = []
-        var cardImages: [Int: UIImage] = [:]
-        var cardIdentities: [Int: String] = [:]
-        var cardsPending = false
-        // 热评卡片单独占一行，左右铺满正文宽度
-        let cardWidth = max(140, size.width)
 
         func appendText(_ value: String, paragraph: Int) {
             bodyText += value
@@ -1239,79 +1192,24 @@ struct ReaderView: View {
             }
         }
 
-        // PF-07：三张表每轮只建一次，循环内 O(1) 查；原来每段各做一次
-        // first(where:)/filter 线性扫，是 O(P·M) 起步的重复计算。
-        let markers = markerByParagraph
-        let cards = cardsByParagraph
-        let discussionsByParagraph = discussionByParagraph
-
         for (offset, paragraph) in paragraphs.enumerated() {
             appendText(paragraph, paragraph: offset)
-            if let marker = markers[offset] {
-                appendText(" 💬\(marker.count)/\(offset)", paragraph: offset)
-            }
-            let paragraphCards = visibleCards(for: offset, from: cards[offset] ?? [])
-            let paragraphDiscussion = discussionsByParagraph[offset]
-            if shouldShowHot(paragraph: offset, cards: paragraphCards, hot: paragraphDiscussion?.hot),
-               let hot = paragraphDiscussion?.hot,
-               let image = godCommentImage(hot, width: cardWidth) {
-                cardImages[offset] = image
-                cardIdentities[offset] = "god:" + ReaderArtIdentity.hash([
-                    ReaderArtIdentity.comment(hot, avatarToken: avatarToken(for: hot)),
-                    palette.signature,
-                ])
-                appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
-            } else if !paragraphCards.isEmpty,
-                      let image = inlineDpCardImage(paragraphCards, width: cardWidth) {
-                cardImages[offset] = image
-                cardIdentities[offset] = "dp:" + ReaderArtIdentity.hash(
-                    paragraphCards.map { ReaderArtIdentity.card($0, imageToken: cardImageToken($0)) }
-                        + [palette.signature]
-                )
-                appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
-            } else if !paragraphCards.isEmpty
-                        || paragraphDiscussion?.hot != nil {
-                // 有卡片数据但图还没出来：这次排的是无卡片版，别写入磁盘缓存。
-                cardsPending = true
-            }
             if offset + 1 < paragraphs.count { appendText("\n", paragraph: offset) }
         }
-        // 章末 Top-3 本章说卡片：跟在正文流末尾（位图附件），放得下留在末页正文
-        // 下方，放不下由 TextKit 整行推到下一页；整页 .comments 已删除。
-        // 段号用 paragraphs.count（恒越界，不与真实段落冲突）；点按走 panghu-top3://。
-        if !sortedMarkers.isEmpty,
-           let image = top3CommentsImage(discussions: discussions, markers: sortedMarkers, width: cardWidth, state: currentTop3State) {
-            let top3Paragraph = paragraphs.count
-            cardImages[top3Paragraph] = image
-            cardIdentities[top3Paragraph] = "top3:" + ReaderArtIdentity.hash([
-                book.bookUrl, String(index), top3Signature(discussions: discussions),
-                palette.signature,
-                currentTop3State.keyPart,
-            ])
-            appendText("\n\u{0003}CARD\(top3Paragraph)\u{0003}", paragraph: top3Paragraph)
-            // Top-3 未定稿（加载中/部分失败）时，这次排的是临时空态版，别写入磁盘缓存；
-            // 讨论到了指纹变化（top3Signature / keyPart）会换 key 重排。
-            if !currentTop3State.isFinal { cardsPending = true }
-        } else if !sortedMarkers.isEmpty {
-            // Top-3 卡片图没出来：这次排的是无卡片版，别写入磁盘缓存。
-            cardsPending = true
-        }
-        return (bodyText, paragraphMap, cardImages, cardWidth, cardIdentities, cardsPending)
+        return (bodyText, paragraphMap)
     }
 
     private var curlPager: some View {
-        var config = curlLayoutConfig()
+        let config = curlLayoutConfig()
         let size = curlLayoutSize(config: config)
         let body = curlLayoutBody(size: size)
-        config.inlineCardImages = body.cardImages
-        config.inlineCardWidth = body.cardWidth
-        config.inlineCardKeys = body.cardIdentities
-        config.top3CardParagraph = paragraphs.count
-        config.cardsPending = body.cardsPending
+        // 1.9.91 纯正文分页：卡片附件不再进排版，inlineCardImages / top3 /
+        // cardsPending 全部留空——评论、卡片、本章说改走覆盖层（见
+        // curlCommentOverlay），到了只贴上去，绝不改页数、不改当前页。
         let text = body.text
         let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap, textHash: body.textHash)
-        // 整页本章说已删除：displayPages 从此恒等于 layout.pages（纯正文），
-        // 章末 Top-3 卡片跟在正文流末尾（见 buildCurlLayoutBody）。
+        // displayPages 从此恒等于 layout.pages（纯正文）：页数只由正文与排版
+        // 参数决定，评论到了不重排、不触发重建。
         let displayPages = layout.pages
         return Group {
             if displayPages.isEmpty {
@@ -1414,7 +1312,8 @@ struct ReaderView: View {
                             replayPendingPrewarms()
                         }
                     },
-                    contentRevision: dpLayoutFingerprint
+                    contentRevision: dpLayoutFingerprint,
+                    onTurningChanged: { curlTurning = $0 }
                 )
                 .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)-\(styleRevision)") {
                     // task id 显式加入 styleRevision（TH-M1）：外观/设置改动触发重排时，
@@ -1460,6 +1359,145 @@ struct ReaderView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.base)
         .ignoresSafeArea()
+        // 1.9.91 评论覆盖层：气泡贴在当前页段落末尾、本章说贴在末页空白处，
+        // 与正文分页完全脱钩——评论到了只在这里贴上去，不碰 layout、不改页数。
+        .overlay { curlCommentOverlay(layout: layout, pages: displayPages) }
+    }
+
+    /// 1.9.91 卷页模式评论覆盖层（问题 2/3）：气泡与本章说不再烤进 TextKit
+    /// 排版，改贴在正文页上方的 SwiftUI 层，与分页完全脱钩——
+    /// 评论到了只在这里出现/逐个淡入，不改 layout、不改总页数、不改当前页。
+    /// 定位用 CurlChapterLayout.bubbleLineRect：与 CurlTextPageView.draw
+    /// 同一套容器→屏幕变换（水平偏移 + pageTopInset + 行 gap），
+    /// 段落末行末字形的右下方就是气泡锚点。
+    /// 翻页动画期间隐藏（curlTurning），避免气泡跟着旧页残影走；
+    /// 气泡样式与滚动模式段后气泡同一套（dpCountText + DpBubbleShape 玻璃气泡）。
+    private func curlCommentOverlay(layout: CurlChapterLayout, pages: [CurlPage]) -> some View {
+        GeometryReader { proxy in
+            let bounds = proxy.size
+            let pageIndex = min(max(0, curlPageIndex), max(0, pages.count - 1))
+            ZStack(alignment: .topLeading) {
+                if !curlTurning, !pages.isEmpty, pageIndex < pages.count {
+                    let page = pages[pageIndex]
+                    ForEach(curlOverlayMarkers(), id: \.paragraph) { marker in
+                        if let rect = layout.bubbleLineRect(
+                            plainEndOffset: curlParagraphLastCharOffset(marker.paragraph),
+                            on: page, bounds: bounds
+                        ) {
+                            Button {
+                                lastDPTap = Date()
+                                dpPanelQuote = paragraphs.indices.contains(marker.paragraph)
+                                    ? paragraphs[marker.paragraph] : ""
+                                dpPanelTarget = marker
+                            } label: {
+                                Text(Self.dpCountText(marker.count))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.top, 5)
+                                    .padding(.bottom, 11)
+                                    .panghuGlass(shape: DpBubbleShape(), tint: palette.glassTint)
+                                    .overlay(DpBubbleShape().strokeBorder(palette.accent.opacity(0.55)))
+                            }
+                            .buttonStyle(.plain)
+                            // position 取中心点：气泡约 64pt 宽、32pt 高，中心落在末字形
+                            // 右侧 6pt、下方 4pt 处；右缘钳在页宽 -8，底缘钳在页底 -8，
+                            // 末行在页底时宁可轻压正文也不出页。
+                            .position(
+                                x: min(rect.maxX + 38, bounds.width - 40),
+                                y: min(rect.maxY + 20, bounds.height - 24)
+                            )
+                            .opacity(isCommentRevealed(marker.paragraph) ? 1 : 0)
+                            .scaleEffect(isCommentRevealed(marker.paragraph) ? 1 : 0.6)
+                            .animation(.easeOut(duration: 0.25), value: isCommentRevealed(marker.paragraph))
+                        }
+                    }
+                }
+                // 末页本章说：原生 ChapterCommentsSection 贴在末行下方空白处，
+                // 与滚动模式章末同一套视图与入口（点某条进段面板、查看全部进列表）。
+                // 剩余高度 < 240 时改显示紧凑入口 pill，不顶正文、不改页——
+                // 240 是估算值（3 行卡片约 220–260pt），真机以实际高度为准。
+                if !curlTurning, !pages.isEmpty, pageIndex == pages.count - 1,
+                   !sortedMarkers.isEmpty, !discussions.isEmpty {
+                    let remaining = curlTop3RemainingHeight(layout: layout, page: pages[pageIndex], bounds: bounds)
+                    if remaining >= 240 {
+                        ChapterCommentsSection(
+                            discussions: discussions,
+                            markers: sortedMarkers,
+                            theme: theme,
+                            provider: provider,
+                            onOpen: { marker in openDpPanel(marker) },
+                            onOpenAll: { showAllCommentsSheet = true },
+                            tint: glassTint,
+                            palette: palette,
+                            incomplete: discussionsCompleteChapter != index
+                                && !discussionsFailedParagraphs.isEmpty,
+                            discussionsComplete: discussionsCompleteChapter == index,
+                            onRetry: { fetchChapterComments(sortedMarkers, force: true) }
+                        )
+                        .frame(width: bounds.width - leftPadding - rightPadding)
+                        .offset(
+                            x: leftPadding,
+                            y: curlTop3AnchorY(layout: layout, page: pages[pageIndex], bounds: bounds)
+                        )
+                        .opacity(isCommentRevealed(paragraphs.count) ? 1 : 0)
+                        .scaleEffect(isCommentRevealed(paragraphs.count) ? 1 : 0.98)
+                        .animation(.easeOut(duration: 0.25), value: isCommentRevealed(paragraphs.count))
+                    } else {
+                        Button { showAllCommentsSheet = true } label: {
+                            Text("本章说 · 查看全部")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .panghuGlass(shape: Capsule(), tint: palette.glassTint)
+                        }
+                        .buttonStyle(.plain)
+                        .position(x: bounds.width / 2, y: bounds.height - 44)
+                        .opacity(isCommentRevealed(paragraphs.count) ? 1 : 0)
+                        .animation(.easeOut(duration: 0.25), value: isCommentRevealed(paragraphs.count))
+                    }
+                }
+            }
+            .frame(width: bounds.width, height: bounds.height)
+        }
+        .allowsHitTesting(!curlTurning)
+    }
+
+    /// 段号合法的气泡标记（段号 >= 0 且在段落流内）：标题段（-1）已有
+    /// bigChapterTitle 里的 SwiftUI 覆盖层气泡，不重复贴。
+    /// 页筛选不在这里做：plain 字符偏移（UTF-16）与 glyphRange 长度不能
+    /// 直接混算（emoji 一个字形占 2 个 UTF-16 单位），页内判断交给
+    /// bubbleLineRect——末字符不在该页上时它返回 nil，循环里的 if let 过滤掉。
+    private func curlOverlayMarkers() -> [DpMarker] {
+        sortedMarkers.filter { marker in
+            marker.paragraph >= 0 && marker.paragraph < paragraphs.count
+        }
+    }
+
+    /// 段落末字符的 plain 偏移：段首 plain 偏移 + 本段 UTF-16 长度 - 1。
+    /// 不用 plainOffset(p+1)-1——多段章里那会落在段间 "\n" 上。
+    private func curlParagraphLastCharOffset(_ paragraph: Int) -> Int {
+        plainOffset(ofParagraph: paragraph)
+            + (paragraphs[paragraph] as NSString).length - 1
+    }
+
+    /// 末页末行下方的空白高度（页视图坐标）：本章说卡片的可用空间。
+    private func curlTop3RemainingHeight(layout: CurlChapterLayout, page: CurlPage, bounds: CGSize) -> CGFloat {
+        let total = plainOffset(ofParagraph: paragraphs.count)
+        guard total > 0,
+              let rect = layout.bubbleLineRect(plainEndOffset: total - 1, on: page, bounds: bounds)
+        else { return 0 }
+        return max(0, bounds.height - rect.maxY - 8)
+    }
+
+    /// 本章说卡片顶边的 Y（页视图坐标）：末行下方 8pt 起。
+    private func curlTop3AnchorY(layout: CurlChapterLayout, page: CurlPage, bounds: CGSize) -> CGFloat {
+        let total = plainOffset(ofParagraph: paragraphs.count)
+        guard total > 0,
+              let rect = layout.bubbleLineRect(plainEndOffset: total - 1, on: page, bounds: bounds)
+        else { return bounds.height }
+        return rect.maxY + 8
     }
 
     private func loadDpCardImages() {
@@ -1525,110 +1563,10 @@ struct ReaderView: View {
         )
     }
 
-    /// 单次 ImageRenderer + canvas pad 到行高整数倍，不再双渲染。
-    private func renderArtImage<V: View>(key: String, content: V) -> UIImage? {
-        let nsKey = key as NSString
-        if let cached = GodCommentImageCache.shared.object(forKey: nsKey) { return cached }
-        let renderer = ImageRenderer(content: content)
-        renderer.scale = UIScreen.main.scale
-        renderer.isOpaque = false
-        guard let natural = renderer.uiImage else { return nil }
-        let font = fontName.isEmpty
-            ? UIFont.systemFont(ofSize: fontSize)
-            : (UIFont(name: fontName, size: fontSize) ?? UIFont.systemFont(ofSize: fontSize))
-        let lineUnit = max(1, font.lineHeight + max(0, fontSize * (lineHeight - 1)))
-        let rows = max(1, Int(ceil(natural.size.height / lineUnit)))
-        let targetHeight = CGFloat(rows) * lineUnit
-        let result: UIImage
-        if abs(targetHeight - natural.size.height) < 0.5 {
-            result = natural
-        } else {
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = UIScreen.main.scale
-            format.opaque = false
-            result = UIGraphicsImageRenderer(
-                size: CGSize(width: natural.size.width, height: targetHeight),
-                format: format
-            ).image { _ in
-                natural.draw(at: .zero)
-            }
-        }
-        GodCommentImageCache.shared.setObject(
-            result, forKey: nsKey, cost: GodCommentImageCache.cost(of: result)
-        )
-        return result
-    }
-
-    private func artKey(_ fields: [String], width: CGFloat) -> String {
-        var parts: [String] = fields
-        parts.append(String(Int((width * 100).rounded())))
-        parts.append(theme.rawValue)
-        parts.append(palette.signature)
-        parts.append(readerBackgroundKey)
-        parts.append(String(fontSize))
-        parts.append(String(lineHeight))
-        parts.append(fontName)
-        parts.append("\(UIScreen.main.scale)")
-        // artv6：ArtCard 背景改成“底色 + 顶部高光渐变 + accent 描边”
-        //（原 artv5 是纯底色 + text 描边），旧位图必须失效重渲。
-        return "artv6|" + ReaderArtIdentity.hash(parts)
-    }
-
-    private func inlineDpCardImage(_ cards: [DpCard], width: CGFloat, images: [String: UIImage]? = nil) -> UIImage? {
-        let sourceImages = images ?? dpCardImages
-        let normalized = DpCard.normalized(cards)
-        guard width > 0, !normalized.isEmpty,
-              normalized.allSatisfy({ sourceImages[$0.src] != nil }) else { return nil }
-        let key = artKey(
-            normalized.map { ReaderArtIdentity.card($0, imageToken: cardImageToken($0)) },
-            width: width
-        )
-        return renderArtImage(key: key, content: InlineDpCardStack(
-            cards: normalized, images: sourceImages, theme: theme,
-            width: width, fill: cardArtFill, palette: palette
-        ))
-    }
-
-    private func godCommentImage(_ comment: DpComment, width: CGFloat) -> UIImage? {
-        guard width > 0 else { return nil }
-        let key = artKey([
-            ReaderArtIdentity.comment(comment, avatarToken: avatarToken(for: comment))
-        ], width: width)
-        return renderArtImage(key: key, content: GodCommentArtCard(
-            comment: comment, theme: theme, width: width,
-            fill: cardArtFill, palette: palette,
-            avatarImage: cachedAvatarImage(for: comment)
-        ))
-    }
-
-    /// 章末 Top-3 位图：state 必须由调用方按该章讨论的拉取状态传入——
-    /// 当前章用 currentTop3State，预热用缓存条目的 complete/failed，
-    /// 不得用本章 state 猜目标章。items 为空时画空态，不再画段引 fallback；
-    /// 空态进 artKey，状态变了位图必重渲，不会复用旧的空态图。
-    private func top3CommentsImage(discussions: [ParagraphDiscussion], markers: [DpMarker], width: CGFloat, chapter: Int? = nil, state: Top3DiscussionState) -> UIImage? {
-        guard width > 0, !markers.isEmpty else { return nil }
-        let items = top3Items(discussions: discussions)
-        let total = DpMarker.normalized(markers).reduce(0) { $0 + $1.count }
-        let rows: [(comment: DpComment, avatarImage: UIImage?)] = items.map {
-            ($0.comment, cachedAvatarImage(for: $0.comment))
-        }
-        let key = artKey([
-            book.bookUrl, String(chapter ?? index), top3Signature(discussions: discussions),
-            state.keyPart,
-            String(total),
-        ], width: width)
-        return renderArtImage(key: key, content: Top3CommentsArtCard(
-            total: total, rows: rows, emptyState: state.emptyState,
-            theme: theme, width: width, fill: cardArtFill, palette: palette,
-            incomplete: state.incomplete
-        ))
-    }
-
-    private func cachedAvatarImage(for comment: DpComment) -> UIImage? {
-        guard let provider, !comment.avatar.isEmpty,
-              let url = provider.mediaURL(comment.avatar) else { return nil }
-        return AvatarImageStore.shared.image(for: url)
-    }
+    // 1.9.91：卡片位图渲染已删除——气泡、热评卡、本章说全部改走原生 SwiftUI
+    // 覆盖层/段后视图，不再烤进 TextKit 位图。renderArtImage / artKey /
+    // top3CommentsImage / cachedAvatarImage 的唯一调用方就是已删的三个
+    // 位图 helper（godCommentImage / inlineDpCardImage / top3CommentsImage）。
 
     private func prefetchHotAvatars() {
         guard let provider else { return }
@@ -2128,11 +2066,22 @@ struct ReaderView: View {
     }
 
     private var percentHUD: some View {
-        Text("\(Int(progressFraction * 100))%")
+        Text(progressPercentText)
             .font(.caption2.monospacedDigit())
             .foregroundStyle(palette.text.opacity(0.55))
             .padding(.horizontal, 16)
             .allowsHitTesting(false)
+    }
+
+    /// 1.9.91 进度显示：全书 921 章时第 5 章约 0.5%，旧的 Int(*100) 截断
+    /// 成 0%，全程 0% 不动就是这么来的——分数本身一直在动，只是显示截断了。
+    /// <10% 显示一位小数（0.5%），>=10% 显示整数，避免小数点后无意义抖动。
+    private var progressPercentText: String {
+        let percent = progressFraction * 100
+        if percent < 10 {
+            return String(format: "%.1f%%", percent)
+        }
+        return "\(Int(percent))%"
     }
 
     private func hudAlignment(_ value: String) -> Alignment {
@@ -2152,10 +2101,14 @@ struct ReaderView: View {
     }
 
     private var displayedPage: Int {
-        if turnMode != "scroll" { return min(max(1, chapterPage), max(1, chapterPageCount)) }
+        // 1.9.91：卷页模式的页码直接取分页器自身持有的可见页（curlPageIndex），
+        // 与屏幕上实际显示的页同一份来源——旧的 chapterPage 由 onPageChanged /
+        // syncCurlPage / refreshPageStats 三处钳制写入，与 Coordinator 的
+        // currentIndex 各算各的，评论一到重排就会跳页（d_028 的 1/11→10/10）。
+        // chapterPage 继续维护（供 smallChapterTitleVisible 等内部判断使用）。
+        if turnMode != "scroll" { return min(max(1, curlPageIndex + 1), max(1, chapterPageCount)) }
         guard !pageStarts.isEmpty else { return 1 }
-        // pageStarts 是 plain 系页首（与 curlPager 同一份布局），用 plainOffset 换算才对得上；
-        // 旧的 joinedOffset 不含气泡/卡片字符，页码会系统性偏小。
+        // pageStarts 是 plain 系页首（与 curlPager 同一份布局），用 plainOffset 换算才对得上。
         if topParagraph >= paragraphs.count - 1 {
             return pageStarts.count
         }
@@ -2170,17 +2123,12 @@ struct ReaderView: View {
             chapterPageCount = 1
             return
         }
-        // 与 curlPager 同一份尺寸、配置与正文（含气泡/卡片）：滚动模式底栏的
+        // 与 curlPager 同一份尺寸、配置与正文（纯正文）：滚动模式底栏的
         // x/y 与百分比按真实分页算，不再按“屏幕高 − 250、默认边距、无标题预留、
         // 无气泡卡片”的假想分页算。同 key 会命中分页内存缓存，不重复排版。
-        var config = curlLayoutConfig()
+        let config = curlLayoutConfig()
         let size = curlLayoutSize(config: config)
         let body = curlLayoutBody(size: size)
-        config.inlineCardImages = body.cardImages
-        config.inlineCardWidth = body.cardWidth
-        config.inlineCardKeys = body.cardIdentities
-        config.top3CardParagraph = paragraphs.count
-        config.cardsPending = body.cardsPending
         let layout = CurlPaginator.layout(
             text: body.text,
             size: size,
@@ -2339,7 +2287,7 @@ struct ReaderView: View {
                     .foregroundStyle(palette.text.opacity(0.6))
                 ReadingProgressBar(value: progressFraction)
                     .frame(maxWidth: .infinity)
-                Text("\(Int(progressFraction * 100))%")
+                Text(progressPercentText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(palette.text.opacity(0.6))
             }
@@ -2652,6 +2600,24 @@ struct ReaderView: View {
             }
             // 目标段仍未布局：等下一次偏好更新，不盲等定时器。
         }
+        // 1.9.91 滚动模式评论插入锚点：评论逐个淡入是段后内流视图，到达会把
+        // 顶段往下顶。锚点装配后第一次偏好上报时，若锚点段的屏内位置相对
+        // 装配时下移了，就把滚动位置同量下移，正在看的那段回到原屏内位置。
+        // 一次生效、2 秒过期；锚点段不在视口里（未布局）时不补偿、不消耗，
+        // 等下一次上报。只在滚动模式生效，卷页模式评论走覆盖层不顶内容。
+        if turnMode == "scroll", let anchor = scrollCommentAnchorParagraph {
+            if Date().timeIntervalSince(scrollCommentAnchorArmedAt) > 2 {
+                scrollCommentAnchorParagraph = nil
+            } else if let minY = values[anchor],
+                      let anchorOffset = scrollCommentAnchorOffset,
+                      let point = scrollPosition.point {
+                let delta = minY - anchorOffset
+                if abs(delta) > 0.5 {
+                    scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + delta))
+                }
+                scrollCommentAnchorParagraph = nil
+            }
+        }
         let visible = values.filter { $0.value <= 140 && $0.value > -500 }
         let candidate = visible.max { $0.value < $1.value }?.key ?? values.min { $0.value < $1.value }?.key
         guard let candidate, candidate != topParagraph else { return }
@@ -2845,66 +2811,20 @@ struct ReaderView: View {
         palette.glassTint
     }
 
-    private var cardArtFill: Color {
-        palette.artFill
-    }
-
-    /// 把 A 系段号换算成分页用的 plain 系偏移（UTF-16 坐标，与 CurlPaginator.makeAttributed 的 plainMap 同系）。
-    /// 与 curlLayoutBody 逐项对齐：每段按 (NSString).length 计长（不用 String.count，
-    /// 字素簇会把 💬/emoji 这类代理对算成 1，plain 系是 UTF-16）；段间 "\n" 只在
-    /// 两段之间出现；段评气泡按实际拼入的 " 💬{count}/{段号}" 全长计
-    /// （6–12 个 UTF-16 单位，随数字位数变，不是固定 2）；神评卡片按实际拼入的
-    /// "\n\u{0003}CARD{段号}\u{0003}" 全长计（8–11 个单位，不是固定 2）。
-    /// 章末 Top-3 卡片的标记（"\n\u{0003}CARD{段数}\u{0003}"）只在算总长时计入。
-    /// 卡片只在图真正能渲染时才进正文：图未到时 curlLayoutBody 不拼 CARD 标记，
-    /// 这里也不计长度，否则锚点偏大。只做恢复/保存的换算，不参与排版。
+    /// 段号换算成纯正文 plain 系偏移（UTF-16 坐标，与 CurlPaginator.makeAttributed
+    /// 的 plainMap 同系）：每段按 (NSString).length 计长（不用 String.count，
+    /// 字素簇会把 emoji 这类代理对算成 1，plain 系是 UTF-16）；段间 "\n" 只在
+    /// 两段之间出现。只做恢复/保存的换算，不参与排版。
     private func plainOffset(ofParagraph paragraph: Int) -> Int {
+        // 1.9.91 纯正文偏移：只计段前累计纯正文长度 + 段间 "\n"，与
+        // buildCurlLayoutBody 同口径。气泡后缀、卡片标记、章末 Top-3 一律
+        // 不再计入——正文是纯文本，评论到了偏移不变，页码与锚点不漂。
+        // 标题段（-1）不在段落流里，映射到第 0 段段首；越界段号钳到全文末尾。
         let p = max(0, min(paragraph, paragraphs.count))
-        // PF-07：查表一次建好再循环——原来每段调一次 sortedMarkers（全量重建）
-        // 加一次逐段扫 dpCards 的卡片入版判断，是 O(P·M) 的重复计算。
-        let markers = markerByParagraph
-        // 与 curlLayoutBody 完全一致的卡片入版判断：有原生热评的段进本地
-        // 热评卡（无需等图，有 hot 讨论即入版）；无热评的段进图卡，要求全
-        // 部原图已在 dpCardImages 里（inlineDpCardImage 的放行条件）。
-        var cardParagraphs = Set<Int>()
-        let discussionsByParagraph = discussionByParagraph
-        for (paragraph, cards) in cardsByParagraph where !cards.isEmpty {
-            // 章节级「本章讨论」图卡不进版（章末已有原生 Top-3），CARD 标记
-            // 也不计——与 buildCurlLayoutBody 同一口径，否则偏移对不上。
-            let visible = visibleCards(for: paragraph, from: cards)
-            // 有原生热评的段不走图卡分支——图卡让位给本地热评卡（下面
-            // hot 分支计入），避免同一段被两处重复计入 CARD 标记。
-            if discussionsByParagraph[paragraph]?.hot == nil,
-               !visible.isEmpty,
-               visible.allSatisfy({ dpCardImages[$0.src] != nil }) {
-                cardParagraphs.insert(paragraph)
-            }
-        }
-        for discussion in ParagraphDiscussion.normalized(discussions)
-        where discussion.hot != nil
-            && shouldShowHot(
-                paragraph: discussion.marker.paragraph,
-                cards: visibleCards(for: discussion.marker.paragraph),
-                hot: discussion.hot
-            ) {
-            cardParagraphs.insert(discussion.marker.paragraph)
-        }
         var offset = 0
         for i in 0..<p {
             offset += (paragraphs[i] as NSString).length
-            if let marker = markers[i] {
-                offset += (" 💬\(marker.count)/\(i)" as NSString).length
-            }
-            if cardParagraphs.contains(i) {
-                offset += ("\n\u{0003}CARD\(i)\u{0003}" as NSString).length
-            }
             if i + 1 < paragraphs.count { offset += 1 } // 段间 "\n"
-        }
-        // 章末 Top-3 卡片：与 buildCurlLayoutBody 同一入版条件——有 markers 即拼
-        // CARD 标记（图未渲染出来时不拼，这里也不计）；只在算总长（p == 段数）时
-        // 计入，否则末页锚点（卡片单独成页时的页首）会超过 total、回落到末段段首。
-        if p == paragraphs.count, !sortedMarkers.isEmpty {
-            offset += ("\n\u{0003}CARD\(paragraphs.count)\u{0003}" as NSString).length
         }
         return offset
     }
@@ -3335,8 +3255,8 @@ struct ReaderView: View {
         loading = false
         let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
         if turnMode != "scroll" {
-            // 分页比较的是 plain 系页首：A 系偏移要先换算（段间换行 + 标记），
-            // 否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
+            // 分页比较的是 plain 系页首：offset 是字符偏移，要先换算成段号
+            // 再取 plain 偏移，否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
             curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
             lastCurlChapter = -1
             curlPageIndex = 0
@@ -3365,8 +3285,8 @@ struct ReaderView: View {
 
     /// 1.9.90 评论动画展开：新到的气泡/卡片按段落从上往下逐个淡入展开
     ///（缩放 0.6→1 + 透明度 0→1，间隔约 0.15 秒，总时长封顶约 1.2 秒）；
-    /// 卷页模式气泡 baked 进 TextKit 页内无法逐个做动画，初到时整页淡入一次。
-    /// 已展开过的不重播；换章由 applyContent 清掉状态。
+    /// 1.9.91：卷页模式气泡是覆盖层视图（见 curlCommentOverlay），与滚动模式
+    /// 同一套逐个淡入，不再整页淡入。已展开过的不重播；换章由 applyContent 清掉状态。
     private func revealNewCommentsAnimated() {
         let chapter = index
         let bookUrl = book.bookUrl
@@ -3382,17 +3302,17 @@ struct ReaderView: View {
             pending.append(top3Key)
         }
         guard !pending.isEmpty else { return }
-        let firstArrival = !commentsRevealedOnce
-        commentsRevealedOnce = true
-        // 卷页模式：评论初到时整页先隐再淡入（位置由重排锚点恢复，不顶走当前页）。
-        if turnMode != "scroll", firstArrival, !paragraphs.isEmpty {
-            curlPagesVisible = false
-            curlFadeTask?.cancel()
-            curlFadeTask = Task {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-                guard !Task.isCancelled, generation == commentRevealGeneration, chapter == index, book.bookUrl == bookUrl else { return }
-                withAnimation(.easeInOut(duration: 0.35)) { curlPagesVisible = true }
-            }
+        // 滚动模式：评论是段后内流视图，到达时会把下方内容顶下去。先记下
+        // 当前顶段的屏内位置，布局更新后按位移量补偿 scrollPosition，
+        // 正在看的那段不动、不顶走当前页（锚点在 updateTopParagraph 里消费）。
+        // 卷页模式评论只走覆盖层，不改排版、不改页，这里不做任何事——
+        // 旧的整页先隐再淡入已删除：它是 d_028（5.7 秒）整页变暗的来源。
+        if turnMode == "scroll" {
+            scrollCommentAnchorParagraph = topParagraph
+            // offsetsBox.values 是最近一次滚动偏好上报的段落屏内位置（字典版
+            // updateTopParagraph 每 100ms 刷新），直接读它。
+            scrollCommentAnchorOffset = offsetsBox.values[topParagraph] ?? 0
+            scrollCommentAnchorArmedAt = Date()
         }
         commentRevealTask?.cancel()
         let interval = min(0.15, 1.2 / Double(max(1, pending.count)))
@@ -3429,8 +3349,11 @@ struct ReaderView: View {
         let generation = loadGeneration
         // PF-27：切章时取消旧章的段评刷新/卡片图后台任务，避免旧任务继续
         // 占带宽与主线程；段评预取任务由下面的 startDpPrefetch 接管取消+重建。
+        // 1.9.91：延迟重试任务也随切章取消（新章的重试由 applyContent 重置后重排）。
         dpRefreshTask?.cancel()
         dpCardImagesTask?.cancel()
+        dpRetryTask?.cancel()
+        dpRetryTask = nil
         let targetBookUrl = book.bookUrl
         let targetProviderBookUrl = provider.book.bookUrl
         defer {
@@ -3602,14 +3525,17 @@ struct ReaderView: View {
         discussionsMarkerFingerprint = ""
         discussionsLoadedChapter = -1
         // 1.9.90 评论动画展开状态随换章清掉：新章正文先出，气泡/卡片再逐个淡入。
+        // 1.9.91：卷页整页淡入已删除（curlPagesVisible/curlFadeTask 不复存在）；
+        // 延迟重试标记随换章重置，新章的空段评 15 秒后可再试一次。
         revealedCommentParagraphs = []
         commentRevealTask?.cancel()
         commentRevealGeneration += 1
-        commentsRevealedOnce = false
-        curlFadeTask?.cancel()
-        curlPagesVisible = true
-        // 先清掉上一章的段评再算页码统计：统计用的正文含气泡/卡片，
-        // 用旧章的段评数据会算错本章页数。
+        dpRetryTask?.cancel()
+        dpRetryTask = nil
+        dpRetryDoneChapter = -1
+        scrollCommentAnchorParagraph = nil
+        // 1.9.91：统计用的正文是纯正文，不含气泡/卡片——先清旧章段评再算
+        // 页码统计，仍是必要的（页码按纯正文定死，旧章段评不参与）。
         refreshPageStats()
         refreshParagraphComments()
         if paragraphs.isEmpty {
@@ -4266,7 +4192,7 @@ struct ReaderView: View {
         }
     }
 
-    private func refreshParagraphComments() {
+    private func refreshParagraphComments(forceRefresh: Bool = false) {
         guard let provider else {
             discussionsLoadedChapter = index
             return
@@ -4309,22 +4235,25 @@ struct ReaderView: View {
                 }
                 if !markers.isEmpty { fetchChapterComments(markers) }
                 // 后端新鲜缓存（含空）可信；本地新鲜空缓存不得挡住正文解析标记。
-                if cached.isFresh(), provider.kind == .server || !cached.isEmpty {
+                // 1.9.91：延迟重试（forceRefresh）绕过新鲜空缓存门——空结果写盘
+                // 后 5 分钟内是新鲜空缓存（dpEmptyTTL），不绕过重试会被直接挡住。
+                if cached.isFresh(), !forceRefresh, provider.kind == .server || !cached.isEmpty {
                     if cached.isEmpty { discussionsLoadedChapter = chapter }
                     return
                 }
             }
             var result: DpCommentsResult?
-            var consumedPrefetch = false
             if let task = dpFetchTask, dpFetchChapter == chapter {
                 result = await awaitPrefetchTask(task, timeoutNanoseconds: 5_000_000_000)
-                consumedPrefetch = true
                 if dpFetchChapter == chapter {
                     dpFetchTask = nil
                     dpFetchChapter = -1
                 }
             }
-            if result == nil, !consumedPrefetch {
+            // 1.9.91：预取 5 秒竞速超时不是“已拉取”——超时后必须继续直接拉。
+            // 旧代码用 consumedPrefetch 直接跳过后续拉取，任务结束、标记仍空、
+            // 本章还标为已完成，就是无缓存章气泡全程不出的根因之一。
+            if result == nil {
                 result = try? await provider.paragraphComments(index: chapter)
             }
             guard isCurrent() else { return }
@@ -4380,6 +4309,17 @@ struct ReaderView: View {
             if isCurrent(), dpMarkers.isEmpty {
                 discussionsLoadedChapter = chapter
                 discussionsCompleteChapter = chapter
+                // 1.9.91：本章段评仍是空——15 秒后补一次（每章一次）。
+                // 换章时 dpRetryTask 被取消、标记被重置，不会串章。
+                if dpRetryDoneChapter != chapter, dpRetryTask == nil {
+                    dpRetryDoneChapter = chapter
+                    dpRetryTask = Task {
+                        try? await Task.sleep(nanoseconds: 15_000_000_000)
+                        dpRetryTask = nil
+                        guard !Task.isCancelled, chapter == index, dpMarkers.isEmpty else { return }
+                        refreshParagraphComments(forceRefresh: true)
+                    }
+                }
             }
         }
         dpRefreshTask = paragraphCommentsTask
@@ -4512,6 +4452,9 @@ struct ReaderView: View {
                                discussions: [ParagraphDiscussion],
                                discussionState: Top3DiscussionState,
                                sourceImages: [String: UIImage]) {
+        // 1.9.91：markers/cards/discussions/discussionState/sourceImages/target
+        // 不再进排版（评论走覆盖层，与正式排版同一口径），参数保留只为
+        // 调用方签名不变；预热 key 由正文+配置决定。
         guard curlViewSize.width > 1, curlViewSize.height > 1 else { return }
         let topInset = max(CGFloat(topPadding), windowSafeAreaInsets.top)
         let hudBottomReserve: CGFloat = (showPageHUD || showPercentHUD) ? 20 : 0
@@ -4520,7 +4463,7 @@ struct ReaderView: View {
             width: max(120, curlViewSize.width - leftPadding - rightPadding),
             height: max(160, curlViewSize.height - topInset - bottomInset)
         )
-        var config = CurlPageConfig(
+        let config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
             paragraphSpacing: paragraphSpacing,
@@ -4551,71 +4494,13 @@ struct ReaderView: View {
                 map.append(contentsOf: Array(repeating: paragraph, count: length))
             }
         }
-        let cardWidth = max(140, size.width)
-        var cardImages: [Int: UIImage] = [:]
-        var cardIdentities: [Int: String] = [:]
-        var cardsPending = false
-        let normalizedMarkers = DpMarker.normalized(markers)
-        let normalizedCards = DpCard.normalized(cards)
-        let normalizedDiscussions = ParagraphDiscussion.normalized(discussions)
+        // 1.9.91 纯正文分页：只拼段落文本，与正式排版同一份 key 才能命中；
+        // markers/cards/discussions/sourceImages 不再进排版（评论走覆盖层）。
+        // 段评/热评本身仍由 preloadChapterFully 拉取并写缓存，进章后覆盖层直接用。
         for (offset, paragraph) in paragraphs.enumerated() {
             append(paragraph, paragraph: offset)
-            if let marker = normalizedMarkers.first(where: { $0.paragraph == offset }) {
-                append(" 💬\(marker.count)/\(offset)", paragraph: offset)
-            }
-            // 章节级「本章讨论」图卡不在这里铺——章末已有原生 Top-3；
-            // 与正式排版同一口径，否则预热页与正式页断行对不上。
-            let paragraphCards = visibleCards(for: offset, from: normalizedCards.filter { $0.paragraph == offset })
-            let paragraphDiscussion = normalizedDiscussions.first(where: { $0.marker.paragraph == offset })
-            if shouldShowHot(paragraph: offset, cards: paragraphCards, hot: paragraphDiscussion?.hot),
-               let hot = paragraphDiscussion?.hot,
-               let image = godCommentImage(hot, width: cardWidth) {
-                cardImages[offset] = image
-                cardIdentities[offset] = "god:" + ReaderArtIdentity.hash([
-                    ReaderArtIdentity.comment(hot, avatarToken: avatarToken(for: hot)),
-                    palette.signature,
-                ])
-                append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
-            } else if !paragraphCards.isEmpty,
-                      let image = inlineDpCardImage(paragraphCards, width: cardWidth, images: sourceImages) {
-                cardImages[offset] = image
-                cardIdentities[offset] = "dp:" + ReaderArtIdentity.hash(
-                    paragraphCards.map { ReaderArtIdentity.card($0, imageToken: cardImageToken($0)) }
-                        + [palette.signature]
-                )
-                append("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
-            } else if !paragraphCards.isEmpty
-                        || paragraphDiscussion?.hot != nil {
-                // 有卡片数据但图还没出来：这次预排的是无卡片版，别写入磁盘缓存。
-                cardsPending = true
-            }
             if offset + 1 < paragraphs.count { append("\n", paragraph: offset) }
         }
-        // 章末 Top-3 本章说卡片：与 buildCurlLayoutBody 同款，跟在正文流末尾；
-        // 这里用传入的本章 markers/discussions/paragraphs 预排，不能用当前章的 self 数据。
-        // 完成度用缓存条目的 complete/failed（discussionState），以前这里写死
-        // incomplete: false，会把「缓存里没有讨论」画成真空态。
-        // 身份里补 keyPart，与正式排版同一口径，缓存完好的预热布局才能被复用；
-        // 未定稿时不写磁盘，讨论到了换 key 重排，空态版不会留下来。
-        if !normalizedMarkers.isEmpty, let image = top3CommentsImage(discussions: normalizedDiscussions, markers: normalizedMarkers, width: cardWidth, chapter: target, state: discussionState) {
-            let top3Paragraph = paragraphs.count
-            cardImages[top3Paragraph] = image
-            cardIdentities[top3Paragraph] = "top3:" + ReaderArtIdentity.hash([
-                book.bookUrl, String(target),
-                top3Signature(discussions: normalizedDiscussions), palette.signature,
-                discussionState.keyPart,
-            ])
-            append("\n\u{0003}CARD\(top3Paragraph)\u{0003}", paragraph: top3Paragraph)
-            if !discussionState.isFinal { cardsPending = true }
-        } else if !normalizedMarkers.isEmpty {
-            // Top-3 卡片图没出来：这次排的是无卡片版，别写入磁盘缓存。
-            cardsPending = true
-        }
-        config.inlineCardImages = cardImages
-        config.inlineCardWidth = cardWidth
-        config.inlineCardKeys = cardIdentities
-        config.top3CardParagraph = paragraphs.count
-        config.cardsPending = cardsPending
         _ = CurlPaginator.layout(text: body, size: size, config: config, paragraphMap: map)
     }
 
@@ -5345,26 +5230,10 @@ private final class OffsetsBox {
     var values: [Int: CGFloat] = [:]
 }
 
-private final class GodCommentImageCache {
-    static let shared: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        // PF-19：渲染后的合成图按字节计 cost，上限 30MB；无上限时改字号/
-        // 主题后旧图常驻内存。注意 setObject 必须带 cost，否则上限不生效。
-        cache.totalCostLimit = 30 * 1024 * 1024
-        cache.countLimit = 96
-        return cache
-    }()
-
-    /// 字节 cost：RGBA 每像素 4 字节。
-    static func cost(of image: UIImage) -> Int {
-        max(1, Int(image.size.width * image.scale) * Int(image.size.height * image.scale) * 4)
-    }
-}
-
 /// curlLayoutBody 的结果缓存（PF-06）：只在指纹变化时重算。
 private final class LayoutBodyCacheBox {
     var key: String?
-    var body: (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, textHash: String)?
+    var body: (text: String, paragraphMap: [Int], textHash: String)?
 }
 
 /// sortedMarkers 的缓存盒子（PF-07）：重建逻辑与旧计算属性完全一致

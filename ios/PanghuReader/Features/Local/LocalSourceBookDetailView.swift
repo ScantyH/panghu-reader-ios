@@ -79,6 +79,8 @@ struct LocalSourceBookDetailView: View {
                 }
             }
         }
+        // 1.9.91：关掉 fullScreenCover 默认上滑，只留封面放大过渡。
+        .transaction { $0.disablesAnimations = true }
         .onAppear { refresh() }
         .onChange(of: shelf.books) { _, _ in refresh() }
         .alert("提示", isPresented: Binding(

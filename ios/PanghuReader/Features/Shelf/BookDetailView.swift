@@ -174,7 +174,8 @@ struct BookDetailView: View {
         VStack(spacing: 12) {
             Button {
                 zoomImage = session.client?.coverURL(for: detail).flatMap { CoverCache.shared.cached($0) }
-                withAnimation(.easeOut(duration: 0.3)) { showReader = true }
+                // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 BookOpeningView.presentWithoutSlide）。
+                BookOpeningView.presentWithoutSlide { showReader = true }
             } label: {
                 Text(detail.durChapterTime > 0 ? "继续阅读" : "开始阅读")
                     .font(.body.weight(.semibold))
@@ -194,6 +195,8 @@ struct BookDetailView: View {
                     ReaderView(book: detail)
                 }
             }
+            // 1.9.91：关掉 fullScreenCover 默认上滑，只留封面放大过渡。
+            .transaction { $0.disablesAnimations = true }
 
             HStack(spacing: 12) {
                 if !inShelf {

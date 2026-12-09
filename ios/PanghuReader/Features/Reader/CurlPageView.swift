@@ -111,6 +111,27 @@ final class CurlChapterLayout {
         return CGPoint(x: point.x - left, y: point.y - top)
     }
 
+    /// 段落末尾气泡在指定页上的锚点（页视图坐标系）：返回末行行框，
+    /// x 为末字形右缘、y 为行顶、height 为行高。段落末行不在该页上时返回 nil。
+    /// 纯正文排版下 storage 与正文一一对应，plain 偏移可直接换算字形位置；
+    /// 换算口径与 CurlTextPageView.draw 的绘制变换一致（水平偏移 + 行间距均摊）。
+    /// 调用方（ReaderView 覆盖层）按此行框把气泡贴在末字形之后，不参与排版。
+    func bubbleLineRect(plainEndOffset end: Int, on page: CurlPage, bounds: CGSize) -> CGRect? {
+        guard end > 0, end <= storage.length else { return nil }
+        let glyphIndex = layoutManager.glyphIndexForCharacter(at: end - 1)
+        guard NSLocationInRange(glyphIndex, page.glyphRange) else { return nil }
+        let lines = renderedLines(for: page)
+        guard let first = lines.first,
+              let lineOffset = lines.firstIndex(where: { NSLocationInRange(glyphIndex, $0.glyphRange) }) else { return nil }
+        let line = lines[lineOffset]
+        let glyphRect = layoutManager.boundingRect(
+            forGlyphRange: NSRange(location: glyphIndex, length: 1), in: textContainer)
+        let gap = lineGapExtra(for: page, lines: lines, boundsHeight: bounds.height)
+        let x = horizontalOffset(for: bounds.width) + glyphRect.maxX
+        let y = topInset(for: page) + (line.rect.minY - first.rect.minY) + CGFloat(lineOffset) * gap
+        return CGRect(x: x, y: y, width: 0, height: line.rect.height)
+    }
+
     /// 背景只影响绘制、不影响分页（PF-09）：同一份排版换背景时，
     /// 复用同一份 storage/layoutManager/textContainer/pages，只换背景字段，不重新分页。
     func withBackground(image: UIImage?, dim: Double) -> CurlChapterLayout {
@@ -525,10 +546,12 @@ enum CurlPaginator {
         // 预热 Top-3 身份补 complete/failed，key 口径与正式排版对齐，必须失效。
         // v12：章节级「本章讨论」图卡去掉、只留原生 Top-3——末页少一张卡片，
         // 正文总长与末页断行都变了，旧分页的 glyphRange 对不上新富文本，必须失效。
+        // v13：纯正文分页（1.9.91）——气泡/热评卡/本章说不再烤进排版文本，
+        // 正文与旧版含标记文本的哈希不同、页范围也不同，旧快照必须失效。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v12|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
+        let key = "v13|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
             // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。
@@ -830,6 +853,59 @@ enum CurlPaginator {
             ))
         }
 
+        // 1.9.91 章末空白页：固定行数分页下，末页只剩几行时会单独占一页、
+        // 大半页空白（作者单章、章末短段）。末页行数不足三分之一页时，
+        // 把最后两页按行数均分：总页数不变、页首仍按字符偏移锚点恢复，
+        // 只是末两页断行位置变了。只在 >= 3 页时做：两页的章里第一页有
+        // 标题预留、容量更小，均分可能把它撑爆；末页本身已是最后一页，
+        // 行间距均摊为 0，均分后两页仍按各自首行顶部排列。
+        if pages.count >= 3 {
+            let lastPage = pages[pages.count - 1]
+            let prevPage = pages[pages.count - 2]
+            var lastLineCount = 0
+            layoutManager.enumerateLineFragments(forGlyphRange: lastPage.glyphRange) { _, _, _, _, _ in
+                lastLineCount += 1
+            }
+            if lastLineCount > 0, lastLineCount < max(3, maxRows / 3) {
+                let combined = NSRange(
+                    location: prevPage.glyphRange.location,
+                    length: NSMaxRange(lastPage.glyphRange) - prevPage.glyphRange.location
+                )
+                var fragments: [(glyphRange: NSRange, rect: CGRect)] = []
+                layoutManager.enumerateLineFragments(forGlyphRange: combined) { rect, _, _, glyphRange, _ in
+                    fragments.append((glyphRange, rect))
+                }
+                if fragments.count >= 2 {
+                    let split = fragments.count / 2
+                    let firstGlyphEnd = NSMaxRange(fragments[split - 1].glyphRange)
+                    let secondGlyphStart = fragments[split].glyphRange.location
+                    let secondGlyphEnd = NSMaxRange(fragments[fragments.count - 1].glyphRange)
+                    // 新倒数第二页：首行不变，pageTop 沿用旧值。
+                    let newPrev = makePage(
+                        glyphStart: prevPage.glyphRange.location,
+                        glyphEnd: firstGlyphEnd,
+                        pageTop: prevPage.pageTop,
+                        charStart: layoutManager.characterIndexForGlyph(at: prevPage.glyphRange.location),
+                        plainMap: plainMap,
+                        paragraphMap: paragraphMap
+                    )
+                    // 新末页：首行是第二半的第一行；段前间距按主循环口径折进 pageTop。
+                    let gapBeforeSecond = max(0, fragments[split].rect.minY - fragments[split - 1].rect.maxY)
+                    let secondPageTop = fragments[split].rect.minY - (gapBeforeSecond / lineHeight) * lineHeight
+                    let newLast = makePage(
+                        glyphStart: secondGlyphStart,
+                        glyphEnd: secondGlyphEnd,
+                        pageTop: max(0, secondPageTop),
+                        charStart: layoutManager.characterIndexForGlyph(at: secondGlyphStart),
+                        plainMap: plainMap,
+                        paragraphMap: paragraphMap
+                    )
+                    pages[pages.count - 2] = newPrev
+                    pages[pages.count - 1] = newLast
+                }
+            }
+        }
+
         return CurlChapterLayout(
             storage: storage,
             layoutManager: layoutManager,
@@ -889,6 +965,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
     /// 段评/卡片/讨论数据指纹（段数、卡片数、讨论数、卡片图数）：只改讨论内容时
     /// 正文 layout 不变、页数也不变，但章末 Top-3 卡片的内容变了，同样要重建。
     let contentRevision: String
+    /// 翻页进行中状态变化：外层在翻页动画期间把覆盖层气泡藏起来，
+    /// 避免旧页气泡浮在卷起的页面上；动画结束（或 3 秒自愈）后恢复。
+    let onTurningChanged: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -977,6 +1056,16 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private var current = 0
         var turning = false
         var turnStartedAt: Date?
+
+        /// 翻页状态唯一入口：改 flag 的同时通知外层（覆盖层气泡翻页时隐藏），
+        /// 避免某处直接赋值漏通知、气泡永久消失。
+        private func setTurning(_ value: Bool) {
+            guard turning != value else { return }
+            turning = value
+            turnStartedAt = value ? Date() : nil
+            parent.onTurningChanged(value)
+        }
+
         private var boundaryTurning = false
         private var pendingBoundary: Int?
         private var queuedTarget: Int?
@@ -987,8 +1076,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
 
         /// 翻页结束后的统一收尾：复位 turning，执行暂存的重建。
         private func finishTurn() {
-            turning = false
-            turnStartedAt = nil
+            setTurning(false)
             if let pending = pendingRebuild {
                 pendingRebuild = nil
                 rebuild(pages: pending.pages, current: pending.current, chapterKey: pending.chapterKey)
@@ -1004,8 +1092,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard turning,
                   let started = turnStartedAt,
                   Date().timeIntervalSince(started) > 3 else { return }
-            turning = false
-            turnStartedAt = nil
+            setTurning(false)
             let target = parent.currentIndex < 0
                 ? max(0, pageList.count - 1)
                 : min(max(0, parent.currentIndex), max(0, pageList.count - 1))
@@ -1051,8 +1138,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 // 跨章时不在旧页上做假动画：等下一章真实页面准备好，
                 // 再用同一个系统分页控制器从旧页翻到真实的新页/上一章最后一页。
                 let target = pending > 0 ? 0 : pages.count - 1
-                turning = true
-                turnStartedAt = Date()
+                setTurning(true)
                 let targetVC = pageController(for: target)
                 controller.setViewControllers(
                     [targetVC],
@@ -1125,11 +1211,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
             // 一清就把排队中的翻页丢了。只在真正消费时清（startGo 完成回调 /
             // didFinishAnimating），或在 go(to:) 被新的点按意图取代时清。
             guard !turning, !pageList.isEmpty, index != current else { return }
-            guard let controller else { turning = false; return }
+            guard let controller else { setTurning(false); return }
             let target = min(max(0, index), pageList.count - 1)
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
-            turning = true
-            turnStartedAt = Date()
+            setTurning(true)
             let targetVC = pageController(for: target)
             controller.setViewControllers([targetVC], direction: direction, animated: animated) { [weak self] finished in
                 guard let self else { return }
@@ -1205,8 +1290,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private func startGo(to target: Int) {
             guard let controller, !pageList.isEmpty else { return }
             let direction: UIPageViewController.NavigationDirection = target > current ? .forward : .reverse
-            turning = true
-            turnStartedAt = Date()
+            setTurning(true)
             let targetVC = pageController(for: target)
             controller.setViewControllers([targetVC], direction: direction, animated: parent.turnMode != "none") { [weak self] finished in
                 guard let self else { return }
@@ -1249,8 +1333,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             willTransitionTo pendingViewControllers: [UIViewController]
         ) {
             // 手势翻页开始也记 turning：重建撞上进行中的手势翻页同样会打断动画。
-            turning = true
-            turnStartedAt = Date()
+            setTurning(true)
         }
 
         func pageViewController(

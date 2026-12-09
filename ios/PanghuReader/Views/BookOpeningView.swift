@@ -70,3 +70,19 @@ struct BookOpeningView<Content: View>: View {
         }
     }
 }
+
+extension BookOpeningView {
+    /// 1.9.91：只留封面放大过渡，去掉底下那层上滑。fullScreenCover 默认带
+    /// 上滑动画，与内部的封面放大同时跑，就是 d_006 三层重叠的来源。
+    /// 调用方在置 showReader = true（或 opening = book）时用它：先关掉
+    /// UIKit 隐式动画再改状态，下一帧再恢复——封面放大本身的 withAnimation
+    /// 不受影响。配合 cover 上的 .transaction { $0.disablesAnimations = true }
+    /// 双保险；所有进阅读器的入口（书架、详情、本地书、书签、离线搜索）走同一套。
+    static func presentWithoutSlide(_ present: @escaping () -> Void) {
+        UIView.setAnimationsEnabled(false)
+        present()
+        Task { @MainActor in
+            UIView.setAnimationsEnabled(true)
+        }
+    }
+}

@@ -82,6 +82,8 @@ struct LocalBookDetailView: View {
                 ReaderView(localFileBook: book)
             }
         }
+        // 1.9.91：关掉 fullScreenCover 默认上滑，只留封面放大过渡。
+        .transaction { $0.disablesAnimations = true }
     }
 
     private func exportTXT() {

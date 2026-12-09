@@ -916,7 +916,8 @@ private struct ContinueReadingCard: View {
     var body: some View {
         Button {
             zoomImage = coverURL.flatMap { CoverCache.shared.cached($0) }
-            withAnimation(.easeOut(duration: 0.3)) { showReader = true }
+            // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 BookOpeningView.presentWithoutSlide）。
+            BookOpeningView.presentWithoutSlide { showReader = true }
         } label: {
             HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -981,6 +982,8 @@ private struct ContinueReadingCard: View {
                 }
             }
         }
+        // 1.9.91：关掉 fullScreenCover 默认上滑，只留封面放大过渡。
+        .transaction { $0.disablesAnimations = true }
     }
 }
 

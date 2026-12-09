@@ -147,6 +147,8 @@ struct OfflineSearchView: View {
                     }
                 }
             }
+            // 1.9.91：关掉 fullScreenCover 默认上滑，只留封面放大过渡。
+            .transaction { $0.disablesAnimations = true }
             .alert("提示", isPresented: Binding(
                 get: { message != nil },
                 set: { if !$0 { message = nil } }

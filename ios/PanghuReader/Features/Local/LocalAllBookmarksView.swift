@@ -48,26 +48,40 @@ struct LocalAllBookmarksView: View {
         .navigationTitle("书签")
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(item: $opening) { bookmark in
-            if let book = library.book(byID: bookmark.bookID) {
-                // PF-10：目录里的章节只有标题，段落定位用的正文按书懒加载。
-                let chapters = library.fullChapters(for: book.id)
-                let chapter = chapters.indices.contains(bookmark.chapterIndex)
-                    ? chapters[bookmark.chapterIndex]
-                    : nil
-                ReaderView(
-                    localFileBook: book,
-                    startChapter: bookmark.chapterIndex,
-                    startPosition: LocalFileReaderDataProvider.characterOffset(
-                        forParagraph: bookmark.paragraph,
-                        in: chapter?.content ?? ""
+            // 1.9.91：书签进阅读器也走 BookOpeningView + 关上滑，与其他入口同一套转场。
+            BookOpeningView(
+                coverURL: bookmarkCoverURL(bookmark.bookID),
+                title: bookTitle(bookmark.bookID)
+            ) {
+                if let book = library.book(byID: bookmark.bookID) {
+                    // PF-10：目录里的章节只有标题，段落定位用的正文按书懒加载。
+                    let chapters = library.fullChapters(for: book.id)
+                    let chapter = chapters.indices.contains(bookmark.chapterIndex)
+                        ? chapters[bookmark.chapterIndex]
+                        : nil
+                    ReaderView(
+                        localFileBook: book,
+                        startChapter: bookmark.chapterIndex,
+                        startPosition: LocalFileReaderDataProvider.characterOffset(
+                            forParagraph: bookmark.paragraph,
+                            in: chapter?.content ?? ""
+                        )
                     )
-                )
-            } else if let sourceBook = shelf.books.first(where: { $0.bookUrl == bookmark.bookID }) {
-                ReaderView(localBook: sourceBook.searchBook, startChapter: bookmark.chapterIndex)
-            } else {
-                Text("这本书已不在本地书架")
+                } else if let sourceBook = shelf.books.first(where: { $0.bookUrl == bookmark.bookID }) {
+                    ReaderView(localBook: sourceBook.searchBook, startChapter: bookmark.chapterIndex)
+                } else {
+                    Text("这本书已不在本地书架")
+                }
             }
         }
+        // 1.9.91：关掉 fullScreenCover 默认上滑，只留封面放大过渡。
+        .transaction { $0.disablesAnimations = true }
+    }
+
+    private func bookmarkCoverURL(_ id: String) -> URL? {
+        if let book = library.book(byID: id) { return library.coverURL(for: book) }
+        if let sourceBook = shelf.book(byUrl: id) { return shelf.coverURL(for: sourceBook) }
+        return nil
     }
 
     private func bookTitle(_ id: String) -> String {
