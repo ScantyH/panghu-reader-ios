@@ -264,6 +264,11 @@ struct CurlPageConfig {
         UIColor(palette?.text ?? theme.text)
     }
 
+    /// 标题色：1.9.100 自定义主题可单独改；没自定义主题时就是正文色（今天的行为）。
+    var titleColor: UIColor {
+        UIColor(palette?.titleText ?? theme.text)
+    }
+
     var accentColor: UIColor {
         UIColor(palette?.accent ?? theme.text)
     }
@@ -272,8 +277,9 @@ struct CurlPageConfig {
     /// 只能用取样色/主题底色加深后的实色模拟玻璃色调；取样色按 backgroundKey
     /// 缓存、后台算好，未算好时用主题底色兜底。自定义图切图后、主题切换后，
     /// 下次重排即用新色（背景单变不重排，见 TH-L1）。
+    /// 1.9.100：自定义主题的气泡色单独走 palette.bubbleFill，不再与热评卡共用 artFill。
     var artFill: UIColor {
-        if let palette { return UIColor(palette.artFill) }
+        if let palette { return UIColor(palette.bubbleFill) }
         let base: Color
         if !backgroundKey.isEmpty, let avg = GlassTintCache.averageColor(forKey: backgroundKey) {
             base = avg
@@ -506,6 +512,7 @@ struct CurlPageConfig {
             if range.location + range.length <= output.length {
                 output.addAttributes([
                     .font: UIFont.boldSystemFont(ofSize: titleFontSize),
+                    .foregroundColor: titleColor,
                     .paragraphStyle: titleParagraph,
                 ], range: range)
             }
@@ -1031,7 +1038,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
         controller.isDoubleSided = false
         controller.dataSource = context.coordinator
         controller.delegate = context.coordinator
-        controller.view.backgroundColor = UIColor(layout.theme.background)
+        controller.view.backgroundColor = UIColor(layout.palette?.base ?? layout.theme.background)
         context.coordinator.controller = controller
         if turnMode == "fade" || turnMode == "none" {
             // 淡入/无动画：系统手势会按滑动过渡拖页，与模式冲突。

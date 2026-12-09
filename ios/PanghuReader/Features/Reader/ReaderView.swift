@@ -111,6 +111,9 @@ struct ReaderView: View {
     @State private var showAppearance = false
     @State private var styleRevision = 0
     @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
+    /// 1.9.100（第 15 条第一刀）：自定义主题列表——改颜色直接进 palette，
+    /// themeRaw 不变也照样重算（palette.signature 变了就重排）。
+    @ObservedObject private var customThemes = CustomReaderThemeStore.shared
     @AppStorage("reader.customBackground") private var customBackground = false
     @State private var sourceLines: [SourceLine] = []
     @State private var currentLineURL = ""
@@ -363,7 +366,55 @@ struct ReaderView: View {
     @AppStorage("reader.screen.brightness") private var readerBrightness = 0.65
     @State private var systemBrightness: Double?
 
+    /// 1.9.100：当前自定义主题（themeRaw = "custom:<id>" 时才有），
+    /// 被删了返回 nil，theme 回落淡紫（见下）。
+    private var customTheme: CustomReaderTheme? {
+        guard let id = CustomReaderThemeStore.id(from: themeRaw) else { return nil }
+        return customThemes.theme(id: id)
+    }
+
+    /// 自定义主题没有背景图：来源成品主题的纹理不带过来，只带六个颜色。
+    private var effectiveBackgroundImageName: String? {
+        customTheme == nil ? theme.backgroundImage : nil
+    }
+
+    /// 自定义主题的底色 / 字色 / 明暗 / hex：没自定义主题时就是成品主题的值。
+    private var effectiveBackground: Color {
+        customTheme?.backgroundColor ?? theme.background
+    }
+
+    private var effectiveText: Color {
+        customTheme?.textColor ?? theme.text
+    }
+
+    private var effectiveTintBaseColor: Color {
+        customTheme?.backgroundColor ?? theme.tintBaseColor
+    }
+
+    private var effectiveIsDark: Bool {
+        customTheme?.isDark ?? theme.isDark
+    }
+
+    private var effectiveHex: String {
+        customTheme?.background ?? theme.hex
+    }
+
     private var theme: ReaderTheme {
+        // 1.9.100：自定义主题只借来源成品主题的身份（纹理分支、明暗分支），
+        // 六个颜色全走 palette 里的自定义值；背景图恒为空。
+        if let custom = customTheme {
+            guard let source = ReaderTheme(rawValue: custom.sourceTheme) else { return .lilac }
+            if customBackground, customBackgrounds.image != nil {
+                let sampledDark = GlassTintCache.sample(forKey: paletteSampleKey)?.isDark
+                    ?? customBackgrounds.isDark
+                if source.isDark == sampledDark { return source }
+                return sampledDark ? .blackboard : .lilac
+            }
+            return source
+        }
+        // themeRaw 指向已被删的自定义主题：静默回落淡紫，不记非法日志
+        //（删主题时面板已把 themeRaw 切回来源主题，这里只是兜底）。
+        if themeRaw.hasPrefix(CustomReaderThemeStore.themeRawPrefix) { return .lilac }
         // 自定义背景：采样明暗与存储主题不一致时切到同明暗主题，
         // 自定义浅图 + 深色主题、自定义深图 + 浅色主题都保持文字可读。
         if customBackground, customBackgrounds.image != nil {
@@ -896,19 +947,19 @@ struct ReaderView: View {
                     .overlay(Color.black.opacity(palette.scrimOpacity))
             }
             .ignoresSafeArea()
-        } else if theme == .kraft, let name = theme.backgroundImage {
+        } else if customTheme == nil, theme == .kraft, let name = effectiveBackgroundImageName {
             // 牛皮纸原图仅 375×667（@3x 下 125×222pt），拉伸满铺需放大 3 倍以上会发糊（TH-M7）：
             // 改用纯色打底 + 原图原生尺寸平铺，不再拉伸；原图是均匀斑驳纸纹，平铺接缝不明显。
             GeometryReader { geometry in
                 ZStack {
-                    theme.background
+                    effectiveBackground
                     Image(name)
                         .resizable(resizingMode: .tile)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                 }
             }
             .ignoresSafeArea()
-        } else if let name = theme.backgroundImage {
+        } else if let name = effectiveBackgroundImageName {
             // 背景图拉伸满铺：整图铺满全屏，不裁切、不留白（纹理图拉伸无感）。
             // 横屏时 9:16 竖图横向拉伸约 285% 会严重变形，改 aspectFill 裁切；
             // 山水图是风景照片（750×1334），竖屏拉伸约 22% 也看得出变形，同样裁切。
@@ -927,7 +978,7 @@ struct ReaderView: View {
             }
             .ignoresSafeArea()
         } else {
-            theme.background.ignoresSafeArea()
+            effectiveBackground.ignoresSafeArea()
         }
         }
         .id("\(themeRaw)-\(customBackground)-\(customBackgrounds.stableKey)")
@@ -940,7 +991,7 @@ struct ReaderView: View {
             if let image = readerBackgroundImage {
                 GlassTintCache.warmSample(
                     for: image, key: paletteSampleKey,
-                    fallback: UIColor(theme.background),
+                    fallback: UIColor(effectiveBackground),
                     mode: backgroundSampleMode,
                     viewportAspect: UIScreen.main.bounds.width / max(1, UIScreen.main.bounds.height)
                 ) {
@@ -1238,7 +1289,7 @@ struct ReaderView: View {
         ].joined(separator: ";"))
     }
 
-    private var cardArtFill: Color { palette.artFill }
+    private var cardArtFill: Color { palette.hotCardFill }
 
     /// 单次 ImageRenderer + canvas pad 到行高整数倍，不再双渲染。
     /// （1.9.91 删掉的位图卡片 helper，1.9.96 恢复——卡片进流要把卡片
@@ -1678,7 +1729,7 @@ struct ReaderView: View {
             failedDpCardNamespaces = []
             return
         }
-        let reference = UIColor(palette.artFill)
+        let reference = UIColor(palette.hotCardFill)
         // 只保留当前章所需图片，换章/换背景清理旧图，避免字典无上限增长。
         let currentSrcs = Set(cards.map(\.src))
         dpCardImages = dpCardImages.filter { currentSrcs.contains($0.key) }
@@ -1729,7 +1780,7 @@ struct ReaderView: View {
     private func loadDpCardImage(_ card: DpCard) async -> UIImage? {
         await DpCardImageLoader.load(
             card: card, provider: provider,
-            reference: UIColor(palette.artFill),
+            reference: UIColor(palette.hotCardFill),
             accent: UIColor(palette.accent)
         )
     }
@@ -1804,7 +1855,7 @@ struct ReaderView: View {
                         ZStack(alignment: .bottomTrailing) {
                             Text("　" + chapterTitle)
                                 .font(bodyFont(size: fontSize * titleScale).weight(.bold))
-                                .foregroundStyle(palette.text)
+                                .foregroundStyle(palette.titleText)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.bottom, CGFloat(fontSize * lineHeight))
@@ -1820,7 +1871,7 @@ struct ReaderView: View {
                                         .padding(.horizontal, 10)
                                         .padding(.top, 5)
                                         .padding(.bottom, 11)
-                                        .panghuGlass(shape: DpBubbleShape(), tint: palette.glassTint)
+                                        .panghuGlass(shape: DpBubbleShape(), tint: palette.bubbleTint)
                                         .overlay(DpBubbleShape().strokeBorder(palette.accent.opacity(0.55)))
                                         .opacity(isCommentRevealed(-1) ? 1 : 0)
                                         .scaleEffect(isCommentRevealed(-1) ? 1 : 0.6)
@@ -1860,7 +1911,7 @@ struct ReaderView: View {
                                     // 补 6pt，文字居中在胶囊体内；描边与文字同走
                                     // theme.text 管线（淡紫下即深紫灰系），不写死紫色。
                                     .padding(.bottom, 11)
-                                    .panghuGlass(shape: DpBubbleShape(), tint: palette.glassTint)
+                                    .panghuGlass(shape: DpBubbleShape(), tint: palette.bubbleTint)
                                     .overlay(DpBubbleShape().strokeBorder(palette.accent.opacity(0.55)))
                                     .opacity(isCommentRevealed(offset) ? 1 : 0)
                                     .scaleEffect(isCommentRevealed(offset) ? 1 : 0.6)
@@ -2084,7 +2135,7 @@ struct ReaderView: View {
         // 滚动模式没有“页”的概念：开关不再是摆设，显示段进度（TH-M10）。
         Text(pageHUDText)
             .font(.caption2.monospacedDigit())
-            .foregroundStyle(palette.text.opacity(0.55))
+            .foregroundStyle(palette.footerText.opacity(0.55))
             .padding(.horizontal, 16)
             .allowsHitTesting(false)
     }
@@ -2100,7 +2151,7 @@ struct ReaderView: View {
     private var percentHUD: some View {
         Text(progressPercentText)
             .font(.caption2.monospacedDigit())
-            .foregroundStyle(palette.text.opacity(0.55))
+            .foregroundStyle(palette.footerText.opacity(0.55))
             .padding(.horizontal, 16)
             .allowsHitTesting(false)
     }
@@ -2414,7 +2465,7 @@ struct ReaderView: View {
                 // 卷页模式保持页码/总页数。
                 Text(turnMode == "scroll" ? scrollCharPositionText : "\(displayedPage)/\(max(1, chapterPageCount))")
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(palette.text.opacity(0.6))
+                    .foregroundStyle(palette.footerText.opacity(0.6))
                 // 1.9.95（第 10 条）：进度显示 hidden 时整段进度隐藏；
                 // chapter 模式进度条按本章走，book 模式按全书走。
                 if menuProgressMode != "hidden" {
@@ -2422,7 +2473,7 @@ struct ReaderView: View {
                         .frame(maxWidth: .infinity)
                     Text(progressPercentText)
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(palette.text.opacity(0.6))
+                        .foregroundStyle(palette.footerText.opacity(0.6))
                 }
             }
             HStack {
@@ -2829,9 +2880,9 @@ struct ReaderView: View {
         if customBackground, let image = customBackgrounds.image {
             return downsampledBackground(image, identity: customBackgrounds.stableKey)
         }
-        if let name = theme.backgroundImage, let image = UIImage(named: name) {
+        if let name = effectiveBackgroundImageName, let image = UIImage(named: name) {
             // 牛皮纸是原图平铺（patternImage），不下采样（PF-35）。
-            if theme == .kraft { return image }
+            if customTheme == nil, theme == .kraft { return image }
             return downsampledBackground(image, identity: "theme-\(name)")
         }
         return nil
@@ -2856,6 +2907,8 @@ struct ReaderView: View {
 
     private var backgroundSampleMode: ReaderBackgroundStore.SampleMode {
         if customBackground, customBackgrounds.image != nil { return .aspectFill }
+        // 1.9.100：自定义主题没有背景图，恒按纯色走 stretch 分支。
+        if customTheme != nil { return .stretch }
         if theme == .kraft { return .tile }
         if theme == .landscape || UIScreen.main.bounds.width > UIScreen.main.bounds.height {
             return .aspectFill
@@ -2872,24 +2925,28 @@ struct ReaderView: View {
     /// 当前阅读背景统一调色板：采样平均色/明暗/scrim 派生 accent、玻璃
     /// tint、位图底色、sheet 底色。平均色未算好时用主题底色兜底，
     /// 算好后 glassTintRevision bump，palette.signature 变化使位图失效。
+    /// 1.9.100：自定义主题的底色/字色/明暗走 effective*，标题/热评卡/
+    /// 气泡/页脚四色经 make(custom:) 进 palette；自定义背景图在时，
+    /// 底色与字色仍按采样走（与成品主题同一口径），四色仍用自定义值。
     private var palette: ReaderPalette {
         _ = glassTintRevision
         let sample = GlassTintCache.sample(forKey: paletteSampleKey)
-        let base = sample.map { Color($0.average) } ?? theme.tintBaseColor
-        let isDark = sample?.isDark ?? theme.isDark
+        let base = sample.map { Color($0.average) } ?? effectiveTintBaseColor
+        let isDark = sample?.isDark ?? effectiveIsDark
         let text: Color
         if customBackground, customBackgrounds.image != nil {
             text = isDark
                 ? Color(red: 0.93, green: 0.92, blue: 0.89)
                 : Color(red: 0.16, green: 0.14, blue: 0.13)
         } else {
-            text = theme.text
+            text = effectiveText
         }
         return ReaderPalette.make(
             base: base,
             text: text,
             isDark: isDark,
-            scrimOpacity: sample?.scrimOpacity ?? 0
+            scrimOpacity: sample?.scrimOpacity ?? 0,
+            custom: customTheme
         )
     }
 
@@ -2901,7 +2958,10 @@ struct ReaderView: View {
         if customBackground, customBackgrounds.image != nil {
             return customBackgrounds.stableKey
         }
-        if let name = theme.backgroundImage { return "theme-\(name)" }
+        // 1.9.100：自定义主题的 key 不能再用来源成品主题的 "color-<rawValue>"，
+        // 否则与成品主题共用同一份取样缓存；按自定义主题 id 区分。
+        if let custom = customTheme { return "color-custom-\(custom.id)" }
+        if let name = effectiveBackgroundImageName { return "theme-\(name)" }
         return "color-\(theme.rawValue)"
     }
 
@@ -3853,7 +3913,7 @@ struct ReaderView: View {
                 )
             }
             // 卡片原图：只取已清洗的在盘图，与 renderArtImage 的清洗口径一致。
-            let reference = UIColor(palette.artFill)
+            let reference = UIColor(palette.hotCardFill)
             let accent = UIColor(palette.accent)
             for card in snapshot.cards {
                 let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
@@ -4126,7 +4186,7 @@ struct ReaderView: View {
         let normalized = DpCard.normalized(cards)
         var images: [String: UIImage] = [:]
         let failed: Set<String> = []
-        let reference = UIColor(palette.artFill)
+        let reference = UIColor(palette.hotCardFill)
         for card in normalized {
             let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
             if let cached = DpCardImageStore.shared.cleanedImage(
@@ -4824,8 +4884,8 @@ struct ReaderView: View {
             guard let panelURL = marker.url else { return nil }
             return provider.dpPageURL(
                 panelURL: panelURL,
-                theme: theme.isDark ? "dark" : "light",
-                background: theme.hex
+                theme: effectiveIsDark ? "dark" : "light",
+                background: effectiveHex
             )
         }
         guard !urls.isEmpty else { return }

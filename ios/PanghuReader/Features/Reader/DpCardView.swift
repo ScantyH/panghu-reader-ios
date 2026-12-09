@@ -79,7 +79,7 @@ struct DpCardView: View {
         image = await DpCardImageLoader.load(
             card: card,
             provider: provider,
-            reference: UIColor(resolvedPalette.artFill),
+            reference: UIColor(resolvedPalette.hotCardFill),
             accent: UIColor(resolvedPalette.accent)
         )
     }

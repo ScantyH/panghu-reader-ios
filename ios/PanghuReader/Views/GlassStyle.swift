@@ -153,6 +153,11 @@ extension Color {
 
 /// 当前阅读背景派生的统一调色板：滚动真玻璃、卷页位图、sheet、面板、
 /// 顶/底栏共用同一份 base/text/accent/artFill/sheetFill，不再各处写死紫色。
+/// 1.9.100（第 15 条第一刀）：自定义主题的六个颜色也经这里分发——
+/// 正文/背景仍是 base/text 本身；标题/热评卡/气泡/页脚是独立字段，
+/// 没自定义主题时默认等于今天的派生值（titleText = text、
+/// hotCardFill/bubbleFill = artFill、bubbleTint = glassTint、
+/// footerText = text），19 套成品主题的外观一分钱不差。
 struct ReaderPalette: Equatable {
     let base: Color
     let text: Color
@@ -164,6 +169,11 @@ struct ReaderPalette: Equatable {
     let sheetFill: Color
     let scrimOpacity: Double
     let isDark: Bool
+    let titleText: Color
+    let hotCardFill: Color
+    let bubbleFill: Color
+    let bubbleTint: Color
+    let footerText: Color
 
     var signature: String {
         [
@@ -171,6 +181,8 @@ struct ReaderPalette: Equatable {
             accent.quantizedSignature, artFill.quantizedSignature,
             sheetFill.quantizedSignature, String(Int(scrimOpacity * 100)),
             isDark ? "dark" : "light",
+            titleText.quantizedSignature, hotCardFill.quantizedSignature,
+            bubbleFill.quantizedSignature, footerText.quantizedSignature,
         ].joined(separator: "|")
     }
 
@@ -178,7 +190,8 @@ struct ReaderPalette: Equatable {
     /// 近无色底才 fallback 到紫色相）；绝不在任何主题写死紫色——淡紫主题
     /// 的 accent 本来就是紫色系，因为 lilac 背景色相本身约 0.78。
     static func make(base: Color, text: Color, isDark: Bool,
-                     scrimOpacity: Double) -> ReaderPalette {
+                     scrimOpacity: Double,
+                     custom: CustomReaderTheme? = nil) -> ReaderPalette {
         let dimmedBase = scrimOpacity > 0
             ? base.mixed(toward: .black, amount: CGFloat(scrimOpacity))
             : base
@@ -191,17 +204,23 @@ struct ReaderPalette: Equatable {
         )
         let onAccent = accent.contrastRatio(with: .white) >= accent.contrastRatio(with: .black)
             ? Color.white : Color.black
+        let glassTint = dimmedBase.opacity(isDark ? 0.50 : 0.35)
         return ReaderPalette(
             base: dimmedBase,
             text: text,
             secondaryText: text.opacity(0.62),
             accent: accent,
             onAccent: onAccent,
-            glassTint: dimmedBase.opacity(isDark ? 0.50 : 0.35),
+            glassTint: glassTint,
             artFill: artFill,
             sheetFill: sheetFill,
             scrimOpacity: scrimOpacity,
-            isDark: isDark
+            isDark: isDark,
+            titleText: custom?.titleColor ?? text,
+            hotCardFill: custom?.hotCardColor ?? artFill,
+            bubbleFill: custom?.bubbleColor ?? artFill,
+            bubbleTint: custom.map { $0.bubbleColor.opacity(isDark ? 0.50 : 0.35) } ?? glassTint,
+            footerText: custom?.footerColor ?? text
         )
     }
 

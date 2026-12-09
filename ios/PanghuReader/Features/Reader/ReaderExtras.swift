@@ -294,7 +294,7 @@ struct InlineDpCardStack: View {
                 }
                 .padding(8)
                 .frame(width: width, alignment: .leading)
-                .background(ArtCardBackground(fill: fill ?? resolvedPalette.artFill, palette: resolvedPalette))
+                .background(ArtCardBackground(fill: fill ?? resolvedPalette.hotCardFill, palette: resolvedPalette))
             }
         }
         .frame(width: width, height: targetHeight, alignment: .leading)
@@ -1155,7 +1155,7 @@ struct GodCommentArtCard: View {
         .padding(.vertical, 6)
         .frame(width: width, alignment: .leading)
         .frame(width: width, height: targetHeight, alignment: .leading)
-        .background(ArtCardBackground(fill: fill ?? resolvedPalette.artFill, palette: resolvedPalette))
+        .background(ArtCardBackground(fill: fill ?? resolvedPalette.hotCardFill, palette: resolvedPalette))
     }
 }
 
@@ -1280,6 +1280,6 @@ struct Top3CommentsArtCard: View {
         .padding(14)
         .frame(width: width, alignment: .leading)
         .frame(width: width, height: targetHeight, alignment: .leading)
-        .background(ArtCardBackground(fill: fill ?? resolvedPalette.artFill, palette: resolvedPalette))
+        .background(ArtCardBackground(fill: fill ?? resolvedPalette.hotCardFill, palette: resolvedPalette))
     }
 }

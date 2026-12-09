@@ -31,10 +31,17 @@ struct ReaderDisplayPanel: View {
 
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
+    /// 1.9.100（第 15 条第一刀）：自定义主题列表。
+    @ObservedObject private var customThemes = CustomReaderThemeStore.shared
     @AppStorage("reader.customBackground") private var customBackground = false
     @State private var photoItem: PhotosPickerItem?
     /// 自定义背景上传失败时弹提示（TH-M5）。
     @State private var backgroundError = false
+    /// 1.9.100：正在编辑的自定义主题 id；导入主题文件、删除确认的状态。
+    @State private var editingThemeID: String?
+    @State private var showThemeImport = false
+    @State private var themeImportError: String?
+    @State private var themeToDelete: CustomReaderTheme?
     /// 1.9.97：用户导入的字体（第 16 条），打开面板时读一遍目录。
     @State private var customFonts: [CustomFontStore.FontInfo] = []
     @State private var showFontPicker = false
@@ -86,6 +93,48 @@ struct ReaderDisplayPanel: View {
                     header
                     section("快速排版") { quickLayout }
                     section("阅读背景") { backgroundPicker }
+                    // 1.9.100（第 15 条第一刀）：自定义主题单独放“我的主题”区，
+                    // 不进上面 19 套成品列表；只改阅读器，不改书架/我的页。
+                    // sheet / fileImporter / alert 挂在这一层：ZStack 上已有字体
+                    // 选择的 sheet 与 alert，同一层再挂一份会被顶掉。
+                    section("我的主题") { myThemesSection }
+                        .sheet(isPresented: Binding(
+                            get: { editingThemeID != nil },
+                            set: { if !$0 { editingThemeID = nil } }
+                        )) {
+                            if let editingThemeID {
+                                CustomThemeEditorView(themeID: editingThemeID, themeRaw: $themeRaw)
+                            }
+                        }
+                        .fileImporter(isPresented: $showThemeImport, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+                            switch result {
+                            case .success(let urls):
+                                guard let url = urls.first else { return }
+                                let accessGranted = url.startAccessingSecurityScopedResource()
+                                defer { if accessGranted { url.stopAccessingSecurityScopedResource() } }
+                                guard let data = try? Data(contentsOf: url) else {
+                                    themeImportError = "文件读不出来"
+                                    return
+                                }
+                                switch customThemes.importData(data) {
+                                case .success(let theme):
+                                    // 导入后直接打开编辑器：看一眼名字和颜色，确认它进来了。
+                                    editingThemeID = theme.id
+                                case .failure(let error):
+                                    themeImportError = error.localizedDescription
+                                }
+                            case .failure:
+                                break // 用户取消，不提示。
+                            }
+                        }
+                        .alert("导入主题失败", isPresented: Binding(
+                            get: { themeImportError != nil },
+                            set: { if !$0 { themeImportError = nil } }
+                        )) {
+                            Button("好", role: .cancel) {}
+                        } message: {
+                            Text(themeImportError ?? "")
+                        }
                     section("字体与文字") { textControls }
                     if showsTypographyExtras {
                         section("标题") { titleControls }
@@ -364,6 +413,107 @@ struct ReaderDisplayPanel: View {
         .alert("背景更换失败，请重试", isPresented: $backgroundError) {
             Button("好", role: .cancel) {}
         }
+    }
+
+    /// 1.9.100：“我的主题”区——复制 / 应用 / 编辑 / 删除 / 导入都在这里；
+    /// 导出在编辑器里（按单个主题出文件）。
+    private var myThemesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if customThemes.themes.isEmpty {
+                Text("还没有自定义主题：从成品主题复制一套，就能逐项改颜色。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(customThemes.themes) { theme in
+                    customThemeRow(theme)
+                }
+            }
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(backgrounds) { source in
+                        Button("复制「\(source.name)」") {
+                            let created = customThemes.duplicate(source)
+                            editingThemeID = created.id
+                        }
+                    }
+                } label: {
+                    Label("从成品主题复制", systemImage: "plus.square.on.square")
+                        .font(.subheadline)
+                }
+                .buttonStyle(.bordered)
+                Button {
+                    showThemeImport = true
+                } label: {
+                    Label("导入…", systemImage: "square.and.arrow.down")
+                        .font(.subheadline)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        // 删除确认挂在这一层：与 section 层的导入失败 alert 不在同一 view，
+        // 同一 view 挂两个 alert 只有后挂的生效。
+        .alert("删除这个主题？", isPresented: Binding(
+            get: { themeToDelete != nil },
+            set: { if !$0 { themeToDelete = nil } }
+        )) {
+            Button("删除", role: .destructive) {
+                if let theme = themeToDelete {
+                    deleteCustomTheme(theme)
+                }
+                themeToDelete = nil
+            }
+            Button("取消", role: .cancel) { themeToDelete = nil }
+        } message: {
+            Text("删除后，正在用这个主题的地方会回到它复制来源的成品主题。")
+        }
+    }
+
+    private func customThemeRow(_ theme: CustomReaderTheme) -> some View {
+        let isActive = themeRaw == CustomReaderThemeStore.themeRaw(for: theme.id)
+        return HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(theme.backgroundColor)
+                    .frame(width: 34, height: 34)
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
+                Text("文")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(theme.textColor)
+            }
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    themeRaw = CustomReaderThemeStore.themeRaw(for: theme.id)
+                    customBackground = false
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(theme.name)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                    Text("来自「\(ReaderTheme(rawValue: theme.sourceTheme)?.name ?? "成品主题")」\(isActive ? " · 使用中" : "")")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            Button("编辑") { editingThemeID = theme.id }
+                .font(.subheadline)
+            Button(role: .destructive) { themeToDelete = theme } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// 删自定义主题：正用着它时先把 themeRaw 切回来源成品主题
+    ///（来源没了才回落淡紫），不留指向已删主题的脏 themeRaw。
+    private func deleteCustomTheme(_ theme: CustomReaderTheme) {
+        if themeRaw == CustomReaderThemeStore.themeRaw(for: theme.id) {
+            themeRaw = ReaderTheme(rawValue: theme.sourceTheme)?.rawValue ?? ReaderTheme.lilac.rawValue
+        }
+        if editingThemeID == theme.id { editingThemeID = nil }
+        customThemes.delete(id: theme.id)
     }
 
     private var textControls: some View {
@@ -731,5 +881,132 @@ struct ReaderScreenPanel: View {
                     .ignoresSafeArea()
             }
         }
+    }
+}
+
+/// 1.9.100（第 15 条第一刀）：自定义主题编辑器——改名 + 六个颜色 +
+/// 深色开关 + 导出 / 删除。改颜色实时写回 store，阅读器当场换色
+///（palette.signature 变了就重排）；字号/行距/字体不在这里，复用外观面板现有设置。
+private struct CustomThemeEditorView: View {
+    let themeID: String
+    @Binding var themeRaw: String
+
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var store = CustomReaderThemeStore.shared
+    @State private var nameDraft = ""
+    @State private var exportURL: URL?
+    @State private var showDeleteConfirm = false
+
+    private var theme: CustomReaderTheme? { store.theme(id: themeID) }
+
+    var body: some View {
+        NavigationStack {
+            if let theme {
+                Form {
+                    Section {
+                        TextField("主题名字", text: $nameDraft, onCommit: {
+                            store.rename(id: themeID, to: nameDraft)
+                        })
+                        .onAppear { if nameDraft.isEmpty { nameDraft = theme.name } }
+                        .onDisappear { store.rename(id: themeID, to: nameDraft) }
+                        Toggle("深色主题", isOn: Binding(
+                            get: { theme.isDark },
+                            set: { newValue in
+                                var updated = theme
+                                updated.isDark = newValue
+                                store.update(updated)
+                            }
+                        ))
+                    } header: {
+                        Text("名字")
+                    } footer: {
+                        Text("深色决定夜间配色档：浅色字、玻璃不透明度与强调色明暗都按它走。")
+                    }
+
+                    Section {
+                        colorPicker("正文颜色", hex: \.text, color: \.textColor)
+                        colorPicker("标题颜色", hex: \.title, color: \.titleColor)
+                        colorPicker("背景颜色", hex: \.background, color: \.backgroundColor)
+                        colorPicker("热评卡颜色", hex: \.hotCard, color: \.hotCardColor)
+                        colorPicker("段评气泡颜色", hex: \.bubble, color: \.bubbleColor)
+                        colorPicker("页脚 / 进度颜色", hex: \.footer, color: \.footerColor)
+                    } header: {
+                        Text("颜色")
+                    } footer: {
+                        Text("只改阅读器里的这六处；字号、行距、字体在外观面板里改。背景图主题没有纹理，背景颜色就是纯色底。")
+                    }
+
+                    Section {
+                        if let exportURL {
+                            ShareLink(item: exportURL) {
+                                Label("导出主题文件", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                        Text("导出成 .panghu-theme.json，别人导入后直接出现在“我的主题”里。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } header: {
+                        Text("导出")
+                    }
+
+                    Section {
+                        Button("删除这个主题", role: .destructive) {
+                            showDeleteConfirm = true
+                        }
+                    }
+                }
+                .navigationTitle("编辑主题")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("完成") { dismiss() }
+                    }
+                }
+                .task(id: theme) {
+                    // 主题每次改动都重新出一份导出文件，分享出去的永远是最新值。
+                    exportURL = store.exportFile(for: theme)
+                }
+                .alert("删除这个主题？", isPresented: $showDeleteConfirm) {
+                    Button("删除", role: .destructive) {
+                        if themeRaw == CustomReaderThemeStore.themeRaw(for: theme.id) {
+                            themeRaw = ReaderTheme(rawValue: theme.sourceTheme)?.rawValue
+                                ?? ReaderTheme.lilac.rawValue
+                        }
+                        store.delete(id: theme.id)
+                        dismiss()
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("删除后，正在用这个主题的地方会回到它复制来源的成品主题。")
+                }
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "paintpalette")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("这个主题已被删除")
+                        .font(.headline)
+                    Button("关闭") { dismiss() }
+                        .buttonStyle(.bordered)
+                }
+                .navigationTitle("编辑主题")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+    }
+
+    private func colorPicker(
+        _ title: String,
+        hex: WritableKeyPath<CustomReaderTheme, String>,
+        color: KeyPath<CustomReaderTheme, Color>
+    ) -> some View {
+        ColorPicker(title, selection: Binding(
+            get: { theme?[keyPath: color] ?? .clear },
+            set: { newValue in
+                guard var updated = theme else { return }
+                updated[keyPath: hex] = newValue.hexString
+                store.update(updated)
+            }
+        ), supportsOpacity: false)
     }
 }
