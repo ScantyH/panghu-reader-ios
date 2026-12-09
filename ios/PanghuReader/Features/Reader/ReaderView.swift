@@ -83,6 +83,20 @@ struct ReaderView: View {
     @State private var index = 0
     @State private var paragraphs: [String] = []
     @State private var loading = true
+    /// 1.9.94：本次 loading 对应的加载目标章（loadChapter/loadChapters
+    /// 入口处写，见 loadingTarget 赋值点）。跨章加载时旧章是否 dim
+    /// 就看它——目标章不是当前章时旧章保持全亮（见 isContentDimmed）。
+    @State private var loadingTarget: Int? = nil
+    /// 1.9.94（问题 7 半透明冻住的根因）：loading 在任何章节加载期间都
+    /// 为真，旧实现把整页（含气泡覆盖层）dim 到 0.35——跨章翻页等下一章
+    /// 时，旧章在慢网络下半透明冻住数秒（1.9.93 录屏 f_100/f_110/f_131
+    /// 整页发灰、气泡发白就是它）。只在无正文（初次开章）、或加载的
+    /// 就是当前章（同章重载）时 dim；跨章加载旧章保持全亮，等新章
+    /// 就绪再翻过去。
+    private var isContentDimmed: Bool {
+        guard loading else { return false }
+        return paragraphs.isEmpty || loadingTarget == nil || loadingTarget == index
+    }
     /// 旧章遮罩：正文已到手、评论还没齐时界面停在旧章（半透明）叠转圈。
     /// 1.9.89 正文先上屏后不再置起，只保留抢占时清掉它的复位（见 loadChapter）。
     @State private var assemblingChapter = false
@@ -217,6 +231,10 @@ struct ReaderView: View {
     /// 卷页翻页动画进行中（CurlPagerView 回调）：覆盖层气泡翻页时隐藏，
     /// 避免旧页气泡浮在卷起的页面上。
     @State private var curlTurning = false
+    /// 1.9.94：分页器当前实际显示的章节键（CurlPagerView 在 rebuild 真正
+    /// 执行时异步回写）。气泡/本章说覆盖层只在它等于当前章时显示——
+    /// 重建被暂存/遗弃期间分页器仍画旧章，绝不能按新章排版贴气泡。
+    @State private var displayedCurlChapterKey = ""
     @State private var curlViewSize: CGSize = .zero
     @State private var discussionsLoadedChapter = -1
     @State private var boundaryRequest = 0
@@ -433,8 +451,8 @@ struct ReaderView: View {
                 }
             }
                 .ignoresSafeArea()
-                .opacity(loading ? 0.35 : 1)
-                .animation(.easeInOut(duration: 0.18), value: loading)
+                .opacity(isContentDimmed ? 0.35 : 1)
+                .animation(.easeInOut(duration: 0.18), value: isContentDimmed)
                 .overlay(alignment: .top) {
                     if let syncBanner {
                         Text(syncBanner)
@@ -1202,6 +1220,10 @@ struct ReaderView: View {
         return (bodyText, paragraphMap)
     }
 
+    /// 当前章的分页器章节键（与 curlPager 传入的 chapterKey 同口径）：
+    /// 覆盖层门控用它比对分页器实际显示的章节键。
+    private var currentCurlChapterKey: String { "\(book.bookUrl)#\(index)" }
+
     private var curlPager: some View {
         let config = curlLayoutConfig()
         let size = curlLayoutSize(config: config)
@@ -1316,7 +1338,8 @@ struct ReaderView: View {
                         }
                     },
                     contentRevision: dpLayoutFingerprint,
-                    onTurningChanged: { curlTurning = $0 }
+                    onTurningChanged: { curlTurning = $0 },
+                    displayedChapterKey: $displayedCurlChapterKey
                 )
                 .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)-\(styleRevision)") {
                     // task id 显式加入 styleRevision（TH-M1）：外观/设置改动触发重排时，
@@ -1380,7 +1403,12 @@ struct ReaderView: View {
             let bounds = proxy.size
             let pageIndex = min(max(0, curlPageIndex), max(0, pages.count - 1))
             ZStack(alignment: .topLeading) {
-                if !curlTurning, !pages.isEmpty, pageIndex < pages.count {
+                // 1.9.94 门控：只在分页器实际显示的就是当前章时贴气泡——
+                // 重建被暂存/遗弃期间分页器仍画旧章，当前章的锚点贴上去
+                // 就是压字（1.9.93 录屏 f_040/f_100/f_131）。对不上时宁可
+                // 不显示气泡，也绝不压字；重建执行后回写即恢复显示。
+                if !curlTurning, !pages.isEmpty, pageIndex < pages.count,
+                   displayedCurlChapterKey == currentCurlChapterKey {
                     let page = pages[pageIndex]
                     ForEach(curlOverlayMarkers(), id: \.paragraph) { marker in
                         let endOffset = curlParagraphLastCharOffset(marker.paragraph)
@@ -1435,6 +1463,7 @@ struct ReaderView: View {
                 // 剩余高度 < 240 时改显示紧凑入口 pill，不顶正文、不改页——
                 // 240 是估算值（3 行卡片约 220–260pt），真机以实际高度为准。
                 if !curlTurning, !pages.isEmpty, pageIndex == pages.count - 1,
+                   displayedCurlChapterKey == currentCurlChapterKey,
                    !sortedMarkers.isEmpty, !discussions.isEmpty {
                     let remaining = curlTop3RemainingHeight(layout: layout, page: pages[pageIndex], bounds: bounds)
                     if remaining >= 240 {
@@ -1664,6 +1693,10 @@ struct ReaderView: View {
         topParagraph = min(max(0, pages[page].paragraph), max(0, paragraphs.count - 1))
         // 定位成功后把本页真实页首记下来（正文坐标），供外观/设置重排时精确恢复。
         curlPageStartOffset = pages[page].start
+        // 1.9.94：不走 onPageChanged 的定位（重排/恢复/同步）也要把标题
+        // 透明度恢复——否则 beginBoundaryTitleTransition 淡出后标题一直
+        // 钉在透明态（1.9.93 录屏 f_032/f_036 同步后标题消失的另一半根因）。
+        settleDisplayedTitle()
     }
 
     // MARK: - 正文
@@ -1948,9 +1981,13 @@ struct ReaderView: View {
         .animation(.easeInOut(duration: 0.2), value: showChrome)
     }
 
+    /// 1.9.94：小章节名恒显——第 1 页也显示，和其他页一致。
+    /// 旧实现卷页按 chapterPage > 1、滚动按 titleScrolledOut，标题的
+    /// 有无全系在页码/滚动状态上；重排、同步、开屏初值任一环节页码
+    /// 没跟上，标题就时有时无（1.9.93 录屏 f_032/f_036/f_040/f_050/
+    /// f_100/f_110）。标题只跟章节走，不跟页码走。
     private var smallChapterTitleVisible: Bool {
-        if turnMode != "scroll" { return chapterPage > 1 }
-        return titleScrolledOut
+        true
     }
 
     /// 跨章卷页触发时（问题 2-1/2-3）：把显示标题钉在旧章上，翻页动画完成前
@@ -2027,12 +2064,12 @@ struct ReaderView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
-        // 问题 2-2：大小标题切换用 0.2s 缓动交叉淡化（卷页与滚动共用，
-        // bigChapterTitleVisible 在滚动模式下即 !titleScrolledOut）。
+        // 1.9.94：大标题已取消，大小切换动画不再触发；只剩跨章淡入淡出
+        // （displayedTitleOpacity）仍走这套 0.2s 缓动。
         .animation(.easeInOut(duration: 0.2), value: bigChapterTitleVisible)
         .overlay(alignment: .leading) {
-            // 箭头与标题走同一套动画：跨章时随 displayedTitleOpacity 一起淡出淡入，
-            // 大小切换时随 .id 变化一起交叉淡化（与标题同一套 .transition）。
+            // 箭头与标题走同一套动画：跨章时随 displayedTitleOpacity 一起淡出淡入
+            // （1.9.94 大标题取消后不再有大小切换交叉淡化）。
             // 视觉槽位 18（chevron 居中，左右各留约 5pt），热区仍是 22×30：
             // Image 先框 18 宽，再框 22 宽左对齐，视觉宽度与热区分离。
             // 透明度只挂在 chevron 的 Image 上，不挂在 Button 上，22×30 热区全程可点。
@@ -2053,16 +2090,50 @@ struct ReaderView: View {
     }
 
     private var chapterHUD: some View {
-        Text(titleForDisplay)
-            .font(.caption.weight(.medium))
-            .lineLimit(1)
-            .foregroundStyle(palette.text.opacity(0.62))
-            // 左侧的 +18（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
-            .padding(.trailing, 10)
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
-            .shadow(color: theme.background.opacity(0.6), radius: 2)
-            .allowsHitTesting(false)
+        HStack(alignment: .center, spacing: 10) {
+            Text(titleForDisplay)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .foregroundStyle(palette.text.opacity(0.62))
+                // 左侧的 +18（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+                .shadow(color: theme.background.opacity(0.6), radius: 2)
+                .allowsHitTesting(false)
+            // 1.9.94：大标题取消后，标题段（-1）气泡入口原样移到小标题旁
+            // （卷页模式；滚动模式流内标题占位已有该气泡，不重复）。
+            // 样式、DPBubbleFrameKey 上报、lastDPTap 手势与原 bigChapterTitle
+            // 里的一致，入口不丢。
+            if turnMode != "scroll",
+               let titleMarker = sortedMarkers.first(where: { $0.paragraph == -1 }) {
+                Button {
+                    openDpPanel(titleMarker)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "text.bubble")
+                        Text(Self.dpCountText(titleMarker.count))
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(palette.text.opacity(0.65))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(palette.text.opacity(0.08), in: Capsule())
+                    // 需求 4：与段落气泡同走 theme.text 管线，补一道描边。
+                    .overlay(Capsule().strokeBorder(palette.text.opacity(0.35)))
+                }
+                .buttonStyle(.plain)
+                .background(
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: DPBubbleFrameKey.self,
+                            value: [-1: geometry.frame(in: .named("reader"))]
+                        )
+                    }
+                )
+                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
+            }
+        }
+        .padding(.trailing, 10)
     }
 
     /// 大章节名：与 chapterHUD 完全相同的定位（外层 frame 对齐 + safeAreaPadding(.top, 2)
@@ -2168,7 +2239,8 @@ struct ReaderView: View {
         // 与屏幕上实际显示的页同一份来源——旧的 chapterPage 由 onPageChanged /
         // syncCurlPage / refreshPageStats 三处钳制写入，与 Coordinator 的
         // currentIndex 各算各的，评论一到重排就会跳页（d_028 的 1/11→10/10）。
-        // chapterPage 继续维护（供 smallChapterTitleVisible 等内部判断使用）。
+        // chapterPage 继续维护（供调试与内部页码判断使用；1.9.94 起标题
+        // 不再依赖它）。
         if turnMode != "scroll" { return min(max(1, curlPageIndex + 1), max(1, chapterPageCount)) }
         guard !pageStarts.isEmpty else { return 1 }
         // pageStarts 是 plain 系页首（与 curlPager 同一份布局），用 plainOffset 换算才对得上。
@@ -2536,9 +2608,14 @@ struct ReaderView: View {
 
     /// 大标题浮层是否显示：分页第 1 页、滚动未滚出顶部时。
     /// 与小章节名 HUD 互斥，两者在同一个左上位置做大小切换。
+    /// 1.9.94：大标题取消——第 1 页改显示小标题（和其他页一致），
+    /// 开屏时 chapterPage 初值 1 会让大标题先闪到非第 1 页上
+    /// （1.9.93 录屏 d_013），且第 1 页大标题不缩回（f_090/f_092）。
+    /// firstPageTitleReserve 与滚动占位不动：分页几何不变，第 1 页
+    /// 顶部留白保持原样，只是字变小；标题段（-1）气泡入口移到
+    /// chapterHUD 旁（卷页模式），不丢入口。
     private var bigChapterTitleVisible: Bool {
-        guard !chapterTitle.isEmpty else { return false }
-        return turnMode == "scroll" ? !titleScrolledOut : chapterPage == 1
+        false
     }
 
     private func indented(_ paragraph: String) -> String {
@@ -3051,6 +3128,7 @@ struct ReaderView: View {
     private func loadChapters() async {
         guard let provider else { return }
         loading = true
+        loadingTarget = nil
         error = nil
         var usedCachedTOC = false
         do {
@@ -3451,6 +3529,13 @@ struct ReaderView: View {
         }
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
+        loadingTarget = next
+        // PF-03：段评请求与正文并行发出（仅服务端书源；本地书源的段评
+        // 是本地解析、依赖缓存正文，不并行）。
+        // 1.9.94：预取必须在第一个缓存正文检查之前启动——旧位置在第一个
+        // 缓存分支之后，走 presentChapterWithExtras 快路的有缓存章根本没
+        // 预取，段评只能等上屏后现拉，气泡比正文晚约 2 秒（1.9.93 录屏）。
+        startDpPrefetch(for: next)
         let expectedTitle = chapters.indices.contains(next) ? chapters[next].title : ""
         // 1.9.90 秒开只认正文：盘上有正文就直接上屏，不等段评/热评/卡片图；
         // 评论由回填与静默刷新随后接进来并动画展开。
@@ -3481,9 +3566,9 @@ struct ReaderView: View {
                 return
             }
         }
-        // PF-03：段评请求与正文并行发出（仅服务端书源；本地书源的段评
-        // 是本地解析、依赖缓存正文，不并行）。
-        startDpPrefetch(for: next)
+        // 1.9.94：段评预取已移到本函数开头（loading = true 之后），
+        // 这里不再重复启动——startDpPrefetch 会取消旧任务再重建，
+        // 重复调用会丢掉已跑起来的预取。
         if !ignoringCache, localFileBook == nil,
            let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next, convert: convertMode),
            cached.title.isEmpty || cached.title == expectedTitle {

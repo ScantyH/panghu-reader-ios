@@ -116,9 +116,13 @@ final class CurlChapterLayout {
     /// 纯正文排版下 storage 与正文一一对应，plain 偏移可直接换算字形位置；
     /// 换算口径与 CurlTextPageView.draw 的绘制变换一致（水平偏移 + 行间距均摊）。
     /// 调用方（ReaderView 覆盖层）按此行框把气泡贴在末字形之后，不参与排版。
+    /// 1.9.94：`end` 是段落末字符的 plain 偏移（含端点，与
+    /// curlParagraphLastCharOffset / Top-3 的 total - 1 同口径）——旧实现
+    /// 又减 1，锚点落在倒数第二个字形上；末两字跨行时锚点整整错一行，
+    /// 气泡就贴到段落中间行甚至压字上（1.9.93 录屏 f_040/f_100）。
     func bubbleLineRect(plainEndOffset end: Int, on page: CurlPage, bounds: CGSize) -> CGRect? {
-        guard end > 0, end <= storage.length else { return nil }
-        let glyphIndex = layoutManager.glyphIndexForCharacter(at: end - 1)
+        guard end >= 0, end < storage.length else { return nil }
+        let glyphIndex = layoutManager.glyphIndexForCharacter(at: end)
         guard NSLocationInRange(glyphIndex, page.glyphRange) else { return nil }
         let lines = renderedLines(for: page)
         guard let first = lines.first,
@@ -136,6 +140,7 @@ final class CurlChapterLayout {
     /// 末行已是页内最后一行时返回 nil。调用方（ReaderView 覆盖层）用它判断
     /// 行下气泡会不会压到下一行正文——下一行文本够不到气泡左缘才能贴行下。
     /// 口径与 bubbleLineRect 同一套变换（水平偏移 + 行间距均摊）。
+    /// 1.9.94：`end` 与 bubbleLineRect 同口径（末字符偏移，含端点），不再减 1。
     struct CurlNextLine {
         /// 下一行字形带顶边（页视图坐标）。
         var top: CGFloat
@@ -146,8 +151,8 @@ final class CurlChapterLayout {
     }
 
     func nextLine(afterPlainEndOffset end: Int, on page: CurlPage, bounds: CGSize) -> CurlNextLine? {
-        guard end > 0, end <= storage.length else { return nil }
-        let glyphIndex = layoutManager.glyphIndexForCharacter(at: end - 1)
+        guard end >= 0, end < storage.length else { return nil }
+        let glyphIndex = layoutManager.glyphIndexForCharacter(at: end)
         guard NSLocationInRange(glyphIndex, page.glyphRange) else { return nil }
         let lines = renderedLines(for: page)
         guard let first = lines.first,
@@ -580,10 +585,12 @@ enum CurlPaginator {
         // 正文总长与末页断行都变了，旧分页的 glyphRange 对不上新富文本，必须失效。
         // v13：纯正文分页（1.9.91）——气泡/热评卡/本章说不再烤进排版文本，
         // 正文与旧版含标记文本的哈希不同、页范围也不同，旧快照必须失效。
+        // v14：文本行行数折算 round→ceil(rawRows - 0.01)（1.9.94）——行高
+        // 稍超网格的行不再少算，页边界可能移动，旧快照必须失效。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v13|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
+        let key = "v14|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
             // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。
@@ -820,16 +827,13 @@ enum CurlPaginator {
             let rawGap = lastLineBottom > 0 ? max(0, rect.minY - lastLineBottom) : 0
             let gapRows = max(0, rawGap / lineHeight)
             // 卡片附件可能占多行，按行高折算行数；普通文本行恒为 1 行。
-            // 卡片用 ceil：卡片图实际高度只要比预留行多一点点，round 会少算一行，
-            // 绘制到底部时就会被 textRect 裁掉。文本仍用 round，避免像素误差多算一行。
-            let charIndex = layoutManager.characterIndexForGlyph(at: glyphRange.location)
-            let isAttachment = layoutManager.textStorage?.attribute(
-                .attachment,
-                at: min(charIndex, max(0, (layoutManager.textStorage?.length ?? 1) - 1)),
-                effectiveRange: nil
-            ) != nil
             let rawRows = rect.height / lineHeight
-            let lineRows: CGFloat = isAttachment ? max(1, ceil(rawRows - 0.01)) : max(1, rawRows.rounded())
+            // 1.9.94：文本行与卡片一样用 ceil(rawRows - 0.01)——行高只要比网格
+            // 多一点点，round 就会少算一行，页里多塞一行、末行自然高度超页高，
+            // lineGapExtra 被钳到 0 后末行被 textRect 拦腰裁掉（1.9.93 录屏
+            // f_060 页底行只剩上半截字）。减 0.01 只吃掉像素误差：1.004 行
+            // 仍算 1 行，真正超高的行算 2 行。代价是页偶尔少装一行，绝不裁字。
+            let lineRows: CGFloat = max(1, ceil(rawRows - 0.01))
             if !pageOpen {
                 pageOpen = true
                 // 页首如果承接段后间距，把这段空白也算进行格，避免下一页多出一行。
@@ -1007,6 +1011,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
     /// 翻页进行中状态变化：外层在翻页动画期间把覆盖层气泡藏起来，
     /// 避免旧页气泡浮在卷起的页面上；动画结束（或 3 秒自愈）后恢复。
     let onTurningChanged: (Bool) -> Void
+    /// 1.9.94：分页器当前实际显示的章节键（Coordinator 在 rebuild 真正
+    /// 执行时异步回写，暂存未执行时不写）。外层气泡覆盖层只在它等于当前章
+    /// 时才显示——重建被暂存/遗弃期间分页器仍画旧章，气泡绝不能按新章
+    /// 排版往旧正文上贴（1.9.93 录屏 f_040/f_100/f_131 的压字根因之一）。
+    @Binding var displayedChapterKey: String
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1116,10 +1125,17 @@ struct CurlPagerView: UIViewControllerRepresentable {
         /// 翻页结束后的统一收尾：复位 turning，执行暂存的重建。
         private func finishTurn() {
             setTurning(false)
-            if let pending = pendingRebuild {
-                pendingRebuild = nil
-                rebuild(pages: pending.pages, current: pending.current, chapterKey: pending.chapterKey)
-            }
+            drainPendingRebuild()
+        }
+
+        /// 暂存重建排空（1.9.94）：把 rebuild 暂存的重建执行掉。
+        /// 只清标志不清暂存就是遗弃——分页器永远停在旧章页面，标题/页码/
+        /// 气泡却已按新章更新（1.9.93 录屏 f_040/f_100/f_131 的错位与冻住
+        /// 就是这么来的）。仍在翻页中时 rebuild 会重新暂存，不丢。
+        private func drainPendingRebuild() {
+            guard let pending = pendingRebuild else { return }
+            pendingRebuild = nil
+            rebuild(pages: pending.pages, current: pending.current, chapterKey: pending.chapterKey)
         }
 
         /// turning 卡死自愈：翻页开始超过 3 秒仍未结束，强制复位并
@@ -1127,11 +1143,13 @@ struct CurlPagerView: UIViewControllerRepresentable {
         /// 阈值取 3 秒而不是 1 秒：慢慢卷页、半道停住也可能超过 1 秒，
         /// 不能把正常的手势拖拽当成卡死拽回去；真卡死是永久的，3 秒
         /// 照样能愈合。
+        /// 1.9.94：走 finishTurn 而不只 setTurning(false)——自愈时一并
+        /// 执行暂存的重建，否则重建被遗弃、画面钉在旧章不动。
         func recoverStuckTurn() {
             guard turning,
                   let started = turnStartedAt,
                   Date().timeIntervalSince(started) > 3 else { return }
-            setTurning(false)
+            finishTurn()
             let target = parent.currentIndex < 0
                 ? max(0, pageList.count - 1)
                 : min(max(0, parent.currentIndex), max(0, pageList.count - 1))
@@ -1169,6 +1187,14 @@ struct CurlPagerView: UIViewControllerRepresentable {
             self.layoutIdentity = ObjectIdentifier(parent.layout)
             self.layoutPageStarts = pages.map(\.start)
             self.contentRevision = parent.contentRevision
+            // 1.9.94：重建真正执行时才回写显示章节键（异步，外层据此决定
+            // 气泡覆盖层能不能显示）。暂存分支不写——分页器仍画旧章时，
+            // 显示键必须留在旧章，气泡才不会按新章排版贴到旧正文上。
+            let displayedKey = incomingKey
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.parent.displayedChapterKey = displayedKey
+            }
             pageList = pages
             pageControllers.removeAll()
             guard let controller, !pages.isEmpty else { return }
@@ -1214,14 +1240,28 @@ struct CurlPagerView: UIViewControllerRepresentable {
                     self.parent.currentIndex = index
                     self.parent.onPageChanged(index, start)
                 }
+            } else if index != current {
+                // 1.9.94：页数收缩把显示页钳到了更早的页（10→9 页时第 10 页
+                // 被钳到第 9 页），不走 onPageChanged 的话 SwiftUI 侧页码、
+                // 标题、页首锚点都还钉在旧页上。异步补一次，与 current < 0
+                // 分支同款写法。
+                let start = pages[index].start
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.parent.currentIndex = index
+                    self.parent.onPageChanged(index, start)
+                }
             }
         }
 
         /// 外层确认跨章加载失败（章节未切换）：取消挂起的边界翻页，
         /// 让分页器立即恢复响应，不要等超时。
+        /// 1.9.94：取消时一并排空暂存的重建——等待期间到达的重建不能只
+        /// 清标志就丢掉，否则分页器钉在旧章、标题/气泡却已是新章。
         func cancelBoundary() {
             pendingBoundary = nil
             boundaryTurning = false
+            drainPendingRebuild()
         }
 
         /// 跨章节翻页：先让外层加载相邻章节，等真实页面准备好后由 `rebuild` 用系统分页动画翻过去。
@@ -1241,6 +1281,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 guard let self, self.pendingBoundary != nil else { return }
                 self.pendingBoundary = nil
                 self.boundaryTurning = false
+                // 1.9.94：超时只清标志会遗弃等待期间暂存的重建——分页器
+                // 永远画旧章，标题/页码/气泡却已是新章（1.9.93 录屏 f_100/
+                // f_131）。清标志后立即排空暂存重建。
+                self.drainPendingRebuild()
             }
         }
 

@@ -33,7 +33,14 @@ struct BookOpeningView<Content: View>: View {
 
     var body: some View {
         ZStack {
+            // 1.9.94：封面完全消失前内容保持隐藏——旧实现正文在封面底下
+            // 第一帧就上屏，淡出中的半透明封面盖在正文上就是重影
+            // （1.9.93 录屏 d_014），还把开屏瞬间的大标题闪出来（d_013）。
+            // done 在封面淡出完成后（0.45 秒）才置起；有缓存章正文加载
+            // 本来就要约 0.7 秒，门控不拖慢上屏。无封面时 image 恒为 nil，
+            // 内容照常立即显示；coverImage 已传入时第一帧就隐藏，不等 task。
             content
+                .opacity(done || (image == nil && coverImage == nil) ? 1 : 0)
             if let image, !done {
                 let screen = UIScreen.main.bounds
                 let source = sourceFrame ?? CGRect(
