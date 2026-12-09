@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -48,8 +49,9 @@ private struct MCPBoolSwitch {
     let defaultValue: Bool
 }
 
-/// MCP 工具层（1.9.105，第 21 条）：16 个工具，先做最有用的子集。
-/// 模块读写、书源测试等模板工具不在这一版，留给后面版本。
+/// MCP 工具层（1.9.105，第 21 条，做了 16 个；1.9.108 补齐剩下 6 个，共 22 个）。
+/// 模板的 .cay 模块在胖虎没有对应物，modules_get / modules_put 映射到替换规则 +
+/// RSS 订阅源；theme_test_css 映射成主题预览（临时应用 + 截图 + 恢复）。
 @MainActor
 enum MCPTools {
     // MARK: - 注册表
@@ -123,6 +125,42 @@ enum MCPTools {
                    inputSchema: ["type": "object", "properties": [:]]),
         Definition(name: "mcp_help", description: "读取胖虎阅读 MCP 调试指南（与 resources/read panghu://docs/mcp 同一份）。",
                    inputSchema: ["type": "object", "properties": [:]]),
+        Definition(name: "shelf_list", description: "列出书架上的书（书名、作者、进度、分组、最新更新），含可直接打开的完整书籍对象。offset/limit 分页，默认 50 条、最大 200 条。",
+                   inputSchema: ["type": "object",
+                                 "properties": ["offset": ["type": "integer", "description": "从第几条开始，默认 0"],
+                                                "limit": ["type": "integer", "description": "最多返回几条，默认 50，最大 200"]]]),
+        Definition(name: "source_test", description: "测试书源：search（搜书）、detail（书籍详情）、toc（目录）、content（正文）、explore（发现内容）。id 用已安装书源的地址，source 传未保存的草稿 JSON（二选一；草稿在本地规则引擎里测，不安装、不写回）。book 传 app_search / shelf_list 返回的书籍对象；content 再传 chapter（从 0 开始）。timeout 默认 60 秒、最大 300 秒。",
+                   inputSchema: ["type": "object",
+                                 "properties": ["id": ["type": "string", "description": "已安装书源的地址"],
+                                                "source": ["type": "object", "description": "未保存的书源草稿 JSON"],
+                                                "operation": ["type": "string", "description": "search / detail / toc / content / explore"],
+                                                "key": ["type": "string", "description": "搜索关键词（search 用）"],
+                                                "page": ["type": "integer", "description": "页码，默认 1"],
+                                                "book": ["type": "object", "description": "书籍对象（detail / toc / content 用）"],
+                                                "chapter": ["type": "integer", "description": "章节下标，从 0 开始（content 用）"],
+                                                "entry": ["type": "string", "description": "探索分类地址（explore 用，不传用第一个分类）"],
+                                                "limit": ["type": "integer", "description": "最多返回几条，默认 50，最大 200"],
+                                                "timeout": ["type": "integer", "description": "超时秒数，默认 60，最大 300"]],
+                                 "required": ["operation"]]),
+        Definition(name: "modules_get", description: "读“模块”列表：胖虎没有模板的 .cay 模块，映射到两类可独立读写的数据——replaceRules（替换规则）和 rssSources（RSS 订阅源）。返回完整列表 + revision，保存时要带回 revision。",
+                   inputSchema: ["type": "object",
+                                 "properties": ["kind": ["type": "string", "description": "replaceRules 或 rssSources"]],
+                                 "required": ["kind"]]),
+        Definition(name: "modules_put", description: "保存“模块”列表：传完整数组（[] 表示清空）。先调 modules_get 拿 revision 再保存，revision 过期会拒绝；dryRun 只校验格式不保存。替换规则每条要 name / pattern / replacement / isRegex，正则要编得过；RSS 每条要 url（http/https）/ name / group。",
+                   inputSchema: ["type": "object",
+                                 "properties": ["kind": ["type": "string", "description": "replaceRules 或 rssSources"],
+                                                "modules": ["type": "array", "description": "完整列表"],
+                                                "revision": ["type": "string", "description": "modules_get 返回的 revision"],
+                                                "dryRun": ["type": "boolean", "description": "true 只校验不保存"]],
+                                 "required": ["kind", "modules"]]),
+        Definition(name: "theme_test_css", description: "主题预览测试：按给的颜色临时生成一个主题并应用，截一张当前界面返回，随后恢复原来的主题、删掉临时主题，不改用户当前选中。先用 app_open 打开阅读页再测，效果最明显。颜色 key：background / text / title / hotCard / bubble / footer。",
+                   inputSchema: ["type": "object",
+                                 "properties": ["colors": ["type": "object", "description": "要预览的颜色，#RRGGBB"]],
+                                 "required": ["colors"]]),
+        Definition(name: "theme_copy", description: "复制一个主题成可编辑的“我的主题”，返回新主题 id。传成品主题 id 或现有的 custom:<id>。",
+                   inputSchema: ["type": "object",
+                                 "properties": ["id": ["type": "string", "description": "要复制的主题 id"]],
+                                 "required": ["id"]]),
     ]
 
     static func isKnownTool(_ name: String) -> Bool {
@@ -140,7 +178,7 @@ enum MCPTools {
     static let guideText = """
     # 胖虎阅读 MCP 调试指南
 
-    胖虎阅读 1.9.105 内置 MCP 服务（局域网 HTTP，Streamable HTTP，无会话 JSON 响应）。
+    胖虎阅读 1.9.105 内置 MCP 服务（局域网 HTTP，Streamable HTTP，无会话 JSON 响应），1.9.108 补齐到 22 个工具。
 
     ## 连接
     - 入口：App「我的」→「服务器」→「AI 在线调试」，打开「允许 AI 连接」。
@@ -163,11 +201,16 @@ enum MCPTools {
     - theme_list {} / theme_get {} / theme_select {id} / theme_update {colors}：阅读主题。改内置主题的颜色会自动复制一份“我的主题”再改；颜色用 #RRGGBB。
     - source_list {} / source_get {id} / source_put {id, enabled} 或 {source}：书源列表、详情、开关、保存完整定义（本地模式下传完整定义按导入处理）。
     - asset_put {name, data, useAs?}：上传素材（base64 或 data: 地址，≤5 MiB），返回 url(asset:名称)；useAs 传 readerBackground 时同时设为阅读背景。
+    - shelf_list {offset?, limit?}：书架上的书，含完整书籍对象（可直接传给 app_open）。
+    - source_test {id 或 source, operation, key?, page?, book?, chapter?, entry?, limit?, timeout?}：测书源。operation：search / detail / toc / content / explore；id 用已安装书源的地址，source 传未保存的草稿 JSON（草稿在本地规则引擎里测，不安装）；content 再传 chapter（从 0 开始）；timeout 默认 60 秒、最大 300 秒。返回 {ok, result, trace}。
+    - modules_get {kind} / modules_put {kind, modules, revision, dryRun?}：胖虎没有模板的 .cay 模块，映射到 replaceRules（替换规则）/ rssSources（RSS 订阅源）。先调 modules_get 拿 revision 再保存；[] 表示清空；dryRun 只校验不保存。
+    - theme_test_css {colors}：主题预览——按颜色临时生成主题并应用，截图返回，随后恢复原主题、删掉临时主题。先用 app_open 打开阅读页再测。
+    - theme_copy {id}：复制一个主题成“我的主题”，返回新 id。
     - app_screenshot {}：当前界面 PNG。
     - mcp_help {}：本指南。
 
     ## 不支持的操作
-    - 没有任意点击、滑动、输入、读界面控件树、增删书架、发评论、登录、控制播放的操作；没有模块读写与书源测试（后续版本补）。
+    - 没有任意点击、滑动、输入、读界面控件树、增删书架、发评论、登录、控制播放的操作；WebView 书源不支持 source_test（请在 App 内打开书源页验证）。
     """
 
     // MARK: - 分发
@@ -190,6 +233,12 @@ enum MCPTools {
         case "asset_put": return .text(try putAsset(arguments: arguments))
         case "app_screenshot": return try screenshot()
         case "mcp_help": return .text(["ok": true, "text": guideText])
+        case "shelf_list": return .text(try await shelfList(arguments: arguments, server: server))
+        case "source_test": return .text(try await testSource(arguments: arguments, server: server))
+        case "modules_get": return .text(try await modulesGet(arguments: arguments, server: server))
+        case "modules_put": return .text(try await modulesPut(arguments: arguments, server: server))
+        case "theme_test_css": return try await testThemeCSS(arguments: arguments)
+        case "theme_copy": return .text(try copyTheme(arguments: arguments))
         default: throw MCPToolError.message("没有这个工具：\(name)")
         }
     }
@@ -240,6 +289,26 @@ enum MCPTools {
         guard !urls.isEmpty else {
             throw MCPToolError.message("没有可用的书源（都已停用或列表为空）")
         }
+        let (page, totalUnique, sourceErrors, timedOut) = try await runSearchStream(
+            query: query, urls: urls, limit: limit, timeoutSeconds: 60, server: server)
+        server.lastSearchBooks = page.map {
+            MCPBookRef(book: $0.asBook, localBook: nil, bookUrl: $0.bookUrl, name: $0.name)
+        }
+        return ["ok": true, "mode": "backend",
+                "books": page.map { searchHitJSON($0) },
+                "total": page.count, "truncated": totalUnique > limit,
+                "timedOut": timedOut, "sourceErrors": sourceErrors]
+    }
+
+    /// SSE 搜索收集器（app_search 与 source_test search 共用）：收齐或超时截止，
+    /// 去重后截断到 limit。返回（当前页命中、去重后总数、源错误、是否超时）。
+    private static func runSearchStream(query: String, urls: [String], limit: Int, timeoutSeconds: TimeInterval, server: MCPServer) async throws -> (hits: [SearchHit], totalUnique: Int, sourceErrors: [String], timedOut: Bool) {
+        guard let session = server.session, let client = session.client else {
+            throw MCPToolError.message("未登录后端，无法搜书")
+        }
+        guard !urls.isEmpty else {
+            throw MCPToolError.message("没有可用的书源（都已停用或列表为空）")
+        }
         let stream = SearchStream()
         var collected: [SearchHit] = []
         var sourceErrors: [String] = []
@@ -253,25 +322,18 @@ enum MCPTools {
             onSourceError: { message in sourceErrors.append(message) },
             onError: { message in sourceErrors.append(message); finished = true }
         )
-        let deadline = Date().addingTimeInterval(60)
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
         while !finished, Date() < deadline {
             try await Task.sleep(nanoseconds: 200_000_000)
         }
         // 去重（同一书源同一地址只留一条），截断到 limit。
         var seen = Set<String>()
         let unique = collected.filter { seen.insert("\($0.origin)::\($0.bookUrl)").inserted }
-        let page = Array(unique.prefix(limit))
-        server.lastSearchBooks = page.map {
-            MCPBookRef(book: $0.asBook, localBook: nil, bookUrl: $0.bookUrl, name: $0.name)
-        }
-        return ["ok": true, "mode": "backend",
-                "books": page.map { searchHitJSON($0) },
-                "total": page.count, "truncated": unique.count > limit,
-                "timedOut": !finished, "sourceErrors": sourceErrors]
+        return (Array(unique.prefix(limit)), unique.count, sourceErrors, !finished)
     }
 
     /// 本地模式：规则源快速通道（只支持 JSON API 类书源，其余返回空）。
-    /// 顺序跑、45 秒总预算，避免多源并发把主线程占满。
+    /// 1.9.108：多源并发跑（最多 6 个源），45 秒总预算；够 limit 条就提前收工。
     private static func searchLocal(query: String, sourceId: String?, limit: Int, server: MCPServer) async -> [String: Any] {
         var sources = OfflineSourceStore.shared.enabledSources
         if let sourceId {
@@ -280,13 +342,38 @@ enum MCPTools {
         guard !sources.isEmpty else {
             return ["ok": false, "error": sourceId == nil ? "本地没有可用的书源" : "本地没有这个书源：\(sourceId!)"]
         }
-        var collected: [OfflineSearchBook] = []
+        enum Outcome { case books([OfflineSearchBook]), unsupported, timeout }
         let deadline = Date().addingTimeInterval(45)
-        for source in sources.prefix(6) {
-            if Date() > deadline || collected.count >= limit { break }
-            if let found = await NativeRuleSearch.search(source: source, keyword: query) {
-                collected.append(contentsOf: found)
+        let collected = await withTaskGroup(of: Outcome.self) { group in
+            for source in sources.prefix(6) {
+                group.addTask {
+                    guard let found = await NativeRuleSearch.search(source: source, keyword: query) else {
+                        return .unsupported
+                    }
+                    return .books(found)
+                }
             }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 45_000_000_000)
+                return .timeout
+            }
+            var collected: [OfflineSearchBook] = []
+            var timedOut = false
+            for await outcome in group {
+                switch outcome {
+                case .books(let found):
+                    collected.append(contentsOf: found)
+                case .unsupported:
+                    break
+                case .timeout:
+                    timedOut = true
+                }
+                if collected.count >= limit || timedOut || Date() > deadline {
+                    group.cancelAll()
+                    break
+                }
+            }
+            return collected
         }
         var seen = Set<String>()
         let unique = collected.filter { seen.insert("\($0.sourceID)::\($0.bookUrl)").inserted }
@@ -309,6 +396,376 @@ enum MCPTools {
         ["bookUrl": book.bookUrl, "name": book.name, "author": book.author, "kind": book.kind,
          "coverUrl": book.coverUrl, "origin": book.sourceID, "originName": book.sourceName,
          "intro": book.intro, "mediaType": book.mediaType, "sourceId": book.sourceID]
+    }
+
+    // MARK: - 书架
+
+    /// 书架上的书：完整书籍对象，可直接传给 app_open。offset/limit 分页。
+    private static func shelfList(arguments: [String: Any], server: MCPServer) async throws -> [String: Any] {
+        let offset = max(0, optionalInt(arguments, "offset", default: 0))
+        let limit = min(200, max(1, optionalInt(arguments, "limit", default: 50)))
+        let books: [Book]
+        var groupNames: [Int: String] = [:]
+        let mode: String
+        if let session = server.session, !session.localMode, let client = session.client {
+            books = try await client.bookshelf()
+            groupNames = Dictionary(uniqueKeysWithValues: try await client.groups().map { ($0.groupId, $0.groupName) })
+            mode = "backend"
+        } else if server.session?.localMode == true {
+            let snapshot = ShelfBridge.snapshot()
+            books = snapshot.books
+            groupNames = Dictionary(uniqueKeysWithValues: snapshot.groups.map { ($0.groupId, $0.groupName) })
+            mode = "local"
+        } else {
+            throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+        }
+        let total = books.count
+        let page = Array(books.dropFirst(min(offset, total)).prefix(limit))
+        return ["ok": true, "mode": mode, "total": total, "offset": offset, "limit": limit,
+                "hasMore": offset + page.count < total,
+                "books": page.map { bookJSON($0, groupName: groupNames[$0.group]) }]
+    }
+
+    /// 书架/搜索共用的完整书籍对象。
+    private static func bookJSON(_ book: Book, groupName: String? = nil) -> [String: Any] {
+        var json: [String: Any] = [
+            "bookUrl": book.bookUrl, "name": book.name, "author": book.author, "kind": book.kind,
+            "intro": book.intro, "coverUrl": book.coverUrl, "origin": book.origin, "originName": book.originName,
+            "tocUrl": book.tocUrl, "group": book.group, "totalChapterNum": book.totalChapterNum,
+            "durChapterIndex": book.durChapterIndex, "durChapterTitle": book.durChapterTitle,
+            "durChapterPos": book.durChapterPos, "latestChapterTitle": book.latestChapterTitle,
+            "hasUpdate": book.hasUpdate, "newChapterCount": book.newChapterCount,
+            "progress": book.totalChapterNum > 0 ? Double(book.durChapterIndex) / Double(book.totalChapterNum) : 0,
+            "visible": true,
+        ]
+        if let groupName { json["groupName"] = groupName }
+        return json
+    }
+
+    // MARK: - 书源测试
+
+    /// 正文预览上限：content 只返回前 2 万字，超了标 truncated，不把整章塞进 MCP。
+    private static let contentPreviewLimit = 20_000
+
+    private static func testSource(arguments: [String: Any], server: MCPServer) async throws -> [String: Any] {
+        let operation = try requiredString(arguments, "operation")
+        guard ["search", "detail", "toc", "content", "explore"].contains(operation) else {
+            throw MCPToolError.message("不支持的操作：\(operation)，可选 search / detail / toc / content / explore")
+        }
+        let timeout = min(300, max(1, optionalInt(arguments, "timeout", default: 60)))
+        let limit = min(200, max(1, optionalInt(arguments, "limit", default: 50)))
+        let page = max(1, optionalInt(arguments, "page", default: 1))
+        let started = Date()
+        var trace: [[String: Any]] = []
+        func note(_ step: String, extra: [String: Any] = [:]) {
+            var entry: [String: Any] = ["step": step, "ms": Int(Date().timeIntervalSince(started) * 1000)]
+            extra.forEach { entry[$0.key] = $0.value }
+            trace.append(entry)
+        }
+        let result = try await runWithTimeout(seconds: TimeInterval(timeout)) {
+            try await runSourceTest(operation: operation, arguments: arguments, limit: limit, page: page,
+                                    timeout: timeout, server: server, note: note)
+        }
+        note("done")
+        return ["ok": true, "operation": operation, "result": result,
+                "trace": trace, "traceTruncated": false]
+    }
+
+    private static func runSourceTest(operation: String, arguments: [String: Any], limit: Int, page: Int, timeout: Int, server: MCPServer, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
+        let hasId = (arguments["id"] as? String)?.isEmpty == false
+        let hasDraft = arguments["source"] as? [String: Any] != nil
+        guard hasId != hasDraft else {
+            throw MCPToolError.message("id 与 source 二选一：id 用已安装书源的地址，source 传未保存的草稿 JSON")
+        }
+        if let draft = arguments["source"] as? [String: Any] {
+            // 草稿：不安装、不写回，只在本地规则引擎里测。
+            let temp = try draftOfflineSource(from: draft)
+            note("draft", extra: ["source": temp.bookSourceUrl, "name": temp.name])
+            return try await testLocalSource(operation: operation, source: temp, isDraft: true,
+                                             arguments: arguments, limit: limit, page: page, note: note)
+        }
+        let id = try requiredString(arguments, "id")
+        if let session = server.session, !session.localMode, let client = session.client {
+            note("mode", extra: ["mode": "backend"])
+            return try await testBackendSource(operation: operation, id: id, client: client, server: server,
+                                               arguments: arguments, limit: limit, page: page,
+                                               timeout: timeout, note: note)
+        }
+        if server.session?.localMode == true {
+            guard let source = OfflineSourceStore.shared.sources.first(where: { $0.bookSourceUrl == id }) else {
+                throw MCPToolError.message("本地没有这个书源：\(id)")
+            }
+            note("mode", extra: ["mode": "local"])
+            return try await testLocalSource(operation: operation, source: source, isDraft: false,
+                                             arguments: arguments, limit: limit, page: page, note: note)
+        }
+        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+    }
+
+    private static func testBackendSource(operation: String, id: String, client: APIClient, server: MCPServer, arguments: [String: Any], limit: Int, page: Int, timeout: Int, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
+        // 先确认书源已安装（source_test 不装新源，草稿请走 source 参数）。
+        let rows = try await client.sourceList()
+        guard rows.contains(where: { $0.bookSourceUrl == id }) else {
+            throw MCPToolError.message("后端没有这个书源：\(id)")
+        }
+        switch operation {
+        case "search":
+            let key = try requiredString(arguments, "key")
+            note("search", extra: ["source": id, "key": key])
+            let (hits, totalUnique, sourceErrors, timedOut) = try await runSearchStream(
+                query: key, urls: [id], limit: limit, timeoutSeconds: TimeInterval(timeout), server: server)
+            note("searched", extra: ["count": hits.count, "timedOut": timedOut])
+            return ["items": hits.map { searchHitJSON($0) }, "total": totalUnique, "hasMore": totalUnique > limit,
+                    "timedOut": timedOut, "sourceErrors": sourceErrors]
+        case "detail":
+            let book = try bookFromArgument(arguments)
+            note("detail", extra: ["bookUrl": book.bookUrl])
+            let info = try await client.bookInfo(url: book.bookUrl, origin: id)
+            note("detailDone")
+            return ["book": bookJSON(info)]
+        case "toc":
+            let book = try bookFromArgument(arguments, originFallback: id)
+            note("toc", extra: ["bookUrl": book.bookUrl])
+            let chapters = try await client.chapters(book: book, timeout: TimeInterval(timeout))
+            note("tocDone", extra: ["count": chapters.count])
+            return ["total": chapters.count, "hasMore": false,
+                    "items": chapters.prefix(limit).map { ["index": $0.index, "title": $0.title, "url": $0.url, "isVolume": $0.isVolume] }]
+        case "content":
+            let book = try bookFromArgument(arguments, originFallback: id)
+            let chapter = max(0, optionalInt(arguments, "chapter", default: 0))
+            note("content", extra: ["bookUrl": book.bookUrl, "chapter": chapter])
+            let text = try await client.content(book: book, index: chapter, timeout: TimeInterval(timeout))
+            note("contentDone", extra: ["length": text.count])
+            return ["index": chapter, "content": cappedContent(text), "length": text.count,
+                    "truncated": text.count > contentPreviewLimit]
+        case "explore":
+            note("explore", extra: ["source": id])
+            let kinds = try await client.exploreKinds(bookSourceUrl: id)
+            guard !kinds.isEmpty else {
+                throw MCPToolError.message("这个书源没有探索分类")
+            }
+            let entry = (arguments["entry"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? kinds[0].url
+            let books = try await client.exploreBooks(bookSourceUrl: id, categoryUrl: entry, page: page)
+            note("exploreDone", extra: ["kinds": kinds.count, "books": books.count])
+            return ["kinds": kinds.map { ["title": $0.title, "url": $0.url] },
+                    "categoryUrl": entry,
+                    "items": books.prefix(limit).map { ["name": $0.name, "author": $0.author, "bookUrl": $0.bookUrl, "coverUrl": $0.coverUrl, "intro": $0.intro] },
+                    "total": books.count]
+        default:
+            throw MCPToolError.message("不支持的操作：\(operation)")
+        }
+    }
+
+    private static func testLocalSource(operation: String, source: OfflineSource, isDraft: Bool, arguments: [String: Any], limit: Int, page: Int, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
+        guard source.isRuleSource else {
+            throw MCPToolError.message("WebView 书源不支持 MCP 测试，请在 App 内打开书源页验证")
+        }
+        let runtime: any OfflineBookRuntime
+        var draftRuntime: RuleSourceRuntime?
+        if isDraft {
+            // 草稿每次新建独立运行器，测完就拆（模板同款：跨调用不保留临时状态）。
+            let created = try RuleSourceRuntime(source: source)
+            do {
+                try await created.prepare()
+            } catch {
+                created.dispose()
+                throw error
+            }
+            runtime = created
+            draftRuntime = created
+        } else {
+            // 已安装书源复用 App 内已缓存的规则引擎（只读操作，App 自己的批量测试同款）。
+            runtime = try await OfflineSourceStore.shared.runtime(for: source)
+        }
+        defer { draftRuntime?.dispose() }
+        switch operation {
+        case "search":
+            let key = try requiredString(arguments, "key")
+            note("search", extra: ["source": source.bookSourceUrl, "key": key, "draft": isDraft])
+            if let found = await NativeRuleSearch.search(source: source, keyword: key) {
+                note("searched", extra: ["count": found.count, "via": "fastPath"])
+                return ["items": Array(found.prefix(limit)).map { offlineBookJSON($0) },
+                        "total": found.count, "hasMore": found.count > limit]
+            }
+            let value = try await runtime.search(key, page)
+            let books = OfflineSourceStore.mapResults(value).compactMap { offlineBookFromRuntimeObject($0, source: source) }
+            note("searched", extra: ["count": books.count, "via": "ruleEngine"])
+            return ["items": Array(books.prefix(limit)).map { offlineBookJSON($0) },
+                    "total": books.count, "hasMore": books.count > limit]
+        case "detail":
+            let book = try offlineBookFromArgument(arguments, source: source)
+            note("detail", extra: ["bookUrl": book.bookUrl])
+            let info = try await runtime.info(book.bookUrl)
+            note("detailDone")
+            if let dict = info as? [String: Any] { return ["book": dict] }
+            if let array = info as? [Any] { return ["book": array] }
+            if let text = info as? String { return ["bookText": text] }
+            return ["book": NSNull()]
+        case "toc":
+            let book = try offlineBookFromArgument(arguments, source: source)
+            note("toc", extra: ["bookUrl": book.bookUrl])
+            let chapters = try await localChapters(book: book, runtime: runtime)
+            note("tocDone", extra: ["count": chapters.count])
+            return ["total": chapters.count, "hasMore": false,
+                    "items": chapters.prefix(limit).map { ["index": $0.index, "title": $0.title, "url": $0.url] }]
+        case "content":
+            let book = try offlineBookFromArgument(arguments, source: source)
+            let chapter = max(0, optionalInt(arguments, "chapter", default: 0))
+            note("content", extra: ["bookUrl": book.bookUrl, "chapter": chapter])
+            let chapters = try await localChapters(book: book, runtime: runtime)
+            guard chapter < chapters.count else {
+                throw MCPToolError.message("没有第 \(chapter) 章（目录共 \(chapters.count) 章）")
+            }
+            let text = try await runtime.content(chapters[chapter].url)
+            note("contentDone", extra: ["length": text.count])
+            return ["index": chapter, "title": chapters[chapter].title, "content": cappedContent(text),
+                    "length": text.count, "truncated": text.count > contentPreviewLimit]
+        case "explore":
+            note("explore", extra: ["source": source.bookSourceUrl])
+            guard let items = await NativeRuleExplore.explore(source: source) else {
+                throw MCPToolError.message("这个书源没有探索内容")
+            }
+            note("exploreDone", extra: ["books": items.count])
+            return ["items": Array(items.prefix(limit)).map { offlineBookJSON($0) }, "total": items.count]
+        default:
+            throw MCPToolError.message("不支持的操作：\(operation)")
+        }
+    }
+
+    /// 本地目录：tocUrl 为空时先拿详情补，仍空就用书 Url（OfflineSourceStore.chapters 同款口径）。
+    private static func localChapters(book: OfflineSearchBook, runtime: any OfflineBookRuntime) async throws -> [OfflineChapter] {
+        var tocUrl = book.tocUrl
+        if tocUrl.isEmpty, let info = try? await runtime.info(book.bookUrl),
+           let dict = info as? [String: Any] {
+            tocUrl = stringValue(dict["tocUrl"])
+        }
+        if tocUrl.isEmpty { tocUrl = book.bookUrl }
+        return try await runtime.chapters(tocUrl: tocUrl)
+    }
+
+    /// 草稿书源 JSON → 临时 OfflineSource（不安装、不写回），只供 source_test 用。
+    /// 字段口径照 OfflineSourceStore.load() 的解析。
+    private static func draftOfflineSource(from dict: [String: Any]) throws -> OfflineSource {
+        guard let sourceUrl = dict["bookSourceUrl"] as? String, !sourceUrl.isEmpty else {
+            throw MCPToolError.message("草稿里缺 bookSourceUrl")
+        }
+        guard let rawData = try? JSONSerialization.data(withJSONObject: dict),
+              let raw = String(data: rawData, encoding: .utf8) else {
+            throw MCPToolError.message("草稿转不成 JSON")
+        }
+        let runtime = dict["_runtime"] as? [String: Any]
+        let rewrites = (runtime?["rewrites"] as? [[String: Any]] ?? []).compactMap { item -> String? in
+            let from = stringValue(item["from"])
+            let to = stringValue(item["to"])
+            return from.isEmpty || to.isEmpty ? nil : "\(from)=>\(to)"
+        }
+        let name = stringValue(dict["bookSourceName"])
+        return OfflineSource(
+            bookSourceUrl: sourceUrl,
+            name: name.isEmpty ? "未命名书源" : name,
+            group: stringValue(dict["bookSourceGroup"]),
+            html: stringValue(dict["html"]),
+            searchUrl: stringValue(dict["searchUrl"]),
+            loginUrl: stringValue(dict["loginUrl"]),
+            rawJSON: raw,
+            rewrites: rewrites,
+            fileID: "mcp-draft",
+            fileName: "MCP 草稿"
+        )
+    }
+
+    /// book 参数 → Book（detail / toc / content 用；origin 为空时可用调用方传的书源地址兜底）。
+    private static func bookFromArgument(_ arguments: [String: Any], originFallback: String = "") throws -> Book {
+        guard let dict = arguments["book"] as? [String: Any] else {
+            throw MCPToolError.message("缺少参数：book（app_search / shelf_list 返回的书籍对象）")
+        }
+        guard let bookUrl = dict["bookUrl"] as? String, !bookUrl.isEmpty else {
+            throw MCPToolError.message("book 里缺 bookUrl")
+        }
+        let string = { (key: String) -> String in (dict[key] as? String) ?? "" }
+        let total = (dict["totalChapterNum"] as? NSNumber)?.intValue ?? 0
+        let origin = string("origin")
+        return Book(bookUrl: bookUrl, name: string("name"), author: string("author"), kind: string("kind"),
+                    intro: string("intro"), coverUrl: string("coverUrl"),
+                    origin: origin.isEmpty ? originFallback : origin,
+                    originName: string("originName"), tocUrl: string("tocUrl"), totalChapterNum: total)
+    }
+
+    private static func offlineBookFromArgument(_ arguments: [String: Any], source: OfflineSource) throws -> OfflineSearchBook {
+        guard let dict = arguments["book"] as? [String: Any] else {
+            throw MCPToolError.message("缺少参数：book（app_search / shelf_list 返回的书籍对象）")
+        }
+        guard let bookUrl = dict["bookUrl"] as? String, !bookUrl.isEmpty else {
+            throw MCPToolError.message("book 里缺 bookUrl")
+        }
+        let string = { (key: String) -> String in (dict[key] as? String) ?? "" }
+        return OfflineSearchBook(
+            name: string("name"), author: string("author"), bookUrl: bookUrl,
+            tocUrl: string("tocUrl"), coverUrl: string("coverUrl"), intro: string("intro"),
+            kind: string("kind"), lastChapter: string("lastChapter"),
+            sourceID: source.bookSourceUrl, sourceName: source.name,
+            referer: "", mediaType: source.mediaType)
+    }
+
+    /// 规则引擎返回的搜索结果 → OfflineSearchBook（字段口径照 OfflineSourceStore.makeBook）。
+    private static func offlineBookFromRuntimeObject(_ value: Any, source: OfflineSource) -> OfflineSearchBook? {
+        guard let dict = value as? [String: Any] else { return nil }
+        let name = firstNonEmpty(dict, ["name", "bookName", "title"])
+        let rawURL = firstNonEmpty(dict, ["bookUrl", "url", "bookurl"])
+        guard !name.isEmpty, !rawURL.isEmpty else { return nil }
+        return OfflineSearchBook(
+            name: name, author: firstNonEmpty(dict, ["author", "authorName"]),
+            bookUrl: resolveURL(rawURL, base: source.bookSourceUrl),
+            tocUrl: resolveURL(firstNonEmpty(dict, ["tocUrl", "toc"]), base: source.bookSourceUrl),
+            coverUrl: resolveURL(firstNonEmpty(dict, ["coverUrl", "cover", "img"]), base: source.bookSourceUrl),
+            intro: firstNonEmpty(dict, ["intro", "desc", "description"]),
+            kind: firstNonEmpty(dict, ["kind", "category", "class"]),
+            lastChapter: firstNonEmpty(dict, ["lastChapter", "latestChapter", "latestChapterTitle", "lastChapterName"]),
+            sourceID: source.id, sourceName: source.name, referer: "", mediaType: source.mediaType)
+    }
+
+    private static func firstNonEmpty(_ dict: [String: Any], _ keys: [String]) -> String {
+        for key in keys {
+            if let value = dict[key] as? String, !value.isEmpty { return value }
+        }
+        return ""
+    }
+
+    private static func stringValue(_ value: Any?) -> String {
+        (value as? String) ?? ""
+    }
+
+    private static func resolveURL(_ raw: String, base: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        if raw.hasPrefix("http://") || raw.hasPrefix("https://") { return raw }
+        guard let baseURL = URL(string: base) else { return raw }
+        return URL(string: raw, relativeTo: baseURL)?.absoluteString ?? raw
+    }
+
+    private static func cappedContent(_ text: String) -> String {
+        guard text.count > contentPreviewLimit else { return text }
+        return String(text.prefix(contentPreviewLimit))
+    }
+
+    /// 带超时的执行：超时后取消任务并报超时错。注意：取消只是发信号，
+    /// 正在跑的网络/JS 调用最多再拖一点才会停，不要把超时当成“对方一定停了”。
+    private static func runWithTimeout<T>(seconds: TimeInterval, operation: @escaping () async throws -> T) async throws -> T {
+        let work = Task { try await operation() }
+        let timer = Task {
+            try await Task.sleep(nanoseconds: UInt64(max(1, seconds) * 1_000_000_000))
+            work.cancel()
+        }
+        do {
+            let result = try await work.value
+            timer.cancel()
+            return result
+        } catch {
+            timer.cancel()
+            if error is CancellationError {
+                throw MCPToolError.message("测试超时（\(Int(seconds)) 秒）")
+            }
+            throw error
+        }
     }
 
     // MARK: - 打开页面
@@ -565,16 +1022,7 @@ enum MCPTools {
         guard let colors = arguments["colors"] as? [String: String], !colors.isEmpty else {
             throw MCPToolError.message("缺少参数：colors（至少传一个颜色，key：background / text / title / hotCard / bubble / footer）")
         }
-        var cleaned: [String: String] = [:]
-        for (key, value) in colors {
-            guard ["background", "text", "title", "hotCard", "bubble", "footer"].contains(key) else {
-                throw MCPToolError.message("未知的颜色字段：\(key)")
-            }
-            guard Color(hex: value) != nil else {
-                throw MCPToolError.message("颜色格式不对：\(key)=\(value)，请用 #RRGGBB")
-            }
-            cleaned[key] = value.hasPrefix("#") ? value : "#\(value)"
-        }
+        let cleaned = try cleanColors(colors)
         let raw = UserDefaults.standard.string(forKey: "reader.theme") ?? ReaderTheme.lilac.rawValue
         var theme: CustomReaderTheme
         var copiedFrom: String?
@@ -597,6 +1045,95 @@ enum MCPTools {
         var result: [String: Any] = ["ok": true, "theme": themeInfo(of: theme)]
         if let copiedFrom { result["copiedFrom"] = copiedFrom }
         return result
+    }
+
+    /// 颜色校验口径（theme_update 与 theme_test_css 共用）：key 必须是六个元素之一，值必须是 #RRGGBB。
+    private static func cleanColors(_ colors: [String: String]) throws -> [String: String] {
+        var cleaned: [String: String] = [:]
+        for (key, value) in colors {
+            guard ["background", "text", "title", "hotCard", "bubble", "footer"].contains(key) else {
+                throw MCPToolError.message("未知的颜色字段：\(key)")
+            }
+            guard Color(hex: value) != nil else {
+                throw MCPToolError.message("颜色格式不对：\(key)=\(value)，请用 #RRGGBB")
+            }
+            cleaned[key] = value.hasPrefix("#") ? value : "#\(value)"
+        }
+        return cleaned
+    }
+
+    /// 复制一个自定义主题（按现有六色复制，名字加“ 副本”），返回新主题。
+    private static func duplicateCustomTheme(_ existing: CustomReaderTheme) -> CustomReaderTheme {
+        let store = CustomReaderThemeStore.shared
+        let base = ReaderTheme(rawValue: existing.sourceTheme) ?? .lilac
+        var temp = store.duplicate(base)
+        temp.background = existing.background
+        temp.text = existing.text
+        temp.title = existing.title
+        temp.hotCard = existing.hotCard
+        temp.bubble = existing.bubble
+        temp.footer = existing.footer
+        temp.isDark = existing.isDark
+        temp.name = existing.name + " 副本"
+        store.update(temp)
+        return temp
+    }
+
+    /// 把当前生效主题复制一份“我的主题”出来（内置直接复制，自定义按现有六色复制），返回新主题。
+    private static func duplicateCurrentTheme() -> CustomReaderTheme {
+        let store = CustomReaderThemeStore.shared
+        let raw = UserDefaults.standard.string(forKey: "reader.theme") ?? ReaderTheme.lilac.rawValue
+        if let id = CustomReaderThemeStore.id(from: raw), let existing = store.theme(id: id) {
+            return duplicateCustomTheme(existing)
+        }
+        let builtin = ReaderTheme(rawValue: raw) ?? .lilac
+        return store.duplicate(builtin)
+    }
+
+    private static func copyTheme(arguments: [String: Any]) throws -> [String: Any] {
+        let id = try requiredString(arguments, "id")
+        let store = CustomReaderThemeStore.shared
+        if let customId = CustomReaderThemeStore.id(from: id), let existing = store.theme(id: customId) {
+            return ["ok": true, "theme": themeInfo(of: duplicateCustomTheme(existing))]
+        }
+        guard let builtin = ReaderTheme(rawValue: id) else {
+            throw MCPToolError.message("没有这个主题：\(id)，先调 theme_list 看可用的 id")
+        }
+        return ["ok": true, "theme": themeInfo(of: store.duplicate(builtin))]
+    }
+
+    /// 主题预览（theme_test_css 的胖虎映射：胖虎没有 CSS 引擎，测的是“换这套颜色后界面长什么样”）：
+    /// 临时生成一个主题并应用，截一张当前界面返回，随后恢复原来的主题、删掉临时主题。
+    /// 调用前先用 app_open 打开阅读页，效果最明显。
+    private static func testThemeCSS(arguments: [String: Any]) async throws -> MCPToolResult {
+        guard let colors = arguments["colors"] as? [String: String], !colors.isEmpty else {
+            throw MCPToolError.message("缺少参数：colors（至少传一个颜色，key：background / text / title / hotCard / bubble / footer）")
+        }
+        let cleaned = try cleanColors(colors)
+        let previousRaw = UserDefaults.standard.string(forKey: "reader.theme") ?? ReaderTheme.lilac.rawValue
+        var temp = duplicateCurrentTheme()
+        temp.name = "MCP 预览"
+        if let value = cleaned["background"] { temp.background = value }
+        if let value = cleaned["text"] { temp.text = value }
+        if let value = cleaned["title"] { temp.title = value }
+        if let value = cleaned["hotCard"] { temp.hotCard = value }
+        if let value = cleaned["bubble"] { temp.bubble = value }
+        if let value = cleaned["footer"] { temp.footer = value }
+        CustomReaderThemeStore.shared.update(temp)
+        UserDefaults.standard.set(CustomReaderThemeStore.themeRaw(for: temp.id), forKey: "reader.theme")
+        defer {
+            // 先恢复选中，再删临时主题（删正在用的主题会自动回落，顺序不能反）。
+            UserDefaults.standard.set(previousRaw, forKey: "reader.theme")
+            CustomReaderThemeStore.shared.delete(id: temp.id)
+        }
+        // 等一帧让 palette 重算、界面换色后再截图。
+        try await Task.sleep(nanoseconds: 400_000_000)
+        let shot = try screenshot()
+        var content = shot.content
+        if let index = content.firstIndex(where: { ($0["type"] as? String) == "text" }) {
+            content[index] = ["type": "text", "text": "主题预览截图（已恢复原主题 \(previousRaw)，预览颜色没有保存；要保存请调 theme_update）：\(businessJSON(["colors": cleaned]))"]
+        }
+        return MCPToolResult(content: content, isError: false)
     }
 
     // MARK: - 书源
@@ -679,6 +1216,248 @@ enum MCPTools {
             throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
         }
         throw MCPToolError.message("请传 {id, enabled} 开关书源，或 {source} 保存完整书源定义")
+    }
+
+    // MARK: - 模块（替换规则 / RSS 订阅源）
+
+    /// 胖虎没有模板的 .cay 模块：modules 映射到两类可独立读写的数据——
+    /// replaceRules（替换规则）和 rssSources（RSS 订阅源）。
+    /// revision 是列表规范 JSON 的 SHA-256 前 16 位，内容一变就变；保存时对不上就拒绝（防覆盖）。
+    private enum ModuleKind: String {
+        case replaceRules, rssSources
+    }
+
+    private struct ModuleReplaceRule {
+        var name: String
+        var pattern: String
+        var replacement: String
+        var isRegex: Bool
+
+        var json: [String: Any] {
+            ["name": name, "pattern": pattern, "replacement": replacement, "isRegex": isRegex]
+        }
+    }
+
+    private struct ModuleRssSource {
+        var url: String
+        var name: String
+        var group: String
+
+        var json: [String: Any] {
+            ["url": url, "name": name, "group": group]
+        }
+    }
+
+    private static func moduleKind(_ arguments: [String: Any]) throws -> ModuleKind {
+        let kind = try requiredString(arguments, "kind")
+        guard let value = ModuleKind(rawValue: kind) else {
+            throw MCPToolError.message("未知的 kind：\(kind)，可选 replaceRules（替换规则）/ rssSources（RSS 订阅源）")
+        }
+        return value
+    }
+
+    private static func canonicalJSON(_ items: [[String: Any]]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: items, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return "[]" }
+        return text
+    }
+
+    private static func modulesRevision(_ canonical: String) -> String {
+        let digest = SHA256.hash(data: Data(canonical.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined().prefix(16).description
+    }
+
+    private static func modulesGet(arguments: [String: Any], server: MCPServer) async throws -> [String: Any] {
+        switch try moduleKind(arguments) {
+        case .replaceRules:
+            let rules = try await currentReplaceRules(server: server)
+            let items = rules.map(\.json)
+            return ["ok": true, "kind": "replaceRules", "modules": items, "total": items.count,
+                    "revision": modulesRevision(canonicalJSON(items))]
+        case .rssSources:
+            let feeds = try await currentRssSources(server: server)
+            let items = feeds.map(\.json)
+            return ["ok": true, "kind": "rssSources", "modules": items, "total": items.count,
+                    "revision": modulesRevision(canonicalJSON(items))]
+        }
+    }
+
+    private static func currentReplaceRules(server: MCPServer) async throws -> [ModuleReplaceRule] {
+        if let session = server.session, !session.localMode, let client = session.client {
+            return try await client.replaceRules().map {
+                ModuleReplaceRule(name: $0.name, pattern: $0.pattern, replacement: $0.replacement, isRegex: $0.isRegex)
+            }
+        }
+        if server.session?.localMode == true {
+            return LocalReplaceRulesStore.shared.rules.map {
+                ModuleReplaceRule(name: $0.name, pattern: $0.pattern, replacement: $0.replacement, isRegex: $0.isRegex)
+            }
+        }
+        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+    }
+
+    private static func currentRssSources(server: MCPServer) async throws -> [ModuleRssSource] {
+        if let session = server.session, !session.localMode, let client = session.client {
+            return try await client.rssSources().map {
+                ModuleRssSource(url: $0.sourceUrl, name: $0.sourceName, group: $0.sourceGroup)
+            }
+        }
+        if server.session?.localMode == true {
+            let store = LocalRssStore.shared
+            return store.feedURLs.map { ModuleRssSource(url: $0, name: "", group: store.group(for: $0)) }
+        }
+        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+    }
+
+    private static func modulesPut(arguments: [String: Any], server: MCPServer) async throws -> [String: Any] {
+        let kind = try moduleKind(arguments)
+        let dryRun = (arguments["dryRun"] as? Bool) ?? false
+        guard let rawModules = arguments["modules"] as? [[String: Any]] else {
+            throw MCPToolError.message("缺少参数：modules（完整数组，[] 表示清空）")
+        }
+        switch kind {
+        case .replaceRules:
+            let rules = try validateReplaceRules(rawModules)
+            let current = try await currentReplaceRules(server: server)
+            let currentRevision = modulesRevision(canonicalJSON(current.map(\.json)))
+            if !dryRun { try checkRevision(arguments, current: currentRevision) }
+            if dryRun {
+                return ["ok": true, "kind": "replaceRules", "dryRun": true, "valid": true, "checked": rules.count]
+            }
+            try await saveReplaceRules(rules, previous: current, server: server)
+            let revision = modulesRevision(canonicalJSON(rules.map(\.json)))
+            return ["ok": true, "kind": "replaceRules", "saved": rules.count, "revision": revision]
+        case .rssSources:
+            let feeds = try validateRssSources(rawModules)
+            let current = try await currentRssSources(server: server)
+            let currentRevision = modulesRevision(canonicalJSON(current.map(\.json)))
+            if !dryRun { try checkRevision(arguments, current: currentRevision) }
+            if dryRun {
+                return ["ok": true, "kind": "rssSources", "dryRun": true, "valid": true, "checked": feeds.count]
+            }
+            try await saveRssSources(feeds, previous: current, server: server)
+            let revision = modulesRevision(canonicalJSON(feeds.map(\.json)))
+            return ["ok": true, "kind": "rssSources", "saved": feeds.count, "revision": revision]
+        }
+    }
+
+    private static func checkRevision(_ arguments: [String: Any], current: String) throws {
+        guard let revision = arguments["revision"] as? String, !revision.isEmpty else {
+            throw MCPToolError.message("缺少参数：revision，请先调 modules_get 拿当前 revision 再保存（防覆盖）")
+        }
+        guard revision == current else {
+            throw MCPToolError.message("revision 已过期（内容已被改过），请重新调 modules_get 拿最新 revision")
+        }
+    }
+
+    private static func validateReplaceRules(_ raw: [[String: Any]]) throws -> [ModuleReplaceRule] {
+        guard raw.count <= 500 else {
+            throw MCPToolError.message("规则太多（最多 500 条）")
+        }
+        var seen = Set<String>()
+        return try raw.map { item in
+            guard let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+                throw MCPToolError.message("替换规则缺名字（name）")
+            }
+            guard seen.insert(name).inserted else {
+                throw MCPToolError.message("替换规则名字重复：\(name)")
+            }
+            guard let pattern = item["pattern"] as? String, !pattern.isEmpty else {
+                throw MCPToolError.message("替换规则「\(name)」缺 pattern")
+            }
+            let replacement = (item["replacement"] as? String) ?? ""
+            let isRegex = (item["isRegex"] as? Bool) ?? true
+            if isRegex {
+                do {
+                    _ = try NSRegularExpression(pattern: pattern)
+                } catch {
+                    throw MCPToolError.message("替换规则「\(name)」的正则编不过：\(error.localizedDescription)")
+                }
+            }
+            return ModuleReplaceRule(name: name, pattern: pattern, replacement: replacement, isRegex: isRegex)
+        }
+    }
+
+    private static func validateRssSources(_ raw: [[String: Any]]) throws -> [ModuleRssSource] {
+        guard raw.count <= 200 else {
+            throw MCPToolError.message("订阅源太多（最多 200 个）")
+        }
+        var seen = Set<String>()
+        return try raw.map { item in
+            var url = ((item["url"] as? String) ?? (item["sourceUrl"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !url.isEmpty else {
+                throw MCPToolError.message("RSS 订阅源缺 url")
+            }
+            if !url.contains("://") { url = "https://" + url }
+            guard let parsed = URL(string: url),
+                  let scheme = parsed.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https"),
+                  parsed.host != nil else {
+                throw MCPToolError.message("RSS 地址不对：\(url)，请用 http/https 地址")
+            }
+            guard seen.insert(url).inserted else {
+                throw MCPToolError.message("RSS 地址重复：\(url)")
+            }
+            let name = ((item["name"] as? String) ?? (item["sourceName"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let group = ((item["group"] as? String) ?? (item["sourceGroup"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return ModuleRssSource(url: url, name: name, group: group)
+        }
+    }
+
+    private static func saveReplaceRules(_ rules: [ModuleReplaceRule], previous: [ModuleReplaceRule], server: MCPServer) async throws {
+        if let session = server.session, !session.localMode, let client = session.client {
+            // 后端 saveReplaceRules 是逐条 upsert，不是全量替换：先删掉不在新列表里的，再逐条保存。
+            let removed = Set(previous.map(\.name)).subtracting(rules.map(\.name))
+            if !removed.isEmpty {
+                try await client.deleteReplaceRules(names: Array(removed))
+            }
+            for rule in rules {
+                try await client.saveReplaceRule(name: rule.name, pattern: rule.pattern,
+                                                 replacement: rule.replacement, isRegex: rule.isRegex)
+            }
+            return
+        }
+        if server.session?.localMode == true {
+            LocalReplaceRulesStore.shared.replaceAll(rules.map {
+                LocalReplaceRule(id: $0.name, name: $0.name, pattern: $0.pattern,
+                                 replacement: $0.replacement, isRegex: $0.isRegex)
+            })
+            return
+        }
+        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+    }
+
+    private static func saveRssSources(_ feeds: [ModuleRssSource], previous: [ModuleRssSource], server: MCPServer) async throws {
+        if let session = server.session, !session.localMode, let client = session.client {
+            let removed = Set(previous.map(\.url)).subtracting(feeds.map(\.url))
+            if !removed.isEmpty {
+                try await client.deleteRssSources(Array(removed))
+            }
+            for feed in feeds {
+                try await client.saveRssSource(sourceUrl: feed.url,
+                                               name: feed.name.isEmpty ? feed.url : feed.name,
+                                               group: feed.group)
+            }
+            return
+        }
+        if server.session?.localMode == true {
+            // 本地只存地址 + 分组（名字是拉取后从订阅内容里来的，不存）：先清掉删掉的地址的分组，
+            // 再写新分组、换地址，replaceFeedURLs 只刷新一次。
+            let store = LocalRssStore.shared
+            let removed = Set(previous.map(\.url)).subtracting(feeds.map(\.url))
+            for url in removed {
+                store.setGroup("", for: url)
+            }
+            for feed in feeds {
+                store.setGroup(feed.group, for: feed.url)
+            }
+            store.replaceFeedURLs(feeds.map(\.url))
+            return
+        }
+        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
     }
 
     // MARK: - 素材与截图
