@@ -18,8 +18,6 @@ struct ReaderDisplayPanel: View {
     @Binding var titleScale: Double
     @Binding var fontName: String
     @Binding var convertMode: String
-    @Binding var showChapterHUD: Bool
-    @Binding var chapterHUDAlign: String
     @Binding var showPageHUD: Bool
     @Binding var pageHUDAlign: String
     @Binding var showPercentHUD: Bool
@@ -365,17 +363,10 @@ struct ReaderDisplayPanel: View {
         .pickerStyle(.segmented)
     }
 
+    // 1.9.96：标题进正文流，浮层章节名开关与位置选择已删（标题在正文流里，
+    // 顶栏也有小字章节名）；这里只留页码与百分比 HUD。
     private var hudControls: some View {
         VStack(spacing: 12) {
-            Toggle("显示章节名", isOn: $showChapterHUD)
-            Picker("章节名位置", selection: $chapterHUDAlign) {
-                Text("左").tag("leading")
-                Text("中").tag("center")
-                Text("右").tag("trailing")
-            }
-            .pickerStyle(.segmented)
-            .disabled(!showChapterHUD)
-
             Toggle("显示本章页码", isOn: $showPageHUD)
             Picker("页码位置", selection: $pageHUDAlign) {
                 Text("左").tag("leading")
@@ -501,8 +492,6 @@ struct ReaderDisplayPanel: View {
                 themeRaw = "lilac"
                 turnMode = "curl"
                 convertMode = ""
-                showChapterHUD = true
-                chapterHUDAlign = "leading"
                 showPageHUD = true
                 pageHUDAlign = "leading"
                 showPercentHUD = true

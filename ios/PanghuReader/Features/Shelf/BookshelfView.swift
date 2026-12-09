@@ -37,6 +37,9 @@ struct BookshelfView: View {
     @State private var updateProgress: String?
     @State private var showGroupManager = false
     @AppStorage("shelf.viewMode") private var viewMode = 0
+    /// 1.9.96（第 12 条）：书架进度图形样式 bar / ring / percent，
+    /// 默认 bar（现在的进度条 + 已读 %），外观不变。
+    @AppStorage("shelf.progressStyle") private var shelfProgressStyle = "bar"
 
     init() {
         // PF-11：快照在 init 时同步读（轻量 Book 数组），@State books 用
@@ -402,6 +405,11 @@ struct BookshelfView: View {
                 } label: {
                     Label("书架分组", systemImage: "square.grid.2x2")
                 }
+                Picker("进度样式", selection: $shelfProgressStyle) {
+                    Text("进度条").tag("bar")
+                    Text("圆环").tag("ring")
+                    Text("百分比").tag("percent")
+                }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -439,9 +447,9 @@ struct BookshelfView: View {
     private func bookItem(_ book: Book, asRow: Bool) -> some View {
         let content = Group {
             if asRow {
-                BookRow(book: book, coverURL: coverURL(for: book))
+                BookRow(book: book, coverURL: coverURL(for: book), progressStyle: shelfProgressStyle)
             } else {
-                BookCard(book: book, coverURL: coverURL(for: book))
+                BookCard(book: book, coverURL: coverURL(for: book), progressStyle: shelfProgressStyle)
             }
         }
 
@@ -990,6 +998,7 @@ private struct ContinueReadingCard: View {
 private struct BookCard: View {
     let book: Book
     let coverURL: URL?
+    var progressStyle = "bar"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1022,10 +1031,12 @@ private struct BookCard: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             if book.totalChapterNum > 0 {
-                ReadingProgressBar(value: book.progressFraction)
-                Text("已读 \(Int(book.progressFraction * 100))%")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                ShelfProgressView(value: book.progressFraction, style: progressStyle)
+                if progressStyle == "bar" {
+                    Text("已读 \(Int(book.progressFraction * 100))%")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             } else {
                 Text("章节数待同步")
                     .font(.caption2)
@@ -1038,6 +1049,7 @@ private struct BookCard: View {
 private struct BookRow: View {
     let book: Book
     let coverURL: URL?
+    var progressStyle = "bar"
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1047,13 +1059,27 @@ private struct BookRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(book.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                Text(book.durChapterTime > 0
-                     ? "已读：\(book.durChapterTitle.isEmpty ? "第 \(book.durChapterIndex + 1) 章" : book.durChapterTitle)"
-                     : (book.totalChapterNum > 0 ? "共 \(book.totalChapterNum) 章" : "章节数待同步"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                ReadingProgressBar(value: book.progressFraction).padding(.top, 2)
+                // 1.9.96（第 11 条）：当前章节行改紫色；有更新时“最新：”行
+                // 也用紫色高亮，否则灰色。最新章标题直接用后端/本地已有的
+                // latestChapterTitle 字段，不另拉。
+                if book.durChapterTime > 0 {
+                    Text("已读：\(book.durChapterTitle.isEmpty ? "第 \(book.durChapterIndex + 1) 章" : book.durChapterTitle)")
+                        .font(.caption2)
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1)
+                } else {
+                    Text(book.totalChapterNum > 0 ? "共 \(book.totalChapterNum) 章" : "章节数待同步")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if !book.latestChapterTitle.isEmpty {
+                    Text("最新：\(book.latestChapterTitle)")
+                        .font(.caption2)
+                        .foregroundStyle(book.hasUpdate ? Color.accentColor : .secondary)
+                        .lineLimit(1)
+                }
+                ShelfProgressView(value: book.progressFraction, style: progressStyle).padding(.top, 2)
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
@@ -1063,5 +1089,39 @@ private struct BookRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .contentShape(Rectangle())
+    }
+}
+
+/// 书架进度图形（1.9.96，第 12 条）：bar / ring / percent 三档，
+/// 默认 bar（现在的进度条），外观不变；ring 与 percent 在图形旁
+/// 带已读 %，网格（BookCard）与列表（BookRow）共用同一份。
+/// ContinueReadingCard 的进度条固定不变（模板继续阅读也是固定进度条）。
+private struct ShelfProgressView: View {
+    let value: Double
+    let style: String
+
+    var body: some View {
+        switch style {
+        case "ring":
+            HStack(spacing: 6) {
+                ZStack {
+                    Circle().stroke(Color(uiColor: .systemFill), lineWidth: 3)
+                    Circle()
+                        .trim(from: 0, to: min(1, max(0, value)))
+                        .stroke(Color.primary, lineWidth: 3)
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 22, height: 22)
+                Text("\(Int(value * 100))%")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        case "percent":
+            Text("已读 \(Int(value * 100))%")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        default:
+            ReadingProgressBar(value: value)
+        }
     }
 }
