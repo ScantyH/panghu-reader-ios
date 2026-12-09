@@ -6,6 +6,7 @@ struct TTSPlayerView: View {
     @ObservedObject var tts: TTSController
     @StateObject private var serviceStore = TTSServiceStore()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appPalette) private var palette
 
     var body: some View {
         NavigationStack {
@@ -50,7 +51,7 @@ struct TTSPlayerView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    .background(palette.cardFill, in: RoundedRectangle(cornerRadius: 14))
 
                     // 进度
                     VStack(alignment: .leading, spacing: 6) {
@@ -217,6 +218,7 @@ struct TTSPlayerView: View {
                 }
                 .padding(16)
             }
+            .background(palette.base)
             .navigationTitle("听书")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

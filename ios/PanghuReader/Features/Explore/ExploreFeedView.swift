@@ -261,6 +261,7 @@ extension ExploreFeedCache.FeedBook {
 /// 没内容时不留空页，给一句提示；有缓存先上旧内容再后台刷新（SWR）。
 struct ExploreFeedSection: View {
     @EnvironmentObject private var session: Session
+    @Environment(\.appPalette) private var palette
     @ObservedObject var loader: ExploreFeedLoader
     var onRetry: () -> Void
 
@@ -379,7 +380,7 @@ struct ExploreFeedSection: View {
                             .font(.subheadline.weight(active ? .semibold : .regular))
                             .padding(.horizontal, 15)
                             .padding(.vertical, 8)
-                            .background(active ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                            .background(active ? Color.primary : palette.cardFill, in: Capsule())
                             .foregroundStyle(active ? Color(uiColor: .systemBackground) : Color.secondary)
                     }
                     .buttonStyle(PressableCardStyle())

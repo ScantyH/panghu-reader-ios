@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct VideoListView: View {
     @ObservedObject private var store = VideoStore.shared
     @ObservedObject private var player = VideoPlayer.shared
+    @Environment(\.appPalette) private var palette
     @State private var showImporter = false
     @State private var importing = false
     @State private var importMessage: String?
@@ -37,6 +38,7 @@ struct VideoListView: View {
                         VideoRow(item: item, isPlaying: player.currentSeries?.id == item.id && player.isPlaying)
                     }
                 }
+                .listRowBackground(palette.cardFill)
                 .onDelete { indexSet in
                     for index in indexSet {
                         let item = store.series[index]
@@ -51,6 +53,7 @@ struct VideoListView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .appThemedList(palette: palette)
         .navigationTitle("视频")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -88,12 +91,13 @@ struct VideoListView: View {
 private struct VideoRow: View {
     let item: VideoSeries
     let isPlaying: Bool
+    @Environment(\.appPalette) private var palette
 
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemBackground))
+                    .fill(palette.cardFill)
                     .frame(width: 48, height: 48)
                 if let url = URL(string: item.coverURL), !item.coverURL.isEmpty {
                     CoverImage(url: url, name: item.title)

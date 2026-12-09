@@ -897,7 +897,8 @@ struct ReaderScreenPanel: View {
 /// 1.9.100（第 15 条第一刀）：自定义主题编辑器——改名 + 六个颜色 +
 /// 深色开关 + 导出 / 删除。改颜色实时写回 store，阅读器当场换色
 ///（palette.signature 变了就重排）；字号/行距/字体不在这里，复用外观面板现有设置。
-private struct CustomThemeEditorView: View {
+/// 1.9.110：internal，供 App 外观主题管理页（AppThemePickerView）复用。
+struct CustomThemeEditorView: View {
     let themeID: String
     @Binding var themeRaw: String
 

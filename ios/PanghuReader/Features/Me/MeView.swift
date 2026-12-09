@@ -10,7 +10,11 @@ struct MeView: View {
     @State private var showMCP = false
     @StateObject private var mcpNavigator = MCPNavigator.shared
     @ObservedObject private var avatars = UserAvatarStore.shared
-    @AppStorage("app.appearance") private var appearance = "system"
+    // 1.9.110：外观跟 reader.theme 走（与阅读器同一套选中状态）；
+    // app.appearance（跟随系统/浅色/深色）退役，深色由主题的 isDark 决定。
+    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    @StateObject private var customThemes = CustomReaderThemeStore.shared
+    @Environment(\.appPalette) private var palette
 
     var body: some View {
         NavigationStack {
@@ -39,15 +43,22 @@ struct MeView: View {
                     }
                     .buttonStyle(PlainButtonStyle())
                 }
+                .listRowBackground(palette.cardFill)
 
                 Section("显示") {
-                    Picker("外观", selection: $appearance) {
-                        Text("跟随系统").tag("system")
-                        Text("浅色").tag("light")
-                        Text("深色").tag("dark")
+                    NavigationLink {
+                        AppThemePickerView()
+                    } label: {
+                        HStack {
+                            Label("主题", systemImage: "paintpalette")
+                            Spacer()
+                            Text(AppTheme.displayName(themeRaw: themeRaw, customThemes: customThemes.themes))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    .pickerStyle(.segmented)
                 }
+                .listRowBackground(palette.cardFill)
 
                 Section("阅读") {
                     NavigationLink {
@@ -86,6 +97,7 @@ struct MeView: View {
                         Label("预加载与缓存", systemImage: "square.stack.3d.down.right")
                     }
                 }
+                .listRowBackground(palette.cardFill)
 
                 Section("数据") {
                     NavigationLink {
@@ -121,6 +133,7 @@ struct MeView: View {
                         Label("备份与恢复", systemImage: "externaldrive")
                     }
                 }
+                .listRowBackground(palette.cardFill)
 
                 Section("设置") {
                     NavigationLink {
@@ -134,6 +147,7 @@ struct MeView: View {
                         Label("关于与版本信息", systemImage: "info.circle")
                     }
                 }
+                .listRowBackground(palette.cardFill)
 
                 Section("服务器") {
                     LabeledContent("实例", value: session.localMode ? "本地模式" : session.instance)
@@ -158,7 +172,9 @@ struct MeView: View {
                         }
                     }
                 }
+                .listRowBackground(palette.cardFill)
             }
+            .appThemedList(palette: palette)
             .navigationTitle("我的")
             .task { await load() }
             .navigationDestination(isPresented: $showMCP) { MCPSettingsView() }

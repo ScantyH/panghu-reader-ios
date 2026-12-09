@@ -2,6 +2,7 @@ import SwiftUI
 
 struct StatsView: View {
     @EnvironmentObject private var session: Session
+    @Environment(\.appPalette) private var palette
     @ObservedObject private var library = LocalLibrary.shared
     @ObservedObject private var sourceShelf = LocalSourceShelf.shared
     @State private var stats: ReadingStats?
@@ -76,7 +77,7 @@ struct StatsView: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(palette.base)
             .navigationTitle("统计")
             .refreshable { await load() }
             .task { await load() }
@@ -127,7 +128,7 @@ struct StatsView: View {
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                .background(palette.cardFill,
                             in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             .padding(20)
@@ -164,7 +165,7 @@ struct StatsView: View {
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                .background(palette.cardFill,
                             in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             .padding(20)
@@ -245,6 +246,7 @@ private struct MetricCard: View {
     let icon: String
     let label: String
     let value: String
+    @Environment(\.appPalette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -262,7 +264,7 @@ private struct MetricCard: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground),
+        .background(palette.cardFill,
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }

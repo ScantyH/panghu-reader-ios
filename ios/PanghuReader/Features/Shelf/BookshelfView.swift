@@ -3,6 +3,7 @@ import UIKit
 
 struct BookshelfView: View {
     @EnvironmentObject private var session: Session
+    @Environment(\.appPalette) private var palette
     @ObservedObject private var library = LocalLibrary.shared
     @ObservedObject private var sourceShelf = LocalSourceShelf.shared
     @ObservedObject private var audiobookStore = AudiobookStore.shared
@@ -90,7 +91,7 @@ struct BookshelfView: View {
                     shelf
                 }
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(palette.base)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
@@ -274,7 +275,7 @@ struct BookshelfView: View {
                         }
                     }
                     .padding(10)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(palette.cardFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 if let continueBook, !showShelfSearch {
                     centeredColumn {
@@ -345,7 +346,7 @@ struct BookshelfView: View {
                                 Divider().padding(.leading, 86)
                             }
                         }
-                        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        .background(palette.cardFill,
                                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                 } else {
@@ -431,7 +432,7 @@ struct BookshelfView: View {
                 .font(.subheadline.weight(active ? .semibold : .regular))
                 .padding(.horizontal, 15)
                 .padding(.vertical, 8)
-                .background(active ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                .background(active ? Color.primary : palette.cardFill, in: Capsule())
                 .foregroundStyle(active ? Color(uiColor: .systemBackground) : Color.secondary)
         }
         .buttonStyle(PressableCardStyle())
@@ -984,6 +985,7 @@ private struct ContinueReadingCard: View {
     let coverURL: URL?
     let localBook: LocalBook?
     let sourceBook: LocalSourceBook?
+    @Environment(\.appPalette) private var palette
     @State private var showReader = false
     @State private var coverFrame: CGRect?
     @State private var zoomImage: UIImage?
@@ -1033,7 +1035,7 @@ private struct ContinueReadingCard: View {
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { coverFrame = $0 }
             }
             .padding(20)
-            .background(Color(uiColor: .secondarySystemGroupedBackground),
+            .background(palette.cardFill,
                         in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
         .buttonStyle(PressableCardStyle())

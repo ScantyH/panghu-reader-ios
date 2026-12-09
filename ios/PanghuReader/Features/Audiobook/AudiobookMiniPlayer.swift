@@ -5,6 +5,7 @@ struct AudiobookMiniPlayer: View {
     var onTap: () -> Void
 
     @ObservedObject private var player = AudiobookPlayer.shared
+    @Environment(\.appPalette) private var palette
 
     var body: some View {
         if let book = player.currentBook {
@@ -13,7 +14,7 @@ struct AudiobookMiniPlayer: View {
                     HStack(spacing: 10) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color(uiColor: .secondarySystemBackground))
+                                .fill(palette.cardFill)
                                 .frame(width: 36, height: 36)
                             Image(systemName: "headphones")
                                 .font(.subheadline)
@@ -56,6 +57,7 @@ struct AudiobookMiniPlayer: View {
 struct ContinueListeningCard: View {
     let book: Audiobook
     var onTap: () -> Void
+    @Environment(\.appPalette) private var palette
 
     var body: some View {
         Button(action: onTap) {
@@ -88,7 +90,7 @@ struct ContinueListeningCard: View {
                     .foregroundStyle(.accentColor)
             }
             .padding(12)
-            .background(Color(uiColor: .secondarySystemGroupedBackground),
+            .background(palette.cardFill,
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)

@@ -5,6 +5,7 @@ import SwiftUI
 /// 这里不另建 NavigationStack。
 struct SettingsSearchView: View {
     @EnvironmentObject private var session: Session
+    @Environment(\.appPalette) private var palette
     @State private var query = ""
     @State private var showSwitchServer = false
 
@@ -27,8 +28,8 @@ struct SettingsSearchView: View {
         var list: [Entry] = [
             Entry(title: "阅读外观", keywords: "外观 字体 字号 行距 段距 翻页 动画 背景 亮度 标题 简繁 加载动画 菜单",
                   icon: "textformat", section: "阅读", destination: .readerAppearance),
-            Entry(title: "App 外观", keywords: "外观 浅色 深色 跟随系统 主题 夜间",
-                  icon: "moon", section: "阅读", destination: .appAppearance),
+            Entry(title: "外观主题", keywords: "外观 主题 浅色 深色 夜间 自定义",
+                  icon: "paintpalette", section: "阅读", destination: .appAppearance),
             Entry(title: "书源管理", keywords: "书源 换源 导入书源 书源包 批量测试 扫码",
                   icon: "link", section: "阅读", destination: .sources),
             Entry(title: "书签", keywords: "书签 标记",
@@ -84,7 +85,7 @@ struct SettingsSearchView: View {
                     let rows = filteredEntries.filter { $0.section == section }
                     if !rows.isEmpty {
                         Section(section) {
-                            ForEach(rows) { entry in row(entry) }
+                            ForEach(rows) { entry in row(entry).listRowBackground(palette.cardFill) }
                         }
                     }
                 }
@@ -95,9 +96,10 @@ struct SettingsSearchView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .listRowBackground(Color.clear)
             } else {
-                ForEach(filteredEntries) { entry in row(entry) }
+                ForEach(filteredEntries) { entry in row(entry).listRowBackground(palette.cardFill) }
             }
         }
+        .appThemedList(palette: palette)
         .navigationTitle("设置搜索")
         .searchable(text: $query, prompt: "搜索设置")
         .sheet(isPresented: $showSwitchServer) {
@@ -124,7 +126,7 @@ struct SettingsSearchView: View {
     private func destination(for target: Destination) -> some View {
         switch target {
         case .account: AccountView()
-        case .appAppearance: AppAppearancePage()
+        case .appAppearance: AppThemePickerView()
         case .readerAppearance: ReaderAppearancePage()
         case .sources:
             if session.localMode { LocalSourceManagerView() } else { SourcesView() }
@@ -147,23 +149,6 @@ struct SettingsSearchView: View {
         case .diagnostics: DiagnosticsView()
         case .switchServer: ServerSwitchView()
         }
-    }
-}
-
-/// App 外观独立页：与我的页里同一份 AppStorage（跟随系统/浅色/深色）。
-private struct AppAppearancePage: View {
-    @AppStorage("app.appearance") private var appearance = "system"
-
-    var body: some View {
-        Form {
-            Picker("外观", selection: $appearance) {
-                Text("跟随系统").tag("system")
-                Text("浅色").tag("light")
-                Text("深色").tag("dark")
-            }
-            .pickerStyle(.segmented)
-        }
-        .navigationTitle("App 外观")
     }
 }
 

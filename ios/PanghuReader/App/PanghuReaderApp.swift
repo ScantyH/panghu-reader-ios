@@ -5,7 +5,10 @@ struct PanghuReaderApp: App {
     @UIApplicationDelegateAdaptor(PanghuAppDelegate.self) private var appDelegate
     @StateObject private var session = Session()
     @StateObject private var documentImport = DocumentImportCenter.shared
-    @AppStorage("app.appearance") private var appearance = "system"
+    // 1.9.110：App 全局主题跟 reader.theme 走（19 套成品 + 我的主题），
+    // 深色与否由主题的 isDark 决定；app.appearance（跟随系统/浅色/深色）退役。
+    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    @StateObject private var customThemes = CustomReaderThemeStore.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -18,12 +21,8 @@ struct PanghuReaderApp: App {
         )
     }
 
-    private var colorScheme: ColorScheme? {
-        switch appearance {
-        case "light": return .light
-        case "dark": return .dark
-        default: return nil
-        }
+    private var appPalette: AppPalette {
+        AppTheme.resolve(themeRaw: themeRaw, customThemes: customThemes.themes)
     }
 
     var body: some Scene {
@@ -37,7 +36,9 @@ struct PanghuReaderApp: App {
                 }
             }
             .environmentObject(session)
-            .preferredColorScheme(colorScheme)
+            .environment(\.appPalette, appPalette)
+            .preferredColorScheme(appPalette.isDark ? .dark : .light)
+            .tint(appPalette.accent)
             .task {
                 await session.refreshUserInfo()
                 Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }

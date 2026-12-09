@@ -6,6 +6,7 @@ struct AudiobookPlayerView: View {
 
     @ObservedObject private var store = AudiobookStore.shared
     @ObservedObject private var player = AudiobookPlayer.shared
+    @Environment(\.appPalette) private var palette
     @State private var sliderValue: Double?
 
     private var book: Audiobook? { store.book(id: bookID) }
@@ -35,7 +36,7 @@ struct AudiobookPlayerView: View {
                 VStack(spacing: 10) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color(uiColor: .secondarySystemBackground))
+                            .fill(palette.cardFill)
                             .frame(width: 180, height: 180)
                         if let url = URL(string: book.coverURL), !book.coverURL.isEmpty {
                             CoverImage(url: url, name: book.title)
@@ -196,6 +197,7 @@ struct AudiobookPlayerView: View {
             }
             .padding(16)
         }
+        .background(palette.base)
     }
 }
 

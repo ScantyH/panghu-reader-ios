@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct AudiobookListView: View {
     @ObservedObject private var store = AudiobookStore.shared
     @ObservedObject private var player = AudiobookPlayer.shared
+    @Environment(\.appPalette) private var palette
     @State private var showImporter = false
     @State private var importing = false
     @State private var importMessage: String?
@@ -37,6 +38,7 @@ struct AudiobookListView: View {
                         AudiobookRow(book: book, isPlaying: player.currentBook?.id == book.id && player.isPlaying)
                     }
                 }
+                .listRowBackground(palette.cardFill)
                 .onDelete { indexSet in
                     for index in indexSet {
                         let book = store.books[index]
@@ -51,6 +53,7 @@ struct AudiobookListView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .appThemedList(palette: palette)
         .navigationTitle("有声书")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -87,12 +90,13 @@ struct AudiobookListView: View {
 private struct AudiobookRow: View {
     let book: Audiobook
     let isPlaying: Bool
+    @Environment(\.appPalette) private var palette
 
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemBackground))
+                    .fill(palette.cardFill)
                     .frame(width: 48, height: 48)
                 if let url = URL(string: book.coverURL), !book.coverURL.isEmpty {
                     CoverImage(url: url, name: book.title)

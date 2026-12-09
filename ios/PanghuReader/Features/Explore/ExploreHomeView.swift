@@ -5,6 +5,7 @@ import SwiftUI
 /// - 三点只保留「管理书源」「书源选择」，按钮为圆形液态玻璃。
 struct ExploreHomeView: View {
     @EnvironmentObject private var session: Session
+    @Environment(\.appPalette) private var palette
     @ObservedObject private var sourceStore = OfflineSourceStore.shared
     @ObservedObject private var fileStore = LocalSourcesStore.shared
     @State private var sources: [BookSourceRow] = []
@@ -32,7 +33,7 @@ struct ExploreHomeView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 28)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(palette.base)
             .navigationBarHidden(true)
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
             .task {

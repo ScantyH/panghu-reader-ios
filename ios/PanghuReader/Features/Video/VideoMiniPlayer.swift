@@ -5,6 +5,7 @@ struct VideoMiniPlayer: View {
     var onTap: () -> Void
 
     @ObservedObject private var player = VideoPlayer.shared
+    @Environment(\.appPalette) private var palette
 
     var body: some View {
         if let series = player.currentSeries {
@@ -13,7 +14,7 @@ struct VideoMiniPlayer: View {
                     HStack(spacing: 10) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color(uiColor: .secondarySystemBackground))
+                                .fill(palette.cardFill)
                                 .frame(width: 36, height: 36)
                             Image(systemName: "film")
                                 .font(.subheadline)
@@ -64,6 +65,7 @@ struct VideoMiniPlayer: View {
 struct ContinueWatchingCard: View {
     let series: VideoSeries
     var onTap: () -> Void
+    @Environment(\.appPalette) private var palette
 
     var body: some View {
         Button(action: onTap) {
@@ -96,7 +98,7 @@ struct ContinueWatchingCard: View {
                     .foregroundStyle(.accentColor)
             }
             .padding(12)
-            .background(Color(uiColor: .secondarySystemGroupedBackground),
+            .background(palette.cardFill,
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
