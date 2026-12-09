@@ -1040,23 +1040,37 @@ struct CurlPagerView: UIViewControllerRepresentable {
         controller.delegate = context.coordinator
         controller.view.backgroundColor = UIColor(layout.palette?.base ?? layout.theme.background)
         context.coordinator.controller = controller
-        if turnMode == "fade" || turnMode == "none" {
-            // 淡入/无动画：系统手势会按滑动过渡拖页，与模式冲突。
-            // 禁掉后用离散滑动手势按模式翻页（点按分区走子页自己的
-            // tap 手势，不受影响）；curl/slide/cover 保持原生手势。
+        if ["fade", "none", "cover", "fold", "vertical", "ripple"].contains(turnMode) {
+            // 自定义过渡（1.9.97 fade/none，1.9.101 cover/fold/vertical/ripple）：
+            // 系统手势会按滑动过渡拖页，与快照编排的过渡冲突。禁掉后用离散
+            // 滑动手势按模式翻页（点按分区走子页自己的 tap 手势，不受影响）；
+            // curl/slide 保持原生手势。vertical 用上下滑，其余用左右滑。
             for recognizer in controller.gestureRecognizers ?? [] {
                 recognizer.isEnabled = false
             }
-            let swipeLeft = UISwipeGestureRecognizer(
-                target: context.coordinator, action: #selector(Coordinator.handleSwipeLeft)
-            )
-            swipeLeft.direction = .left
-            let swipeRight = UISwipeGestureRecognizer(
-                target: context.coordinator, action: #selector(Coordinator.handleSwipeRight)
-            )
-            swipeRight.direction = .right
-            controller.view.addGestureRecognizer(swipeLeft)
-            controller.view.addGestureRecognizer(swipeRight)
+            if turnMode == "vertical" {
+                let swipeUp = UISwipeGestureRecognizer(
+                    target: context.coordinator, action: #selector(Coordinator.handleSwipeUp)
+                )
+                swipeUp.direction = .up
+                let swipeDown = UISwipeGestureRecognizer(
+                    target: context.coordinator, action: #selector(Coordinator.handleSwipeDown)
+                )
+                swipeDown.direction = .down
+                controller.view.addGestureRecognizer(swipeUp)
+                controller.view.addGestureRecognizer(swipeDown)
+            } else {
+                let swipeLeft = UISwipeGestureRecognizer(
+                    target: context.coordinator, action: #selector(Coordinator.handleSwipeLeft)
+                )
+                swipeLeft.direction = .left
+                let swipeRight = UISwipeGestureRecognizer(
+                    target: context.coordinator, action: #selector(Coordinator.handleSwipeRight)
+                )
+                swipeRight.direction = .right
+                controller.view.addGestureRecognizer(swipeLeft)
+                controller.view.addGestureRecognizer(swipeRight)
+            }
         }
         context.coordinator.rebuild(pages: pages, current: currentIndex, chapterKey: chapterKey)
         let coordinator = context.coordinator
@@ -1145,6 +1159,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private var boundaryTurning = false
         private var pendingBoundary: Int?
         private var queuedTarget: Int?
+        /// 涟漪过渡的圆心（1.9.101）：点按翻页用点按位置，滑动/跨章用页中心。
+        /// ripple 分支消费后清掉；其余模式不用。
+        private var turnOrigin: CGPoint?
         /// 翻页进行中到达的重建请求：先暂存，等翻页结束再执行。
         /// 翻页中途重建会打断进行中的卷页动画、丢掉完成回调，turning
         /// 永远不复位，之后点按只进排队、画面定住，页码却照常走。
@@ -1399,14 +1416,16 @@ struct CurlPagerView: UIViewControllerRepresentable {
             vc.onDpTap = parent.onDpTap
             vc.onCardTap = parent.onCardTap
             vc.onTop3Tap = parent.onTop3Tap
-            vc.onTap = { [weak self] x in
+            vc.onTap = { [weak self] point in
                 guard let self else { return }
+                // 涟漪圆心就是点按位置；其余模式不用，留着无害。
+                self.turnOrigin = point
                 let width = self.controller?.view.bounds.width ?? 1
                 let logical = self.queuedTarget ?? self.current
-                if x < width * 0.3 {
+                if point.x < width * 0.3 {
                     if logical > 0 { self.go(to: logical - 1) }
                     else { self.performBoundaryTurn(forward: false) }
-                } else if x > width * 0.7 {
+                } else if point.x > width * 0.7 {
                     if logical + 1 < self.pageList.count { self.go(to: logical + 1) }
                     else { self.performBoundaryTurn(forward: true) }
                 } else {
@@ -1446,8 +1465,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
             startGo(to: target)
         }
 
-        /// 按当前翻页方式执行一次页面切换（1.9.97）：curl/slide/cover 用系统
+        /// 按当前翻页方式执行一次页面切换（1.9.97）：curl/slide 用系统
         /// 动画；fade 先瞬切、再把旧页快照淡出（0.25 秒）；none 瞬切。
+        /// 1.9.101：cover/fold/vertical/ripple 走快照编排（customTurn）——
+        /// 旧页快照盖住当前画面、瞬切到新页，再在快照层上做过渡动画，
+        /// 动画结束撤掉快照，底下就是一模一样的新页，不闪。
         /// completion 与 setViewControllers 同口径（是否完成）。
         private func animateTurn(
             to targetVC: UIViewController,
@@ -1455,33 +1477,176 @@ struct CurlPagerView: UIViewControllerRepresentable {
             completion: @escaping (Bool) -> Void
         ) {
             guard let controller else { completion(false); return }
-            guard parent.turnMode == "fade" else {
+            switch parent.turnMode {
+            case "fade":
+                let snapshot = controller.view.snapshotView(afterScreenUpdates: false)
+                controller.setViewControllers([targetVC], direction: direction, animated: false)
+                guard let snapshot else { completion(true); return }
+                snapshot.frame = controller.view.bounds
+                snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                controller.view.addSubview(snapshot)
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut], animations: {
+                    snapshot.alpha = 0
+                }, completion: { _ in
+                    snapshot.removeFromSuperview()
+                    completion(true)
+                })
+            case "cover", "fold", "vertical", "ripple":
+                customTurn(to: targetVC, direction: direction, completion: completion)
+            default:
                 controller.setViewControllers(
                     [targetVC], direction: direction,
                     animated: parent.turnMode != "none", completion: completion
                 )
+            }
+        }
+
+        /// 自定义过渡的快照编排（1.9.101）：先把旧页快照盖在画面上、瞬切
+        /// 到新页（底下已是新页，快照盖着看不见），再按模式在快照层上做
+        /// 动画，结束撤掉快照。旧页快照拿不到时直接完成——新页已就位。
+        /// cover：新页从右侧（前进）/左侧（后退）盖进来，旧页静止；
+        /// vertical：新页从下方（前进）/上方（后退）盖进来；
+        /// fold：旧页绕近侧边沿 3D 折过去并淡出，新页随折叠露出；
+        /// ripple：新页从点按处（滑动/跨章用页中心）圆形涟漪展开。
+        private func customTurn(
+            to targetVC: UIViewController,
+            direction: UIPageViewController.NavigationDirection,
+            completion: @escaping (Bool) -> Void
+        ) {
+            guard let controller else { completion(false); return }
+            let bounds = controller.view.bounds
+            let mode = parent.turnMode
+            let forward = direction == .forward
+            // 尺寸异常时不做动画，直接瞬切，避免快照错位。
+            guard bounds.width > 1, bounds.height > 1 else {
+                controller.setViewControllers([targetVC], direction: direction, animated: false) { _ in completion(true) }
                 return
             }
-            let snapshot = controller.view.snapshotView(afterScreenUpdates: false)
+            guard let oldSnapshot = controller.view.snapshotView(afterScreenUpdates: false) else {
+                controller.setViewControllers([targetVC], direction: direction, animated: false) { _ in completion(true) }
+                return
+            }
             controller.setViewControllers([targetVC], direction: direction, animated: false)
-            guard let snapshot else { completion(true); return }
-            snapshot.frame = controller.view.bounds
-            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            controller.view.addSubview(snapshot)
-            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut], animations: {
-                snapshot.alpha = 0
-            }, completion: { _ in
-                snapshot.removeFromSuperview()
+            oldSnapshot.frame = bounds
+            oldSnapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            controller.view.addSubview(oldSnapshot)
+
+            switch mode {
+            case "cover", "vertical":
+                // 新页快照从屏外滑到 0 盖进来，旧页静止在底下被盖住。
+                guard let newSnapshot = controller.view.snapshotView(afterScreenUpdates: true) else {
+                    oldSnapshot.removeFromSuperview()
+                    completion(true)
+                    return
+                }
+                newSnapshot.frame = bounds
+                newSnapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                if mode == "cover" {
+                    newSnapshot.frame.origin.x = forward ? bounds.width : -bounds.width
+                } else {
+                    newSnapshot.frame.origin.y = forward ? bounds.height : -bounds.height
+                }
+                controller.view.addSubview(newSnapshot)
+                UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseOut], animations: {
+                    newSnapshot.frame.origin = .zero
+                }, completion: { _ in
+                    newSnapshot.removeFromSuperview()
+                    oldSnapshot.removeFromSuperview()
+                    completion(true)
+                })
+            case "fold":
+                // 旧页绕近侧边沿折过去：绕左沿（前进）/右沿（后退）做 3D
+                // 旋转 + 淡出，底下新页随折叠露出。模型值先置到终态，
+                // 动画被打断时图层也停在终态，不会弹回旧页。
+                let layer = oldSnapshot.layer
+                layer.anchorPoint = CGPoint(x: forward ? 0 : 1, y: 0.5)
+                layer.position = CGPoint(x: forward ? 0 : bounds.width, y: bounds.height / 2)
+                var from = CATransform3DIdentity
+                from.m34 = -1 / 800
+                var to = CATransform3DIdentity
+                to.m34 = -1 / 800
+                to = CATransform3DRotate(to, forward ? -1.31 : 1.31, 0, 1, 0)
+                layer.transform = to
+                layer.opacity = 0
+                let foldAnimation = CABasicAnimation(keyPath: "transform")
+                foldAnimation.fromValue = from
+                foldAnimation.toValue = to
+                foldAnimation.duration = 0.35
+                foldAnimation.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                let fadeAnimation = CABasicAnimation(keyPath: "opacity")
+                fadeAnimation.fromValue = 1
+                fadeAnimation.toValue = 0
+                fadeAnimation.duration = 0.35
+                fadeAnimation.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                CATransaction.begin()
+                CATransaction.setCompletionBlock {
+                    oldSnapshot.removeFromSuperview()
+                    completion(true)
+                }
+                layer.add(foldAnimation, forKey: "fold")
+                layer.add(fadeAnimation, forKey: "foldFade")
+                CATransaction.commit()
+            case "ripple":
+                // 新页快照盖圆形遮罩，圆半径从 1 扩到盖住全屏，旧页在圆外被盖住。
+                guard let newSnapshot = controller.view.snapshotView(afterScreenUpdates: true) else {
+                    oldSnapshot.removeFromSuperview()
+                    completion(true)
+                    return
+                }
+                newSnapshot.frame = bounds
+                newSnapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                let origin = turnOrigin ?? CGPoint(x: bounds.midX, y: bounds.midY)
+                turnOrigin = nil
+                let maxRadius = max(
+                    hypot(origin.x, origin.y),
+                    hypot(bounds.width - origin.x, origin.y),
+                    hypot(origin.x, bounds.height - origin.y),
+                    hypot(bounds.width - origin.x, bounds.height - origin.y)
+                )
+                let mask = CAShapeLayer()
+                mask.path = UIBezierPath(
+                    arcCenter: origin, radius: maxRadius,
+                    startAngle: 0, endAngle: .pi * 2, clockwise: true
+                ).cgPath
+                newSnapshot.layer.mask = mask
+                controller.view.addSubview(newSnapshot)
+                let rippleAnimation = CABasicAnimation(keyPath: "path")
+                rippleAnimation.fromValue = UIBezierPath(
+                    arcCenter: origin, radius: 1,
+                    startAngle: 0, endAngle: .pi * 2, clockwise: true
+                ).cgPath
+                rippleAnimation.toValue = mask.path
+                rippleAnimation.duration = 0.45
+                rippleAnimation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                CATransaction.begin()
+                CATransaction.setCompletionBlock {
+                    newSnapshot.removeFromSuperview()
+                    oldSnapshot.removeFromSuperview()
+                    completion(true)
+                }
+                mask.add(rippleAnimation, forKey: "ripple")
+                CATransaction.commit()
+            default:
+                oldSnapshot.removeFromSuperview()
                 completion(true)
-            })
+            }
         }
 
         /// fade/none 模式的离散滑动：系统手势已禁用，左滑下一页、右滑
         /// 上一页，走到边界时走跨章翻页（与点按分区同口径）。
+        /// 1.9.101：cover/fold/ripple 同样走左右滑；vertical 走上下滑。
         @objc func handleSwipeLeft() { swipeTurn(forward: true) }
         @objc func handleSwipeRight() { swipeTurn(forward: false) }
 
+        /// vertical 模式的离散滑动：上滑下一页、下滑上一页。
+        @objc func handleSwipeUp() { swipeTurn(forward: true) }
+        @objc func handleSwipeDown() { swipeTurn(forward: false) }
+
         private func swipeTurn(forward: Bool) {
+            // 涟漪圆心：滑动没有点按位置，用页中心。
+            if let view = controller?.view {
+                turnOrigin = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            }
             let logical = queuedTarget ?? current
             if forward {
                 if logical + 1 < pageList.count { go(to: logical + 1) }
@@ -1659,7 +1824,7 @@ private final class CurlTextPageController: UIViewController {
     let page: CurlPage
     private let layout: CurlChapterLayout
     private let pageView: CurlTextPageView
-    var onTap: ((CGFloat) -> Void)?
+    var onTap: ((CGPoint) -> Void)?
     var onDpTap: ((Int, Int) -> Void)?
     var onCardTap: ((Int) -> Void)?
     /// 章末 Top-3 卡片整卡一个动作：点任意处进全章扁平列表。
@@ -1723,6 +1888,6 @@ private final class CurlTextPageController: UIViewController {
             }
         }
 
-        onTap?(point.x)
+        onTap?(point)
     }
 }

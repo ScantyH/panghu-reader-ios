@@ -65,11 +65,16 @@ struct ReaderDisplayPanel: View {
     }
 
     private let backgrounds: [ReaderTheme] = [.paper, .paper1, .paper2, .mist, .leaf, .white, .green, .gray, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
+    /// 1.9.97 第一批 slide/fade/none；1.9.101 第二批 fold/vertical/ripple，
+    /// 九种翻页方式齐了（模板 Cay 的 pageMode 九种同款）。
     private let turnModes: [(id: String, title: String, icon: String)] = [
-        ("cover", "覆盖", "rectangle.on.rectangle"),
-        ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),
-        ("fade", "淡入", "rectangle.dashed"),
         ("curl", "仿真", "book.pages"),
+        ("slide", "滑动", "rectangle.portrait.and.arrow.forward"),
+        ("cover", "覆盖", "rectangle.on.rectangle"),
+        ("fold", "折叠", "rectangle.stack"),
+        ("vertical", "上下", "arrow.up.and.down.square"),
+        ("ripple", "涟漪", "water.waves"),
+        ("fade", "淡入", "rectangle.dashed"),
         ("scroll", "滚动", "arrow.up.and.down"),
         ("none", "无动", "rectangle"),
     ]
@@ -661,7 +666,8 @@ struct ReaderDisplayPanel: View {
 
     private var turnPicker: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 8) {
+            // 1.9.101：九种方式一排六个太挤，改三列网格（3×3）。
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(turnModes, id: \.id) { mode in
                     Button {
                         withAnimation(.easeInOut(duration: 0.15)) { turnMode = mode.id }
@@ -678,10 +684,22 @@ struct ReaderDisplayPanel: View {
                     .buttonStyle(.plain)
                 }
             }
-            Text("当前模式按整屏翻页；左右滑动或点击左右三分之一区域翻页，点击中间区域打开菜单。")
+            Text(turnModeHint)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// 翻页方式提示：vertical 用上下滑，滚动是连续滚动，其余按整屏翻页。
+    private var turnModeHint: String {
+        switch turnMode {
+        case "vertical":
+            return "当前模式按整屏翻页；上下滑动或点击左右三分之一区域翻页，点击中间区域打开菜单。"
+        case "scroll":
+            return "当前模式为连续滚动；上下滑动浏览，点击左右三分之一区域跳到上一章/下一章，点击中间区域打开菜单。"
+        default:
+            return "当前模式按整屏翻页；左右滑动或点击左右三分之一区域翻页，点击中间区域打开菜单。"
         }
     }
 
