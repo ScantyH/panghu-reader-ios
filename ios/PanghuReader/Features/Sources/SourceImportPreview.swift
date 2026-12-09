@@ -98,7 +98,7 @@ struct SourceImportPreview: View {
                 }
 
                 if !attachedRules.isEmpty {
-                    Section("附带的替换规则（\(attachedRules.count) 条）") {
+                    Section {
                         Toggle("同时导入附带的替换规则", isOn: $importRules)
                         ForEach(attachedRules) { rule in
                             VStack(alignment: .leading, spacing: 2) {
@@ -109,6 +109,8 @@ struct SourceImportPreview: View {
                                     .lineLimit(1)
                             }
                         }
+                    } header: {
+                        Text("附带的替换规则（\(attachedRules.count) 条）")
                     } footer: {
                         Text("只导入本机没有的规则，同名规则不覆盖已有规则。")
                     }

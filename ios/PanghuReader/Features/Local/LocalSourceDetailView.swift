@@ -51,13 +51,15 @@ struct LocalSourceDetailView: View {
             }
 
             if !extensionItems.isEmpty {
-                Section("扩展") {
+                Section {
                     ForEach(extensionItems) { item in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title).font(.caption2).foregroundStyle(.secondary)
                             Text(item.value).font(.caption).textSelection(.enabled)
                         }
                     }
+                } header: {
+                    Text("扩展")
                 } footer: {
                     Text("书源自带内容，随源导入导出；只展示，不改书源解析规则。")
                 }
