@@ -40,6 +40,7 @@ final class AudiobookPlayer: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
+    private var exclusivityObserver: NSObjectProtocol?
     private var sleepTask: Task<Void, Never>?
     private var sleepEndsAt: Date?
     private var sleepTicker: Task<Void, Never>?
@@ -65,6 +66,11 @@ final class AudiobookPlayer: ObservableObject {
         ) { [weak self] notification in
             Task { @MainActor in self?.handleInterruption(notification: notification) }
         }
+        exclusivityObserver = NotificationCenter.default.addObserver(
+            forName: .mediaPlaybackBegan, object: nil, queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor in self?.handleOtherPlaybackBegan(notification: notification) }
+        }
         setupRemoteCommands()
     }
 
@@ -72,6 +78,7 @@ final class AudiobookPlayer: ObservableObject {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+        if let exclusivityObserver { NotificationCenter.default.removeObserver(exclusivityObserver) }
     }
 
     // MARK: - 播放控制
@@ -100,6 +107,7 @@ final class AudiobookPlayer: ObservableObject {
             activateSession()
             player.rate = Float(rate)
             isPlaying = true
+            MediaPlaybackCoordinator.postBegan(.audiobook)
             updateNowPlaying()
         } else if let book = currentBook {
             resume(book: book)
@@ -227,6 +235,7 @@ final class AudiobookPlayer: ObservableObject {
         }
         player.rate = Float(rate)
         isPlaying = true
+        MediaPlaybackCoordinator.postBegan(.audiobook)
         updateNowPlaying()
     }
 
@@ -279,6 +288,13 @@ final class AudiobookPlayer: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: typeValue),
               type == .began else { return }
         if isPlaying { pause() }
+    }
+
+    /// 听书或视频开始播：有声书暂停（只停声音，不清进度）。
+    private func handleOtherPlaybackBegan(notification: Notification) {
+        guard let kind = MediaPlaybackCoordinator.kind(from: notification),
+              kind != .audiobook, isPlaying else { return }
+        pause()
     }
 
     private func saveProgressNow() {

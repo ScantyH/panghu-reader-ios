@@ -68,6 +68,11 @@ struct MeView: View {
                         Label("有声书", systemImage: "headphones")
                     }
                     NavigationLink {
+                        VideoListView()
+                    } label: {
+                        Label("视频", systemImage: "film")
+                    }
+                    NavigationLink {
                         if session.localMode { LocalReplaceRulesView() } else { ReplaceRulesView() }
                     } label: {
                         Label("替换规则", systemImage: "wand.and.stars")

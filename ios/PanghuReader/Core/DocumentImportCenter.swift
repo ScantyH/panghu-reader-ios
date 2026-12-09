@@ -26,6 +26,17 @@ final class DocumentImportCenter: ObservableObject {
         lastAt = now
 
         let ext = url.pathExtension.lowercased()
+        // 视频文件 → 导入视频。
+        if VideoStore.videoExtensions.contains(ext) {
+            Task {
+                if let item = await VideoStore.shared.importVideoFiles([url]) {
+                    message = "已导入视频《\(item.title)》，共 \(item.episodes.count) 集"
+                } else {
+                    message = "导入视频失败"
+                }
+            }
+            return
+        }
         // 音频文件 → 导入有声书。
         if AudiobookStore.audioExtensions.contains(ext) {
             Task {

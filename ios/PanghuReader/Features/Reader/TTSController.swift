@@ -87,6 +87,7 @@ final class TTSController: NSObject, ObservableObject {
     private var activeKind: TTSEngineKind = .edge
     private var sleepTask: Task<Void, Never>?
     private var sleepFired = false
+    private var exclusivityObserver: NSObjectProtocol?
 
     override init() {
         super.init()
@@ -106,6 +107,15 @@ final class TTSController: NSObject, ObservableObject {
         continuousReading = defaults.object(forKey: "tts.continuousReading") as? Bool ?? true
         stopAtChapterEnd = defaults.object(forKey: "tts.stopAtChapterEnd") as? Bool ?? false
         sleepMinutes = defaults.integer(forKey: "tts.sleepMinutes")
+        exclusivityObserver = NotificationCenter.default.addObserver(
+            forName: .mediaPlaybackBegan, object: nil, queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor in self?.handleOtherPlaybackBegan(notification: notification) }
+        }
+    }
+
+    deinit {
+        if let exclusivityObserver { NotificationCenter.default.removeObserver(exclusivityObserver) }
     }
 
     func start(texts: [String]) {
@@ -133,6 +143,7 @@ final class TTSController: NSObject, ObservableObject {
         generation += 1
         speaking = true
         paused = false
+        MediaPlaybackCoordinator.postBegan(.tts)
         activateSession()
         startEngine(kind: engineKind, from: 0)
         restartSleepTimerIfNeeded()
@@ -287,6 +298,13 @@ final class TTSController: NSObject, ObservableObject {
         currentParagraphIndex = nil
         currentQueuePosition = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// 有声书或视频开始播：听书停掉（队列清掉，下次从头 start）。
+    private func handleOtherPlaybackBegan(notification: Notification) {
+        guard let kind = MediaPlaybackCoordinator.kind(from: notification),
+              kind != .tts, speaking else { return }
+        stop()
     }
 
     private func restartSleepTimerIfNeeded() {

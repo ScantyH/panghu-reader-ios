@@ -6,7 +6,9 @@ struct BookshelfView: View {
     @ObservedObject private var library = LocalLibrary.shared
     @ObservedObject private var sourceShelf = LocalSourceShelf.shared
     @ObservedObject private var audiobookStore = AudiobookStore.shared
+    @ObservedObject private var videoStore = VideoStore.shared
     @State private var showAudiobookPlayer = false
+    @State private var showVideoPlayer = false
     @State private var books: [Book] = []
     @State private var groups: [BookGroup] = []
     @AppStorage("shelf.activeGroup") private var activeGroup = 0
@@ -151,6 +153,13 @@ struct BookshelfView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showVideoPlayer) {
+                if let item = videoStore.continueWatchingSeries {
+                    NavigationStack {
+                        VideoPlayerView(seriesID: item.id)
+                    }
+                }
+            }
             .alert("提示", isPresented: Binding(
                 get: { updateMessage != nil },
                 set: { if !$0 { updateMessage = nil } }
@@ -252,6 +261,11 @@ struct BookshelfView: View {
                 if let audiobook = audiobookStore.continueListeningBook, !showShelfSearch {
                     ContinueListeningCard(book: audiobook) {
                         showAudiobookPlayer = true
+                    }
+                }
+                if let video = videoStore.continueWatchingSeries, !showShelfSearch {
+                    ContinueWatchingCard(series: video) {
+                        showVideoPlayer = true
                     }
                 }
                 groupChips
