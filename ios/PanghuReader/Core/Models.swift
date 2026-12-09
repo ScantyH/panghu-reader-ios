@@ -726,6 +726,12 @@ struct ExploreKind: Identifiable, Decodable, Hashable {
     let url: String
     var id: String { url.isEmpty ? title : url }
 
+    /// 1.9.99：缓存快照还原用；Decodable init 会压掉系统合成的 memberwise init。
+    init(title: String, url: String) {
+        self.title = title
+        self.url = url
+    }
+
     enum CodingKeys: String, CodingKey { case title, url }
 
     init(from decoder: Decoder) throws {

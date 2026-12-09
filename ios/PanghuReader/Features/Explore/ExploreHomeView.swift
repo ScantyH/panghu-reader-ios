@@ -12,6 +12,8 @@ struct ExploreHomeView: View {
     @State private var showSearchSheet = false
     @State private var showSourcesSheet = false
     @State private var showBundlePicker = false
+    /// 1.9.99：第 13 条，发现页内容流（一个书源 + 一个分类的三列网格）。
+    @StateObject private var feed = ExploreFeedLoader()
     @AppStorage("search.selectedSources") private var selectedSources = ""
     @AppStorage("local.search.selectedSources") private var localSelectedSources = ""
 
@@ -20,6 +22,9 @@ struct ExploreHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
+                    ExploreFeedSection(loader: feed) {
+                        Task { await reloadFeed(forceRefresh: true) }
+                    }
                 }
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
@@ -27,8 +32,18 @@ struct ExploreHomeView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationBarHidden(true)
-            .task { await load() }
-            .refreshable { await load() }
+            .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+            .task {
+                await load()
+                await reloadFeed()
+            }
+            .refreshable {
+                await load()
+                await reloadFeed(forceRefresh: true)
+            }
+            .onChange(of: selectedSources) { Task { await reloadFeed() } }
+            .onChange(of: localSelectedSources) { Task { await reloadFeed() } }
+            .onChange(of: sourceStore.sources) { Task { await reloadFeed() } }
             .sheet(isPresented: $showSearchSheet) {
                 NavigationStack {
                     if session.localMode {
@@ -134,5 +149,19 @@ struct ExploreHomeView: View {
         loading = true
         sources = (try? await client.sourceList()) ?? []
         loading = false
+    }
+
+    /// 1.9.99：发现页内容流加载。书源列表（后端）与本地书源（sourceStore）
+    /// 由调用方现取现传；换书源选择、书源到货都会触发，不用手动刷新。
+    private func reloadFeed(forceRefresh: Bool = false) async {
+        await feed.load(
+            localMode: session.localMode,
+            client: session.client,
+            backendSources: sources,
+            selectedBackendRaw: selectedSources,
+            localSources: sourceStore.sources,
+            selectedLocalRaw: localSelectedSources,
+            forceRefresh: forceRefresh
+        )
     }
 }
