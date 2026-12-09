@@ -223,7 +223,7 @@ private struct AudiobookEpisodeRow: View {
                         .foregroundStyle(.green)
                 } else if isCurrent {
                     Image(systemName: isPlaying ? "waveform" : "play.circle.fill")
-                        .foregroundStyle(.accentColor)
+                        .foregroundStyle(Color.accentColor)
                 } else {
                     Text("\(index + 1)")
                         .font(.subheadline)

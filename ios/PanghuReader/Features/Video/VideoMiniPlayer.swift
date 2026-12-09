@@ -82,7 +82,7 @@ struct ContinueWatchingCard: View {
                     HStack(spacing: 6) {
                         Text("继续看")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.accentColor)
+                            .foregroundStyle(Color.accentColor)
                         Text(series.title)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
@@ -95,7 +95,7 @@ struct ContinueWatchingCard: View {
                 }
                 Spacer()
                 Image(systemName: "play.fill")
-                    .foregroundStyle(.accentColor)
+                    .foregroundStyle(Color.accentColor)
             }
             .padding(12)
             .background(palette.cardFill,
