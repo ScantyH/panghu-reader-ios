@@ -537,8 +537,13 @@ struct BookshelfView: View {
         } else {
             NavigationLink(value: book) {
                 content.overlay(alignment: .topLeading) {
-                    if book.hasUpdate, book.newChapterCount > 0 {
-                        Text("更新 \(book.newChapterCount)")
+                    // 1.9.112（第 1 条）：有更新就标，不再要求 newChapterCount > 0——
+                    // 后端只给 hasUpdate、不给章节数时原来什么都不显示。
+                    // 文案：有章节数显示“更新 N”，没数只显示“有更新”。
+                    // 标记只由服务端同步结果决定，App 侧不改它：点进详情、
+                    // 回书架都不会消，只在服务端再次同步无更新时消。
+                    if book.hasUpdate {
+                        Text(book.newChapterCount > 0 ? "更新 \(book.newChapterCount)" : "有更新")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 6)
@@ -1099,6 +1104,15 @@ private struct BookCard: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            // 1.9.112（第 1 条）：网格卡片补“最新：”更新行，有更新时紫色；
+            // 列表行 1.9.96 已有。只在有更新且有最新章标题时显示，没更新
+            // 的卡片高度不变；有更新的卡片多一行，所在行会变高。
+            if book.hasUpdate, !book.latestChapterTitle.isEmpty {
+                Text("最新：\(book.latestChapterTitle)")
+                    .font(.caption2)
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
+            }
             if book.totalChapterNum > 0 {
                 ShelfProgressView(value: book.progressFraction, style: progressStyle)
                 if progressStyle == "bar" {
