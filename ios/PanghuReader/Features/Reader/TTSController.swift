@@ -4,13 +4,21 @@ import Foundation
 /// 朗读引擎种类。
 enum TTSEngineKind: String, CaseIterable {
     case edge = "edge"      // 在线语音（微软自然语音）
+    case http = "http"      // HTTP 语音（用户填的语音服务地址）
+    case custom = "custom"  // 自定义语音（地址 + 请求模板）
+    case mimo = "mimo"      // MiMo 语音（小米 MiMo）
     case system = "system"  // 系统语音
     var displayName: String {
         switch self {
         case .edge: return "在线语音"
+        case .http: return "HTTP 语音"
+        case .custom: return "自定义语音"
+        case .mimo: return "MiMo 语音"
         case .system: return "系统语音"
         }
     }
+    /// 需要联网的引擎：失败时统一回落系统语音。
+    var isOnlineEngine: Bool { self != .system }
 }
 
 /// 朗读总控：选引擎、排队、发布朗读状态、失败回落、定时与续读。
@@ -189,11 +197,11 @@ final class TTSController: NSObject, ObservableObject {
         startEngine(kind: activeKind, from: pos)
     }
 
-    /// 回落后手动重试在线语音。
+    /// 回落后手动重试在线语音（用当前选的在线引擎，不是只重试 Edge）。
     func retryOnlineVoice() {
-        guard speaking else { return }
+        guard speaking, engineKind.isOnlineEngine else { return }
         usingFallback = false
-        restartFromCurrentParagraph(with: .edge)
+        restartFromCurrentParagraph(with: engineKind)
     }
 
     private func restartFromCurrentParagraph(with kind: TTSEngineKind) {
@@ -225,6 +233,42 @@ final class TTSController: NSObject, ObservableObject {
             engine.dialogueDistinction = dialogueDistinction
             engine.prefetchNext = prefetchNext
             return engine
+        case .http:
+            let config = TTSServiceStore.loadHttp()
+            let engine = HTTPAudioTTSEngine()
+            engine.rate = rate
+            engine.voice = config.voice
+            engine.dialogueVoice = config.dialogueVoice
+            engine.dialogueDistinction = dialogueDistinction
+            engine.prefetchNext = prefetchNext
+            engine.fetcher = { text, voice, _ in
+                try await HttpTTSClient.fetchAudio(text: text, voice: voice, config: config)
+            }
+            return engine
+        case .custom:
+            let config = TTSServiceStore.loadCustom()
+            let engine = HTTPAudioTTSEngine()
+            engine.rate = rate
+            engine.voice = config.voice
+            engine.dialogueVoice = config.dialogueVoice
+            engine.dialogueDistinction = dialogueDistinction
+            engine.prefetchNext = prefetchNext
+            engine.fetcher = { text, voice, rate in
+                try await CustomTTSClient.fetchAudio(text: text, voice: voice, config: config, rate: rate)
+            }
+            return engine
+        case .mimo:
+            let config = TTSServiceStore.loadMiMo()
+            let engine = HTTPAudioTTSEngine()
+            engine.rate = rate
+            engine.voice = config.voice
+            engine.dialogueVoice = config.dialogueVoice.isEmpty ? config.voice : config.dialogueVoice
+            engine.dialogueDistinction = dialogueDistinction
+            engine.prefetchNext = prefetchNext
+            engine.fetcher = { text, voice, _ in
+                try await MiMoTTSClient.fetchAudio(text: text, voice: voice, config: config)
+            }
+            return engine
         case .system:
             let engine = SystemTTSEngine()
             engine.rate = rate
@@ -243,6 +287,12 @@ final class TTSController: NSObject, ObservableObject {
             edge.dialogueVoiceName = dialogueVoiceName
             edge.dialogueDistinction = dialogueDistinction
             edge.prefetchNext = prefetchNext
+        } else if let http = engine as? HTTPAudioTTSEngine {
+            // 三路共用：语速、预载、对话区分实时同步；音色与地址是创建时读的快照，
+            // 换配置后从下一段起用新引擎（engineKind 不变时下次 start 生效）。
+            http.rate = rate
+            http.dialogueDistinction = dialogueDistinction
+            http.prefetchNext = prefetchNext
         } else if let system = engine as? SystemTTSEngine {
             system.rate = rate
             system.voiceIdentifier = voiceIdentifier
@@ -273,7 +323,7 @@ final class TTSController: NSObject, ObservableObject {
 
     private func engineFailed(_ error: Error, at index: Int) {
         guard speaking else { return }
-        if activeKind == .edge, !usingFallback {
+        if activeKind.isOnlineEngine, !usingFallback {
             // 在线语音失败：回落系统语音，从失败段继续读。
             usingFallback = true
             lastError = "在线语音不可用，已切换系统语音"

@@ -4,6 +4,7 @@ import SwiftUI
 /// 替代原来的 TTSControlView 简单浮层。
 struct TTSPlayerView: View {
     @ObservedObject var tts: TTSController
+    @StateObject private var serviceStore = TTSServiceStore()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -110,12 +111,14 @@ struct TTSPlayerView: View {
                     // 引擎与音色
                     VStack(alignment: .leading, spacing: 10) {
                         Text("语音").font(.caption).foregroundStyle(.secondary)
-                        Picker("语音", selection: $tts.engineKind) {
-                            ForEach(TTSEngineKind.allCases, id: \.self) { kind in
-                                Text(kind.displayName).tag(kind)
+                        LabeledPickerRow(label: "引擎") {
+                            Picker("引擎", selection: $tts.engineKind) {
+                                ForEach(TTSEngineKind.allCases, id: \.self) { kind in
+                                    Text(kind.displayName).tag(kind)
+                                }
                             }
+                            .pickerStyle(.menu)
                         }
-                        .pickerStyle(.segmented)
                         if tts.engineKind == .edge {
                             LabeledPickerRow(label: "在线音色") {
                                 Picker("在线音色", selection: $tts.edgeVoiceName) {
@@ -133,6 +136,27 @@ struct TTSPlayerView: View {
                                 }
                                 .pickerStyle(.menu)
                             }
+                        } else if tts.engineKind == .http {
+                            serviceConfigRow(
+                                title: "HTTP 语音",
+                                configured: serviceStore.http.isConfigured,
+                                detail: serviceStore.http.urlTemplate.isEmpty
+                                    ? "未配置服务地址" : serviceStore.http.urlTemplate
+                            )
+                        } else if tts.engineKind == .custom {
+                            serviceConfigRow(
+                                title: "自定义语音",
+                                configured: serviceStore.custom.isConfigured,
+                                detail: serviceStore.custom.url.isEmpty
+                                    ? "未配置服务地址" : serviceStore.custom.url
+                            )
+                        } else if tts.engineKind == .mimo {
+                            serviceConfigRow(
+                                title: "MiMo 语音",
+                                configured: serviceStore.mimo.isConfigured,
+                                detail: serviceStore.mimo.apiKey.isEmpty
+                                    ? "未填写 API Key" : "\(serviceStore.mimo.model) · \(serviceStore.mimo.voice)"
+                            )
                         } else {
                             LabeledPickerRow(label: "系统音色") {
                                 Picker("系统音色", selection: Binding(
@@ -178,14 +202,16 @@ struct TTSPlayerView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("听书设置").font(.caption).foregroundStyle(.secondary)
                         Toggle("对话区分（对话换音色）", isOn: $tts.dialogueDistinction)
-                        if tts.engineKind == .edge {
+                        if tts.engineKind.isOnlineEngine {
                             Toggle("预载下一段", isOn: $tts.prefetchNext)
                         }
                         Toggle("去静音段落（只含标点的段不读）", isOn: $tts.skipSilence)
                         Toggle("跟读高亮（读到哪段亮哪段）", isOn: $tts.followReading)
                     }
 
-                    Text("在线语音由微软提供，需联网；无网或失败时自动回落系统语音。锁屏后仍会继续播放。")
+                    Text(tts.engineKind == .system
+                         ? "系统语音无需联网。锁屏后仍会继续播放。"
+                         : "在线语音需联网；无网或失败时自动回落系统语音。锁屏后仍会继续播放。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -200,6 +226,25 @@ struct TTSPlayerView: View {
             }
         }
         .presentationDetents([.large])
+        .onAppear { serviceStore.reload() }
+    }
+
+    /// 三路新引擎的配置状态行：没配好时提示去配置，配好了显示当前地址/模型。
+    @ViewBuilder
+    private func serviceConfigRow(title: String, configured: Bool, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.caption)
+                Spacer()
+                NavigationLink("配置…") { TTSServiceSettingsView() }
+                    .font(.subheadline)
+            }
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(configured ? .secondary : .red)
+                .lineLimit(1)
+        }
     }
 }
 
