@@ -358,21 +358,25 @@ enum ReaderCache {
         guard let data = try? Data(contentsOf: target),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let text = object["text"] as? String, !text.isEmpty else { return nil }
-        // 写入时间超过 7 天即过期：书源可能已修订正文（标题不变），不能永久读旧文。
-        // 旧版本缓存没有 savedAt，退回文件修改时间判断；都拿不到才视为有效。
-        var savedAt = object["savedAt"] as? TimeInterval
-        if savedAt == nil,
-           let mtime = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date {
-            savedAt = mtime.timeIntervalSince1970
-        }
-        if let savedAt, Date().timeIntervalSince1970 - savedAt > staleAfter {
-            try? FileManager.default.removeItem(at: target)
-            forgetKey(key)
-            return nil
-        }
+        // 1.9.89 正文先上屏：盘上有就上屏，不再按 7 天过期删除；过期正文
+        // 由开读后的后台静默刷新负责更新（见 refreshChapterTextSilentlyIfStale），
+        // 绝不为等新文而挡住开读。
         let title = object["title"] as? String ?? ""
         rememberKey(key, cost: text.utf8.count, object: ChapterBox(title: title, text: text))
         return (title, text)
+    }
+
+    /// 章节缓存的写入时间（秒）：用于判断盘上正文是否过期、要不要后台静默刷新。
+    /// 读不到时间戳时返回 nil（视为不旧，不触发刷新）。
+    static func chapterCacheSavedAt(bookUrl: String, index: Int, convert: String = "") -> TimeInterval? {
+        let target = file(chapterParts(bookUrl: bookUrl, index: index, convert: convert))
+        guard let data = try? Data(contentsOf: target),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let savedAt = object["savedAt"] as? TimeInterval { return savedAt }
+        if let mtime = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date {
+            return mtime.timeIntervalSince1970
+        }
+        return nil
     }
 
     /// PF-18：空结果也写缓存（带时间戳，见 dpEmptyTTL），下次进章命中

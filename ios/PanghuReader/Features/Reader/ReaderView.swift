@@ -83,8 +83,8 @@ struct ReaderView: View {
     @State private var index = 0
     @State private var paragraphs: [String] = []
     @State private var loading = true
-    /// 原子组装进行中：正文已到手，段评/热评/卡片图还没齐。
-    /// 此时界面停在旧章（半透明），叠一个转圈提示，不让人以为卡住了。
+    /// 旧章遮罩：正文已到手、评论还没齐时界面停在旧章（半透明）叠转圈。
+    /// 1.9.89 正文先上屏后不再置起，只保留抢占时清掉它的复位（见 loadChapter）。
     @State private var assemblingChapter = false
     @State private var error: String?
     @State private var showTOC = false
@@ -150,7 +150,7 @@ struct ReaderView: View {
     @State private var localPrewarmedTextHash: [String: String] = [:]
     /// PF-03：loadChapter 发起正文的同时并行发出的段评请求句柄；
     /// refreshParagraphComments 优先消费它，不再等正文回来才发段评。
-    @State private var dpFetchTask: Task<DpCommentsResult?, Never>?
+    @State private var dpFetchTask: Task<DpCommentsResult?, Error>?
     @State private var dpFetchChapter = -1
     /// PF-27：段评刷新任务句柄，切章/重复触发时取消旧任务，
     /// 避免旧任务的 1.2s 等待空转。
@@ -3200,12 +3200,11 @@ struct ReaderView: View {
         min(max(0, value), max(0, count - 1))
     }
 
-    /// 原子开章：正文已到手，先并行组装段评/热评/卡片图，齐了再一次
-    /// 上屏、一次分页。组装期间 loading 保持 true，界面停在旧章
-    /// （半透明），不先放半成品新章。卷页与滚动两模式共用同一份状态，
-    /// 所以两模式都是一次到位。
+    /// 正文先上屏（1.9.89）：正文到手立刻按缓存拼一份 extras 上屏，不等网络
+    /// 评论；评论随后由回填（applyContent 触发）与静默刷新补。位置按段落锚点
+    /// 恢复（topParagraph），正在看的页不会被顶走。
     /// 返回 false 表示换章已被更新的请求取代，调用方直接结束。
-    private func presentAssembledChapter(
+    private func presentTextFirst(
         text: String,
         next: Int,
         generation: Int,
@@ -3214,23 +3213,67 @@ struct ReaderView: View {
         startAtEnd: Bool,
         restorePosition: Int?,
         restoring: Bool,
+        provider: any ReaderDataProvider,
         cacheFallback: Bool,
         noticeMessage: String? = nil
     ) async -> Bool {
-        guard let provider else { return false }
-        assemblingChapter = true
-        let extras = await assembleChapterExtras(chapter: next, provider: provider, bookUrl: book.bookUrl)
-        assemblingChapter = false
-        return await presentChapterWithExtras(
+        let extras = await buildChapterExtrasFromCacheOnly(chapter: next, provider: provider, bookUrl: book.bookUrl)
+        let presented = await presentChapterWithExtras(
             text: text, next: next, generation: generation,
             targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
             startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
             extras: extras, cacheFallback: cacheFallback, noticeMessage: noticeMessage
         )
+        if presented {
+            refreshChapterExtrasSilently(chapter: next, provider: provider, bookUrl: book.bookUrl)
+            loadDpCardImages()
+        }
+        return presented
     }
 
-    /// 组装好/缓存齐了之后一次上屏的那一半：状态一次写完、只排一次版。
-    /// 秒开快路与原子组装共用，卷页与滚动两模式也共用。
+    /// 网络正文拿不到时的缓存兜底：有缓存就上屏+提示，返回 true；没有缓存
+    /// 返回 false，调用方再报错。密钥占位缓存会清掉并返回 false。
+    private func presentCacheFallback(
+        next: Int,
+        generation: Int,
+        expectedTitle: String,
+        targetBookUrl: String,
+        targetProviderBookUrl: String,
+        startAtEnd: Bool,
+        restorePosition: Int?,
+        restoring: Bool,
+        provider: any ReaderDataProvider,
+        noticeMessage: String
+    ) async -> Bool {
+        guard localFileBook == nil,
+              let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next, convert: convertMode),
+              cached.title.isEmpty || cached.title == expectedTitle else { return false }
+        guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
+            loading = false
+            return true
+        }
+        Diagnostics.shared.record("CACHE", "第 \(next + 1) 章使用本地缓存")
+        let cachedText = (provider.kind == .local
+            && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
+            ? LocalDpParser.parse(cached.text).text
+            : cached.text
+        if ReaderKeyPrompt.isPrompt(cachedText) {
+            ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)
+            return false
+        }
+        // 缓存回退也直接上屏（定位仍按本次 restorePosition 重算，
+        // 不能沿用旧 restoreTarget，见 RC-L6）。
+        await presentTextFirst(
+            text: cachedText, next: next, generation: generation,
+            targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
+            startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
+            provider: provider, cacheFallback: true, noticeMessage: noticeMessage
+        )
+        return true
+    }
+
+    /// 正文先上屏的那一半：状态一次写完、只排一次版。
+    /// 秒开快路与网络正文共用，卷页与滚动两模式也共用；评论随后回填。
     private func presentChapterWithExtras(
         text: String,
         next: Int,
@@ -3304,8 +3347,12 @@ struct ReaderView: View {
 
     private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false, ignoringCache: Bool = false) async {
         guard let provider, !chapters.isEmpty else { return }
-        // 连点目录/翻页/换源时只保留最后一次请求：当前请求结束后再执行最新请求。
+        // 1.9.89 抢占：新请求不等旧请求跑完。旧请求代次作废，在下一个
+        // 有界等待后遇到守卫即收尾，defer 接上最新请求；先清遮罩，不让
+        // 旧章的半透明+转圈继续挂着（回翻无缓存章再切回来也卡住的根因）。
         guard !loadingChapter else {
+            loadGeneration += 1
+            assemblingChapter = false
             pendingChapter = ChapterLoadRequest(
                 target: target,
                 restorePosition: restorePosition,
@@ -3348,9 +3395,9 @@ struct ReaderView: View {
         if !restoring, next != index { pendingChapters += 1 }
         loading = true
         let expectedTitle = chapters.indices.contains(next) ? chapters[next].title : ""
-        // 秒开：手机本地缓存齐了（正文 + 新鲜段评 + 新鲜热评 + 卡片图全在盘上），
+        // 秒开：手机本地缓存有就认（正文 + 盘上段评/热评 + 已有卡片图），
         // 直接按缓存上屏，不等任何网络；后台再静默刷新，变了才换。
-        // 缓存不全、是密钥占位、或被强制忽略缓存时，继续走下面的原子组装。
+        // 没缓存、是密钥占位、或被强制忽略缓存时，继续走下面。
         if !ignoringCache, localFileBook == nil,
            let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next, convert: convertMode),
            cached.title.isEmpty || cached.title == expectedTitle,
@@ -3372,6 +3419,8 @@ struct ReaderView: View {
                 )
                 if presented {
                     refreshChapterExtrasSilently(chapter: next, provider: provider, bookUrl: book.bookUrl)
+                    loadDpCardImages()
+                    refreshChapterTextSilentlyIfStale(chapter: next, provider: provider, bookUrl: book.bookUrl)
                 }
                 return
             }
@@ -3395,18 +3444,24 @@ struct ReaderView: View {
                 // 旧缓存里是密钥占位：删掉这一章，继续走网络重试。
                 ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)
             } else {
-                // 缓存命中也走原子组装：段评/热评/卡片图齐了再一次上屏。
-                await presentAssembledChapter(
+                // 1.9.89 正文先上屏：缓存正文不再等组装，用盘上已有的
+                // 段评/热评/卡片图拼一份 extras 直接上屏；评论随后回填。
+                let presented = await presentTextFirst(
                     text: cachedText, next: next, generation: generation,
                     targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
                     startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-                    cacheFallback: false
+                    provider: provider, cacheFallback: false
                 )
+                if presented {
+                    refreshChapterTextSilentlyIfStale(chapter: next, provider: provider, bookUrl: book.bookUrl)
+                }
                 return
             }
         }
-        do {
-            let text = try await provider.content(index: next, convert: convertMode.isEmpty ? nil : convertMode)
+        // 网络正文 8 秒竞速：到手立刻上屏，不等评论；超时或失败则用缓存
+        // 正文兜底（有就上屏+提示），没有就报错+重试，任何路径都不许一直转圈。
+        switch await fetchContentWithTimeout(index: next, convert: convertMode.isEmpty ? nil : convertMode, provider: provider) {
+        case .success(let text):
             guard generation == loadGeneration,
                   targetBookUrl == book.bookUrl,
                   provider.book.bookUrl == targetProviderBookUrl else {
@@ -3422,44 +3477,37 @@ struct ReaderView: View {
             let title = chapters.indices.contains(next) ? chapters[next].title : ""
             // PF-01：转换后文本按转换 key 单独缓存，简体与繁体互不串味。
             ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text, convert: convertMode)
-            // 网络正文到手也走原子组装：段评/热评/卡片图齐了再一次上屏。
-            await presentAssembledChapter(
+            await presentTextFirst(
                 text: text, next: next, generation: generation,
                 targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
                 startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-                cacheFallback: false
+                provider: provider, cacheFallback: false
             )
-        } catch {
-            if localFileBook == nil,
-               let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next, convert: convertMode),
-               cached.title.isEmpty || cached.title == expectedTitle {
-                guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
-                    loading = false
-                    return
-                }
-                Diagnostics.shared.record("CACHE", "第 \(next + 1) 章使用本地缓存")
-                let cachedText = (provider.kind == .local
-                    && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
-                    ? LocalDpParser.parse(cached.text).text
-                    : cached.text
-                if ReaderKeyPrompt.isPrompt(cachedText) {
-                    ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)
-                } else {
-                    // 缓存回退也走原子组装（定位仍按本次 restorePosition 重算，
-                    // 不能沿用旧 restoreTarget，见 RC-L6）。
-                    await presentAssembledChapter(
-                        text: cachedText, next: next, generation: generation,
-                        targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
-                        startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-                        cacheFallback: true, noticeMessage: "网络不可用，已显示本地缓存的本章"
-                    )
-                    return
-                }
-            }
+            return
+        case .failure(let error):
+            if await presentCacheFallback(
+                next: next, generation: generation, expectedTitle: expectedTitle,
+                targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
+                startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
+                provider: provider, noticeMessage: "网络不可用，已显示本地缓存的本章"
+            ) { return }
             if paragraphs.isEmpty {
                 self.error = error.localizedDescription
             } else {
                 notice = "本章加载失败：\(error.localizedDescription)"
+            }
+            loading = false
+        case nil:
+            if await presentCacheFallback(
+                next: next, generation: generation, expectedTitle: expectedTitle,
+                targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
+                startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
+                provider: provider, noticeMessage: "网络较慢，已显示本地缓存的本章"
+            ) { return }
+            if paragraphs.isEmpty {
+                self.error = "本章加载超时，请重试"
+            } else {
+                notice = "本章加载超时，请重试"
             }
             loading = false
         }
@@ -3621,8 +3669,8 @@ struct ReaderView: View {
         )
     }
 
-    /// 原子组装的一份材料：正文之外的全部内嵌内容。
-    /// 组装完一次性写回状态，只排一次版；组装期间界面停在旧章。
+    /// 正文之外的一份内嵌材料：段评标记/卡片、每段热评、卡片图。
+    /// 一次性写回状态，只排一次版。
     private struct AssembledChapterExtras {
         var markers: [DpMarker] = []
         var cards: [DpCard] = []
@@ -3631,25 +3679,6 @@ struct ReaderView: View {
         var failedParagraphs: [Int] = []
         var cardImages: [String: UIImage] = [:]
         var failedCardNamespaces: Set<String> = []
-    }
-
-    /// 组装当前章的全部内嵌内容（段评标记/卡片、每段热评、卡片图），
-    /// 齐了才返回。15 秒超时：按已有数据定稿，之后到达的不再改本章
-    /// 内嵌卡片和分页，只进点开的面板——开读不能无限等。
-    private func assembleChapterExtras(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) async -> AssembledChapterExtras {
-        await withTaskGroup(of: AssembledChapterExtras?.self) { group in
-            group.addTask { await self.buildChapterExtras(chapter: chapter, provider: provider, bookUrl: bookUrl) }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
-                return nil
-            }
-            for await result in group {
-                group.cancelAll()
-                if let result { return result }
-                return await self.buildChapterExtrasFromCacheOnly(chapter: chapter, provider: provider, bookUrl: bookUrl)
-            }
-            return await self.buildChapterExtrasFromCacheOnly(chapter: chapter, provider: provider, bookUrl: bookUrl)
-        }
     }
 
     private func buildChapterExtras(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) async -> AssembledChapterExtras {
@@ -3695,14 +3724,14 @@ struct ReaderView: View {
         )
     }
 
-    /// 秒开判定：手机本地缓存齐了才返回（正文由调用方另外确认）——
-    /// 段评新鲜、热评新鲜且指纹对得上、卡片图全在盘上。缺任何一样就
-    /// 返回 nil，走原来的原子组装等网络；不等、不猜、不拿旧数据冒充。
+    /// 秒开判定（1.9.89 放宽）：手机本地缓存有就认——段评/热评只要盘上有
+    /// 且指纹对得上，不问 24 小时新鲜度；卡片图缺了也不拦，有几张上几张，
+    /// 缺的由上屏后的 loadDpCardImages() 后台补。过期数据由后台静默刷新负责
+    /// 更新，绝不为等新鲜而挡住开读。
     /// 本地模式与后端模式的缓存靠 commentCacheIdentity 分开，各用各的。
     private func cachedCompleteExtras(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) async -> AssembledChapterExtras? {
         let identity = provider.commentCacheIdentity
-        guard let dp = await ReaderCache.loadDPAsync(bookUrl: bookUrl, index: chapter, identity: identity),
-              dp.isFresh() else { return nil }
+        guard let dp = await ReaderCache.loadDPAsync(bookUrl: bookUrl, index: chapter, identity: identity) else { return nil }
         let markers = DpMarker.normalized(dp.markers)
         let cards = provider.kind == .server ? DpCard.normalized(dp.cards) : []
         let fingerprint = ReaderCache.markerFingerprint(markers)
@@ -3710,7 +3739,7 @@ struct ReaderView: View {
         var failedParagraphs: [Int] = []
         if !markers.isEmpty {
             guard let cached = await ReaderCache.loadDiscussionsAsync(bookUrl: bookUrl, index: chapter, identity: identity),
-                  cached.isFresh(), cached.markerFingerprint == fingerprint else { return nil }
+                  cached.markerFingerprint == fingerprint else { return nil }
             discussions = cached.discussions
             failedParagraphs = cached.failedParagraphs
         }
@@ -3719,10 +3748,11 @@ struct ReaderView: View {
         var images: [String: UIImage] = [:]
         for card in cards {
             let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
-            guard let image = DpCardImageStore.shared.cleanedImage(
+            if let image = DpCardImageStore.shared.cleanedImage(
                 namespace: namespace, reference: reference, accent: accent
-            ) else { return nil }
-            images[card.src] = image
+            ) {
+                images[card.src] = image
+            }
         }
         return AssembledChapterExtras(
             markers: markers,
@@ -3765,6 +3795,24 @@ struct ReaderView: View {
         }
     }
 
+    /// 后台静默刷新正文（1.9.89）：盘上正文超过 staleAfter（7 天）才拉一次，
+    /// 只写盘、不碰正在读的正文，下次打开用新文；拉不到或返回密钥占位时
+    /// 保留旧缓存。绝不阻塞开读。
+    private func refreshChapterTextSilentlyIfStale(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) {
+        guard localFileBook == nil else { return }
+        guard let savedAt = ReaderCache.chapterCacheSavedAt(bookUrl: bookUrl, index: chapter, convert: convertMode),
+              Date().timeIntervalSince1970 - savedAt > ReaderCache.staleAfter else { return }
+        let generation = loadGeneration
+        let convert = convertMode
+        Task {
+            guard case .success(let text) = await fetchContentWithTimeout(index: chapter, convert: convert.isEmpty ? nil : convert, provider: provider),
+                  !ReaderKeyPrompt.isPrompt(text) else { return }
+            guard generation == loadGeneration, book.bookUrl == bookUrl, index == chapter else { return }
+            let title = chapters.indices.contains(chapter) ? chapters[chapter].title : ""
+            ReaderCache.saveChapter(bookUrl: bookUrl, index: chapter, title: title, text: text, convert: convert)
+        }
+    }
+
     /// 段评标记/卡片：新鲜缓存直接用，否则走网络（消费 loadChapter 开头
     /// 并行发出的段评预取，不重复请求）；空结果等 1.2 秒重试一次；
     /// 网络失败用旧缓存先开读。
@@ -3776,7 +3824,10 @@ struct ReaderView: View {
         }
         var result: DpCommentsResult?
         if let task = dpFetchTask, dpFetchChapter == chapter {
-            result = await task.value
+            // 1.9.89：5 秒竞速消费预取（见 awaitPrefetchTask），超时先取消
+            // 预取再返回 nil——直接 await 一个 Never 任务等不到取消，
+            // 网络一卡就会拖到 40 秒请求超时。
+            result = await awaitPrefetchTask(task, timeoutNanoseconds: 5_000_000_000)
             dpFetchTask = nil
             dpFetchChapter = -1
         }
@@ -3792,6 +3843,7 @@ struct ReaderView: View {
                 }
                 return (markers, cards)
             }
+            guard !Task.isCancelled else { return (markers, cards) }
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled else { return (markers, cards) }
             if let retry = try? await provider.paragraphComments(index: chapter) {
@@ -3870,6 +3922,16 @@ struct ReaderView: View {
                 collected.append(contentsOf: batch.discussions)
                 failed.append(contentsOf: batch.failedParagraphs)
             } catch {
+                // 1.9.89：取消（组装超时/换章）时绝不再回退逐段拉——逐段是
+                // 分钟级，取消的本意就是立刻收尾。未完成段记失败，交给后台回填。
+                if Task.isCancelled {
+                    failed.append(contentsOf: batchable.map(\.paragraph))
+                    failed.append(contentsOf: others.map(\.paragraph))
+                    return HotFirstsResult(
+                        discussions: ParagraphDiscussion.normalized(collected),
+                        failedParagraphs: Array(Set(failed)).sorted()
+                    )
+                }
                 let fallback = await fetchHotFirsts(
                     markers: batchable, chapter: chapter, provider: provider, limit: 1,
                     stopWhenChapterChanges: false, priority: priority
@@ -3879,12 +3941,16 @@ struct ReaderView: View {
             }
         }
         if !others.isEmpty {
-            let rest = await fetchHotFirsts(
-                markers: others, chapter: chapter, provider: provider, limit: 1,
-                stopWhenChapterChanges: false, priority: priority
-            )
-            collected.append(contentsOf: rest.discussions)
-            failed.append(contentsOf: rest.failedParagraphs)
+            if Task.isCancelled {
+                failed.append(contentsOf: others.map(\.paragraph))
+            } else {
+                let rest = await fetchHotFirsts(
+                    markers: others, chapter: chapter, provider: provider, limit: 1,
+                    stopWhenChapterChanges: false, priority: priority
+                )
+                collected.append(contentsOf: rest.discussions)
+                failed.append(contentsOf: rest.failedParagraphs)
+            }
         }
         return HotFirstsResult(
             discussions: ParagraphDiscussion.normalized(collected),
@@ -4147,7 +4213,50 @@ struct ReaderView: View {
                 bookUrl: bookUrl, index: chapter, identity: identity
             ), cached.isFresh() { return nil }
             guard !Task.isCancelled else { return nil }
-            return try? await provider.paragraphComments(index: chapter)
+            return try await provider.paragraphComments(index: chapter)
+        }
+    }
+
+    /// 带超时竞速地消费段评预取（5 秒）：预取任务本身取消后才会停，
+    /// 直接 await 一个 Never 任务等不到取消。超时先取消预取任务再返回
+    /// nil——被取消的预取任务的 .value 会抛错，竞速子任务随即收尾，
+    /// 调用方继续用旧缓存或直接拉取，不再等到 40 秒请求超时。
+    private func awaitPrefetchTask(_ task: Task<DpCommentsResult?, Error>, timeoutNanoseconds: UInt64) async -> DpCommentsResult? {
+        await withTaskGroup(of: DpCommentsResult?.self) { group in
+            group.addTask { try? await task.value }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+                return nil
+            }
+            for await value in group {
+                group.cancelAll()
+                task.cancel()
+                return value
+            }
+            return nil
+        }
+    }
+
+    /// 正文拉取 8 秒竞速：超时返回 nil；请求本身失败则把错误带回给调用方
+    /// （调用方按超时/失败分别兜底）。底层请求随任务取消，绝不一直等。
+    private func fetchContentWithTimeout(index: Int, convert: String?, provider: any ReaderDataProvider) async -> Result<String, Error>? {
+        await withTaskGroup(of: Result<String, Error>?.self) { group in
+            group.addTask {
+                do {
+                    return .success(try await provider.content(index: index, convert: convert))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                return nil
+            }
+            for await value in group {
+                group.cancelAll()
+                return value
+            }
+            return nil
         }
     }
 
@@ -4201,7 +4310,7 @@ struct ReaderView: View {
             var result: DpCommentsResult?
             var consumedPrefetch = false
             if let task = dpFetchTask, dpFetchChapter == chapter {
-                result = await task.value
+                result = await awaitPrefetchTask(task, timeoutNanoseconds: 5_000_000_000)
                 consumedPrefetch = true
                 if dpFetchChapter == chapter {
                     dpFetchTask = nil
