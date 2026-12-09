@@ -7,6 +7,8 @@ struct BookshelfView: View {
     @ObservedObject private var sourceShelf = LocalSourceShelf.shared
     @ObservedObject private var audiobookStore = AudiobookStore.shared
     @ObservedObject private var videoStore = VideoStore.shared
+    // 1.9.105：MCP app_open 打开阅读器走这里（fullScreenCover 订阅 openBook）。
+    @StateObject private var mcpNavigator = MCPNavigator.shared
     @State private var showAudiobookPlayer = false
     @State private var showVideoPlayer = false
     @State private var books: [Book] = []
@@ -167,6 +169,27 @@ struct BookshelfView: View {
                 Button("好") { updateMessage = nil }
             } message: {
                 Text(updateMessage ?? "")
+            }
+            // 1.9.105：MCP 打开阅读器（app_open read）。封面位置没有点按坐标，
+            // 只传封面地址，BookOpeningView 按 coverURL 查内存缓存做放大。
+            .fullScreenCover(item: $mcpNavigator.openBook) { request in
+                BookOpeningView(
+                    coverURL: request.book.flatMap { coverURL(for: $0) }
+                        ?? request.localBook.flatMap { URL(string: $0.coverUrl) },
+                    title: request.title,
+                    sourceFrame: nil,
+                    coverImage: nil
+                ) {
+                    if let book = request.book {
+                        ReaderView(book: book, startChapter: request.chapterIndex)
+                    } else if let localBook = request.localBook {
+                        if localBook.mediaType != 0 {
+                            LocalMediaBrowserView(book: localBook)
+                        } else {
+                            ReaderView(localBook: localBook, startChapter: request.chapterIndex)
+                        }
+                    }
+                }
             }
         }
     }

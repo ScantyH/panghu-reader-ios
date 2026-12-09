@@ -6,6 +6,9 @@ struct MeView: View {
     @EnvironmentObject private var session: Session
     @State private var info: UserInfo?
     @State private var showSwitchServer = false
+    // 1.9.105：MCP app_open 打不开“AI 在线调试”页时从这里 push。
+    @State private var showMCP = false
+    @StateObject private var mcpNavigator = MCPNavigator.shared
     @ObservedObject private var avatars = UserAvatarStore.shared
     @AppStorage("app.appearance") private var appearance = "system"
 
@@ -144,6 +147,11 @@ struct MeView: View {
                     } label: {
                         Label("诊断日志", systemImage: "list.bullet.rectangle")
                     }
+                    NavigationLink {
+                        MCPSettingsView()
+                    } label: {
+                        Label("AI 在线调试", systemImage: "terminal")
+                    }
                     if session.localMode {
                         Button("退出本地模式", role: .destructive) {
                             session.exitLocalMode()
@@ -153,6 +161,8 @@ struct MeView: View {
             }
             .navigationTitle("我的")
             .task { await load() }
+            .navigationDestination(isPresented: $showMCP) { MCPSettingsView() }
+            .onChange(of: mcpNavigator.openMCPPageRequest) { _, _ in showMCP = true }
             .sheet(isPresented: $showSwitchServer) {
                 ServerSwitchView()
             }

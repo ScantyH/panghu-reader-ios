@@ -20,6 +20,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>AI 在线调试（MCP）需要在同一 Wi-Fi 内提供局域网服务，让电脑上的 AI 客户端连接本机进行调试。关闭该功能后不会使用局域网。</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>
