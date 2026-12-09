@@ -733,8 +733,27 @@ struct ReaderView: View {
             .preferredColorScheme(palette.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showTTS) {
-            TTSControlView(tts: tts)
+            TTSPlayerView(tts: tts)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
+        .onChange(of: tts.currentParagraphIndex) { _, target in
+            // 跟读：读到哪段，阅读器就跟到哪段。scroll 模式走 onChange 里的
+            // scrollTo，卷页模式走 restoreTarget 的 task 定位页码，两边同一口。
+            guard tts.speaking, tts.followReading, let target else { return }
+            restoreTarget = target
+        }
+        .onChange(of: tts.chapterFinishedToken) { _ in
+            // 连续朗读：本章读完，自动进下一章继续读。
+            // 续读代次防中途被停：加载期间用户点了停止就不重启；
+            // 加载失败没换章也不重读刚读完的章。
+            guard index + 1 < chapters.count else { return }
+            let fromIndex = index
+            let generation = tts.generation
+            Task {
+                await loadChapter(fromIndex + 1)
+                guard tts.generation == generation, index == fromIndex + 1 else { return }
+                startTTS()
+            }
         }
         .sheet(isPresented: $showSettings, onDismiss: {
             applyScreenSettingsFromPanel()
@@ -1953,6 +1972,13 @@ struct ReaderView: View {
                             }
                         }
                         .id(offset)
+                        // 跟读高亮（滚动模式）：正在读的段落淡淡底色标出来。
+                        // 卷页模式页是整页 baked，没法段内高亮，只跟页。
+                        .background(
+                            tts.speaking && tts.followReading && tts.currentParagraphIndex == offset
+                                ? palette.accent.opacity(0.13) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
                         .background(
                             GeometryReader { geometry in
                                 Color.clear.preference(
@@ -2343,7 +2369,7 @@ struct ReaderView: View {
                     Button {
                         showTTS = true
                     } label: {
-                        Label("朗读控制", systemImage: "slider.horizontal.3")
+                        Label("听书", systemImage: "slider.horizontal.3")
                     }
                 }
                 if localFileBook == nil {
@@ -4721,7 +4747,8 @@ struct ReaderView: View {
     private func startTTS() {
         let remaining = Array(paragraphs.dropFirst(max(0, topParagraph)))
         guard !remaining.isEmpty else { return }
-        tts.start(texts: remaining)
+        // startingAt 传绝对段号，跟读高亮靠它对齐本章段落。
+        tts.start(texts: remaining, startingAt: topParagraph)
         showTTS = true
     }
 
