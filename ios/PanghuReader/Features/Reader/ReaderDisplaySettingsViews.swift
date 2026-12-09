@@ -24,6 +24,9 @@ struct ReaderDisplayPanel: View {
     @Binding var pageHUDAlign: String
     @Binding var showPercentHUD: Bool
     @Binding var percentHUDAlign: String
+    @Binding var loadingStyle: String
+    @Binding var loadingSize: Double
+    @Binding var loadingSpeed: Double
     let onApply: () -> Void
     var showsTypographyExtras = true
 
@@ -68,6 +71,7 @@ struct ReaderDisplayPanel: View {
                         section("简繁") { convertPicker }
                         section("阅读状态显示") { hudControls }
                     }
+                    section("加载动画") { loadingControls }
                     section("翻页动画") { turnPicker }
                     section("正文边距") { marginControls }
                     section("一键预设") { presets }
@@ -393,6 +397,22 @@ struct ReaderDisplayPanel: View {
         .font(.subheadline)
     }
 
+    /// 1.9.95（第 9 条）：加载动画可配——样式/大小/速度；默认脉冲、
+    /// 1 倍大小、1 倍速度，就是原来的紫色三点脉冲。大小与速度只影响
+    /// 脉冲本身，不参与排版，不触发重排。
+    private var loadingControls: some View {
+        VStack(spacing: 12) {
+            Picker("样式", selection: $loadingStyle) {
+                Text("三点脉冲").tag("pulse")
+                Text("不显示").tag("none")
+            }
+            .pickerStyle(.segmented)
+            sliderRow("大小", value: $loadingSize, range: 0.5...2, display: String(format: "×%.1f", loadingSize))
+            sliderRow("速度", value: $loadingSpeed, range: 0.25...3, display: String(format: "×%.2f", loadingSpeed))
+        }
+        .font(.subheadline)
+    }
+
     private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, display: String) -> some View {
         VStack(spacing: 6) {
             HStack {
@@ -487,6 +507,9 @@ struct ReaderDisplayPanel: View {
                 pageHUDAlign = "leading"
                 showPercentHUD = true
                 percentHUDAlign = "trailing"
+                loadingStyle = "pulse"
+                loadingSize = 1
+                loadingSpeed = 1
                 customBackground = false
                 onApply()
                 dismiss()
@@ -526,6 +549,14 @@ struct ReaderScreenPanel: View {
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("reader.preloadCount") private var preloadCount = 5
+    /// 1.9.95（第 10 条）：底部菜单可配——与 ReaderView 的底栏同一组
+    /// 设置项（reader.menu.*），默认全开；进度显示 book 全书 / chapter 本章 / hidden 隐藏。
+    @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = true
+    @AppStorage("reader.menu.toc") private var menuShowTOC = true
+    @AppStorage("reader.menu.appearance") private var menuShowAppearance = true
+    @AppStorage("reader.menu.settings") private var menuShowSettings = true
+    @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = true
+    @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
 
     var body: some View {
         NavigationStack {
@@ -571,6 +602,24 @@ struct ReaderScreenPanel: View {
                     LabeledContent("段评", value: "预加载标记与本章说")
                 } header: {
                     Text("预加载")
+                }
+
+                Section {
+                    Toggle("上一章", isOn: $menuShowPrevChapter)
+                    Toggle("目录", isOn: $menuShowTOC)
+                    Toggle("外观", isOn: $menuShowAppearance)
+                    Toggle("设置", isOn: $menuShowSettings)
+                    Toggle("下一章", isOn: $menuShowNextChapter)
+                    Picker("进度显示", selection: $menuProgressMode) {
+                        Text("全书").tag("book")
+                        Text("本章").tag("chapter")
+                        Text("隐藏").tag("hidden")
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("底部菜单")
+                } footer: {
+                    Text("底栏按钮可单独隐藏；「外观」「设置」都隐藏后，可从顶栏 ··· 菜单里再打开。")
                 }
 
                 Section {

@@ -180,11 +180,16 @@ enum ReaderCache {
     /// PF-18/PF-19：段评缓存 TTL。空结果 5 分钟——1.9.91 从 1 小时缩短：
     /// 拉取失败/超时后写下的空结果会毒化缓存，1 小时内重进本章都被新鲜
     /// 空缓存挡住、气泡一直不出；5 分钟后重进即重拉，找回段评。
-    /// 后端段评异步生成也不怕漏：章内 15 秒延迟重试会再拉一次（见
+    /// 后端段评异步生成也不怕漏：章内 30 秒延迟重试会再拉一次（见
     /// refreshParagraphComments 的 forceRefresh），重进本章最多 5 分钟
     /// 拉一次，不会高频打后端。非空结果 24 小时，过期后后台静默刷新、
     /// 先显示旧缓存。
     static let dpEmptyTTL: TimeInterval = 300
+    /// 1.9.95：评论拉取失败后的延迟重试间隔（模板口径 30 秒）——
+    /// 段评空结果重试与热评/本章说失败重试共用，每章 + 每份指纹最多一次。
+    /// TTL 本身不动：24 小时新鲜度是秒开认旧缓存的前提，缩短会多打
+    /// 后端；SWR 靠“过期先显示旧缓存、再后台刷新”实现，不靠短 TTL。
+    static let commentFailureRetryDelay: TimeInterval = 30
     static let dpTTL: TimeInterval = 24 * 3600
     /// PF-19：神评/讨论缓存 TTL 24 小时，过期后后台静默刷新、先显示旧缓存。
     static let discussionsTTL: TimeInterval = 24 * 3600

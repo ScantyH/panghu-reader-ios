@@ -175,9 +175,14 @@ struct ReaderView: View {
     /// 避免旧任务的 1.2s 等待空转。
     @State private var dpRefreshTask: Task<Void, Never>?
     /// 段评回填失败后的单次延迟重试（1.9.91 问题 4）：预取超时 + 直接拉取
-    /// 也失败时，15 秒后若仍在同章且仍无标记，再跑一次回填；每章最多一次。
+    /// 也失败时，30 秒后若仍在同章且仍无标记，再跑一次回填；每章最多一次。
+    /// （1.9.95 由 15 秒改为 30 秒，模板口径。）
     @State private var dpRetryTask: Task<Void, Never>?
     @State private var dpRetryDoneChapter = -1
+    /// 1.9.95：热评/本章说拉取失败后的 30 秒延迟重试（模板口径）——
+    /// 每章 + 每份 marker 指纹最多一次；换章时取消、标记重置，不串章。
+    @State private var discussionsRetryTask: Task<Void, Never>?
+    @State private var discussionsRetryDoneKey = ""
     /// 滚动模式评论插入锚点（1.9.91 问题 3）：气泡/卡片在当前段上方插入时
     /// 会把正文往下顶；评论到达时记下顶段的屏内位置，布局更新后按位移量
     /// 补偿滚动，不顶走当前段。
@@ -291,6 +296,19 @@ struct ReaderView: View {
     @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = "leading"
     @AppStorage("reader.showPercentHUD") private var showPercentHUD = true
     @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
+    /// 1.9.95：加载动画可配（第 9 条）——style pulse/none，size 0.5...2 倍，
+    /// speed 0.25...3 倍；默认值就是现在的紫色三点脉冲，外观不变。
+    @AppStorage("reader.loadingStyle") private var loadingStyle = "pulse"
+    @AppStorage("reader.loadingSize") private var loadingSize = 1.0
+    @AppStorage("reader.loadingSpeed") private var loadingSpeed = 1.0
+    /// 1.9.95：底部菜单可配（第 10 条）——每项单独开关，默认全开；
+    /// 进度显示 book 全书 / chapter 本章 / hidden 隐藏，默认全书。
+    @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = true
+    @AppStorage("reader.menu.toc") private var menuShowTOC = true
+    @AppStorage("reader.menu.appearance") private var menuShowAppearance = true
+    @AppStorage("reader.menu.settings") private var menuShowSettings = true
+    @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = true
+    @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
     @State private var showingCache = false
     @State private var titleScrolledOut = false
     /// 滚动恢复期间标题切换的暂缓窗口（问题 2-5）：restoreTarget /
@@ -543,7 +561,7 @@ struct ReaderView: View {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
-            if loading && paragraphs.isEmpty { ThreeDotPulse(tint: palette.text.opacity(0.5)) }
+            if loading && paragraphs.isEmpty { ThreeDotPulse(tint: palette.text.opacity(0.5), size: loadingSize, speed: loadingSpeed, style: loadingStyle) }
             if let error, paragraphs.isEmpty {
                 ErrorState(message: error) { Task { await loadChapters() } }
             }
@@ -668,6 +686,8 @@ struct ReaderView: View {
             dpRefreshTask?.cancel()
             dpCardImagesTask?.cancel()
             openProgressTask?.cancel()
+            // 1.9.95：退出阅读器时取消热评 30 秒重试，退出后不再补拉。
+            discussionsRetryTask?.cancel()
             // PF-36：退出阅读器时取消待处理的顶段节流刷新任务。
             topParagraphFlushTask?.cancel()
             tts.stop()
@@ -734,6 +754,9 @@ struct ReaderView: View {
                 pageHUDAlign: $pageHUDAlign,
                 showPercentHUD: $showPercentHUD,
                 percentHUDAlign: $percentHUDAlign,
+                loadingStyle: $loadingStyle,
+                loadingSize: $loadingSize,
+                loadingSpeed: $loadingSpeed,
                 onApply: {
                     applyAppearanceIfChanged()
                 }
@@ -1238,7 +1261,7 @@ struct ReaderView: View {
         let displayPages = layout.pages
         return Group {
             if displayPages.isEmpty {
-                ThreeDotPulse(tint: palette.text.opacity(0.5))
+                ThreeDotPulse(tint: palette.text.opacity(0.5), size: loadingSize, speed: loadingSpeed, style: loadingStyle)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 CurlPagerView(
@@ -2206,12 +2229,49 @@ struct ReaderView: View {
             .allowsHitTesting(false)
     }
 
+    /// 1.9.95（第 6 条）：滚动模式字符位置——当前字符偏移/全章总字符，
+    /// 与模板 13/1618 同口径。plain 系 UTF-16 偏移（与 plainOffset 同系，
+    /// 含段间 "\n"）；顶段段内偏移按 PF-37 口径换算（顶段在视口内的已滚过
+    /// 比例 × 段长）。topParagraph 每 100ms 节流刷新，数字滚动时约每秒
+    /// 变 10 次，连续感够用，不另起高频状态。
+    private var scrollCharPositionText: String {
+        let total = plainOffset(ofParagraph: paragraphs.count)
+        guard total > 0 else { return "0/0" }
+        var current = plainOffset(ofParagraph: topParagraph)
+        if let anchorTop = offsetsBox.values[topParagraph],
+           let nextTop = offsetsBox.values.filter({ $0.key > topParagraph }).values.min(),
+           nextTop > anchorTop,
+           paragraphs.indices.contains(topParagraph) {
+            let yInto = max(0, -anchorTop)
+            let fraction = min(1, yInto / (nextTop - anchorTop))
+            current += Int(fraction * Double((paragraphs[topParagraph] as NSString).length))
+        }
+        return "\(min(current, total))/\(total)"
+    }
+
+    /// 1.9.95（第 10 条）：本章进度——与 progressFraction 同一套已读字数
+    /// 算法（topParagraph 之前各段 UTF-16 长度之和），只去掉全书章数折算。
+    private var chapterProgressFraction: Double {
+        let chars = cachedTotalChars
+        guard chars > 0 else { return 0 }
+        var read = 0
+        for paragraph in paragraphs.prefix(topParagraph) {
+            read += (paragraph as NSString).length
+        }
+        return min(1, Double(read) / Double(chars))
+    }
+
     /// 1.9.91 进度显示：全书 921 章时第 5 章约 0.5%，旧的 Int(*100) 截断
     /// 成 0%，全程 0% 不动就是这么来的——分数本身一直在动，只是显示截断了。
     /// 1.9.92：<10% 显示两位小数（0.54%），章内翻页时百分比也会动，
     /// 接近模板连续位置感；>=10% 仍显示整数，避免小数点后无意义抖动。
     private var progressPercentText: String {
-        let percent = progressFraction * 100
+        // 1.9.95（第 10 条）：进度显示模式——book 全书（默认）、chapter 本章；
+        // hidden 时返回空串：底栏整段进度隐藏，百分比 HUD 同样不显示数字
+        // （HUD 自身的 showPercentHUD 开关仍独立生效）。
+        if menuProgressMode == "hidden" { return "" }
+        let fraction = menuProgressMode == "chapter" ? chapterProgressFraction : progressFraction
+        let percent = fraction * 100
         if percent < 10 {
             return String(format: "%.2f%%", percent)
         }
@@ -2317,6 +2377,18 @@ struct ReaderView: View {
                 } label: {
                     Label("正文查找", systemImage: "magnifyingglass")
                 }
+                // 1.9.95（第 10 条）：底部菜单的「外观」「设置」可隐藏，
+                // 顶栏菜单里也放一份入口，两个按钮都藏了也能找回来。
+                Button {
+                    showAppearance = true
+                } label: {
+                    Label("外观", systemImage: "textformat.size")
+                }
+                Button {
+                    showSettings = true
+                } label: {
+                    Label("设置", systemImage: "gearshape")
+                }
                 if provider?.hasNativeComments == true || !dpMarkers.isEmpty || !dpCards.isEmpty {
                     Button {
                         showDpSheet = true
@@ -2414,40 +2486,75 @@ struct ReaderView: View {
         .padding(.top, 6)
     }
 
+    /// 1.9.95（第 10 条）：底部菜单项——每项单独开关，默认全开；
+    /// 隐藏后剩余按钮仍等距分布（ForEach 里只在项与项之间放 Spacer）。
+    private enum BottomMenuItem: CaseIterable {
+        case prevChapter, toc, appearance, settings, nextChapter
+    }
+
+    private var visibleBottomMenuItems: [BottomMenuItem] {
+        BottomMenuItem.allCases.filter { item in
+            switch item {
+            case .prevChapter: return menuShowPrevChapter
+            case .toc: return menuShowTOC
+            case .appearance: return menuShowAppearance
+            case .settings: return menuShowSettings
+            case .nextChapter: return menuShowNextChapter
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bottomMenuButton(for item: BottomMenuItem) -> some View {
+        switch item {
+        case .prevChapter:
+            Button { Task { await loadChapter(index - 1) } } label: {
+                Label("上一章", systemImage: "chevron.left")
+            }
+            .disabled(index <= 0)
+        case .toc:
+            Button { showTOC = true } label: {
+                Label("目录", systemImage: "list.bullet")
+            }
+        case .appearance:
+            Button { showAppearance = true } label: {
+                Label("外观", systemImage: "textformat.size")
+            }
+        case .settings:
+            Button { showSettings = true } label: {
+                Label("设置", systemImage: "gearshape")
+            }
+        case .nextChapter:
+            Button { Task { await loadChapter(index + 1) } } label: {
+                Label("下一章", systemImage: "chevron.right")
+            }
+            .disabled(index + 1 >= chapters.count)
+        }
+    }
+
     private var bottomBar: some View {
         VStack(spacing: 8) {
             HStack(spacing: 12) {
-                Text("\(displayedPage)/\(max(1, chapterPageCount))")
+                // 1.9.95（第 6 条）：滚动模式显示字符位置（13/1618），
+                // 卷页模式保持页码/总页数。
+                Text(turnMode == "scroll" ? scrollCharPositionText : "\(displayedPage)/\(max(1, chapterPageCount))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(palette.text.opacity(0.6))
-                ReadingProgressBar(value: progressFraction)
-                    .frame(maxWidth: .infinity)
-                Text(progressPercentText)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(palette.text.opacity(0.6))
+                // 1.9.95（第 10 条）：进度显示 hidden 时整段进度隐藏；
+                // chapter 模式进度条按本章走，book 模式按全书走。
+                if menuProgressMode != "hidden" {
+                    ReadingProgressBar(value: menuProgressMode == "chapter" ? chapterProgressFraction : progressFraction)
+                        .frame(maxWidth: .infinity)
+                    Text(progressPercentText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(palette.text.opacity(0.6))
+                }
             }
             HStack {
-                Button { Task { await loadChapter(index - 1) } } label: {
-                    Label("上一章", systemImage: "chevron.left")
+                ForEach(Array(visibleBottomMenuItems.enumerated()), id: \.offset) { i, item in
+                    if i > 0 { Spacer() }
+                    bottomMenuButton(for: item)
                 }
-                .disabled(index <= 0)
-                Spacer()
-                Button { showTOC = true } label: {
-                    Label("目录", systemImage: "list.bullet")
-                }
-                Spacer()
-                Button { showAppearance = true } label: {
-                    Label("外观", systemImage: "textformat.size")
-                }
-                Spacer()
-                Button { showSettings = true } label: {
-                    Label("设置", systemImage: "gearshape")
-                }
-                Spacer()
-                Button { Task { await loadChapter(index + 1) } } label: {
-                    Label("下一章", systemImage: "chevron.right")
-                }
-                .disabled(index + 1 >= chapters.count)
             }
             .font(.system(size: 13, weight: .medium))
             .labelStyle(.vstack)
@@ -3504,6 +3611,9 @@ struct ReaderView: View {
         dpCardImagesTask?.cancel()
         dpRetryTask?.cancel()
         dpRetryTask = nil
+        // 1.9.95：热评 30 秒重试任务也随切章取消（新章的重试由 applyContent 重置后重排）。
+        discussionsRetryTask?.cancel()
+        discussionsRetryTask = nil
         let targetBookUrl = book.bookUrl
         let targetProviderBookUrl = provider.book.bookUrl
         defer {
@@ -3683,13 +3793,17 @@ struct ReaderView: View {
         discussionsLoadedChapter = -1
         // 1.9.90 评论动画展开状态随换章清掉：新章正文先出，气泡/卡片再逐个淡入。
         // 1.9.91：卷页整页淡入已删除（curlPagesVisible/curlFadeTask 不复存在）；
-        // 延迟重试标记随换章重置，新章的空段评 15 秒后可再试一次。
+        // 延迟重试标记随换章重置，新章的空段评 30 秒后可再试一次。
         revealedCommentParagraphs = []
         commentRevealTask?.cancel()
         commentRevealGeneration += 1
         dpRetryTask?.cancel()
         dpRetryTask = nil
         dpRetryDoneChapter = -1
+        // 1.9.95：热评 30 秒重试标记随换章重置。
+        discussionsRetryTask?.cancel()
+        discussionsRetryTask = nil
+        discussionsRetryDoneKey = ""
         scrollCommentAnchorParagraph = nil
         // 1.9.91：统计用的正文是纯正文，不含气泡/卡片——先清旧章段评再算
         // 页码统计，仍是必要的（页码按纯正文定死，旧章段评不参与）。
@@ -3774,17 +3888,26 @@ struct ReaderView: View {
                         }
                         let panel: DpPanelResult
                         do {
-                            panel = try await provider.paragraphCommentPanel(
-                                index: chapter,
-                                paragraph: marker.paragraph,
-                                offset: 0,
-                                limit: limit,
-                                tab: "all",
-                                sort: "hot",
-                                panelURLHint: marker.url,
-                                forceRefresh: false,
-                                priority: priority
-                            )
+                            // 1.9.95：在途合并——预加载 lane 与当前章 lane 可能同时拉
+                            // 同一段的面板（热评首条），只发一次请求（见
+                            // dedupedCommentRequest）。key 只含段号与身份：热评
+                            // 路径固定 offset 0 / limit 1 / tab all / sort hot，
+                            // 点气泡的面板（forceRefresh/其他参数）不走这里。
+                            panel = try await dedupedCommentRequest(
+                                key: "panel#\(provider.book.bookUrl)#\(chapter)#\(marker.paragraph)#\(provider.commentCacheIdentity)"
+                            ) {
+                                try await provider.paragraphCommentPanel(
+                                    index: chapter,
+                                    paragraph: marker.paragraph,
+                                    offset: 0,
+                                    limit: limit,
+                                    tab: "all",
+                                    sort: "hot",
+                                    panelURLHint: marker.url,
+                                    forceRefresh: false,
+                                    priority: priority
+                                )
+                            }
                         } catch {
                             await MainActor.run { CommentRequestLimiter.shared.release() }
                             return (nil, marker.paragraph)
@@ -4007,9 +4130,16 @@ struct ReaderView: View {
         var failed: [Int] = []
         if !batchable.isEmpty {
             do {
-                let batch = try await provider.chapterHotComments(
-                    index: chapter, paragraphs: batchable.map(\.paragraph), limit: 1
-                )
+                // 1.9.95：在途合并——预加载 lane 与当前章 lane 可能同时拉
+                // 同一章的批量热评，只发一次请求（见 dedupedCommentRequest）。
+                let paragraphKey = batchable.map(\.paragraph).sorted().map(String.init).joined(separator: ",")
+                let batch = try await dedupedCommentRequest(
+                    key: "hot#\(provider.book.bookUrl)#\(chapter)#\(paragraphKey)#\(provider.commentCacheIdentity)"
+                ) {
+                    try await provider.chapterHotComments(
+                        index: chapter, paragraphs: batchable.map(\.paragraph), limit: 1
+                    )
+                }
                 collected.append(contentsOf: batch.discussions)
                 failed.append(contentsOf: batch.failedParagraphs)
             } catch {
@@ -4219,6 +4349,24 @@ struct ReaderView: View {
                 identity: identity, markerFingerprint: fingerprint,
                 complete: result.complete, failedParagraphs: result.failedParagraphs
             )
+            // 1.9.95：拉取失败（部分段没拿到）——30 秒后补一次（每章 +
+            // 每份 marker 指纹一次，模板口径）。重进时 isPartialRetry
+            // 只拉 failedParagraphs，不是整章重拉；30 秒内用户已翻走
+            // 或指纹变了就不补。
+            if !result.complete {
+                let retryKey = "\(chapter)#\(fingerprint)"
+                if discussionsRetryDoneKey != retryKey, discussionsRetryTask == nil {
+                    discussionsRetryDoneKey = retryKey
+                    discussionsRetryTask = Task {
+                        try? await Task.sleep(nanoseconds: UInt64(ReaderCache.commentFailureRetryDelay * 1_000_000_000))
+                        discussionsRetryTask = nil
+                        guard !Task.isCancelled, chapter == index,
+                              discussionsMarkerFingerprint == fingerprint,
+                              discussionsCompleteChapter != chapter else { return }
+                        fetchChapterComments(markers)
+                    }
+                }
+            }
         }
     }
 
@@ -4294,6 +4442,35 @@ struct ReaderView: View {
     /// 只对服务端书源（hasNativeComments）：段评入参只有 bookUrl + index，
     /// 不依赖正文内容；本地书源的段评是本地解析（读缓存正文），不并行。
     /// 缓存命中时不发网络，由 refreshParagraphComments 同步回填。
+    /// 1.9.95：在途评论请求登记表（第 8 条）——预加载 lane、当前章 lane、
+    /// 静默刷新可能同时拉同一份评论数据；同一 key 只发一次网络请求，
+    /// 后到的直接等同一份结果。key 带类型前缀 + 书地址 + 章 + 段 +
+    /// 评论缓存身份，换源/换线路后身份变，旧请求不串新身份。请求完成
+    /// （成功/失败/取消）后登记自清；等待者手里已有任务引用，不受清理影响。
+    /// 调用方取消等待不取消共享任务——一个 lane 超时取消不拖垮另一个 lane。
+    private static var inflightCommentRequests: [String: Task<Any, Error>] = [:]
+
+    /// 在途合并：key 已有在途任务时等它，不重复发请求；没有时建一个。
+    /// 只接非 Optional 的结果类型（段评/批量热评/单段面板三者都是），
+    /// 避免 Any 与 Optional 互转的歧义；类型对不上（key 冲突）时退回
+    /// 重新请求，不崩。整个 ReaderView 在 @MainActor 上串行，登记表的
+    /// 查、建、清都是原子的。
+    private func dedupedCommentRequest<T>(key: String, work: @escaping () async throws -> T) async throws -> T {
+        if let existing = Self.inflightCommentRequests[key],
+           let result = try await existing.value as? T {
+            return result
+        }
+        let task = Task<Any, Error> {
+            defer { Self.inflightCommentRequests[key] = nil }
+            return try await work() as Any
+        }
+        Self.inflightCommentRequests[key] = task
+        guard let result = try await task.value as? T else {
+            throw NSError(domain: "ReaderView", code: 2, userInfo: [NSLocalizedDescriptionKey: "评论请求返回类型异常"])
+        }
+        return result
+    }
+
     private func startDpPrefetch(for chapter: Int) {
         dpFetchTask?.cancel()
         dpFetchChapter = -1
@@ -4306,7 +4483,11 @@ struct ReaderView: View {
                 bookUrl: bookUrl, index: chapter, identity: identity
             ), cached.isFresh() { return nil }
             guard !Task.isCancelled else { return nil }
-            return try await provider.paragraphComments(index: chapter)
+            // 1.9.95：在途合并——预加载与当前章/静默刷新可能同时拉同一章，
+            // 只发一次请求（见 dedupedCommentRequest）。
+            return try await dedupedCommentRequest(
+                key: "dp#\(bookUrl)#\(chapter)#\(identity)"
+            ) { try await provider.paragraphComments(index: chapter) }
         }
     }
 
@@ -4331,11 +4512,19 @@ struct ReaderView: View {
     }
 
     /// 评论直拉 8 秒竞速：超时返回 nil，不等 APIClient 40 秒超时；
-    /// 调用方按空结果走 15 秒重试。请求本身随任务取消。
+    /// 调用方按空结果走 30 秒重试。请求本身随任务取消。
     /// 口径与正文 8 秒竞速（fetchContentWithTimeout）一致。
+    /// 1.9.95：在途合并——直拉与预取/静默刷新可能同时拉同一章，
+    /// 只发一次请求（见 dedupedCommentRequest）；key 在竞速组外算好，
+    /// 组内子任务取消只取消等待，不取消共享请求。
     private func fetchParagraphCommentsWithTimeout(index: Int, provider: any ReaderDataProvider) async -> DpCommentsResult? {
-        await withTaskGroup(of: DpCommentsResult?.self) { group in
-            group.addTask { try? await provider.paragraphComments(index: index) }
+        let key = "dp#\(provider.book.bookUrl)#\(index)#\(provider.commentCacheIdentity)"
+        return await withTaskGroup(of: DpCommentsResult?.self) { group in
+            group.addTask {
+                try? await dedupedCommentRequest(key: key) {
+                    try await provider.paragraphComments(index: index)
+                }
+            }
             group.addTask {
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
                 return nil
@@ -4433,7 +4622,7 @@ struct ReaderView: View {
             // 旧代码用 consumedPrefetch 直接跳过后续拉取，任务结束、标记仍空、
             // 本章还标为已完成，就是无缓存章气泡全程不出的根因之一。
             // 1.9.92：直拉本身也加 8 秒竞速，不等 APIClient 40 秒超时——
-            // 超时按空结果走，后面 15 秒重试会再补一次。
+            // 超时按空结果走，后面 30 秒重试会再补一次。
             if result == nil {
                 result = await fetchParagraphCommentsWithTimeout(index: chapter, provider: provider)
             }
@@ -4462,7 +4651,7 @@ struct ReaderView: View {
                         try? await Task.sleep(nanoseconds: 1_200_000_000)
                         guard isCurrent() else { return }
                         // 1.9.92：这里也是直拉，同样 8 秒竞速，别等 40 秒超时
-                        // 拖住后面的 15 秒重试。
+                        // 拖住后面的 30 秒重试。
                         if let retry = await fetchParagraphCommentsWithTimeout(index: chapter, provider: provider),
                            !retry.markers.isEmpty || !retry.cards.isEmpty {
                             let retryMarkers = DpMarker.normalized(retry.markers)
@@ -4492,12 +4681,13 @@ struct ReaderView: View {
             if isCurrent(), dpMarkers.isEmpty {
                 discussionsLoadedChapter = chapter
                 discussionsCompleteChapter = chapter
-                // 1.9.91：本章段评仍是空——15 秒后补一次（每章一次）。
-                // 换章时 dpRetryTask 被取消、标记被重置，不会串章。
+                // 1.9.95：本章段评仍是空——30 秒后补一次（每章一次，模板口径；
+                // 1.9.91 是 15 秒）。换章时 dpRetryTask 被取消、标记被重置，
+                // 不会串章。
                 if dpRetryDoneChapter != chapter, dpRetryTask == nil {
                     dpRetryDoneChapter = chapter
                     dpRetryTask = Task {
-                        try? await Task.sleep(nanoseconds: 15_000_000_000)
+                        try? await Task.sleep(nanoseconds: UInt64(ReaderCache.commentFailureRetryDelay * 1_000_000_000))
                         dpRetryTask = nil
                         guard !Task.isCancelled, chapter == index, dpMarkers.isEmpty else { return }
                         refreshParagraphComments(forceRefresh: true)
@@ -5461,21 +5651,29 @@ private struct DPBubbleFrameKey: PreferenceKey {
 
 /// 轻量三点脉冲加载态（竞品录屏同款体感）：阅读器底色上的三个圆点依次明暗，
 /// 只在正文还没出来时出现，绝不盖住正文。
+/// 1.9.95（第 9 条）：样式/大小/速度可配——style pulse（默认，三点脉冲）
+/// / none（不显示）；size 为直径倍数（1 = 8pt，与原来一致）；speed 为
+/// 相位速度倍数（1 = 原来速度）。默认值外观不变。
 private struct ThreeDotPulse: View {
     var tint: Color
+    var size: Double = 1
+    var speed: Double = 1
+    var style: String = "pulse"
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 8) {
-                ForEach(0..<3) { i in
-                    let phase = (t * 1.1 + Double(i) / 3.0).truncatingRemainder(dividingBy: 1.0)
-                    let glow = 0.5 - 0.5 * cos(phase * 2 * Double.pi)
-                    Circle()
-                        .fill(tint)
-                        .frame(width: 8, height: 8)
-                        .opacity(0.35 + 0.65 * glow)
-                        .scaleEffect(0.8 + 0.2 * glow)
+        if style != "none" {
+            TimelineView(.animation) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                HStack(spacing: 8 * size) {
+                    ForEach(0..<3) { i in
+                        let phase = (t * 1.1 * speed + Double(i) / 3.0).truncatingRemainder(dividingBy: 1.0)
+                        let glow = 0.5 - 0.5 * cos(phase * 2 * Double.pi)
+                        Circle()
+                            .fill(tint)
+                            .frame(width: 8 * size, height: 8 * size)
+                            .opacity(0.35 + 0.65 * glow)
+                            .scaleEffect(0.8 + 0.2 * glow)
+                    }
                 }
             }
         }
