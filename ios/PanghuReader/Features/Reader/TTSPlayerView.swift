@@ -244,7 +244,7 @@ struct TTSPlayerView: View {
             }
             Text(detail)
                 .font(.caption)
-                .foregroundStyle(configured ? .secondary : .red)
+                .foregroundStyle(configured ? Color.secondary : Color.red)
                 .lineLimit(1)
         }
     }

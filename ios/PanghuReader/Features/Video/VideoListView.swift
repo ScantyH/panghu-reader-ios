@@ -38,7 +38,6 @@ struct VideoListView: View {
                         VideoRow(item: item, isPlaying: player.currentSeries?.id == item.id && player.isPlaying)
                     }
                 }
-                .listRowBackground(palette.cardFill)
                 .onDelete { indexSet in
                     for index in indexSet {
                         let item = store.series[index]
@@ -46,6 +45,7 @@ struct VideoListView: View {
                         store.deleteSeries(id: item.id)
                     }
                 }
+                .listRowBackground(palette.cardFill)
             }
             if let importMessage {
                 Text(importMessage)
@@ -117,7 +117,7 @@ private struct VideoRow: View {
                     if isPlaying {
                         Image(systemName: "waveform")
                             .font(.caption)
-                            .foregroundStyle(.accentColor)
+                            .foregroundStyle(Color.accentColor)
                     }
                 }
                 Text("\(item.author.isEmpty ? "未知作者" : item.author) · 共 \(item.episodes.count) 集")

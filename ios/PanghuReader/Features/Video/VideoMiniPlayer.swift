@@ -76,7 +76,7 @@ struct ContinueWatchingCard: View {
                         .frame(width: 52, height: 52)
                     Image(systemName: "film")
                         .font(.title2)
-                        .foregroundStyle(.accentColor)
+                        .foregroundStyle(Color.accentColor)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {

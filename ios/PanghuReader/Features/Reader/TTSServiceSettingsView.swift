@@ -188,7 +188,7 @@ struct TTSServiceSettingsView: View {
             if lastTestedService == service, let testMessage {
                 Text(testMessage)
                     .font(.caption)
-                    .foregroundStyle(testOK ? .secondary : .red)
+                    .foregroundStyle(testOK ? Color.secondary : Color.red)
             }
         }
     }

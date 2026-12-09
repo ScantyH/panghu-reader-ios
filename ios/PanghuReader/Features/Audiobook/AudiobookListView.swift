@@ -38,7 +38,6 @@ struct AudiobookListView: View {
                         AudiobookRow(book: book, isPlaying: player.currentBook?.id == book.id && player.isPlaying)
                     }
                 }
-                .listRowBackground(palette.cardFill)
                 .onDelete { indexSet in
                     for index in indexSet {
                         let book = store.books[index]
@@ -46,6 +45,7 @@ struct AudiobookListView: View {
                         store.deleteBook(id: book.id)
                     }
                 }
+                .listRowBackground(palette.cardFill)
             }
             if let importMessage {
                 Text(importMessage)
@@ -116,7 +116,7 @@ private struct AudiobookRow: View {
                     if isPlaying {
                         Image(systemName: "waveform")
                             .font(.caption)
-                            .foregroundStyle(.accentColor)
+                            .foregroundStyle(Color.accentColor)
                     }
                 }
                 Text("\(book.author.isEmpty ? "未知作者" : book.author) · 共 \(book.episodes.count) 集 · 已下载 \(book.episodes.filter { $0.isDownloaded }.count) 集")

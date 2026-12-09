@@ -475,7 +475,7 @@ private struct LocalSearchCard: View {
 // MARK: - 离线书源阅读器
 
 
-private final class OfflineCoverCache {
+final class OfflineCoverCache {
     static let shared = NSCache<NSString, UIImage>()
 }
 

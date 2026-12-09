@@ -91,11 +91,11 @@ final class CustomReaderThemeStore: ObservableObject {
 
     /// reader.theme 里自定义主题的写法："custom:<id>"，
     /// 与 19 套成品的 rawValue（paper/lilac/…）不重叠。
-    static let themeRawPrefix = "custom:"
+    nonisolated static let themeRawPrefix = "custom:"
 
     static func themeRaw(for id: String) -> String { themeRawPrefix + id }
 
-    static func id(from themeRaw: String) -> String? {
+    nonisolated static func id(from themeRaw: String) -> String? {
         guard themeRaw.hasPrefix(themeRawPrefix) else { return nil }
         let id = String(themeRaw.dropFirst(themeRawPrefix.count))
         return id.isEmpty ? nil : id
