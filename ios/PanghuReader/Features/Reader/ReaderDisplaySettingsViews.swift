@@ -796,6 +796,10 @@ struct ReaderScreenPanel: View {
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("reader.preloadCount") private var preloadCount = 5
+    /// 1.9.114：预载触发阈值——读到本章该比例时触发预载管线补位，
+    /// 默认 75%，50% / 75% / 90% 三档；与 ReaderView 同一设置项
+    ///（reader.preloadThreshold）。
+    @AppStorage("reader.preloadThreshold") private var preloadThreshold = 0.75
     /// 1.9.95（第 10 条）：底部菜单可配——与 ReaderView 的底栏同一组
     /// 设置项（reader.menu.*），默认全开；进度显示 book 全书 / chapter 本章 / hidden 隐藏。
     @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = true
@@ -846,6 +850,16 @@ struct ReaderScreenPanel: View {
                     Text(preloadCount == 0 ? "已关闭自动预加载" : "网络与本地小说都会向后预加载 \(preloadCount) 章，并额外预加载上一章")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    // 1.9.114：预载触发阈值——读到本章该比例时触发预载
+                    // 管线补位；只影响触发时机，不影响预载章数和顺序；
+                    // 开章预载与「缓存后 20 章」不受阈值影响。
+                    Picker("读到本章多少时开始预载", selection: $preloadThreshold) {
+                        Text("50%").tag(0.5)
+                        Text("75%").tag(0.75)
+                        Text("90%").tag(0.9)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(preloadCount == 0)
                     LabeledContent("段评", value: "预加载标记与本章说")
                 } header: {
                     Text("预加载")

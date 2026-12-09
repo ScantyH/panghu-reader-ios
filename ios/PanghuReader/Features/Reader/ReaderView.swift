@@ -361,6 +361,10 @@ struct ReaderView: View {
     @AppStorage("reader.topPadding") private var topPadding = 0.0
     @AppStorage("reader.bottomPadding") private var bottomPadding = 0.0
     @AppStorage("reader.preloadCount") private var preloadCount = 5
+    /// 1.9.114：预载触发阈值——读到本章该比例时触发预载管线补位
+    /// （默认 75%，50% / 75% / 90% 三档）。只影响触发时机，不影响预载
+    /// 章数与顺序；开章那一轮与“缓存后 20 章”手动触发不受阈值影响。
+    @AppStorage("reader.preloadThreshold") private var preloadThreshold = 0.75
 
     // MARK: - 屏幕设置（对应设置 → 屏幕）
     @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderOrientation.system.rawValue
@@ -1630,18 +1634,18 @@ struct ReaderView: View {
                             wantsLastPage = false
                         }
                         lastScrollAt = Date()
-                        // PF-40：翻到章末前 2–3 页（正文页）时，提前确保下一章
-                        // 正文已开始预取；本章说页不触发。
-                        let textPageCount = displayPages.filter { $0.kind == .text }.count
+                        let paragraph = displayPages.indices.contains(page) ? displayPages[page].paragraph : 0
+                        topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
+                        // 1.9.114：读到本章阈值比例时触发预载管线补位（替代
+                        // 原来的“章末前 2–3 页”位置触发；与底栏本章进度同
+                        // 一口径 chapterProgressFraction）；本章说页不触发。
                         if displayPages.indices.contains(page),
                            displayPages[page].kind == .text,
-                           page >= textPageCount - 3 {
+                           chapterProgressFraction >= preloadThreshold {
                             ensureNextChapterPrefetched()
                         }
                         chapterPage = page + 1
                         chapterPageCount = displayPages.count
-                        let paragraph = displayPages.indices.contains(page) ? displayPages[page].paragraph : 0
-                        topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
                         if displayPages.indices.contains(page) {
                             // 记下本页真实页首（body 坐标：含标题前缀与 CARD 标记，
                             // 与 curlTargetOffset 同系），外观/设置重排后按它恢复；
@@ -2819,8 +2823,10 @@ struct ReaderView: View {
         let candidate = visible.max { $0.value < $1.value }?.key ?? values.min { $0.value < $1.value }?.key
         guard let candidate, candidate != topParagraph else { return }
         topParagraph = candidate
-        // PF-40：滚动模式翻到章末附近（最后 3 段）时，提前确保下一章正文已开始预取。
-        if turnMode == "scroll", !paragraphs.isEmpty, candidate >= paragraphs.count - 3 {
+        // 1.9.114：滚动模式读到本章阈值比例时触发预载管线补位（替代
+        // 原来的“最后 3 段”位置触发）；topParagraph 已在上面更新，
+        // chapterProgressFraction 与底栏本章进度同一口径。
+        if turnMode == "scroll", !paragraphs.isEmpty, chapterProgressFraction >= preloadThreshold {
             ensureNextChapterPrefetched()
         }
         // 滚动模式下同步维护分页锚点：切回分页时按当前段首（plain 系）定位，
@@ -4934,7 +4940,10 @@ struct ReaderView: View {
         return targets
     }
 
-    /// PF-40：翻到章末前 2–3 页时，确保下一章正文已开始预取。
+    /// PF-40：读到本章阈值比例（reader.preloadThreshold，默认 75%）
+    /// 时，确保下一章正文已开始预取。1.9.114：触发点从“章末前 2–3 页/
+    /// 最后 3 段”改成按本章进度阈值（卷页与滚动都走 chapterProgressFraction，
+    /// 与底栏本章进度同一口径）；只改触发时机，不改预载章数与顺序。
     /// startPreload 开章即跑，通常已覆盖；这里只补“预加载没跑完/失败/
     /// 被取消”的缺口，不重复发请求：下一章正文已有缓存、或本章已触发过、
     /// 或预加载管线正在跑，就不再触发。本地文件书正文在内存里，无需预取；
