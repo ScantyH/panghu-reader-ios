@@ -402,7 +402,7 @@ struct ChapterCommentsSection: View {
     }
 
     var body: some View {
-        GlassEffectContainer {
+        PanghuGlassContainer {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 6) {
                     Text("本章说")

@@ -5395,11 +5395,7 @@ private struct ChapterListView: View {
                     if let onRefresh { await onRefresh() }
                 }
                 .toolbarBackground(.hidden, for: .navigationBar)
-                .background {
-                    Rectangle().fill(.clear)
-                        .glassEffect(.regular, in: .rect(cornerRadius: 0))
-                        .ignoresSafeArea()
-                }
+                .background { PanghuGlassBackground() }
                 .searchable(text: $query, prompt: "搜索章节")
                 .task(id: chapters) {
                     var index: [Character: [Chapter]] = [:]

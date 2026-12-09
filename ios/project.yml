@@ -2,17 +2,17 @@ name: PanghuReader
 options:
   minimumXcodeGenVersion: 2.38.0
   deploymentTarget:
-    iOS: "26.0"
+    iOS: "18.0"
   createIntermediateGroups: true
   groupSortPosition: top
 
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "1.9.106"
-    CURRENT_PROJECT_VERSION: "251"
+    MARKETING_VERSION: "1.9.107"
+    CURRENT_PROJECT_VERSION: "252"
     # 本工程只出无签名包：本地构建与两条 CI 都传 CODE_SIGNING_ALLOWED=NO
     # CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 绕过签名；
     # Manual 避免 Automatic 在无 DEVELOPMENT_TEAM 时仍尝试自动签名。

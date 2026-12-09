@@ -88,10 +88,7 @@ struct ReaderDisplayPanel: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Rectangle()
-                .fill(.clear)
-                .glassEffect(.regular, in: .rect(cornerRadius: 0))
-                .ignoresSafeArea()
+            PanghuGlassBackground()
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
@@ -224,7 +221,7 @@ struct ReaderDisplayPanel: View {
                 .padding(.leading, 4)
             content()
                 .padding(16)
-                .glassEffect(.regular, in: .rect(cornerRadius: 26))
+                .panghuGlass(cornerRadius: 26)
         }
     }
 
@@ -892,12 +889,7 @@ struct ReaderScreenPanel: View {
             .listRowBackground(Color.clear)
             .toolbarBackground(.hidden, for: .navigationBar)
             .background(Color.clear)
-            .background {
-                Rectangle()
-                    .fill(.clear)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 0))
-                    .ignoresSafeArea()
-            }
+            .background { PanghuGlassBackground() }
         }
     }
 }

@@ -17,7 +17,7 @@ struct DiagnosticsView: View {
             Section("环境") {
                 LabeledContent("应用", value: "胖虎阅读")
                 LabeledContent("版本", value: version)
-                LabeledContent("最低系统", value: "iOS 26.0")
+                LabeledContent("最低系统", value: "iOS 18.0")
                 LabeledContent("实例", value: session.instance)
                 LabeledContent("账号", value: session.username)
             }

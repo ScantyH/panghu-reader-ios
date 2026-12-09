@@ -7,32 +7,95 @@ extension View {
     /// tint 跟随当前阅读背景（ReaderTheme.glassTint / ReaderView.glassTint
     /// 统一派生，任何卡片都不写死颜色）；nil 时用无 tint 的 .regular，
     /// 深色主题靠系统自适应变暗。
+    /// iOS 18–25 没有玻璃：用 ultraThinMaterial（iOS 15+）+ tint 盖色兜底，
+    /// 外观是磨砂不是真玻璃，但可读、不缺功能。
     @ViewBuilder
     func panghuGlass(cornerRadius: CGFloat = 22, tint: Color? = nil) -> some View {
-        if let tint {
-            self.glassEffect(.regular.tint(tint), in: .rect(cornerRadius: cornerRadius))
+        if #available(iOS 26.0, *) {
+            if let tint {
+                self.glassEffect(.regular.tint(tint), in: .rect(cornerRadius: cornerRadius))
+            } else {
+                self.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+            }
         } else {
-            self.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+            self
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+                .overlay {
+                    if let tint {
+                        RoundedRectangle(cornerRadius: cornerRadius).fill(tint)
+                    }
+                }
         }
     }
 
     /// 胶囊形玻璃（段评气泡用），tint 语义同 panghuGlass。
+    /// iOS 18–25 兜底同上。
     @ViewBuilder
     func panghuGlassCapsule(tint: Color? = nil) -> some View {
-        if let tint {
-            self.glassEffect(.regular.tint(tint), in: Capsule())
+        if #available(iOS 26.0, *) {
+            if let tint {
+                self.glassEffect(.regular.tint(tint), in: Capsule())
+            } else {
+                self.glassEffect(.regular, in: Capsule())
+            }
         } else {
-            self.glassEffect(.regular, in: Capsule())
+            self
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay {
+                    if let tint { Capsule().fill(tint) }
+                }
         }
     }
 
     /// 任意形状的玻璃（段评气泡用 DpBubbleShape），tint 语义同 panghuGlass。
+    /// iOS 18–25 兜底同上。
     @ViewBuilder
     func panghuGlass<S: Shape>(shape: S, tint: Color? = nil) -> some View {
-        if let tint {
-            self.glassEffect(.regular.tint(tint), in: shape)
+        if #available(iOS 26.0, *) {
+            if let tint {
+                self.glassEffect(.regular.tint(tint), in: shape)
+            } else {
+                self.glassEffect(.regular, in: shape)
+            }
         } else {
-            self.glassEffect(.regular, in: shape)
+            self
+                .background(.ultraThinMaterial, in: shape)
+                .overlay {
+                    if let tint { shape.fill(tint) }
+                }
+        }
+    }
+}
+
+/// 玻璃容器：iOS 26 把子视图的玻璃效果编组（多个玻璃连成一片时才需要）；
+/// iOS 18–25 直接放子视图，子视图的 panghuGlass 各自走磨砂兜底。
+struct PanghuGlassContainer<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer { content }
+        } else {
+            content
+        }
+    }
+}
+
+/// 整面玻璃底（sheet / 搜索列表的底）：iOS 26 用真玻璃；
+/// iOS 18–25 用 ultraThinMaterial（iOS 15+），保证底色不透字、可读。
+struct PanghuGlassBackground: View {
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            Rectangle().fill(.clear)
+                .glassEffect(.regular, in: .rect(cornerRadius: 0))
+                .ignoresSafeArea()
+        } else {
+            Rectangle().fill(.ultraThinMaterial)
+                .ignoresSafeArea()
         }
     }
 }
