@@ -40,11 +40,19 @@ struct BookOpeningView<Content: View>: View {
 
     @State private var image: UIImage?
     @Environment(\.dismiss) private var dismissCover
+    // 1.9.138：1.9.136 的容器用程序化新建的 UIHostingController 承载阅读页，
+    // 环境是空的——ReaderView 的 @EnvironmentObject session 读不到直接 fatal
+    //（点“继续阅读”就闪退）。这里从调用链把 session 与 appPalette 接住，
+    // 一路传进容器，在 presentReader 里补回根视图上。9 个入口都走这里，一次修全。
+    @EnvironmentObject private var session: Session
+    @Environment(\.appPalette) private var palette: AppPalette
 
     var body: some View {
         BookOpeningContainerRepresentable(
             image: image,
             sourceFrame: sourceFrame,
+            session: session,
+            palette: palette,
             content: content,
             onReaderDismissed: {
                 // 兜底：容器没能直接关掉父级时走 SwiftUI dismiss；

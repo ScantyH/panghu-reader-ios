@@ -5,17 +5,6 @@ struct PanghuReaderApp: App {
     @UIApplicationDelegateAdaptor(PanghuAppDelegate.self) private var appDelegate
     @StateObject private var session = Session()
     @StateObject private var documentImport = DocumentImportCenter.shared
-    // 1.9.129：App 主题与阅读器解耦——App 读 app.theme，阅读器继续读
-    // reader.theme，各自存选中值；首次启动时 app.theme 从当前 reader.theme
-    // 迁移过来。
-    // 1.9.133：夜间模式恢复三档，复用老 key app.appearance
-    //（system 跟随系统 / light 白天 / dark 夜间；老用户手机可能还存着值）。
-    // 夜间生效时 App 页面直接解析成品主题「夜间」ReaderTheme.dark；
-    // 其余时候深色与否仍由 app.theme 的 isDark 决定。
-    @AppStorage("app.theme") private var themeRaw = ReaderTheme.lilac.rawValue
-    @AppStorage("app.appearance") private var appearance = "system"
-    @Environment(\.colorScheme) private var colorScheme
-    @StateObject private var customThemes = CustomReaderThemeStore.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -43,6 +32,73 @@ struct PanghuReaderApp: App {
         )
     }
 
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(session)
+                .tint(.primary)
+                .task {
+                    await session.refreshUserInfo()
+                    Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
+                }
+                .task {
+                    // 每小时醒一次；真正扫描按 24 小时间隔节流。
+                    while !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 3600_000_000_000)
+                        guard !Task.isCancelled else { return }
+                        Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
+                    }
+                }
+                .onChange(of: scenePhase) { phase in
+                    // PF-10：切后台时把本地书库待写入的进度/分组立即落盘，
+                    // 兜底 save() 的 0.4 秒合并窗口，避免杀进程丢数据。
+                    if phase == .background {
+                        LocalLibrary.shared.flushPendingSave()
+                    }
+                    // 回到前台时确认会话还在；后端重启后旧 token 会返回 NEED_LOGIN，自动回登录页
+                    if phase == .active {
+                        Task { await session.refreshUserInfo() }
+                        Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .panghuNeedsLogin)) { _ in
+                    session.signOut()
+                }
+                .onOpenURL { url in
+                    documentImport.handle(url)
+                }
+                .alert("书源导入", isPresented: Binding(
+                    get: { documentImport.message != nil },
+                    set: { if !$0 { documentImport.message = nil } }
+                )) {
+                    Button("好") { documentImport.message = nil }
+                } message: {
+                    Text(documentImport.message ?? "")
+                }
+        }
+    }
+}
+
+/// 1.9.138：App 主题的 palette 计算必须放在视图层级里。之前
+/// `PanghuReaderApp` 结构体里直接读 `@Environment(\.colorScheme)`，
+/// App 不在视图层级内，拿到的恒是默认值 .light——跟随系统 + 系统深色时
+/// isNightActive 恒为假，底色永远停在选中的浅色主题上；字色却是视图层
+/// 的真实系统深色（变白），白字铺浅底、几乎看不清。挪到 RootView 里，
+/// colorScheme 在视图层级内读，是活的，底色与字色用同一条线。
+struct RootView: View {
+    // 1.9.129：App 主题与阅读器解耦——App 读 app.theme，阅读器继续读
+    // reader.theme，各自存选中值；首次启动时 app.theme 从当前 reader.theme
+    // 迁移过来（迁移逻辑在 PanghuReaderApp.init）。
+    // 1.9.133：夜间模式恢复三档，复用老 key app.appearance
+    //（system 跟随系统 / light 白天 / dark 夜间；老用户手机可能还存着值）。
+    // 夜间生效时 App 页面直接解析成品主题「夜间」ReaderTheme.dark；
+    // 其余时候深色与否仍由 app.theme 的 isDark 决定。
+    @AppStorage("app.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    @AppStorage("app.appearance") private var appearance = "system"
+    @Environment(\.colorScheme) private var colorScheme
+    @StateObject private var customThemes = CustomReaderThemeStore.shared
+    @EnvironmentObject private var session: Session
+
     /// 夜间是否正作用在 App 页面上：dark 档恒生效；system 档跟系统深色走。
     private var isNightActive: Bool {
         appearance == "dark" || (appearance == "system" && colorScheme == .dark)
@@ -55,58 +111,16 @@ struct PanghuReaderApp: App {
         return AppTheme.resolve(themeRaw: themeRaw, customThemes: customThemes.themes)
     }
 
-    var body: some Scene {
-        WindowGroup {
-            Group {
-                // 后端模式与本地模式共用同一套主界面，只在数据来源上分流。
-                if session.signedIn {
-                    MainTabView()
-                } else {
-                    LoginView()
-                }
-            }
-            .environmentObject(session)
-            .environment(\.appPalette, appPalette)
-            .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
-            .tint(.primary)
-            .task {
-                await session.refreshUserInfo()
-                Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
-            }
-            .task {
-                // 每小时醒一次；真正扫描按 24 小时间隔节流。
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 3600_000_000_000)
-                    guard !Task.isCancelled else { return }
-                    Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
-                }
-            }
-            .onChange(of: scenePhase) { phase in
-                // PF-10：切后台时把本地书库待写入的进度/分组立即落盘，
-                // 兜底 save() 的 0.4 秒合并窗口，避免杀进程丢数据。
-                if phase == .background {
-                    LocalLibrary.shared.flushPendingSave()
-                }
-                // 回到前台时确认会话还在；后端重启后旧 token 会返回 NEED_LOGIN，自动回登录页
-                if phase == .active {
-                    Task { await session.refreshUserInfo() }
-                    Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .panghuNeedsLogin)) { _ in
-                session.signOut()
-            }
-            .onOpenURL { url in
-                documentImport.handle(url)
-            }
-            .alert("书源导入", isPresented: Binding(
-                get: { documentImport.message != nil },
-                set: { if !$0 { documentImport.message = nil } }
-            )) {
-                Button("好") { documentImport.message = nil }
-            } message: {
-                Text(documentImport.message ?? "")
+    var body: some View {
+        Group {
+            // 后端模式与本地模式共用同一套主界面，只在数据来源上分流。
+            if session.signedIn {
+                MainTabView()
+            } else {
+                LoginView()
             }
         }
+        .environment(\.appPalette, appPalette)
+        .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
     }
 }

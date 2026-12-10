@@ -375,6 +375,12 @@ final class BookOpeningContainerViewController<Content: View>: UIViewController 
     private let sourceFrame: CGRect?
     private let content: Content
     private let onReaderDismissed: () -> Void
+    /// 1.9.138：从调用链传进来的 Session 与 appPalette——容器程序化新建的
+    /// UIHostingController 环境是空的，不补这里 ReaderView 开屏读 session.client
+    /// 就直接 fatal（1.9.137 点“继续阅读”闪退）；appPalette 有 defaultValue
+    /// 不会崩，但不补的话容器内 TTS 面板等会回落到默认丁香紫主题。
+    private let session: Session
+    private let palette: AppPalette
 
     /// transitioningDelegate 是弱引用，容器必须强持有，否则动画中途会丢 delegate。
     private var transitionDelegate: ReaderZoomTransitioningDelegate?
@@ -383,9 +389,11 @@ final class BookOpeningContainerViewController<Content: View>: UIViewController 
     private var hasDismissedCover = false
     private var presentTask: Task<Void, Never>?
 
-    init(image: UIImage?, sourceFrame: CGRect?, content: Content, onReaderDismissed: @escaping () -> Void) {
+    init(image: UIImage?, sourceFrame: CGRect?, session: Session, palette: AppPalette, content: Content, onReaderDismissed: @escaping () -> Void) {
         self.image = image
         self.sourceFrame = sourceFrame
+        self.session = session
+        self.palette = palette
         self.content = content
         self.onReaderDismissed = onReaderDismissed
         super.init(nibName: nil, bundle: nil)
@@ -425,7 +433,11 @@ final class BookOpeningContainerViewController<Content: View>: UIViewController 
 
     private func presentReader() {
         guard readerVC == nil, presentedViewController == nil, view.window != nil else { return }
-        let reader = UIHostingController(rootView: content)
+        // 1.9.138：把 session 与 appPalette 补回根视图——裸 UIHostingController
+        // 的环境是空的，不补 ReaderView 开屏读 session.client 直接 fatal。
+        let reader = UIHostingController(rootView: content
+            .environmentObject(session)
+            .environment(\.appPalette, palette))
         reader.modalPresentationStyle = .fullScreen
         let source = sourceFrame ?? CGRect(
             x: (view.bounds.width - 120) / 2,
@@ -462,6 +474,8 @@ final class BookOpeningContainerViewController<Content: View>: UIViewController 
 struct BookOpeningContainerRepresentable<Content: View>: UIViewControllerRepresentable {
     let image: UIImage?
     let sourceFrame: CGRect?
+    let session: Session
+    let palette: AppPalette
     let content: Content
     let onReaderDismissed: () -> Void
 
@@ -469,6 +483,8 @@ struct BookOpeningContainerRepresentable<Content: View>: UIViewControllerReprese
         BookOpeningContainerViewController(
             image: image,
             sourceFrame: sourceFrame,
+            session: session,
+            palette: palette,
             content: content,
             onReaderDismissed: onReaderDismissed
         )
