@@ -147,16 +147,21 @@ final class ReaderZoomInAnimator: NSObject, UIViewControllerAnimatedTransitionin
             toView.center = CGPoint(x: bounds.midX, y: bounds.midY)
             toView.transform = .identity
         }
-        // 封面图前 120ms 淡出（视频：约 110–150ms）。
-        animator.addKeyframe(withRelativeStartTime: 0, relativeDuration: ReaderZoomTransition.coverFadeDuration / duration) {
-            coverImageView.alpha = 0
-        }
         // 阅读页从 30% 进度开始淡入；卡片在末段淡出，露出阅读页。
-        animator.addKeyframe(withRelativeStartTime: 0.3, relativeDuration: 0.7) {
+        // UIViewPropertyAnimator 没有 addKeyframe：用 delayFactor 排布，
+        // 动画在剩余时长内跑完，与原关键帧起止一致。
+        animator.addAnimations({
             toView.alpha = 1
-        }
-        animator.addKeyframe(withRelativeStartTime: 0.7, relativeDuration: 0.3) {
+        }, delayFactor: 0.3)
+        animator.addAnimations({
             card.alpha = 0
+        }, delayFactor: 0.7)
+        // 封面图前 120ms 淡出（视频：约 110–150ms）。
+        // delayFactor 只能定开始时间、跑满剩余时长，定不出 120ms，
+        // 所以单独开一个同缓动的短 animator，与主 animator 同时起跑。
+        let coverFadeAnimator = UIViewPropertyAnimator(duration: ReaderZoomTransition.coverFadeDuration, timingParameters: ReaderZoomTransition.timingParameters)
+        coverFadeAnimator.addAnimations {
+            coverImageView.alpha = 0
         }
         animator.addCompletion { [weak self] position in
             card.removeFromSuperview()
@@ -167,6 +172,7 @@ final class ReaderZoomInAnimator: NSObject, UIViewControllerAnimatedTransitionin
             transitionContext.completeTransition(position == .end)
         }
         animator.startAnimation()
+        coverFadeAnimator.startAnimation()
     }
 }
 
@@ -253,10 +259,11 @@ final class ReaderZoomOutAnimator: NSObject, UIViewControllerAnimatedTransitioni
             snapshot.layer.cornerRadius = ReaderZoomTransition.coverCornerRadius
             dimView.alpha = 0
         }
-        animator.addKeyframe(withRelativeStartTime: 0.7, relativeDuration: 0.3) {
+        // 末段快照淡出、落点封面图淡入（与原关键帧起止一致：0.7 起，跑满剩余 0.3）。
+        animator.addAnimations({
             snapshot.alpha = 0
             coverImageView.alpha = 1
-        }
+        }, delayFactor: 0.7)
         animator.addCompletion { [weak self] position in
             snapshot.removeFromSuperview()
             dimView.removeFromSuperview()
