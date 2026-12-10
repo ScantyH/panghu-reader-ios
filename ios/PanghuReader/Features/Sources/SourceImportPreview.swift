@@ -7,10 +7,10 @@ struct SourceImportPreview: View {
     let existingURLs: Set<String>
     let sourceLabel: String
     /// 书源包里附带的替换规则（老格式没有，为空时不显示相关板块）。
-    let attachedRules: [ReplaceRule] = []
+    let attachedRules: [ReplaceRule]
     let onImport: ([Any], [ReplaceRule]) -> Void
 
-    /// 显式 init：带默认值的 attachedRules 不进自动生成的成员初始化器，调用方传它会报多余参数。
+    /// 显式 init：让 attachedRules 能从调用方传进来（声明处不再给默认值，默认值放 init 参数上）。
     init(items: [Any], existingURLs: Set<String>, sourceLabel: String,
          attachedRules: [ReplaceRule] = [], onImport: @escaping ([Any], [ReplaceRule]) -> Void) {
         self.items = items
