@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// 成品走 ReaderTheme.tintBaseColor/text/isDark，自定义走 store 的六色，
 /// 找不到（被删的自定义主题）回落淡紫。外观面板与设置页共用，
 /// 调用点不用各自拼；scrimOpacity 0，面板底就是 sheetFill 本身。
+@MainActor
 private func panghuPalette(forThemeRaw themeRaw: String, customThemes: CustomReaderThemeStore) -> ReaderPalette {
     let theme = ReaderTheme(rawValue: themeRaw) ?? .lilac
     let custom: CustomReaderTheme? = {
@@ -214,7 +215,7 @@ struct ReaderDisplayPanel: View {
     @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
     /// 1.9.100（第 15 条第一刀）：自定义主题列表。
     @ObservedObject private var customThemes = CustomReaderThemeStore.shared
-    @AppStorage("reader.customBackground") private var storedCustomBackground: Bool
+    @AppStorage("reader.customBackground") private var storedCustomBackground: Bool = false
     @State private var customBackground: Bool
     @State private var photoItem: PhotosPickerItem?
     /// 自定义背景上传失败时弹提示（TH-M5）。
