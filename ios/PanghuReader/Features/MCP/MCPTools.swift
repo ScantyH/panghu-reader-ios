@@ -471,7 +471,7 @@ enum MCPTools {
                 "trace": trace, "traceTruncated": false]
     }
 
-    private static func runSourceTest(operation: String, arguments: [String: Any], limit: Int, page: Int, timeout: Int, server: MCPServer, note: (_: String, extra: [String: Any]) -> Void) async throws -> [String: Any] {
+    private static func runSourceTest(operation: String, arguments: [String: Any], limit: Int, page: Int, timeout: Int, server: MCPServer, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
         let hasId = (arguments["id"] as? String)?.isEmpty == false
         let hasDraft = arguments["source"] as? [String: Any] != nil
         guard hasId != hasDraft else {
@@ -480,13 +480,13 @@ enum MCPTools {
         if let draft = arguments["source"] as? [String: Any] {
             // 草稿：不安装、不写回，只在本地规则引擎里测。
             let temp = try draftOfflineSource(from: draft)
-            note("draft", extra: ["source": temp.bookSourceUrl, "name": temp.name])
+            note("draft", ["source": temp.bookSourceUrl, "name": temp.name])
             return try await testLocalSource(operation: operation, source: temp, isDraft: true,
                                              arguments: arguments, limit: limit, page: page, note: note)
         }
         let id = try requiredString(arguments, "id")
         if let session = server.session, !session.localMode, let client = session.client {
-            note("mode", extra: ["mode": "backend"])
+            note("mode", ["mode": "backend"])
             return try await testBackendSource(operation: operation, id: id, client: client, server: server,
                                                arguments: arguments, limit: limit, page: page,
                                                timeout: timeout, note: note)
@@ -495,14 +495,14 @@ enum MCPTools {
             guard let source = OfflineSourceStore.shared.sources.first(where: { $0.bookSourceUrl == id }) else {
                 throw MCPToolError.message("本地没有这个书源：\(id)")
             }
-            note("mode", extra: ["mode": "local"])
+            note("mode", ["mode": "local"])
             return try await testLocalSource(operation: operation, source: source, isDraft: false,
                                              arguments: arguments, limit: limit, page: page, note: note)
         }
         throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
     }
 
-    private static func testBackendSource(operation: String, id: String, client: APIClient, server: MCPServer, arguments: [String: Any], limit: Int, page: Int, timeout: Int, note: (_: String, extra: [String: Any]) -> Void) async throws -> [String: Any] {
+    private static func testBackendSource(operation: String, id: String, client: APIClient, server: MCPServer, arguments: [String: Any], limit: Int, page: Int, timeout: Int, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
         // 先确认书源已安装（source_test 不装新源，草稿请走 source 参数）。
         let rows = try await client.sourceList()
         guard rows.contains(where: { $0.bookSourceUrl == id }) else {
@@ -511,42 +511,42 @@ enum MCPTools {
         switch operation {
         case "search":
             let key = try requiredString(arguments, "key")
-            note("search", extra: ["source": id, "key": key])
+            note("search", ["source": id, "key": key])
             let (hits, totalUnique, sourceErrors, timedOut) = try await runSearchStream(
                 query: key, urls: [id], limit: limit, timeoutSeconds: TimeInterval(timeout), server: server)
-            note("searched", extra: ["count": hits.count, "timedOut": timedOut])
+            note("searched", ["count": hits.count, "timedOut": timedOut])
             return ["items": hits.map { searchHitJSON($0) }, "total": totalUnique, "hasMore": totalUnique > limit,
                     "timedOut": timedOut, "sourceErrors": sourceErrors]
         case "detail":
             let book = try bookFromArgument(arguments)
-            note("detail", extra: ["bookUrl": book.bookUrl])
+            note("detail", ["bookUrl": book.bookUrl])
             let info = try await client.bookInfo(url: book.bookUrl, origin: id)
-            note("detailDone", extra: [:])
+            note("detailDone", [:])
             return ["book": bookJSON(info)]
         case "toc":
             let book = try bookFromArgument(arguments, originFallback: id)
-            note("toc", extra: ["bookUrl": book.bookUrl])
+            note("toc", ["bookUrl": book.bookUrl])
             let chapters = try await client.chapters(book: book, timeout: TimeInterval(timeout))
-            note("tocDone", extra: ["count": chapters.count])
+            note("tocDone", ["count": chapters.count])
             return ["total": chapters.count, "hasMore": false,
                     "items": chapters.prefix(limit).map { ["index": $0.index, "title": $0.title, "url": $0.url, "isVolume": $0.isVolume] }]
         case "content":
             let book = try bookFromArgument(arguments, originFallback: id)
             let chapter = max(0, optionalInt(arguments, "chapter", default: 0))
-            note("content", extra: ["bookUrl": book.bookUrl, "chapter": chapter])
+            note("content", ["bookUrl": book.bookUrl, "chapter": chapter])
             let text = try await client.content(book: book, index: chapter, timeout: TimeInterval(timeout))
-            note("contentDone", extra: ["length": text.count])
+            note("contentDone", ["length": text.count])
             return ["index": chapter, "content": cappedContent(text), "length": text.count,
                     "truncated": text.count > contentPreviewLimit]
         case "explore":
-            note("explore", extra: ["source": id])
+            note("explore", ["source": id])
             let kinds = try await client.exploreKinds(bookSourceUrl: id)
             guard !kinds.isEmpty else {
                 throw MCPToolError.message("这个书源没有探索分类")
             }
             let entry = (arguments["entry"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? kinds[0].url
             let books = try await client.exploreBooks(bookSourceUrl: id, categoryUrl: entry, page: page)
-            note("exploreDone", extra: ["kinds": kinds.count, "books": books.count])
+            note("exploreDone", ["kinds": kinds.count, "books": books.count])
             return ["kinds": kinds.map { ["title": $0.title, "url": $0.url] },
                     "categoryUrl": entry,
                     "items": books.prefix(limit).map { ["name": $0.name, "author": $0.author, "bookUrl": $0.bookUrl, "coverUrl": $0.coverUrl, "intro": $0.intro] },
@@ -556,7 +556,7 @@ enum MCPTools {
         }
     }
 
-    private static func testLocalSource(operation: String, source: OfflineSource, isDraft: Bool, arguments: [String: Any], limit: Int, page: Int, note: (_: String, extra: [String: Any]) -> Void) async throws -> [String: Any] {
+    private static func testLocalSource(operation: String, source: OfflineSource, isDraft: Bool, arguments: [String: Any], limit: Int, page: Int, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
         guard source.isRuleSource else {
             throw MCPToolError.message("WebView 书源不支持 MCP 测试，请在 App 内打开书源页验证")
         }
@@ -581,51 +581,51 @@ enum MCPTools {
         switch operation {
         case "search":
             let key = try requiredString(arguments, "key")
-            note("search", extra: ["source": source.bookSourceUrl, "key": key, "draft": isDraft])
+            note("search", ["source": source.bookSourceUrl, "key": key, "draft": isDraft])
             if let found = await NativeRuleSearch.search(source: source, keyword: key) {
-                note("searched", extra: ["count": found.count, "via": "fastPath"])
+                note("searched", ["count": found.count, "via": "fastPath"])
                 return ["items": Array(found.prefix(limit)).map { offlineBookJSON($0) },
                         "total": found.count, "hasMore": found.count > limit]
             }
             let value = try await runtime.search(key, page: page)
             let books = OfflineSourceStore.mapResults(value).compactMap { offlineBookFromRuntimeObject($0, source: source) }
-            note("searched", extra: ["count": books.count, "via": "ruleEngine"])
+            note("searched", ["count": books.count, "via": "ruleEngine"])
             return ["items": Array(books.prefix(limit)).map { offlineBookJSON($0) },
                     "total": books.count, "hasMore": books.count > limit]
         case "detail":
             let book = try offlineBookFromArgument(arguments, source: source)
-            note("detail", extra: ["bookUrl": book.bookUrl])
+            note("detail", ["bookUrl": book.bookUrl])
             let info = try await runtime.info(book.bookUrl)
-            note("detailDone", extra: [:])
+            note("detailDone", [:])
             if let dict = info as? [String: Any] { return ["book": dict] }
             if let array = info as? [Any] { return ["book": array] }
             if let text = info as? String { return ["bookText": text] }
             return ["book": NSNull()]
         case "toc":
             let book = try offlineBookFromArgument(arguments, source: source)
-            note("toc", extra: ["bookUrl": book.bookUrl])
+            note("toc", ["bookUrl": book.bookUrl])
             let chapters = try await localChapters(book: book, runtime: runtime)
-            note("tocDone", extra: ["count": chapters.count])
+            note("tocDone", ["count": chapters.count])
             return ["total": chapters.count, "hasMore": false,
                     "items": chapters.prefix(limit).map { ["index": $0.index, "title": $0.title, "url": $0.url] }]
         case "content":
             let book = try offlineBookFromArgument(arguments, source: source)
             let chapter = max(0, optionalInt(arguments, "chapter", default: 0))
-            note("content", extra: ["bookUrl": book.bookUrl, "chapter": chapter])
+            note("content", ["bookUrl": book.bookUrl, "chapter": chapter])
             let chapters = try await localChapters(book: book, runtime: runtime)
             guard chapter < chapters.count else {
                 throw MCPToolError.message("没有第 \(chapter) 章（目录共 \(chapters.count) 章）")
             }
             let text = try await runtime.content(chapterUrl: chapters[chapter].url)
-            note("contentDone", extra: ["length": text.count])
+            note("contentDone", ["length": text.count])
             return ["index": chapter, "title": chapters[chapter].title, "content": cappedContent(text),
                     "length": text.count, "truncated": text.count > contentPreviewLimit]
         case "explore":
-            note("explore", extra: ["source": source.bookSourceUrl])
+            note("explore", ["source": source.bookSourceUrl])
             guard let items = await NativeRuleExplore.explore(source: source) else {
                 throw MCPToolError.message("这个书源没有探索内容")
             }
-            note("exploreDone", extra: ["books": items.count])
+            note("exploreDone", ["books": items.count])
             return ["items": Array(items.prefix(limit)).map { offlineBookJSON($0) }, "total": items.count]
         default:
             throw MCPToolError.message("不支持的操作：\(operation)")
