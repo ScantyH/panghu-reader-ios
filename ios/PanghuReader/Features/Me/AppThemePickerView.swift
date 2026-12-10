@@ -79,9 +79,11 @@ struct AppThemePickerView: View {
             // 1.9.129：夜间模式（只管 App 页面）：开时 App 页面强制深色；
             // “阅读器跟随夜间模式”开了，夜间模式一开阅读器也切夜间黑色，
             // 关了阅读器保持自己的主题。
-            Section("夜间模式") {
+            Section {
                 Toggle("夜间模式", isOn: $nightMode)
                 Toggle("阅读器跟随夜间模式", isOn: $nightModeForReader)
+            } header: {
+                Text("夜间模式")
             } footer: {
                 Text("夜间模式只管 App 页面；阅读器平时在阅读器里自己设主题。")
             }
