@@ -87,6 +87,124 @@ struct SourcesView: View {
     }
 
     var body: some View {
+        baseView
+        .sheet(isPresented: $showNewSource) {
+            NewSourceView { await load(force: true) }
+        }
+        .sheet(isPresented: $showOrder) {
+            SourceOrderView(sources: sources) { await load(force: true) }
+        }
+        .sheet(isPresented: $showBundleManager) {
+            SourceBundleManagerView(
+                bundles: Array(Set(sources.map { $0.bundle.isEmpty ? "未归类" : $0.bundle })).sorted(),
+                count: { name in sources.filter { ($0.bundle.isEmpty ? "未归类" : $0.bundle) == name }.count },
+                onChanged: { await load(force: true) }
+            )
+        }
+        .confirmationDialog("删除全部书源？", isPresented: $showDeleteAll, titleVisibility: .visible) {
+            Button("删除全部", role: .destructive) { Task { await deleteAllSources() } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会删除服务端全部书源，操作不可恢复。")
+        }
+        .sheet(isPresented: $showGroupManager) {
+            SourceGroupManagerView(
+                groups: groups,
+                count: { group in sources.filter { $0.bookSourceGroup == group }.count },
+                onRename: { old, new in await renameGroup(old, to: new) },
+                onDelete: { group in await deleteGroup(group) }
+            )
+        }
+        .sheet(isPresented: $showFileImport) {
+            MultiDocumentPicker { urls in
+                importFiles(urls)
+            } onCancel: {
+                showFileImport = false
+            }
+        }
+        .sheet(isPresented: $showBatchTest) {
+            BatchTestView(sources: sources)
+        }
+        .sheet(isPresented: Binding(
+            get: { exportURL != nil },
+            set: { if !$0 { exportURL = nil } }
+        )) {
+            VStack(spacing: 16) {
+                Image(systemName: "doc.badge.arrow.up")
+                    .font(.system(size: 40, weight: .light))
+                    .foregroundStyle(.secondary)
+                Text("书源文件已生成").font(.headline)
+                if let exportURL {
+                    Text(exportURL.lastPathComponent)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ShareLink(item: exportURL) {
+                        Label("分享 / 保存到文件", systemImage: "square.and.arrow.up")
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.primary)
+                }
+            }
+            .padding(28)
+            .presentationDetents([.medium])
+        }
+        .alert("提示", isPresented: Binding(
+            get: { message != nil },
+            set: { if !$0 { message = nil } }
+        )) {
+            Button("好") { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    /// 文件导入：解析放后台线程，主线程只接结果弹预览。
+    private func importFiles(_ urls: [URL]) {
+        showFileImport = false
+        Task {
+            // PF-30：解析移到后台线程（Task.detached），主线程只接
+            // 结果弹预览。大文件/多文件不再卡界面。
+            // 多个文件合并成一次预览：以前每个文件各约 0.4 秒后写 pendingImport，
+            // 后面的会覆盖前面的，用户最终只看到最后一个文件，前面静默丢失。
+            let parsed = await Task.detached(priority: .userInitiated) {
+                var allItems: [Any] = []
+                var allRules: [ReplaceRule] = []
+                var labels: [String] = []
+                var failed: [String] = []
+                for url in urls {
+                    do {
+                        let (items, rules) = try Self.parseImportFile(url)
+                        allItems.append(contentsOf: items)
+                        allRules.append(contentsOf: rules)
+                        labels.append(url.lastPathComponent)
+                    } catch {
+                        failed.append(url.lastPathComponent)
+                    }
+                }
+                return (allItems, SourcePack.deduped(allRules), labels, failed)
+            }.value
+            let (allItems, allRules, labels, failed) = parsed
+            if !allItems.isEmpty {
+                let label: String
+                if labels.count == 1 {
+                    label = labels[0]
+                } else {
+                    label = "\(labels.count) 个文件，共 \(allItems.count) 个书源"
+                }
+                pendingImport = SourceImportPayload(items: allItems, label: label, attachedRules: allRules)
+            }
+            if !failed.isEmpty {
+                message = "以下文件没有解析出书源，已跳过：\(failed.joined(separator: "、"))"
+            } else if allItems.isEmpty {
+                message = "所选文件里没有可导入的书源"
+            }
+        }
+    }
+
+    /// body 的前半段：内容区 + 导航 + 前半部分弹窗；拆出来给类型检查减负。
+    private var baseView: some View {
         Group {
             if loading && sources.isEmpty {
                 ProgressView()
@@ -153,114 +271,6 @@ struct SourcesView: View {
                     }
                 }
             )
-        }
-        .sheet(isPresented: $showNewSource) {
-            NewSourceView { await load(force: true) }
-        }
-        .sheet(isPresented: $showOrder) {
-            SourceOrderView(sources: sources) { await load(force: true) }
-        }
-        .sheet(isPresented: $showBundleManager) {
-            SourceBundleManagerView(
-                bundles: Array(Set(sources.map { $0.bundle.isEmpty ? "未归类" : $0.bundle })).sorted(),
-                count: { name in sources.filter { ($0.bundle.isEmpty ? "未归类" : $0.bundle) == name }.count },
-                onChanged: { await load(force: true) }
-            )
-        }
-        .confirmationDialog("删除全部书源？", isPresented: $showDeleteAll, titleVisibility: .visible) {
-            Button("删除全部", role: .destructive) { Task { await deleteAllSources() } }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("会删除服务端全部书源，操作不可恢复。")
-        }
-        .sheet(isPresented: $showGroupManager) {
-            SourceGroupManagerView(
-                groups: groups,
-                count: { group in sources.filter { $0.bookSourceGroup == group }.count },
-                onRename: { old, new in await renameGroup(old, to: new) },
-                onDelete: { group in await deleteGroup(group) }
-            )
-        }
-        .sheet(isPresented: $showFileImport) {
-            MultiDocumentPicker { urls in
-                showFileImport = false
-                Task {
-                    // PF-30：解析移到后台线程（Task.detached），主线程只接
-                    // 结果弹预览。大文件/多文件不再卡界面。
-                    // 多个文件合并成一次预览：以前每个文件各约 0.4 秒后写 pendingImport，
-                    // 后面的会覆盖前面的，用户最终只看到最后一个文件，前面静默丢失。
-                    let parsed = await Task.detached(priority: .userInitiated) {
-                        var allItems: [Any] = []
-                        var allRules: [ReplaceRule] = []
-                        var labels: [String] = []
-                        var failed: [String] = []
-                        for url in urls {
-                            do {
-                                let (items, rules) = try Self.parseImportFile(url)
-                                allItems.append(contentsOf: items)
-                                allRules.append(contentsOf: rules)
-                                labels.append(url.lastPathComponent)
-                            } catch {
-                                failed.append(url.lastPathComponent)
-                            }
-                        }
-                        return (allItems, SourcePack.deduped(allRules), labels, failed)
-                    }.value
-                    let (allItems, allRules, labels, failed) = parsed
-                    if !allItems.isEmpty {
-                        let label: String
-                        if labels.count == 1 {
-                            label = labels[0]
-                        } else {
-                            label = "\(labels.count) 个文件，共 \(allItems.count) 个书源"
-                        }
-                        pendingImport = SourceImportPayload(items: allItems, label: label, attachedRules: allRules)
-                    }
-                    if !failed.isEmpty {
-                        message = "以下文件没有解析出书源，已跳过：\(failed.joined(separator: "、"))"
-                    } else if allItems.isEmpty {
-                        message = "所选文件里没有可导入的书源"
-                    }
-                }
-            } onCancel: {
-                showFileImport = false
-            }
-        }
-        .sheet(isPresented: $showBatchTest) {
-            BatchTestView(sources: sources)
-        }
-        .sheet(isPresented: Binding(
-            get: { exportURL != nil },
-            set: { if !$0 { exportURL = nil } }
-        )) {
-            VStack(spacing: 16) {
-                Image(systemName: "doc.badge.arrow.up")
-                    .font(.system(size: 40, weight: .light))
-                    .foregroundStyle(.secondary)
-                Text("书源文件已生成").font(.headline)
-                if let exportURL {
-                    Text(exportURL.lastPathComponent)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    ShareLink(item: exportURL) {
-                        Label("分享 / 保存到文件", systemImage: "square.and.arrow.up")
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.primary)
-                }
-            }
-            .padding(28)
-            .presentationDetents([.medium])
-        }
-        .alert("提示", isPresented: Binding(
-            get: { message != nil },
-            set: { if !$0 { message = nil } }
-        )) {
-            Button("好") { message = nil }
-        } message: {
-            Text(message ?? "")
         }
     }
 
