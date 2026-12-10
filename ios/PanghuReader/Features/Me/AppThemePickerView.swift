@@ -1,17 +1,19 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 外观主题管理页（1.9.110，第 15 条后半）：19 套成品 + 我的主题，
-/// 同一套 reader.theme 选中状态——阅读器和 App 外观共用，切哪个全 App
-/// 跟着换（书架、发现、我的、设置、播放页的背景/文字/强调色/卡片底色
-/// 都走 AppPalette；深色主题把整个 App 切到深色）。
+/// 外观主题管理页（1.9.110，第 15 条后半；1.9.129 与阅读器解耦）：
+/// 19 套成品 + 我的主题，App 只读 app.theme——只管书架、发现、我的、
+/// 设置、播放页等 App 页面，不包括阅读器（阅读器自己读 reader.theme）。
+/// 深色主题把 App 页面切到深色；夜间模式见下面的“夜间模式”区。
 /// 入口：我的页「显示」区、设置搜索「外观主题」。
 /// 复制 / 编辑 / 删除 / 导入与阅读器外观面板的“我的主题”区同款
 ///（CustomThemeEditorView 直接复用，编辑器里带导出；导入导出走
 /// 1.9.100 的 panghu-theme JSON 格式，不另起一套）。
 /// 自定义背景图只影响阅读器，这里选主题会关掉它（与阅读器面板同口径）。
 struct AppThemePickerView: View {
-    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    @AppStorage("app.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    @AppStorage("app.nightMode") private var nightMode = false
+    @AppStorage("app.nightModeForReader") private var nightModeForReader = false
     @AppStorage("reader.customBackground") private var customBackground = false
     @StateObject private var customThemes = CustomReaderThemeStore.shared
     @Environment(\.appPalette) private var palette
@@ -74,6 +76,17 @@ struct AppThemePickerView: View {
             }
             .listRowBackground(palette.cardFill)
 
+            // 1.9.129：夜间模式（只管 App 页面）：开时 App 页面强制深色；
+            // “阅读器跟随夜间模式”开了，夜间模式一开阅读器也切夜间黑色，
+            // 关了阅读器保持自己的主题。
+            Section("夜间模式") {
+                Toggle("夜间模式", isOn: $nightMode)
+                Toggle("阅读器跟随夜间模式", isOn: $nightModeForReader)
+            } footer: {
+                Text("夜间模式只管 App 页面；阅读器平时在阅读器里自己设主题。")
+            }
+            .listRowBackground(palette.cardFill)
+
             Section("我的主题") {
                 if customThemes.themes.isEmpty {
                     Text("还没有自定义主题：从成品主题复制一套，就能逐项改颜色。")
@@ -125,7 +138,7 @@ struct AppThemePickerView: View {
             }
 
             Section {
-                Text("切哪个主题，书架、发现、我的、设置和播放页都跟着换；深色主题会把整个 App 切到深色。自定义背景图只影响阅读器。")
+                Text("主题只管书架、发现、我的、设置和播放页等 App 页面，不包括阅读器；深色主题会把 App 页面切到深色。自定义背景图只影响阅读器。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

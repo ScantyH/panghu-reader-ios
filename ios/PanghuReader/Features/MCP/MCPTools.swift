@@ -772,7 +772,7 @@ enum MCPTools {
 
     private static func open(arguments: [String: Any], server: MCPServer) async throws -> [String: Any] {
         guard let page = arguments["page"] as? String else {
-            throw MCPToolError.message("缺少参数：page，可选 shelf / explore / stats / me / settings / mcp / read")
+            throw MCPToolError.message("缺少参数：page，可选 shelf / explore / stats / me / settings / read")
         }
         let navigator = MCPNavigator.shared
         switch page {
@@ -789,12 +789,13 @@ enum MCPTools {
             navigator.openTab(3)
             return ["ok": true, "page": page, "status": "displayed", "note": "「我的」页就是设置入口"]
         case "mcp":
-            navigator.openMCPSettings()
-            return ["ok": true, "page": "mcp", "status": "displayed"]
+            // 1.9.129：AI 在线调试设置页已移除（我的页入口与 MCPSettingsView
+            // 一并删除），不再打开，明确报错，不留死路。
+            throw MCPToolError.message("AI 在线调试设置页已移除，可选 shelf / explore / stats / me / settings / read")
         case "read":
             return try await openReader(arguments: arguments, server: server)
         default:
-            throw MCPToolError.message("未知的页面：\(page)，可选 shelf / explore / stats / me / settings / mcp / read")
+            throw MCPToolError.message("未知的页面：\(page)，可选 shelf / explore / stats / me / settings / read")
         }
     }
 

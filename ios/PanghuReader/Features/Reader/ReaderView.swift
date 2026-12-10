@@ -300,8 +300,16 @@ struct ReaderView: View {
     /// 设置面板打开时「会影响排版几何的屏幕设置」快照 key（方向/状态栏）。
     @State private var screenLayoutKeySnapshot: String?
     @State private var chapterPage = 1
+    /// 1.9.129：大标题首帧门控——chapterPage 初值就是 1，续读恢复到
+    /// 非第 1 页时首帧会先闪一下大标题；只在 onPageChanged /
+    /// syncCurlPage 第一次按实际落点页刷新后才允许按页码判断大标题；
+    /// 换章时 loadChapter 复位（与 titleScrolledOut 同一处）。
+    @State private var titlePageSynced = false
     @State private var chapterPageCount = 1
     @State private var pageStarts: [Int] = []
+    /// 1.9.129：恢复 1.9.95 的章节名 HUD 设置项（1.9.96 标题进流时删掉）。
+    @AppStorage("reader.showChapterHUD") private var showChapterHUD = true
+    @AppStorage("reader.chapterHUDAlign") private var chapterHUDAlign = "leading"
     @AppStorage("reader.showPageHUD") private var showPageHUD = true
     @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = "leading"
     @AppStorage("reader.showPercentHUD") private var showPercentHUD = true
@@ -320,6 +328,22 @@ struct ReaderView: View {
     @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = true
     @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
     @State private var showingCache = false
+    /// 1.9.129：恢复 1.9.95 的浮层标题状态机（1.9.96 标题进流时删掉）。
+    /// 滚动模式标题是否已滚出顶部（卷页模式不用它，看 chapterPage）。
+    @State private var titleScrolledOut = false
+    /// 滚动恢复期间标题切换的暂缓窗口（问题 2-5）：restoreTarget /
+    /// pendingRestoreTarget / 旋转锚点生效时，handleScroll 只记下最新 y，
+    /// 不立即切换 titleScrolledOut；窗口结束后按最终 y 结算一次。
+    @State private var titleSwitchSuppressUntil = Date.distantPast
+    @State private var titleSettlePendingY: CGFloat?
+    @State private var titleSettleTask: Task<Void, Never>?
+    /// 标题行显示用的章节名（问题 2-1）：nil 时跟随 chapterTitle；跨章卷页
+    /// 等待期钉住旧章标题，loadChapter 换 index 时不立即跟随，只在
+    /// onPageChanged 按实际落点页结算后才切到新章。
+    @State private var displayedChapterTitle: String?
+    /// 标题行显示标题的不透明度（问题 2-3）：跨章卷页触发时先降到 0，
+    /// 落点确认后再淡回 1；只作用在标题文字上，不碰返回箭头与控制条动画。
+    @State private var displayedTitleOpacity = 1.0
     @State private var discussions: [ParagraphDiscussion] = []
     @State private var discussionsFetchedChapter = -1
     /// 神评拉取进行中的章节：旧实现启动前就置 discussionsFetchedChapter，
@@ -342,6 +366,13 @@ struct ReaderView: View {
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    /// 1.9.129：夜间模式（开关在我的页-显示-主题，AppThemePickerView）：
+    /// 两者都开时阅读器跟随夜间模式、切夜间黑色主题；只读这两个 key，
+    /// 不改 reader.theme 的存值，开关一关就恢复用户自己的主题。
+    @AppStorage("app.nightMode") private var nightMode = false
+    @AppStorage("app.nightModeForReader") private var nightModeForReader = false
+    /// 夜间模式是否正作用在阅读器上：两个开关都开才生效。
+    private var nightModeActive: Bool { nightMode && nightModeForReader }
     @AppStorage("reader.turnMode") private var turnMode = "curl"
     @AppStorage("reader.turnModeVersion") private var turnModeVersion = 0
     /// 需求 4：默认主题/字体改过一次；只迁移仍停留在旧默认值（米黄/系统字体）
@@ -387,25 +418,27 @@ struct ReaderView: View {
     }
 
     /// 自定义主题没有背景图：来源成品主题的纹理不带过来，只带六个颜色。
+    /// 1.9.129：夜间模式跟随时也不带背景图（纯黑底）。
     private var effectiveBackgroundImageName: String? {
-        customTheme == nil ? theme.backgroundImage : nil
+        nightModeActive ? nil : (customTheme == nil ? theme.backgroundImage : nil)
     }
 
     /// 自定义主题的底色 / 字色 / 明暗 / hex：没自定义主题时就是成品主题的值。
+    /// 1.9.129：夜间模式跟随时一律按“夜间”（.dark）取值，背景图也不带过来。
     private var effectiveBackground: Color {
-        customTheme?.backgroundColor ?? theme.background
+        nightModeActive ? ReaderTheme.dark.background : (customTheme?.backgroundColor ?? theme.background)
     }
 
     private var effectiveText: Color {
-        customTheme?.textColor ?? theme.text
+        nightModeActive ? ReaderTheme.dark.text : (customTheme?.textColor ?? theme.text)
     }
 
     private var effectiveTintBaseColor: Color {
-        customTheme?.backgroundColor ?? theme.tintBaseColor
+        nightModeActive ? ReaderTheme.dark.tintBaseColor : (customTheme?.backgroundColor ?? theme.tintBaseColor)
     }
 
     private var effectiveIsDark: Bool {
-        customTheme?.isDark ?? theme.isDark
+        nightModeActive ? true : (customTheme?.isDark ?? theme.isDark)
     }
 
     private var effectiveHex: String {
@@ -462,6 +495,9 @@ struct ReaderView: View {
     private var chapterTitle: String {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
     }
+
+    /// 标题行实际显示的章节名：跨章卷页等待期显示旧章，平时与 chapterTitle 一致。
+    private var titleForDisplay: String { displayedChapterTitle ?? chapterTitle }
 
     /// 段评标记去重并按段落顺序排好，气泡/章末/全部段评都用它，避免重复段落导致顺序乱。
     /// PF-07：结果缓存进盒子——dpMarkers 只在段评回包/清章时变，访问却极频
@@ -556,10 +592,11 @@ struct ReaderView: View {
             }
 
             if !showChrome {
-                // 1.9.96：标题进正文流，左上角只剩无框返回箭头（两种模式共用）；
-                // 章节名在正文流里（卷页第 1 页标题行、滚动流内标题），顶栏也有小字章节名。
-                backChevron
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                // 1.9.129：左上角标题行恢复（1.9.95 的做法）——无框返回箭头 +
+                // 章节名（第 1 页大标题、其他页小标题，二选一，互斥）；
+                // 两种模式共用；菜单打开时整行隐藏，走 topBar。
+                chapterTitleRow
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chapterTitleRowAlignment)
                     .safeAreaPadding(.top, 2)
                     .zIndex(3)
                 if showPageHUD {
@@ -613,6 +650,11 @@ struct ReaderView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: showChrome)
         .navigationBarBackButtonHidden(true)
+        // 1.9.129：阅读期间全程关掉系统左缘滑回（interactive pop）——
+        // 右滑是回上一章，不是退出阅读；退出只走左上角箭头 / 顶栏箭头。
+        // 只挂在 ReaderView 自身：书签等不走 BookOpeningView 的入口
+        // 也能盖住；BookOpeningView 里的守卫仍保留，两处不冲突。
+        .background(PopGestureGuard())
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(hideReaderStatusBar && !showChrome)
@@ -676,6 +718,10 @@ struct ReaderView: View {
             if presented {
                 screenLayoutKeySnapshot = screenLayoutKey
             }
+        }
+        .onChange(of: cancelBoundaryRequest) { _ in
+            // 问题 2-1：跨章加载失败/取消后，显示标题回到当前章节，不残留新章标题。
+            restoreDisplayedTitleAfterCancelledBoundary()
         }
         .onChange(of: dpLayoutFingerprint) { _ in
             if turnMode == "scroll" { refreshPageStats() }
@@ -812,6 +858,8 @@ struct ReaderView: View {
                 pageHUDAlign: $pageHUDAlign,
                 showPercentHUD: $showPercentHUD,
                 percentHUDAlign: $percentHUDAlign,
+                showChapterHUD: $showChapterHUD,
+                chapterHUDAlign: $chapterHUDAlign,
                 loadingStyle: $loadingStyle,
                 loadingSize: $loadingSize,
                 loadingSpeed: $loadingSpeed,
@@ -970,7 +1018,11 @@ struct ReaderView: View {
     @ViewBuilder
     private var themeBackground: some View {
         Group {
-        if customBackground, let image = customBackgrounds.image {
+        // 1.9.129：夜间模式跟随时整页纯黑底，不铺用户自定义背景图、
+        // 也不铺成品主题纹理图；开关一关，下面原有分支立即恢复。
+        if nightModeActive {
+            ReaderTheme.dark.background.ignoresSafeArea()
+        } else if customBackground, let image = customBackgrounds.image {
             GeometryReader { geometry in
                 Image(uiImage: image)
                     .resizable()
@@ -1147,6 +1199,9 @@ struct ReaderView: View {
             textInsets: UIEdgeInsets(top: topInset, left: leftPadding, bottom: bottomInset, right: rightPadding),
             title: title,
             titleFontSize: fontSize * titleScale,
+            // 1.9.129：恢复 1.9.95 的浮层标题预留——标题已移出正文流，
+            // 第一页正文整体下移、少排对应行数，不与浮层大标题重叠。
+            firstPageTitleReserve: title.isEmpty ? 0 : bigTitleReserve,
             backgroundImage: readerBackgroundImage,
             backgroundDim: readerBackgroundDim,
             backgroundKey: readerBackgroundKey,
@@ -1171,7 +1226,7 @@ struct ReaderView: View {
         )
     }
 
-    /// 与 curlPager 完全相同的分页正文（1.9.96）：标题前缀 + 段落文本 +
+    /// 与 curlPager 完全相同的分页正文（1.9.129：标题已移出正文流）：段落文本 +
     /// CARD 标记（热评卡/图卡/章末 Top-3 的位图附件）。评论材料只来自
     /// 开章快照（layoutExtrasSnapshot），评论到了不重算、不重排。
     /// PF-06：结果缓存——指纹命中时直接返回，不再逐段拼全文、逐 UTF-16
@@ -1242,7 +1297,7 @@ struct ReaderView: View {
         // applyContent 时算好）、章节、尺寸、主题/背景、字号/行距/字体。
         // 段评标记、卡片、讨论、卡片图一律不进指纹：评论到了正文与分页
         // 都不变，旧指纹命中即复用，不重排、不触发 .task 重跑。
-        // 1.9.96：body 文本已含标题前缀与 CARD 标记，但指纹仍按纯正文
+        // 1.9.129：body 文本已不含标题前缀（含 CARD 标记），指纹仍按纯正文
         // 口径——标题是章节属性（已在指纹里），卡片是快照属性（curlLayoutBody
         // 的盒子 key 另加 layoutExtrasSnapshotFingerprint），不进这里。
         var parts: [String] = []
@@ -1297,16 +1352,6 @@ struct ReaderView: View {
             .map { $0 }
     }
 
-
-    /// 排版文本的标题前缀（1.9.96，第 5 条）：行首全角空格 + 章节名 +
-    /// 两个换行。标题是正文流的第一段（段号 -1），makeAttributed 按
-    /// config.title 把它排成粗体大字行。长度按 UTF-16 计，与 plain 系
-    /// 换算同口径。标题段气泡（-1）由 buildChapterLayoutBody 在标题后
-    /// 拼 💬 标记进流（1.9.98），不在这个纯前缀里。
-    private static func titlePrefixText(title: String) -> String {
-        guard !title.isEmpty else { return "" }
-        return "　" + title + "\n\n"
-    }
 
     /// 排版快照指纹：决定 body 的快照输入（标记、卡片、热评内容、Top-3
     /// 状态、已就绪的卡片原图）。同章重开、盘上评论变了也要按新快照
@@ -1463,8 +1508,8 @@ struct ReaderView: View {
         return AvatarImageStore.shared.image(for: url)
     }
 
-    /// 卷页排版文本的唯一构建口径（1.9.96，第 4/5/7 条；1.9.98 气泡进流）：
-    /// 标题前缀 + 段落文本 + 段末 💬 气泡标记 + CARD 标记。正式排版
+    /// 卷页排版文本的唯一构建口径（1.9.96，第 4/7 条；1.9.98 气泡进流；
+    /// 1.9.129 标题移出正文流）：段落文本 + 段末 💬 气泡标记 + CARD 标记。正式排版
     /// （curlLayoutBody）与预热（prewarmLayout）共用这一份，两边 key
     /// 才能对上、预热才有效。输入只来自开章快照（正式）或预热时拉到的
     /// 那份数据（预热）——评论到达不改这里，绝不重排。段评气泡是排版
@@ -1501,18 +1546,12 @@ struct ReaderView: View {
             uniquingKeysWith: { first, _ in first }
         )
 
-        // 标题前缀：正文流第一段（段号 -1），排成粗体大字行。
-        // 1.9.98：标题段气泡进流——贴在标题文字后、空行之前，随标题行
-        // 一起排版；快照里没有标题段评时不拼、不留槽位。
-        var titlePrefix = Self.titlePrefixText(title: title)
-        if !title.isEmpty,
-           let titleMarker = markerByParagraph[-1], titleMarker.count > 0 {
-            titlePrefix = "　" + title + "💬\(titleMarker.count)/-1" + "\n\n"
-        }
-        let titlePrefixLength = (titlePrefix as NSString).length
-        if !titlePrefix.isEmpty {
-            appendText(titlePrefix, paragraph: -1)
-        }
+        // 1.9.129：标题已移出正文流（浮层大标题/小标题 HUD，第 1 页
+        // 靠 firstPageTitleReserve 让出高度），正文不再拼标题前缀；
+        // 标题段（-1）气泡入口回到浮层标题行旁（chapterHUD /
+        // bigChapterTitle）与滚动流内占位，不再进流。titlePrefixLength
+        // 恒为 0，仅保留返回元组的形状，不再有调用方用它。
+        let titlePrefixLength = 0
 
         // PF-07：两张表每轮只建一次，循环内 O(1) 查。
         let cardsByParagraph = Dictionary(grouping: DpCard.normalized(cards), by: \.paragraph)
@@ -1600,8 +1639,8 @@ struct ReaderView: View {
         let baseConfig = curlLayoutConfig(title: chapterTitle)
         let size = curlLayoutSize(config: baseConfig)
         let body = curlLayoutBody(size: size)
-        // 1.9.96：卡片恢复内联——body 的卡片附件（开章快照拼的）接进分页器，
-        // 标题前缀已在 body 文本里。评论到了只更新 live 态，不改 body，
+        // 1.9.96：卡片恢复内联——body 的卡片附件（开章快照拼的）接进分页器。
+        // 评论到了只更新 live 态，不改 body，
         // 所以不触发重建、页数恒定（第 4 条）。
         let config = configWithCards(
             baseConfig,
@@ -1646,13 +1685,18 @@ struct ReaderView: View {
                         }
                         chapterPage = page + 1
                         chapterPageCount = displayPages.count
+                        titleScrolledOut = page > 0
+                        // 1.9.129：实际落点页已确认，大标题首帧门控打开。
+                        titlePageSynced = true
                         if displayPages.indices.contains(page) {
-                            // 记下本页真实页首（body 坐标：含标题前缀与 CARD 标记，
+                            // 记下本页真实页首（body 坐标：含 CARD 标记，
                             // 与 curlTargetOffset 同系），外观/设置重排后按它恢复；
                             // 不能用页首段的段首——页从段落中间开始时段首在上一页，会回翻一页。
                             curlPageStartOffset = displayPages[page].start
                         }
                         scheduleSave()
+                        // 问题 2-1：以实际落点页结算显示标题（跨章翻页完成时才切到新章）。
+                        settleDisplayedTitle()
                     },
                     onBoundary: { forward in
                         let target = forward ? index + 1 : index - 1
@@ -1669,6 +1713,9 @@ struct ReaderView: View {
                                 if let message = error, !message.isEmpty { notice = message }
                             }
                         }
+                    },
+                    onBoundaryTurnStarted: {
+                        beginBoundaryTitleTransition()
                     },
                     onCenterTap: {
                         if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
@@ -1849,7 +1896,7 @@ struct ReaderView: View {
     private func syncCurlPage(_ pages: [CurlPage]) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
-        // curlTargetOffset 与 page.start 同为 body 坐标（标题前缀 + CARD 标记都已计入），直接比对。
+        // curlTargetOffset 与 page.start 同为 body 坐标（CARD 标记都已计入），直接比对。
         let target = curlTargetOffset
         // 整页本章说已删除，全部页都是正文页；回上一章末尾（wantsLastPage）时
         // 直接落到 displayPages 最后一页。
@@ -1859,9 +1906,16 @@ struct ReaderView: View {
         curlPageIndex = page
         chapterPage = page + 1
         chapterPageCount = pages.count
+        titleScrolledOut = page > 0
+        // 1.9.129：已按实际落点页同步，大标题首帧门控打开。
+        titlePageSynced = true
         topParagraph = min(max(0, pages[page].paragraph), max(0, paragraphs.count - 1))
         // 定位成功后把本页真实页首记下来（body 坐标），供外观/设置重排时精确恢复。
         curlPageStartOffset = pages[page].start
+        // 1.9.94：不走 onPageChanged 的定位（重排/恢复/同步）也要把标题
+        // 透明度恢复——否则 beginBoundaryTitleTransition 淡出后标题一直
+        // 钉在透明态（1.9.93 录屏 f_032/f_036 同步后标题消失的另一半根因）。
+        settleDisplayedTitle()
     }
 
     // MARK: - 正文
@@ -1886,18 +1940,12 @@ struct ReaderView: View {
                             }
                         )
                     if !chapterTitle.isEmpty {
-                        // 1.9.96：标题进正文流——滚动模式流内标题是真实的 Text
-                        // （与卷页标题前缀同口径：行首 "　"、粗体、titleFontSize），
-                        // 不再是等高空白占位；"title" id 仍挂在这里，翻章/续读
-                        // scrollTo("title") 回顶部行为不变。标题后留约一行正文
-                        // 行高，与卷页标题段的 "\n\n" 空行对齐。
+                        // 1.9.129：大章节名改由浮层绘制（bigChapterTitle，与小章节名 HUD 同一左上位置）；
+                        // 流里只留等高空白：占位与分页预留、滚动收起阈值共用 bigTitleReserve，
+                        // 正文第一行起始位置两模式一致、不与浮层重叠。
+                        // "title" id 挂在占位上，翻章/续读 scrollTo("title") 回顶部行为不变。
                         ZStack(alignment: .bottomTrailing) {
-                            Text("　" + chapterTitle)
-                                .font(bodyFont(size: fontSize * titleScale).weight(.bold))
-                                .foregroundStyle(palette.titleText)
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.bottom, CGFloat(fontSize * lineHeight))
+                            Color.clear.frame(height: bigTitleReserve)
                             if let titleMarker = markerMap[-1] {
                                 Button {
                                     lastDPTap = Date()
@@ -2110,6 +2158,9 @@ struct ReaderView: View {
             )
             .onChange(of: restoreTarget) { target in
                 guard let target else { return }
+                // 问题 2-5：滚动复位（翻章/续读/搜索跳转/旋转恢复）期间暂缓标题切换，
+                // 待 scrollTo / ScrollPosition 落稳后再按最终 y 结算一次。
+                suppressTitleSwitch()
                 // PF-37：滚动恢复统一为单次 ScrollPosition 替换，不再 0.12s + 0.3s
                 // 两段定时器盲等。目标段已布局时直接按内容坐标一次定位；
                 // 未布局时 scrollTo 一次触发布局，布局就绪后由 updateTopParagraph
@@ -2164,20 +2215,271 @@ struct ReaderView: View {
         return 24
     }
 
-    /// 1.9.96：左上角只剩无框返回箭头（标题已进正文流）。
-    /// 视觉槽位 18 宽（chevron 居中），点按热区 22×30；两种模式共用，
-    /// 菜单打开时整行隐藏，走 topBar。定位与此前标题行一致。
-    private var backChevron: some View {
-        Button { dismiss() } label: {
-            Image(systemName: "chevron.left")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.text.opacity(0.8))
-                .frame(width: 18, height: 30)
-                .frame(width: 22, height: 30, alignment: .leading)
-                .contentShape(Rectangle())
+    /// 1.9.129：恢复 1.9.95 的浮层标题（1.9.96 标题进流时删掉）。
+    /// 小章节名恒显——第 1 页也显示，和其他页一致。
+    /// 旧实现卷页按 chapterPage > 1、滚动按 titleScrolledOut，标题的
+    /// 有无全系在页码/滚动状态上；重排、同步、开屏初值任一环节页码
+    /// 没跟上，标题就时有时无（1.9.93 录屏 f_032/f_036/f_040/f_050/
+    /// f_100/f_110）。标题只跟章节走，不跟页码走。
+    private var smallChapterTitleVisible: Bool {
+        true
+    }
+
+    /// 跨章卷页触发时（问题 2-1/2-3）：把显示标题钉在旧章上，翻页动画完成前
+    /// 不跟随新 index；落点确认后由 settleDisplayedTitle() 切到新章。
+    /// 触发时 index 仍是旧章，chapterTitle 就是旧章标题，直接钉住即可。
+    /// 同时把显示标题先淡出（turnMode == "none" 时跨章是瞬切，无动画可配合，不淡出）。
+    private func beginBoundaryTitleTransition() {
+        displayedChapterTitle = chapterTitle
+        guard turnMode != "none" else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 0 }
+    }
+
+    /// 以实际落点页结算显示标题（问题 2-1）：onPageChanged 在翻页动画完成后
+    /// 才调到，此时 index 已是落点章节；章内翻页时标题不变，这行是空操作。
+    /// 落点确认后把淡出的标题淡回（问题 2-3）；未淡出时不产生多余动画事务。
+    private func settleDisplayedTitle() {
+        displayedChapterTitle = chapterTitle
+        guard displayedTitleOpacity < 1 else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 1 }
+    }
+
+    /// 跨章加载失败/取消（问题 2-1）：显示标题回到跟随当前章节，
+    /// 不残留新章标题；若触发时已淡出，一并淡回（问题 2-3）。
+    private func restoreDisplayedTitleAfterCancelledBoundary() {
+        displayedChapterTitle = nil
+        guard displayedTitleOpacity < 1 else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 1 }
+    }
+
+    /// 滚动标题收起/展开的双阈值回滞（问题 2-4）：向下越过
+    /// -bigTitleReserve - 6 才收起，向上回到 -bigTitleReserve + 6 才展开，
+    /// 阈值附近来回晃不再反复横跳。2-5 的恢复期结算也复用它。
+    private func applyTitleScrollHysteresis(y: CGFloat) {
+        if titleScrolledOut {
+            if y > -bigTitleReserve + 6 { titleScrolledOut = false }
+        } else if y < -bigTitleReserve - 6 {
+            titleScrolledOut = true
         }
-        .buttonStyle(.plain)
+    }
+
+    /// 暂缓标题切换（问题 2-5）：恢复/旋转引发的滚动复位期间，标题不跟随
+    /// 中间位置反复横跳；0.35s 后按抑制期内最后一次 y 结算一次。
+    /// 只暂缓标题，控制条自动收起/展开不受影响。
+    private func suppressTitleSwitch() {
+        titleSwitchSuppressUntil = Date().addingTimeInterval(0.35)
+        titleSettleTask?.cancel()
+        titleSettleTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            titleSettleTask = nil
+            settleTitleSwitch()
+        }
+    }
+
+    /// 恢复期结束：按抑制期内最后一次滚动位置结算标题（问题 2-5）。
+    /// 期间没有收到滚动位置时不做任何事，标题保持原状。
+    private func settleTitleSwitch() {
+        guard let y = titleSettlePendingY else { return }
+        titleSettlePendingY = nil
+        applyTitleScrollHysteresis(y: y)
+    }
+
+    /// 左上角标题行当前是否有标题可显示：大标题优先，其次小章节名 HUD；
+    /// 两者都没有时标题行只剩返回箭头。
+    private var chapterTitleRowHasTitle: Bool {
+        bigChapterTitleVisible || (showChapterHUD && smallChapterTitleVisible)
+    }
+
+    /// 标题行在 body 浮层块里的对齐：有标题时跟随 chapterHUDAlign（与此前标题浮层一致）；
+    /// 只有箭头时固定左上（与旧返回按钮一致）。
+    private var chapterTitleRowAlignment: Alignment {
+        chapterTitleRowHasTitle ? hudAlignment(chapterHUDAlign) : .topLeading
+    }
+
+    /// 左上角标题行：无框返回箭头 + 章节名（大标题/小章节名二选一）同一行。
+    /// - 箭头只保留 chevron 本体（无圆形底、无描边，参考起点读书）；视觉槽位 18 宽，
+    ///   13pt chevron 字形约 8pt 宽，居中后箭头与标题的视觉空档约 5pt，标题文字左边缘
+    ///   因此在 leftPadding + 18；点按热区仍是 22×30（视觉宽度与热区分离，见 overlay 箭头）。
+    /// - 箭头字号 13pt semibold，视觉高度与小章节名（caption）一致；大标题状态下不随大标题放大，
+    ///   仍与标题行居中对齐。箭头用 overlay 挂在标题左侧，不撑高容器，
+    ///   所以大小标题的顶部位置与此前各自浮层时不变，切换时左上角仍是同一点；
+    ///   箭头同时参与标题的两套动画（跨章淡入淡出、大小切换交叉淡化），与标题同步。
+    /// - 两种模式共用（滚动模式此前没有这个箭头，本版补齐）；菜单打开时整行隐藏，走 topBar。
+    /// - 1.9.129：大标题回来了（主人定稿：第 1 页大标题、其他页小标题），
+    ///   与箭头同高、放在箭头旁边。
+    private var chapterTitleRow: some View {
+        HStack(alignment: .center, spacing: 0) {
+            // 箭头占位：18 宽（视觉槽位）；无标题时撑到 30 高，让单独的箭头仍落在左上槽位里。
+            Color.clear
+                .frame(width: 18, height: chapterTitleRowHasTitle ? 1 : 30)
+                .allowsHitTesting(false)
+            if bigChapterTitleVisible {
+                bigChapterTitle
+                    // 问题 2-3：跨章卷页时标题先淡出、落点后再淡入；只作用在标题文字上，
+                    // 控制条动画（showChrome）也互不叠乘；返回箭头走同一套淡入淡出（见 overlay）。
+                    .opacity(displayedTitleOpacity)
+                    // 问题 2-2：大→小不再只换字体，旧标题淡出、新标题淡入（交叉淡化）。
+                    .id("title-big")
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            } else if showChapterHUD, smallChapterTitleVisible {
+                chapterHUD
+                    .opacity(displayedTitleOpacity)
+                    .id("title-small")
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: bigChapterTitleVisible)
+        .overlay(alignment: .leading) {
+            // 箭头与标题走同一套动画：跨章时随 displayedTitleOpacity 一起淡出淡入。
+            // 视觉槽位 18（chevron 居中，左右各留约 5pt），热区仍是 22×30：
+            // Image 先框 18 宽，再框 22 宽左对齐，视觉宽度与热区分离。
+            // 透明度只挂在 chevron 的 Image 上，不挂在 Button 上，22×30 热区全程可点。
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.text.opacity(0.8))
+                    .opacity(displayedTitleOpacity)
+                    .frame(width: 18, height: 30)
+                    .frame(width: 22, height: 30, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .id(bigChapterTitleVisible ? "arrow-big" : "arrow-small")
+            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+        }
         .padding(.leading, leftPadding)
+    }
+
+    private var chapterHUD: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(titleForDisplay)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .foregroundStyle(palette.text.opacity(0.62))
+                // 左侧的 +18（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+                .shadow(color: theme.background.opacity(0.6), radius: 2)
+                .allowsHitTesting(false)
+            // 1.9.94：大标题取消后，标题段（-1）气泡入口原样移到小标题旁
+            // （卷页模式；滚动模式流内标题占位已有该气泡，不重复）。
+            // 样式、DPBubbleFrameKey 上报、lastDPTap 手势与原 bigChapterTitle
+            // 里的一致，入口不丢。
+            if turnMode != "scroll",
+               let titleMarker = sortedMarkers.first(where: { $0.paragraph == -1 }) {
+                Button {
+                    openDpPanel(titleMarker)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "text.bubble")
+                        Text(Self.dpCountText(titleMarker.count))
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(palette.text.opacity(0.65))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(palette.text.opacity(0.08), in: Capsule())
+                    // 需求 4：与段落气泡同走 theme.text 管线，补一道描边。
+                    .overlay(Capsule().strokeBorder(palette.text.opacity(0.35)))
+                }
+                .buttonStyle(.plain)
+                .background(
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: DPBubbleFrameKey.self,
+                            value: [-1: geometry.frame(in: .named("reader"))]
+                        )
+                    }
+                )
+                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
+            }
+        }
+        .padding(.trailing, 10)
+    }
+
+    /// 大章节名：与 chapterHUD 完全相同的定位（外层 frame 对齐 + safeAreaPadding(.top, 2)
+    /// 在 body 的浮层块里统一加，vertical 同样是 2），只是字体保持大版。
+    /// 左侧的 +18（返回箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加；
+    /// 所以第一页大标题的左上角与后续页小章节名的左上角是同一个点。
+    /// 标题文字本身不拦截手势（翻页/呼出控制条照常），只有段评气泡按钮可点。
+    private var bigChapterTitle: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(titleForDisplay)
+                .font(bodyFont(size: fontSize * titleScale).weight(.bold))
+                .lineLimit(1)
+                .foregroundStyle(palette.text)
+                .shadow(color: theme.background.opacity(0.6), radius: 2)
+                .allowsHitTesting(false)
+            if let titleMarker = sortedMarkers.first(where: { $0.paragraph == -1 }) {
+                Button {
+                    openDpPanel(titleMarker)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "text.bubble")
+                        Text(Self.dpCountText(titleMarker.count))
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(palette.text.opacity(0.65))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(palette.text.opacity(0.08), in: Capsule())
+                    // 需求 4：与段落气泡同走 theme.text 管线，补一道描边。
+                    .overlay(Capsule().strokeBorder(palette.text.opacity(0.35)))
+                }
+                .buttonStyle(.plain)
+                .background(
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: DPBubbleFrameKey.self,
+                            value: [-1: geometry.frame(in: .named("reader"))]
+                        )
+                    }
+                )
+                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
+            }
+        }
+        .padding(.trailing, 10)
+        .padding(.vertical, 2)
+    }
+
+    /// 浮层标题的留白统一按它算，保证分页预留、滚动占位与实际绘制的标题同高。
+    private var bigTitleLineHeight: CGFloat {
+        let size = CGFloat(fontSize * titleScale)
+        let font = fontName.isEmpty
+            ? UIFont.boldSystemFont(ofSize: size)
+            : (UIFont(name: fontName, size: size) ?? UIFont.boldSystemFont(ofSize: size))
+        return font.lineHeight
+    }
+
+    /// 大标题预留高度（单点定义）：标题行高 + 浮层上下内边距 4 + 与正文的间隔 6。
+    /// 分页预留、滚动占位、滚动收起阈值三处共用，改一处即三处一致；
+    /// 以前滚动用行高 + 6、分页用 ceil(行高) + 10，两端差约 4pt（RC-L6）。
+    private var bigTitleReserve: CGFloat {
+        ceil(bigTitleLineHeight) + 10
+    }
+
+    /// 大标题浮层是否显示：分页第 1 页、滚动未滚出顶部时。
+    /// 与小章节名 HUD 互斥，两者在同一个左上位置做大小切换。
+    /// 1.9.129：主人定稿——大标题回来（第 1 页显示），不再沿用 1.9.94
+    /// 的“大标题取消”（当时为修开屏 chapterPage 初值 1 导致大标题
+    /// 先闪到非第 1 页上的 d_013 而硬关）；小标题恒显（1.9.95 的做法）
+    /// 仍保留，大小切换只跟章节/页码走。
+    private var bigChapterTitleVisible: Bool {
+        guard !chapterTitle.isEmpty else { return false }
+        if turnMode == "scroll" { return !titleScrolledOut }
+        // 首帧未同步：chapterPage 还是初值 1 / 旧章页码，不按它判断，
+        // 先不显示大标题，等 onPageChanged / syncCurlPage 刷新后再定。
+        guard titlePageSynced else { return false }
+        return chapterPage == 1
+    }
+
+    private func hudAlignment(_ value: String) -> Alignment {
+        switch value {
+        case "center": return .top
+        case "trailing": return .topTrailing
+        default: return .topLeading
+        }
     }
 
     private var pageHUD: some View {
@@ -2267,8 +2569,8 @@ struct ReaderView: View {
         // 与屏幕上实际显示的页同一份来源——旧的 chapterPage 由 onPageChanged /
         // syncCurlPage / refreshPageStats 三处钳制写入，与 Coordinator 的
         // currentIndex 各算各的，评论一到重排就会跳页（d_028 的 1/11→10/10）。
-        // chapterPage 继续维护（供调试与内部页码判断使用；1.9.94 起标题
-        // 不再依赖它）。
+        // chapterPage 继续维护（供调试与内部页码判断使用；1.9.129 起
+        // 大标题显示又依赖它：卷页第 1 页显示大标题）。
         if turnMode != "scroll" { return min(max(1, curlPageIndex + 1), max(1, chapterPageCount)) }
         guard !pageStarts.isEmpty else { return 1 }
         // pageStarts 是 body 系页首（与 curlPager 同一份布局），用 plainOffset 换算才对得上。
@@ -2286,7 +2588,7 @@ struct ReaderView: View {
             chapterPageCount = 1
             return
         }
-        // 与 curlPager 同一份尺寸、配置与正文（含标题前缀与 CARD 标记）：
+        // 与 curlPager 同一份尺寸、配置与正文（含 CARD 标记）：
         // 滚动模式底栏的 x/y 与百分比按真实分页算，不再按“屏幕高 − 250、
         // 默认边距、无标题预留、无气泡卡片”的假想分页算。同 key 会命中
         // 分页内存缓存，不重复排版。
@@ -2787,10 +3089,14 @@ struct ReaderView: View {
             } else if rotationAnchorParagraph == pending {
                 if applyRotationAnchor() {
                     pendingRestoreTarget = nil
+                    // 问题 2-5：旋转锚点定位会再次改写滚动位置，暂缓标题切换，落稳后结算。
+                    suppressTitleSwitch()
                 }
             } else if let minY = values[pending], let point = scrollPosition.point {
                 scrollPosition = ScrollPosition(point: CGPoint(x: point.x, y: point.y + minY))
                 pendingRestoreTarget = nil
+                // 问题 2-5：待恢复目标定位会再次改写滚动位置，暂缓标题切换，落稳后结算。
+                suppressTitleSwitch()
             }
             // 目标段仍未布局：等下一次偏好更新，不盲等定时器。
         }
@@ -2984,6 +3290,20 @@ struct ReaderView: View {
     /// 底色与字色仍按采样走（与成品主题同一口径），四色仍用自定义值。
     private var palette: ReaderPalette {
         _ = glassTintRevision
+        // 1.9.129：夜间模式跟随开时（app.nightMode + app.nightModeForReader
+        // 都开），整套调色板按成品主题“夜间”（ReaderTheme.dark）派生，
+        // 不用自定义背景图；不改用户存的 reader.theme，开关一关，下面的
+        // 常规派生立即恢复。palette.isDark 因此变 true，8 处
+        // preferredColorScheme（都读 palette.isDark）跟着切深色。
+        if nightModeActive {
+            return ReaderPalette.make(
+                base: ReaderTheme.dark.background,
+                text: ReaderTheme.dark.text,
+                isDark: true,
+                scrimOpacity: 0,
+                custom: nil
+            )
+        }
         let sample = GlassTintCache.sample(forKey: paletteSampleKey)
         let base = sample.map { Color($0.average) } ?? effectiveTintBaseColor
         let isDark = sample?.isDark ?? effectiveIsDark
@@ -3029,7 +3349,7 @@ struct ReaderView: View {
     /// 两段之间出现。只做恢复/保存的换算，不参与排版。
     /// 段号换算成 body 系偏移（UTF-16 坐标，与 buildChapterLayoutBody 拼出
     /// 的排版文本同系）：直接查 body 的 paragraphMap——首个值为 p 的下标
-    /// 就是段 p 在 body 里的起始偏移（标题前缀 + 段前 CARD 标记都已计入），
+    /// 就是段 p 在 body 里的起始偏移（段前 CARD 标记都已计入），
     /// 与实际排版同一份来源，不再另写一套卡片判定逻辑。
     /// 标题段（-1）不在段落流里，映射到第 0 段段首；越界段号钳到全文末尾。
     /// 注意：这不是纯正文偏移——plainOffset 与 page.start、curlTargetOffset、
@@ -3081,6 +3401,9 @@ struct ReaderView: View {
         pendingRestoreTarget = anchor
         pendingRestoreTargetArmedAt = Date()
         restoreTarget = anchor
+        // 问题 2-5：旋转恢复期间暂缓标题切换（restoreTarget 与旧值相同时
+        // onChange 不触发，这里直接暂缓）；待锚点定位落稳后再按最终 y 结算一次。
+        suppressTitleSwitch()
         // 旋转/分屏后页码统计也要按新尺寸重算，否则底栏数字继续沿用旧尺寸。
         refreshPageStats()
     }
@@ -3107,9 +3430,9 @@ struct ReaderView: View {
             .map { String(format: "%.3f", $0) }
             .joined(separator: ",")
         let strings = [textAlignment, themeRaw, turnMode, fontName, convertMode,
-                       pageHUDAlign, percentHUDAlign]
+                       chapterHUDAlign, pageHUDAlign, percentHUDAlign]
             .joined(separator: "|")
-        return "\(numbers)|\(strings)|\(showPageHUD)|\(showPercentHUD)"
+        return "\(numbers)|\(strings)|\(showChapterHUD)|\(showPageHUD)|\(showPercentHUD)"
     }
 
     /// 外观改动生效的唯一入口：面板内点「完成」先走 onApply、下滑关闭只走 onDismiss，
@@ -3463,8 +3786,13 @@ struct ReaderView: View {
             return false
         }
         index = next
+        if boundaryLoadTarget == nil { displayedChapterTitle = chapterTitle }
         wantsLastPage = startAtEnd && turnMode != "scroll"
         showingCache = cacheFallback
+        titleScrolledOut = false
+        // 1.9.129：换章复位大标题首帧门控——chapterPage 还是旧章页码，
+        // 首帧不按它判断，等本章 syncCurlPage / onPageChanged 刷新后再定。
+        titlePageSynced = false
         applyContent(text)
         // 1.9.90 首屏只出正文：这里不再写段评/热评/卡片图（也不标 discussions
         // 已定稿，否则回填会早退）；applyContent 已触发回填，评论随后接进来
@@ -4413,6 +4741,14 @@ struct ReaderView: View {
     private func handleScroll(_ y: CGFloat) {
         defer { lastScrollY = y }
         lastScrollAt = Date()
+        // 滚过标题占位高度（与流内占位、分页预留共用 bigTitleReserve）就算标题滚出：
+        // 浮层大标题隐藏，切回同位置的小章节名 HUD。默认字号下约 40pt。
+        if Date() < titleSwitchSuppressUntil {
+            // 问题 2-5：恢复/旋转复位期间暂缓切换，只记最新位置，落稳后结算一次。
+            titleSettlePendingY = y
+        } else {
+            applyTitleScrollHysteresis(y: y)
+        }
         guard lastScrollY != 0 else { return }
         let delta = y - lastScrollY
         if delta < -6 {
@@ -4824,7 +5160,7 @@ struct ReaderView: View {
                                discussions: [ParagraphDiscussion],
                                discussionState: Top3DiscussionState,
                                sourceImages: [String: UIImage]) {
-        // 1.9.96：预热与正式排版共用同一份 body 构建逻辑（标题前缀 + CARD
+        // 1.9.96：预热与正式排版共用同一份 body 构建逻辑（段落文本 + CARD
         // 标记）与同一份配置口径，预热 key 才能与进章时的正式排版对上、
         // 预热才有效；否则预热布局与正式布局 key 不一致，预热白做。
         // 评论材料用预热时拉到的那份数据（目标章），不是本章 live 态。
@@ -5261,6 +5597,8 @@ struct ReaderView: View {
             layoutBodyParagraphsHash = ""
             cachedTotalChars = 0
             index = 0
+            // 问题 2-1：换源失败已清空章节，显示标题也回到跟随数据，不留旧章标题。
+            displayedChapterTitle = nil
             loadedBookUrl = ""
             loadedIndex = nil
             showSourceSwitch = false
@@ -5348,7 +5686,8 @@ private struct DPBubbleFrameKey: PreferenceKey {
 /// 1.9.95（第 9 条）：样式/大小/速度可配——style pulse（默认，三点脉冲）
 /// / none（不显示）；size 为直径倍数（1 = 8pt，与原来一致）；speed 为
 /// 相位速度倍数（1 = 原来速度）。默认值外观不变。
-private struct ThreeDotPulse: View {
+/// 1.9.129：改 internal——Top-3 空态（ReaderExtras）也用它，不再各写一套。
+struct ThreeDotPulse: View {
     var tint: Color
     var size: Double = 1
     var speed: Double = 1

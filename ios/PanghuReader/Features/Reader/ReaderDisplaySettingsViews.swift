@@ -23,6 +23,12 @@ struct ReaderDisplayPanel: View {
     @Binding var pageHUDAlign: String
     @Binding var showPercentHUD: Bool
     @Binding var percentHUDAlign: String
+    /// 1.9.129：章节名 HUD 开关与位置（1.9.95 的做法恢复）——绑
+    /// reader.showChapterHUD / reader.chapterHUDAlign，与 ReaderView
+    /// 的 @AppStorage 同一份 key；位置取值 leading/center/trailing，
+    /// 与页码/百分比 HUD 的三档一致。
+    @Binding var showChapterHUD: Bool
+    @Binding var chapterHUDAlign: String
     @Binding var loadingStyle: String
     @Binding var loadingSize: Double
     @Binding var loadingSpeed: Double
@@ -596,6 +602,20 @@ struct ReaderDisplayPanel: View {
             .font(.subheadline)
             Slider(value: $titleScale, in: 1.0...1.8, step: 0.05)
                 .tint(.accentColor)
+
+            Divider().overlay(Color.primary.opacity(0.08))
+
+            // 1.9.129：章节名显示开关与位置（1.9.95 恢复）——第 1 页大标题、
+            // 其他页小章节名；关掉则只剩返回箭头，位置三档与页码 HUD 一致。
+            Toggle("章节名显示", isOn: $showChapterHUD)
+                .font(.subheadline)
+            Picker("章节名位置", selection: $chapterHUDAlign) {
+                Text("左").tag("leading")
+                Text("中").tag("center")
+                Text("右").tag("trailing")
+            }
+            .pickerStyle(.segmented)
+            .disabled(!showChapterHUD)
         }
     }
 
@@ -608,8 +628,8 @@ struct ReaderDisplayPanel: View {
         .pickerStyle(.segmented)
     }
 
-    // 1.9.96：标题进正文流，浮层章节名开关与位置选择已删（标题在正文流里，
-    // 顶栏也有小字章节名）；这里只留页码与百分比 HUD。
+    // 1.9.129：章节名开关与位置已恢复，放在上面「标题」区（titleControls）；
+    // 这里只留页码与百分比 HUD。
     private var hudControls: some View {
         VStack(spacing: 12) {
             Toggle("显示本章页码", isOn: $showPageHUD)
@@ -754,6 +774,8 @@ struct ReaderDisplayPanel: View {
                 pageHUDAlign = "leading"
                 showPercentHUD = true
                 percentHUDAlign = "trailing"
+                showChapterHUD = true
+                chapterHUDAlign = "leading"
                 loadingStyle = "pulse"
                 loadingSize = 1
                 loadingSpeed = 1
@@ -1033,5 +1055,70 @@ struct CustomThemeEditorView: View {
                 store.update(updated)
             }
         ), supportsOpacity: false)
+    }
+}
+
+/// 阅读外观独立页（1.9.129）：复用 ReaderDisplayPanel，绑定同一份 AppStorage；
+/// 原来是 SettingsSearchView.swift 里的私有包装，移到这里与面板放一起，
+/// 供我的页（MeView，显示 Section 主题条目正下方）与设置搜索共用同一页。
+/// 在阅读器外改完，下次进阅读器即生效，onApply 不需要重排当前阅读器
+/// （阅读器没打开）；面板里的「完成」点按后退回上一页。
+/// 注意：这里的 themeRaw 仍是阅读器的 reader.theme，不与 App 主题
+/// （app.theme）串；App 主题只在 AppThemePickerView 里改。
+struct ReaderAppearancePage: View {
+    @AppStorage("reader.fontSize") private var fontSize = 19.0
+    @AppStorage("reader.lineHeight") private var lineHeight = 1.9
+    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
+    @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
+    @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
+    @AppStorage("reader.textAlignment") private var textAlignment = "leading"
+    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    @AppStorage("reader.turnMode") private var turnMode = "curl"
+    @AppStorage("reader.leftPadding") private var leftPadding = 8.0
+    @AppStorage("reader.rightPadding") private var rightPadding = 8.0
+    @AppStorage("reader.topPadding") private var topPadding = 0.0
+    @AppStorage("reader.bottomPadding") private var bottomPadding = 0.0
+    @AppStorage("reader.titleScale") private var titleScale = 1.3
+    @AppStorage("reader.fontName") private var fontName = "Songti SC"
+    @AppStorage("reader.convert") private var convertMode = ""
+    @AppStorage("reader.showPageHUD") private var showPageHUD = true
+    @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = "leading"
+    @AppStorage("reader.showPercentHUD") private var showPercentHUD = true
+    @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
+    /// 1.9.129：章节名 HUD 开关与位置（1.9.95 恢复），与 ReaderView 同一份 key。
+    @AppStorage("reader.showChapterHUD") private var showChapterHUD = true
+    @AppStorage("reader.chapterHUDAlign") private var chapterHUDAlign = "leading"
+    @AppStorage("reader.loadingStyle") private var loadingStyle = "pulse"
+    @AppStorage("reader.loadingSize") private var loadingSize = 1.0
+    @AppStorage("reader.loadingSpeed") private var loadingSpeed = 1.0
+
+    var body: some View {
+        ReaderDisplayPanel(
+            fontSize: $fontSize,
+            lineHeight: $lineHeight,
+            paragraphSpacing: $paragraphSpacing,
+            letterSpacing: $letterSpacing,
+            firstLineIndent: $firstLineIndent,
+            textAlignment: $textAlignment,
+            themeRaw: $themeRaw,
+            turnMode: $turnMode,
+            leftPadding: $leftPadding,
+            rightPadding: $rightPadding,
+            topPadding: $topPadding,
+            bottomPadding: $bottomPadding,
+            titleScale: $titleScale,
+            fontName: $fontName,
+            convertMode: $convertMode,
+            showPageHUD: $showPageHUD,
+            pageHUDAlign: $pageHUDAlign,
+            showPercentHUD: $showPercentHUD,
+            percentHUDAlign: $percentHUDAlign,
+            showChapterHUD: $showChapterHUD,
+            chapterHUDAlign: $chapterHUDAlign,
+            loadingStyle: $loadingStyle,
+            loadingSize: $loadingSize,
+            loadingSpeed: $loadingSpeed,
+            onApply: {}
+        )
     }
 }

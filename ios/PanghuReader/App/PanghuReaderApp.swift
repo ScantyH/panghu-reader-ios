@@ -5,13 +5,27 @@ struct PanghuReaderApp: App {
     @UIApplicationDelegateAdaptor(PanghuAppDelegate.self) private var appDelegate
     @StateObject private var session = Session()
     @StateObject private var documentImport = DocumentImportCenter.shared
-    // 1.9.110：App 全局主题跟 reader.theme 走（19 套成品 + 我的主题），
-    // 深色与否由主题的 isDark 决定；app.appearance（跟随系统/浅色/深色）退役。
-    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    // 1.9.129：App 主题与阅读器解耦——App 读 app.theme，阅读器继续读
+    // reader.theme，各自存选中值；首次启动时 app.theme 从当前 reader.theme
+    // 迁移过来。深色与否由 App 主题的 isDark 决定；
+    // app.appearance（跟随系统/浅色/深色）退役。
+    @AppStorage("app.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    // 1.9.129：夜间模式（只管 App 页面）：开时强制深色；阅读器是否跟随
+    // 由 app.nightModeForReader 决定（阅读器侧在 ReaderView 的 palette
+    // 派生处读这两个 key）。
+    @AppStorage("app.nightMode") private var nightMode = false
     @StateObject private var customThemes = CustomReaderThemeStore.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // 1.9.129：首次迁移——app.theme 还没存过时，从当前 reader.theme
+        // 抄一份过来，之后两边各自存选中值、互不影响。
+        if UserDefaults.standard.object(forKey: "app.theme") == nil {
+            UserDefaults.standard.set(
+                UserDefaults.standard.string(forKey: "reader.theme") ?? ReaderTheme.lilac.rawValue,
+                forKey: "app.theme"
+            )
+        }
         // 1.9.97：用户导入的字体是进程级注册，启动时重新注册一遍。
         CustomFontStore.registerAll()
         URLCache.shared = URLCache(
@@ -37,7 +51,7 @@ struct PanghuReaderApp: App {
             }
             .environmentObject(session)
             .environment(\.appPalette, appPalette)
-            .preferredColorScheme(appPalette.isDark ? .dark : .light)
+            .preferredColorScheme(nightMode ? .dark : (appPalette.isDark ? .dark : .light))
             .tint(appPalette.accent)
             .task {
                 await session.refreshUserInfo()

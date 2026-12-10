@@ -1212,8 +1212,10 @@ struct Top3CommentsArtCard: View {
                 switch emptyState {
                 case .loading:
                     HStack(spacing: 8) {
-                        ProgressView()
-                            .tint(resolvedPalette.secondaryText)
+                        // 1.9.129：ProgressView 在卷页位图里经 ImageRenderer
+                        // 栅格化会出异常图标（截图里黄底红圈斜杠），换成
+                        // 三点脉冲静态占位，与阅读器加载态同一套。
+                        ThreeDotPulse(tint: resolvedPalette.secondaryText)
                         Text("段评加载中…")
                             .font(.caption)
                             .foregroundStyle(resolvedPalette.secondaryText)

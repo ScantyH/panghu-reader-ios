@@ -86,7 +86,16 @@ struct BookmarksView: View {
 
         if let book = books[section.url] {
             NavigationLink {
-                ReaderView(book: book, startChapter: bookmark.chapterIndex)
+                // 1.9.129：书签入口也走 BookOpeningView——之前直推
+                // ReaderView，没有 PopGestureGuard，左缘右滑会直接退出阅读。
+                // 封面走服务端代理地址（与书架同一口径），内存没图时
+                // BookOpeningView 直接显示内容、不闪一下。
+                BookOpeningView(
+                    coverURL: session.client?.coverURL(for: book),
+                    title: book.name
+                ) {
+                    ReaderView(book: book, startChapter: bookmark.chapterIndex)
+                }
             } label: {
                 content
             }

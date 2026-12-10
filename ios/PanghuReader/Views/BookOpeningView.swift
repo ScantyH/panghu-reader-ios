@@ -75,7 +75,11 @@ struct BookOpeningView<Content: View>: View {
                 }
             }
         } else {
+            // 1.9.129：无封面分支也挂守卫——本分支没有自己的
+            // NavigationStack，但调用方（如书签 NavigationLink）把它
+            // 推在外层栈里时，守卫照样能关掉外层栈的左缘滑回。
             content
+                .background(PopGestureGuard())
         }
     }
 
@@ -114,7 +118,9 @@ struct BookOpeningView<Content: View>: View {
 /// iOS 17 仍无公开 API），用一个空 UIViewController 在出现时关掉
 /// interactivePopGestureRecognizer、消失时恢复——只影响本栈，
 /// 不动其他页面；阅读器返回仍走自己的返回按钮（pop 回封面再关 cover）。
-private struct PopGestureGuard: UIViewControllerRepresentable {
+/// 1.9.129：改 internal——ReaderView 自身也要挂这只守卫（阅读期间全程
+/// 关掉系统左缘滑回），不再只靠 BookOpeningView 的 push 路径。
+struct PopGestureGuard: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> PopGestureGuardController {
         PopGestureGuardController()
     }
@@ -122,7 +128,7 @@ private struct PopGestureGuard: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: PopGestureGuardController, context: Context) {}
 }
 
-private final class PopGestureGuardController: UIViewController {
+final class PopGestureGuardController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.interactivePopGestureRecognizer?.isEnabled = false

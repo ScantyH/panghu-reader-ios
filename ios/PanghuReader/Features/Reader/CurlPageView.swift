@@ -28,6 +28,9 @@ final class CurlChapterLayout {
     let palette: ReaderPalette?
     let pages: [CurlPage]
     let textLength: Int
+    /// 第一页顶部给浮层大章节名留的高度；只有第一页正文的绘制/命中换算要多让出这一截。
+    /// 1.9.129：恢复 1.9.95 的浮层标题——大标题回左上角，第 1 页正文再让出这截。
+    let firstPageTitleReserve: CGFloat
     /// 1.9.98：本章行内气泡附件（段号 → 附件），init 时枚举 storage 一次建成。
     /// withBackground 复用同一份 storage 时登记的是同一批附件对象，
     /// 揭示进度天然共享；新排版（新 storage）则从 0 开始，由 Coordinator
@@ -45,11 +48,16 @@ final class CurlChapterLayout {
         return true
     }
 
-    /// 这一页正文第一行的实际顶部：各页统一用常规上边距。
-    /// 1.9.96：标题进正文流——标题是第 1 页正文的第一行，不再给浮层
-    /// 预留高度（firstPageTitleReserve 已删），各页顶边一致。
+    private func isFirstTextPage(_ page: CurlPage) -> Bool {
+        guard page.kind == .text,
+              let first = pages.first(where: { $0.kind == .text }) else { return false }
+        return page.start == first.start && page.glyphRange == first.glyphRange
+    }
+
+    /// 这一页正文第一行的实际顶部：第一页在常规上边距之外再加标题预留。
+    /// 1.9.129：恢复 1.9.95 的浮层标题预留（1.9.96 标题进流时删掉）。
     func topInset(for page: CurlPage) -> CGFloat {
-        textInsets.top
+        textInsets.top + (isFirstTextPage(page) ? firstPageTitleReserve : 0)
     }
 
     /// 分页只决定“这一页装哪些行”；绘制时把这一页的剩余高度平均摊到行与行之间，
@@ -133,7 +141,8 @@ final class CurlChapterLayout {
             backgroundImage: image,
             backgroundDim: dim,
             palette: palette,
-            pages: pages
+            pages: pages,
+            firstPageTitleReserve: firstPageTitleReserve
         )
     }
 
@@ -146,7 +155,8 @@ final class CurlChapterLayout {
         backgroundImage: UIImage?,
         backgroundDim: Double,
         palette: ReaderPalette? = nil,
-        pages: [CurlPage]
+        pages: [CurlPage],
+        firstPageTitleReserve: CGFloat = 0
     ) {
         self.storage = storage
         self.layoutManager = layoutManager
@@ -158,6 +168,7 @@ final class CurlChapterLayout {
         self.palette = palette
         self.pages = pages
         self.textLength = storage.length
+        self.firstPageTitleReserve = firstPageTitleReserve
         var found: [Int: DpBubbleAttachment] = [:]
         storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length), options: []) { value, _, _ in
             if let bubble = value as? DpBubbleAttachment {
@@ -224,9 +235,12 @@ struct CurlPageConfig {
     var textInsets: UIEdgeInsets = UIEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
     var title: String = ""
     var titleFontSize: Double = 24
-    /// 1.9.96：标题进正文流——标题是排版文本的第一段（见 ReaderView
-    /// buildChapterLayoutBody 拼的标题前缀），makeAttributed 按 title
-    /// 字段把它排成粗体大字行；不再给浮层预留高度。
+    /// 第一页顶部为浮层大章节名预留的高度（pt）。大标题已移出正文文本流，
+    /// 改由 ReaderView 的浮层在与小章节名 HUD 相同的左上坐标绘制；
+    /// 第一页正文整体下移这个高度、少排对应行数，避免与浮层标题重叠。
+    /// 1.9.129：恢复 1.9.95 的预留（1.9.96 标题进流时删掉）；title 字段
+    /// 不再拼进正文，只保留作分页键组成的一部分。
+    var firstPageTitleReserve: CGFloat = 0
     var backgroundImage: UIImage? = nil
     var backgroundDim: Double = 0
     /// 背景身份（ReaderView.readerBackgroundKey，与 GlassTintCache 共用）：
@@ -500,23 +514,8 @@ struct CurlPageConfig {
         appendPlain(NSRange(location: cursor, length: nsText.length - cursor))
         plainMap.append(nsText.length)
 
-        // 1.9.96：标题进正文流——body 文本以 "　" + 标题开头（见
-        // ReaderView.titlePrefixText），门按此前缀判断；标题段只给标题
-        // 本身加粗体大字（range 从 1 开始，即 "　" 之后），"　" 仍是正文字体。
-        if !title.isEmpty, text.hasPrefix("　" + title) {
-            let titleParagraph = NSMutableParagraphStyle()
-            titleParagraph.lineSpacing = 6
-            titleParagraph.paragraphSpacing = max(10, fontSize * 0.8)
-            titleParagraph.alignment = alignment == "center" ? .center : (alignment == "justify" ? .justified : .left)
-            let range = NSRange(location: 1, length: (title as NSString).length)
-            if range.location + range.length <= output.length {
-                output.addAttributes([
-                    .font: UIFont.boldSystemFont(ofSize: titleFontSize),
-                    .foregroundColor: titleColor,
-                    .paragraphStyle: titleParagraph,
-                ], range: range)
-            }
-        }
+        // 1.9.129：标题已移出正文流（浮层大标题/小标题 HUD），正文不再含
+        // 标题段，这里不再给标题加粗体大字样式。
         return (output, plainMap)
     }
 }
@@ -601,10 +600,12 @@ enum CurlPaginator {
         // v16：段评气泡行内化（1.9.98）——排版文本在段末拼 💬 标记，
         // makeAttributed 把它换成气泡附件，字形范围与页边界都变了，
         // 旧快照必须失效。
+        // v17：标题移出正文流、恢复浮层标题预留（1.9.129）——排版文本
+        // 去掉标题前缀，第一页容量恢复扣预留，旧快照必须失效。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v16|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
+        let key = "v17|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
             // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。
@@ -616,13 +617,12 @@ enum CurlPaginator {
             }
             return cached
         }
-        // 切片上限：单片必须连第一页（容量最小）都放得下，再留两行余量
-        // 给段距与取整误差；超过就按此高度切片。1.9.96：标题进流后各页
-        // 容量一致，不再扣标题预留。
+        // 切片上限：单片必须连第一页（容量最小、要扣标题预留）都放得下，
+        // 再留两行余量给段距与取整误差；超过就按此高度切片。
         var effectiveConfig = config
         if effectiveConfig.maxCardAttachmentHeight <= 0 {
             let rowHeight = max(1, config.font.lineHeight + max(0, config.fontSize * (config.lineHeight - 1)))
-            effectiveConfig.maxCardAttachmentHeight = max(120, size.height - 2 * rowHeight)
+            effectiveConfig.maxCardAttachmentHeight = max(120, size.height - config.firstPageTitleReserve - 2 * rowHeight)
         }
         if let persisted = CurlLayoutDiskCache.pages(for: key) {
             let result = buildLayout(text: text, size: size, config: effectiveConfig, paragraphMap: paragraphMap, cachedPages: persisted)
@@ -707,7 +707,8 @@ enum CurlPaginator {
                 backgroundImage: config.backgroundImage,
                 backgroundDim: config.backgroundDim,
                 palette: config.palette,
-                pages: cachedPages
+                pages: cachedPages,
+                firstPageTitleReserve: config.firstPageTitleReserve
             )
         }
         layoutManager.ensureLayout(for: container)
@@ -715,8 +716,8 @@ enum CurlPaginator {
         // 统一给底部留一行行高：分页与绘制使用同一块正文矩形，
         // 避免上一页刚好切在段尾、下一页却多塞一行贴到底部。
         let limit = max(1, size.height - config.font.lineHeight - 0.5)
-        // 1.9.96：标题是正文第一行，各页容量一致，不再扣标题预留。
-        var currentLimit = limit
+        // 第一页顶部要给浮层大标题让出预留高度，本页容量相应减小；第二页起恢复常规容量。
+        var currentLimit = max(1, limit - config.firstPageTitleReserve)
         var pages: [CurlPage] = []
 
         if glyphCount > 0 {
@@ -768,7 +769,8 @@ enum CurlPaginator {
             backgroundImage: config.backgroundImage,
             backgroundDim: config.backgroundDim,
             palette: config.palette,
-            pages: pages
+            pages: pages,
+            firstPageTitleReserve: config.firstPageTitleReserve
         )
     }
 
@@ -792,9 +794,11 @@ enum CurlPaginator {
         )
         let maxRows = max(1, Int(floor((size.height + 0.5) / baseLineHeight)))
         let lineHeight = max(1, size.height / CGFloat(maxRows))
-        // 1.9.96：标题是正文第一行，各页容量一致，不再给浮层标题削减
-        // 第一页行数（reserveRows 已删）。
-        var currentMaxRows = maxRows
+        // 第一页顶部给浮层大标题留白：预留高度按网格行高折算成行数，只削减第一页的容量，
+        // 绘制端再按同样的点数把第一页正文下移（CurlChapterLayout.topInset），两边对齐不重叠。
+        let reserveRows = config.firstPageTitleReserve > 0
+            ? Int(ceil(config.firstPageTitleReserve / lineHeight)) : 0
+        var currentMaxRows = max(1, maxRows - reserveRows)
         adjusted.lineHeight = 1 + max(0, lineHeight - adjusted.font.lineHeight) / max(1, adjusted.fontSize)
         let (attributed, plainMap) = adjusted.makeAttributed(text)
         let storage = NSTextStorage(attributedString: attributed)
@@ -817,7 +821,8 @@ enum CurlPaginator {
                 backgroundImage: adjusted.backgroundImage,
                 backgroundDim: adjusted.backgroundDim,
                 palette: adjusted.palette,
-                pages: cachedPages
+                pages: cachedPages,
+                firstPageTitleReserve: config.firstPageTitleReserve
             )
         }
         layoutManager.ensureLayout(for: container)
@@ -899,69 +904,10 @@ enum CurlPaginator {
             ))
         }
 
-        // 1.9.91 章末空白页：固定行数分页下，末页只剩几行时会单独占一页、
-        // 大半页空白（作者单章、章末短段）。末页行数不足三分之一页时，
-        // 把最后两页按行数均分：总页数不变、页首仍按字符偏移锚点恢复，
-        // 只是末两页断行位置变了。末页本身已是最后一页，
-        // 行间距均摊为 0，均分后两页仍按各自首行顶部排列。
-        // 1.9.92：2 页章也均分——先算容量：前半必须塞得进第一页
-        // （1.9.96 起各页容量一致，都是 maxRows，不再扣标题预留），
-        // 后半塞得进普通页（容量 maxRows）；均分后超页就不做，
-        // 宁可留白页也不把正文裁掉。
-        if pages.count >= 2 {
-            let lastPage = pages[pages.count - 1]
-            let prevPage = pages[pages.count - 2]
-            var lastLineCount = 0
-            layoutManager.enumerateLineFragments(forGlyphRange: lastPage.glyphRange) { _, _, _, _, _ in
-                lastLineCount += 1
-            }
-            if lastLineCount > 0, lastLineCount < max(3, maxRows / 3) {
-                let combined = NSRange(
-                    location: prevPage.glyphRange.location,
-                    length: NSMaxRange(lastPage.glyphRange) - prevPage.glyphRange.location
-                )
-                var fragments: [(glyphRange: NSRange, rect: CGRect)] = []
-                layoutManager.enumerateLineFragments(forGlyphRange: combined) { rect, _, _, glyphRange, _ in
-                    fragments.append((glyphRange, rect))
-                }
-                // 1.9.98：1.9.96 删 reserveRows 时漏了这里——各页容量
-                // 早就一致（标题进流后第一页不再扣预留），2 页章的前半
-                // 页容量就是 maxRows，不再减不存在的 reserveRows。
-                // （此前引用了已删的标识符，编不过；本版顺手修掉。）
-                if fragments.count >= 2 {
-                    let split = fragments.count / 2
-                    let prevCapacity = maxRows
-                    if split <= prevCapacity, fragments.count - split <= maxRows {
-                        let firstGlyphEnd = NSMaxRange(fragments[split - 1].glyphRange)
-                        let secondGlyphStart = fragments[split].glyphRange.location
-                        let secondGlyphEnd = NSMaxRange(fragments[fragments.count - 1].glyphRange)
-                        // 新倒数第二页：首行不变，pageTop 沿用旧值。
-                        let newPrev = makePage(
-                            glyphStart: prevPage.glyphRange.location,
-                            glyphEnd: firstGlyphEnd,
-                            pageTop: prevPage.pageTop,
-                            charStart: layoutManager.characterIndexForGlyph(at: prevPage.glyphRange.location),
-                            plainMap: plainMap,
-                            paragraphMap: paragraphMap
-                        )
-                        // 新末页：首行是第二半的第一行；段前间距按主循环口径折进 pageTop。
-                        let gapBeforeSecond = max(0, fragments[split].rect.minY - fragments[split - 1].rect.maxY)
-                        let secondPageTop = fragments[split].rect.minY - (gapBeforeSecond / lineHeight) * lineHeight
-                        let newLast = makePage(
-                            glyphStart: secondGlyphStart,
-                            glyphEnd: secondGlyphEnd,
-                            pageTop: max(0, secondPageTop),
-                            charStart: layoutManager.characterIndexForGlyph(at: secondGlyphStart),
-                            plainMap: plainMap,
-                            paragraphMap: paragraphMap
-                        )
-                        pages[pages.count - 2] = newPrev
-                        pages[pages.count - 1] = newLast
-                    }
-                }
-            }
-        }
-
+        // 1.9.129：末两页均分已删——均分后的倒数第二页半满又不是末页，
+        // 会被 lineGapExtra 拉满整页（主人看到的“最后一页分散对齐”
+        // 实际是它）。末页本身保留 gap=0 例外（见 lineGapExtra），
+        // 末页行数不足时就留在末页下方留白，不再重切。
         return CurlChapterLayout(
             storage: storage,
             layoutManager: layoutManager,
@@ -971,7 +917,8 @@ enum CurlPaginator {
             backgroundImage: config.backgroundImage,
             backgroundDim: config.backgroundDim,
             palette: config.palette,
-            pages: pages
+            pages: pages,
+            firstPageTitleReserve: config.firstPageTitleReserve
         )
     }
 
@@ -1008,6 +955,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
     @Binding var cancelBoundaryRequest: Int
     let onPageChanged: (Int, Int) -> Void
     let onBoundary: (Bool) -> Void
+    /// 跨章翻页触发时（问题 2-1/2-3）：外层把显示标题钉在旧章并淡出，
+    /// 等落点确认后（onPageChanged）再切到新章标题。
+    /// 1.9.129：随浮层标题状态机一起恢复（1.9.96 标题进流时删掉）。
+    let onBoundaryTurnStarted: () -> Void
     let onCenterTap: () -> Void
     let onDpTap: (Int, Int) -> Void
     let onCardTap: (Int) -> Void
@@ -1367,6 +1318,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
             guard !boundaryTurning, !turning, !isWaitingForBoundary, controller != nil else { return }
             boundaryTurning = true
             pendingBoundary = forward ? 1 : -1
+            // 问题 2-1/2-3：触发时先把显示标题钉在旧章并淡出，
+            // 新标题只在 rebuild 落点回调（onPageChanged）后才淡入。
+            parent.onBoundaryTurnStarted()
             parent.onBoundary(forward)
             // 外层加载失败/没有相邻章节时，别把整个分页器卡死在等待状态。
             // 5 秒足够覆盖慢网络；预加载完成时通常 1 秒内就会重建。

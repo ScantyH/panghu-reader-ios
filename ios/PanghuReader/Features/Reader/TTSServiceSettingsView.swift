@@ -34,7 +34,7 @@ struct TTSServiceSettingsView: View {
 
     private var httpSection: some View {
         Section {
-            TextField("服务地址", text: $store.http.urlTemplate, prompt: Text("https://example.com/tts?text={{text}}"))
+            TextField("服务地址", text: $store.http.urlTemplate, prompt: Text("https://<你的服务地址>/tts?text={{text}}"))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             Picker("请求方式", selection: $store.http.method) {
@@ -61,7 +61,7 @@ struct TTSServiceSettingsView: View {
 
     private var customSection: some View {
         Section {
-            TextField("服务地址", text: $store.custom.url, prompt: Text("https://example.com/api/tts"))
+            TextField("服务地址", text: $store.custom.url, prompt: Text("https://<你的服务地址>/api/tts"))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             Picker("请求方式", selection: $store.custom.method) {

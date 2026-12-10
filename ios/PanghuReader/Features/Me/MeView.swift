@@ -6,9 +6,6 @@ struct MeView: View {
     @EnvironmentObject private var session: Session
     @State private var info: UserInfo?
     @State private var showSwitchServer = false
-    // 1.9.105：MCP app_open 打不开“AI 在线调试”页时从这里 push。
-    @State private var showMCP = false
-    @StateObject private var mcpNavigator = MCPNavigator.shared
     @ObservedObject private var avatars = UserAvatarStore.shared
     // 1.9.111：下载管理入口右端显示进行中的任务数。
     @ObservedObject private var audioStore = AudiobookStore.shared
@@ -16,9 +13,9 @@ struct MeView: View {
     private var activeDownloadCount: Int {
         audioStore.downloadProgress.count + videoStore.downloadProgress.count
     }
-    // 1.9.110：外观跟 reader.theme 走（与阅读器同一套选中状态）；
-    // app.appearance（跟随系统/浅色/深色）退役，深色由主题的 isDark 决定。
-    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    // 1.9.129：App 外观跟 app.theme 走（只管 App 页面，与阅读器的
+    // reader.theme 解耦）；深色由主题的 isDark 决定，夜间模式见主题页。
+    @AppStorage("app.theme") private var themeRaw = ReaderTheme.lilac.rawValue
     @StateObject private var customThemes = CustomReaderThemeStore.shared
     @Environment(\.appPalette) private var palette
 
@@ -63,6 +60,13 @@ struct MeView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    // 1.9.129：阅读外观独立保留，提到我的页一级，放在主题正下方；
+                    // 与设置搜索里的条目推的是同一页（ReaderAppearancePage）。
+                    NavigationLink {
+                        ReaderAppearancePage()
+                    } label: {
+                        Label("阅读外观", systemImage: "textformat")
+                    }
                 }
                 .listRowBackground(palette.cardFill)
 
@@ -88,11 +92,6 @@ struct MeView: View {
                         Label("有声书", systemImage: "headphones")
                     }
                     NavigationLink {
-                        VideoListView()
-                    } label: {
-                        Label("视频", systemImage: "film")
-                    }
-                    NavigationLink {
                         DownloadCenterView()
                     } label: {
                         HStack {
@@ -110,11 +109,6 @@ struct MeView: View {
                     } label: {
                         Label("替换规则", systemImage: "wand.and.stars")
                     }
-                    NavigationLink {
-                        NetworkCacheSettingsView()
-                    } label: {
-                        Label("预加载与缓存", systemImage: "square.stack.3d.down.right")
-                    }
                 }
                 .listRowBackground(palette.cardFill)
 
@@ -129,10 +123,23 @@ struct MeView: View {
                     } label: {
                         Label("书仓管理", systemImage: "books.vertical")
                     }
+                    // 1.9.129：存储中间页删了，三个子入口直接升到这里。
                     NavigationLink {
-                        StorageView()
+                        StorageUsageView()
                     } label: {
-                        Label("存储", systemImage: "internaldrive")
+                        Label("存储用量", systemImage: "chart.pie")
+                    }
+                    NavigationLink {
+                        CacheView()
+                    } label: {
+                        Label("章节缓存", systemImage: "internaldrive")
+                    }
+                    if !session.localMode {
+                        NavigationLink {
+                            ServerCacheView()
+                        } label: {
+                            Label("服务端缓存", systemImage: "externaldrive.badge.icloud")
+                        }
                     }
                     NavigationLink {
                         if session.localMode { LocalBackupView() } else { BackupView() }
@@ -168,11 +175,6 @@ struct MeView: View {
                     } label: {
                         Label("诊断日志", systemImage: "list.bullet.rectangle")
                     }
-                    NavigationLink {
-                        MCPSettingsView()
-                    } label: {
-                        Label("AI 在线调试", systemImage: "terminal")
-                    }
                     if session.localMode {
                         Button("退出本地模式", role: .destructive) {
                             session.exitLocalMode()
@@ -184,8 +186,6 @@ struct MeView: View {
             .appThemedList(palette: palette)
             .navigationTitle("我的")
             .task { await load() }
-            .navigationDestination(isPresented: $showMCP) { MCPSettingsView() }
-            .onChange(of: mcpNavigator.openMCPPageRequest) { _, _ in showMCP = true }
             .sheet(isPresented: $showSwitchServer) {
                 ServerSwitchView()
             }

@@ -28,7 +28,16 @@ struct EdgeVoice: Identifiable, Hashable {
 }
 
 final class EdgeTTSClient {
-    static let endpoint = URL(string: "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB9BDEC76CAFC5CD")!
+    // 端点不硬编码完整 URL：主机、路径、token 分段存放，运行时拼接，
+    // 完整带 token 的 URL 和 token 本身不以明文躺在二进制里。
+    // token 是微软朗读服务的公开通用值，不是个人密钥。
+    private static let endpointHost = "speech.platform.bing.com"
+    private static let endpointPath = "/consumer/speech/synthesize/readaloud/edge/v1"
+    private static let tokenParts = ["6A5AA1D4", "EAFF4E9F", "B9BDEC76", "CAFC5CD"]
+    private static var trustedClientToken: String { tokenParts.joined() }
+    static let endpoint: URL = {
+        URL(string: "wss://\(endpointHost)\(endpointPath)?TrustedClientToken=\(trustedClientToken)")!
+    }()
     static let userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0"
     static let gecVersion = "1-132.0.0.0"
     static let fetchTimeoutSeconds: UInt64 = 20
@@ -57,7 +66,7 @@ final class EdgeTTSClient {
         let whole = Int64(seconds)
         let fraction = Int64((seconds - Double(whole)) * 10_000_000)
         let ticks = whole * 10_000_000 + fraction + 621355968000000000
-        let input = "\(ticks)6A5AA1D4EAFF4E9FB9BDEC76CAFC5CD"
+        let input = "\(ticks)\(Self.trustedClientToken)"
         let digest = SHA256.hash(data: Data(input.utf8))
         return digest.map { String(format: "%02X", $0) }.joined()
     }
