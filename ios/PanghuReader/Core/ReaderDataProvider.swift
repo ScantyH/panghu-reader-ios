@@ -273,7 +273,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
                                tab: String, sort: String, panelURLHint: String?,
                                forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult {
-        // 1.9.129：有 panel 地址走本地直拉链路，无地址回退后端接口。
+        // 1.9.130：有 panel 地址走本地直拉链路，无地址给空态，不回退后端接口。
         // 地址来源：调用方传的 marker.url（2.0.17 起后端在 markers 里带上
         // 干净的 panel URL）→ 本章已取到的 markers → DP 缓存里的 markers。
         // 注意：后端模式没有带 marker 的 raw 正文，本地那步“raw 重解析”
@@ -289,16 +289,12 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             url = cached.markers.first { $0.paragraph == paragraph }?.url ?? ""
         }
         guard !url.isEmpty else {
-            // 无 marker 地址（后端 2.0.17 之前 markers 不带 url）：回退后端接口。
-            return try await client.paragraphCommentPanel(
-                book: book,
-                index: index,
-                paragraph: paragraph,
-                offset: offset,
-                limit: limit,
-                tab: tab,
-                sort: sort
-            )
+            // 1.9.130：缓存边界——App 的小说评论缓存只存在 App 本地，
+            // 不与后端同步，不回退后端 panel 接口。无 marker 地址
+            // （2.0.17 之前 markers 不带 url，或 marker.url 为空）时
+            // 直接给空态；本地缓存（本章 markers、DP 缓存）前面已查过，
+            // 面板缓存按 panelURL 索引，无地址无可查的缓存。
+            return DpPanelResult(limit: limit, unavailableReason: "unsupported")
         }
         guard dpPageURL(panelURL: url, theme: "light", background: "") != nil else {
             return DpPanelResult(limit: limit, unavailableReason: "unsupported")

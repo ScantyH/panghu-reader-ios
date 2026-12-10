@@ -9,9 +9,11 @@ struct MCPOpenBookRequest: Identifiable {
     var title: String
 }
 
-/// AI 在线调试（MCP）的导航中枢：Tab 切换 + 打开阅读器 + 打开 MCP 设置页。
+/// AI 在线调试（MCP）的导航中枢：Tab 切换 + 打开阅读器。
 /// 新文件（1.9.105，第 21 条），不动阅读器核心；
-/// MainTabView / MeView / BookshelfView 只订阅它。
+/// MainTabView / BookshelfView 只订阅它。
+/// 1.9.130：openMCPSettings / openMCPPageRequest 已删（AI 在线调试设置页
+/// 在 1.9.129 随入口一起移除，无人再调用）。
 @MainActor
 final class MCPNavigator: ObservableObject {
     static let shared = MCPNavigator()
@@ -20,21 +22,10 @@ final class MCPNavigator: ObservableObject {
     @Published var selectedTab = 0
     /// 打开阅读器的请求；BookshelfView 的 fullScreenCover 订阅，关闭后自动清掉。
     @Published var openBook: MCPOpenBookRequest?
-    /// 打开 MCP 设置页的请求序号；MeView 订阅，变了就 push MCP 设置页。
-    @Published var openMCPPageRequest = 0
 
     private init() {}
 
     func openTab(_ index: Int) {
         selectedTab = index
-    }
-
-    func openMCPSettings() {
-        selectedTab = 3
-        // TabView 是懒加载：等“我的”页挂载后再发请求，否则 MeView 收不到。
-        Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            self.openMCPPageRequest += 1
-        }
     }
 }
