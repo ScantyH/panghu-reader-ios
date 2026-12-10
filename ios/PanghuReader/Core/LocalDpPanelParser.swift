@@ -170,8 +170,12 @@ enum LocalDpPanelParser {
             ?? item["Date"] ?? item["date"] ?? item["PublishTime"])
         let floor = max(0, intValue(item["Floor"] ?? item["floor"] ?? item["FloorNum"]))
         let replies = mapReplies(item, baseURL: baseURL)
+        // 1.9.131：后端 mapComment（reader3.js:691）对同一份 __QD_BOOT__
+        // DataList 用 ReviewCount 记回复数，iOS 之前没读这个键，数量一直是 0。
+        // Replies 是数组时当内嵌楼中楼（见 mapReplies），是数字时当数量。
         let replyCount = max(
-            intValue(item["ReplyCount"] ?? item["replyCount"] ?? item["Replies"] ?? item["ChildCount"]),
+            intValue(item["ReviewCount"] ?? item["reviewCount"] ?? item["ReplyCount"]
+                ?? item["replyCount"] ?? item["Replies"] ?? item["ChildCount"]),
             replies.count
         )
         let rawID = stringValue(item["Id"] ?? item["id"] ?? item["ReviewId"] ?? item["reviewId"]
@@ -203,7 +207,9 @@ enum LocalDpPanelParser {
     }
 
     private static func mapReplies(_ item: [String: Any], baseURL: URL?) -> [DpReply] {
-        for key in ["ReplyList", "replyList", "RepliesList", "ChildList", "children",
+        // 1.9.131：Replies 是数组时就是内嵌楼中楼，是数字时当数量（mapComment 里认），
+        // 数组时 array() 为 nil 会跳过，不影响数量口径。
+        for key in ["ReplyList", "replyList", "RepliesList", "Replies", "ChildList", "children",
                     "Children", "SubList", "ReviewList"] {
             guard let rawList = array(item[key]), !rawList.isEmpty else { continue }
             let replies = rawList.prefix(200).compactMap { raw -> DpReply? in

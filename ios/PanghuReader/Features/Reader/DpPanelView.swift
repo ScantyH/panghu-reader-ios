@@ -267,6 +267,13 @@ struct DpPanelView: View {
             if state.loading && state.items.isEmpty {
                 ProgressView().frame(maxWidth: .infinity)
             } else {
+                if state.items.isEmpty {
+                    // 1.9.131：直拉拿不到回复时如实显示空态，不留空白。
+                    Text("暂无回复")
+                        .font(.caption2)
+                        .foregroundStyle(resolvedPalette.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 ForEach(Array(DpReply.normalized(state.items).enumerated()), id: \.offset) { _, reply in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
@@ -418,6 +425,12 @@ struct DpPanelView: View {
             state.items = DpReply.normalized(comment.replies)
             state.total = comment.replies.count
             state.hasMore = false
+            state.loading = false
+            replies[comment.id] = state
+            return
+        }
+        if !state.items.isEmpty {
+            // 1.9.131：前面点开拉过的回复还在内存里，直接展开，不重复请求。
             state.loading = false
             replies[comment.id] = state
             return

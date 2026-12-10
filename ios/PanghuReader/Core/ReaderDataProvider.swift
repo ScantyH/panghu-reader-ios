@@ -413,8 +413,10 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     func commentReplies(index: Int, paragraph: Int, rootReviewId: String, page: Int) async throws -> DpRepliesResult {
-        // 1.9.129：本地同款——面板首屏若内嵌楼中楼则直接返回；没有内嵌
-        // 数据时返回空，不再调后端 /reader3/getCommentReplies。
+        // 1.9.131：点开才拉。先看面板首屏有没有内嵌楼中楼，有就直接返回；
+        // 没有就按后端 getCommentReplies 同款地址（marker 里的 bookId/chapterId
+        // 拼 /book/{bookId}/chapter/{chapterId}/comments/review）从书源直接拉。
+        // 铁律：不走后端、不回退后端；直拉拿不到就给空态。
         var url = markersByChapter[index]?.first { $0.paragraph == paragraph }?.url ?? ""
         if url.isEmpty,
            let cached = await ReaderCache.loadDPAsync(
@@ -422,23 +424,177 @@ final class BackendReaderDataProvider: ReaderDataProvider {
            ) {
             url = cached.markers.first { $0.paragraph == paragraph }?.url ?? ""
         }
-        guard !url.isEmpty,
-              let parsed = await localPanelComments(
-                  index: index, paragraph: paragraph, url: url,
-                  forceRefresh: false, priority: .current
-              ),
-              let comment = parsed.comments.first(where: { $0.id == rootReviewId }),
-              !comment.replies.isEmpty else {
-            return DpRepliesResult()
+        guard !url.isEmpty else { return DpRepliesResult() }
+        if let parsed = await localPanelComments(
+            index: index, paragraph: paragraph, url: url,
+            forceRefresh: false, priority: .current
+        ), let comment = parsed.comments.first(where: { $0.id == rootReviewId }),
+           !comment.replies.isEmpty {
+            let pageSize = 20
+            let start = max(0, page - 1) * pageSize
+            let slice = Array(comment.replies.dropFirst(start).prefix(pageSize))
+            return DpRepliesResult(
+                replies: slice,
+                total: comment.replies.count,
+                hasMore: start + slice.count < comment.replies.count
+            )
         }
+        return await fetchReviewListDirectly(
+            markerURLString: url, paragraph: paragraph, rootReviewId: rootReviewId, page: page
+        )
+    }
+
+    /// 从书源直接拉某条评论的回复列表（与后端 getCommentReplies 同款地址，
+    /// 但只用 App 自己的 URLSession 直拉，不调后端）。
+    /// 地址：{marker 源}/book/{bookId}/chapter/{chapterId}/comments/review?
+    /// paragraphId={段号+1}&rootReviewId={id}&pg={页}&pz=20；marker 自带 k
+    /// 参数时原样带上（不带 k 也试一次；书源要签名才放行的会 401，届时给空态）。
+    /// 返回 JSON 的 Data/DataList 映射成 DpReply；任何失败都给空结果。
+    private func fetchReviewListDirectly(markerURLString: String, paragraph: Int,
+                                         rootReviewId: String, page: Int) async -> DpRepliesResult {
+        guard !Task.isCancelled,
+              let markerURL = URL(string: markerURLString),
+              let components = URLComponents(url: markerURL, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme,
+              let host = components.host, !host.isEmpty,
+              let bookId = components.queryItems?.first(where: { $0.name == "bookId" })?.value,
+              !bookId.isEmpty,
+              let chapterId = components.queryItems?.first(where: { $0.name == "chapterId" })?.value,
+              !chapterId.isEmpty
+        else { return DpRepliesResult() }
+        let origin: String
+        if let port = components.port {
+            origin = "\(scheme)://\(host):\(port)"
+        } else {
+            origin = "\(scheme)://\(host)"
+        }
+        guard var reviewComponents = URLComponents(
+            string: "\(origin)/book/\(bookId)/chapter/\(chapterId)/comments/review"
+        ) else { return DpRepliesResult() }
+        var queryItems = [
+            URLQueryItem(name: "paragraphId", value: String(paragraph + 1)),
+            URLQueryItem(name: "rootReviewId", value: rootReviewId),
+            URLQueryItem(name: "pg", value: String(max(1, page))),
+            URLQueryItem(name: "pz", value: "20"),
+        ]
+        if let key = components.queryItems?.first(where: { $0.name == "k" })?.value,
+           !key.isEmpty {
+            queryItems.append(URLQueryItem(name: "k", value: key))
+        }
+        reviewComponents.queryItems = queryItems
+        guard let reviewURL = reviewComponents.url,
+              resolveSafeURL(reviewURL.absoluteString, allowDataMedia: false) != nil
+        else { return DpRepliesResult() }
+        var request = URLRequest(url: reviewURL, timeoutInterval: 15)
+        request.setValue(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            forHTTPHeaderField: "User-Agent"
+        )
+        request.setValue("\(origin)/", forHTTPHeaderField: "Referer")
+        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        guard !Task.isCancelled,
+              let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return DpRepliesResult() }
+        let dataDict = payload["Data"] as? [String: Any] ?? payload["data"] as? [String: Any] ?? payload
+        let rawList = dataDict["DataList"] as? [Any] ?? dataDict["dataList"] as? [Any]
+            ?? dataDict["data"] as? [Any] ?? dataDict["list"] as? [Any] ?? []
+        // 服务端已按 pg 分页，这里拿到的是当页列表，不再二次切页。
         let pageSize = 20
-        let start = max(0, page - 1) * pageSize
-        let slice = Array(comment.replies.dropFirst(start).prefix(pageSize))
+        let total = max(reviewJSONInt(dataDict["TotalCount"] ?? dataDict["total"]) ?? 0, rawList.count)
+        let replies: [DpReply] = rawList.compactMap { raw in
+            guard let item = raw as? [String: Any] else { return nil }
+            let user = reviewJSONString(item["UserName"] ?? item["userName"] ?? item["NickName"])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let content = stripReviewHTML(reviewJSONString(
+                item["Content"] ?? item["content"] ?? item["Text"] ?? item["text"]))
+            let time = reviewJSONTime(item["CreateTime"] ?? item["createTime"] ?? item["Time"] ?? item["time"])
+            let floor = max(0, reviewJSONInt(item["Floor"] ?? item["floor"]) ?? 0)
+            let rawID = reviewJSONString(item["Id"] ?? item["id"] ?? item["ReviewId"] ?? item["reviewId"])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var titles: [String] = []
+            if let titleList = item["TitleInfoList"] as? [Any] {
+                for rawTitle in titleList {
+                    let name: String
+                    if let dict = rawTitle as? [String: Any] {
+                        name = reviewJSONString(dict["TitleName"] ?? dict["title"] ?? dict["Name"] ?? dict["name"])
+                    } else {
+                        name = reviewJSONString(rawTitle)
+                    }
+                    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty, !titles.contains(trimmed) { titles.append(trimmed) }
+                }
+            }
+            return DpReply(
+                id: rawID.isEmpty
+                    ? DpComment.stableID(user: user.isEmpty ? "书友" : user, content: content,
+                                         time: time, floor: floor, images: [], audio: "")
+                    : rawID,
+                user: user.isEmpty ? "书友" : user,
+                avatar: reviewJSONString(item["UserHeadIcon"] ?? item["HeadIcon"] ?? item["Avatar"] ?? item["UserAvatar"]),
+                content: content,
+                quote: stripReviewHTML(reviewJSONString(item["RefferContent"] ?? item["quote"] ?? item["Original"])),
+                agree: max(0, reviewJSONInt(item["AgreeAmount"] ?? item["agree"] ?? item["LikeCount"]) ?? 0),
+                time: time,
+                floor: floor,
+                titles: Array(titles.prefix(2))
+            )
+        }
+        let slice = Array(replies.prefix(pageSize))
         return DpRepliesResult(
             replies: slice,
-            total: comment.replies.count,
-            hasMore: start + slice.count < comment.replies.count
+            total: max(total, replies.count),
+            hasMore: page * pageSize < max(total, replies.count)
         )
+    }
+
+    /// 回复 JSON 取值小工具（与 LocalDpPanelParser 同款钳制口径，数字/字符串都认）。
+    private func reviewJSONString(_ value: Any?) -> String {
+        switch value {
+        case let string as String: return string
+        case let number as NSNumber:
+            let double = number.doubleValue
+            guard double.isFinite else { return "" }
+            if double.rounded() == double, abs(double) < 9_007_199_254_740_992 { return String(Int64(double)) }
+            return String(double)
+        default: return ""
+        }
+    }
+
+    private func reviewJSONInt(_ value: Any?) -> Int? {
+        switch value {
+        case let number as NSNumber:
+            let double = number.doubleValue
+            guard double.isFinite else { return nil }
+            return Int(min(2_000_000_000, max(-2_000_000_000, double)))
+        case let string as String:
+            let cleaned = string.replacingOccurrences(of: ",", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let int = Int(cleaned) { return int }
+            if let double = Double(cleaned), double.isFinite { return Int(double) }
+            return nil
+        default: return nil
+        }
+    }
+
+    /// 秒/毫秒时间戳统一成毫秒。
+    private func reviewJSONTime(_ value: Any?) -> Int {
+        guard let raw = reviewJSONInt(value), raw > 0 else { return 0 }
+        let milliseconds = raw < 100_000_000_000 ? raw * 1000 : raw
+        return min(253_402_300_799_000, max(0, milliseconds))
+    }
+
+    private func stripReviewHTML(_ raw: String) -> String {
+        let stripped = raw.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        return stripped
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func mediaURL(_ src: String) -> URL? {
