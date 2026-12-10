@@ -87,7 +87,7 @@ struct SourcesView: View {
     }
 
     var body: some View {
-        baseView
+        midView
         .sheet(isPresented: $showNewSource) {
             NewSourceView { await load(force: true) }
         }
@@ -203,6 +203,69 @@ struct SourcesView: View {
         }
     }
 
+    /// body 的中段：前半部分弹窗；再拆一层，给类型检查减负。
+    private var midView: some View {
+        baseView
+            .sheet(isPresented: $showURLImport) { urlImportSheet }
+            .sheet(isPresented: $showQRImport) { qrImportSheet }
+            .sheet(item: $pendingImport) { payload in importPreview(for: payload) }
+            .sheet(item: $editingSource) { source in
+                NavigationStack {
+                    SourceEditorView(source: source)
+                }
+            }
+            .sheet(item: $debuggingSource) { source in
+                NavigationStack {
+                    SourceDebugView(source: source)
+                }
+            }
+            .sheet(item: $keyPromptSource, onDismiss: { nextKeyPrompt() }) { source in
+                keyPromptSheet(for: source)
+            }
+    }
+
+    private var qrImportSheet: some View {
+        QRCodeImportView { code in
+            Task { await importFromQR(code) }
+        }
+    }
+
+    private func importPreview(for payload: SourceImportPayload) -> some View {
+        SourceImportPreview(
+            items: payload.items,
+            existingURLs: Set(sources.map(\.bookSourceUrl)),
+            sourceLabel: payload.label,
+            attachedRules: payload.attachedRules
+        ) { chosen, rules in
+            importTask = Task { await performImport(chosen, attachedRules: rules) }
+            }
+    }
+
+    private func keyPromptSheet(for source: BookSourceRow) -> some View {
+        SourceKeyPromptView(
+            source: source,
+            onSave: { key in
+                Task {
+                    if let client = session.client {
+                        try? await client.setSourceKey(url: source.bookSourceUrl, key: key)
+                        await load(force: true)
+                    }
+                    keyPromptSource = nil
+                }
+            },
+            onCancel: {
+                Task {
+                    if let client = session.client {
+                        try? await client.setSourceEnabled(url: source.bookSourceUrl, enabled: false)
+                        replaceSource(source.bookSourceUrl, enabled: false)
+                    }
+                    message = "《\(source.bookSourceName)》未填写密钥，已停用"
+                    keyPromptSource = nil
+                }
+            }
+        )
+    }
+
     /// body 的前半段：内容区 + 导航 + 前半部分弹窗；拆出来给类型检查减负。
     private var baseView: some View {
         Group {
@@ -222,56 +285,6 @@ struct SourcesView: View {
         .onChange(of: sources) { _, _ in recomputeSources() }
         .onChange(of: query) { _, _ in recomputeSources() }
         .onChange(of: groupFilter) { _, _ in recomputeSources() }
-        .sheet(isPresented: $showURLImport) { urlImportSheet }
-        .sheet(isPresented: $showQRImport) {
-            QRCodeImportView { code in
-                Task { await importFromQR(code) }
-            }
-        }
-        .sheet(item: $pendingImport) { payload in
-            SourceImportPreview(
-                items: payload.items,
-                existingURLs: Set(sources.map(\.bookSourceUrl)),
-                sourceLabel: payload.label,
-                attachedRules: payload.attachedRules
-            ) { chosen, rules in
-                importTask = Task { await performImport(chosen, attachedRules: rules) }
-            }
-        }
-        .sheet(item: $editingSource) { source in
-            NavigationStack {
-                SourceEditorView(source: source)
-            }
-        }
-        .sheet(item: $debuggingSource) { source in
-            NavigationStack {
-                SourceDebugView(source: source)
-            }
-        }
-        .sheet(item: $keyPromptSource, onDismiss: { nextKeyPrompt() }) { source in
-            SourceKeyPromptView(
-                source: source,
-                onSave: { key in
-                    Task {
-                        if let client = session.client {
-                            try? await client.setSourceKey(url: source.bookSourceUrl, key: key)
-                            await load(force: true)
-                        }
-                        keyPromptSource = nil
-                    }
-                },
-                onCancel: {
-                    Task {
-                        if let client = session.client {
-                            try? await client.setSourceEnabled(url: source.bookSourceUrl, enabled: false)
-                            replaceSource(source.bookSourceUrl, enabled: false)
-                        }
-                        message = "《\(source.bookSourceName)》未填写密钥，已停用"
-                        keyPromptSource = nil
-                    }
-                }
-            )
-        }
     }
 
     private var list: some View {
