@@ -58,12 +58,13 @@ struct BookmarksView: View {
         .fullScreenCover(item: $opening) { bookmark in
             if let book = books[bookmark.bookUrl] {
                 // 1.9.129：书签入口也走 BookOpeningView——之前直推
-                // ReaderView，没有 PopGestureGuard，左缘右滑会直接退出阅读。
+                // ReaderView，左缘右滑会直接退出阅读。
                 // 1.9.135：改 fullScreenCover，不再经我的页外层 NavigationStack
                 // 直推——外层栈的 interactivePopGestureRecognizer 没人关，
                 // 是 zoom 拖拽之外的第二条退出旁路。封面走服务端代理地址
                 // （与书架同一口径），内存没图时 BookOpeningView 直接显示
                 // 内容、不闪一下。
+                // 1.9.136：自定义转场里没有任何手势，退出只走左上角箭头。
                 BookOpeningView(
                     coverURL: session.client?.coverURL(for: book),
                     title: book.name

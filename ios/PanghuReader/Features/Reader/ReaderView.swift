@@ -670,11 +670,8 @@ struct ReaderView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: showChrome)
         .navigationBarBackButtonHidden(true)
-        // 1.9.129：阅读期间全程关掉系统左缘滑回（interactive pop）——
-        // 右滑是回上一章，不是退出阅读；退出只走左上角箭头 / 顶栏箭头。
-        // 只挂在 ReaderView 自身：书签等不走 BookOpeningView 的入口
-        // 也能盖住；BookOpeningView 里的守卫仍保留，两处不冲突。
-        .background(PopGestureGuard())
+        // 1.9.136：PopGestureGuard 随旧 NavigationStack + 系统 zoom 一起退掉——
+        // 自定义转场里没有任何手势，左缘滑回在结构上不存在；退出只走左上角箭头。
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(hideReaderStatusBar && !showChrome)
