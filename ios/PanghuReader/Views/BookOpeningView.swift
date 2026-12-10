@@ -1,14 +1,14 @@
 import SwiftUI
 import UIKit
 
-/// 打开书籍的转场：UIKit 自定义转场（1.9.136，UIViewControllerAnimatedTransitioning），
-/// 一比一复刻孤岛系统 zoom 的观感——封面从点按处放大进阅读器，退出时阅读器
-/// 缩小回封面，点按立刻放大，不等网络；加载脉冲在放大的卡片里从第一帧就可见。
+/// 打开书籍的转场：UIKit 自定义转场（1.9.139 起开/关屏统一淡入淡出；
+/// 1.9.136 的 zoom 已删，见 ReaderZoomTransition.swift），点按立刻淡入，
+/// 不等网络；加载脉冲在封面占位里从第一帧就可见。
 /// 实现：9 个入口都走这里。入口的 fullScreenCover 与 presentWithoutSlide 不动；
 /// 内部不再建 NavigationStack（系统 zoom 的拖拽退出手势就长在它上面，关不掉），
 /// 改由 BookOpeningContainerViewController（见 ReaderZoomTransition.swift）
 /// 先显示封面占位，50ms 后用自定义转场把阅读页 present 上来。
-/// 退出只走左上角箭头的 dismiss()：dismiss 走自定义收起动画（先缩小回封面），
+/// 退出只走左上角箭头的 dismiss()：dismiss 走自定义收起动画（淡出），
 /// 播完容器再把外层 fullScreenCover 无动画关掉，不走系统下滑。
 /// 容器里没有任何手势：没有 NavigationStack，没有 interactivePopGestureRecognizer，
 /// 左缘滑回在结构上不存在；PopGestureGuard 随旧结构一起退掉（1.9.136 删）。
@@ -34,7 +34,7 @@ struct BookOpeningView<Content: View>: View {
         self.coverImage = coverImage
         self.content = content()
         // CoverCache.cached 只查内存、同步无 IO，init 里就能定有没有图：
-        // 有图走自定义 zoom，没图走淡入，不闪一下。
+        // 封面图供容器占位页显示（有图显示图、无图只剩底色），不闪一下。
         self._image = State(initialValue: coverImage ?? coverURL.flatMap { CoverCache.shared.cached($0) })
     }
 
