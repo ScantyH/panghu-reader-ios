@@ -78,6 +78,7 @@ struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var chapters: [Chapter] = []
     @State private var index = 0
@@ -153,6 +154,9 @@ struct ReaderView: View {
     @State private var showChrome = false
     @State private var topParagraph = 0
     @State private var restoreTarget: Int?
+    /// 1.9.133 13b：回翻落章末的到达时间；评论后到时凭它判断用户是否
+    /// 还停在章末（未再滚动），只补滚一次，随即清掉；换章由 applyContent 清掉。
+    @State private var endArrivalAt: Date?
     @State private var saveTask: Task<Void, Never>?
     @State private var preloadTask: Task<Void, Never>?
     /// PF-01：评论 lane（神评讨论/面板首页）任务句柄，等正文 lane 跑完再补；
@@ -366,13 +370,18 @@ struct ReaderView: View {
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
-    /// 1.9.129：夜间模式（开关在我的页-显示-主题，AppThemePickerView）：
-    /// 两者都开时阅读器跟随夜间模式、切夜间黑色主题；只读这两个 key，
-    /// 不改 reader.theme 的存值，开关一关就恢复用户自己的主题。
-    @AppStorage("app.nightMode") private var nightMode = false
+    /// 1.9.129：夜间模式（开关在我的页-显示-主题，AppThemePickerView）。
     @AppStorage("app.nightModeForReader") private var nightModeForReader = false
-    /// 夜间模式是否正作用在阅读器上：两个开关都开才生效。
-    private var nightModeActive: Bool { nightMode && nightModeForReader }
+    /// 1.9.133 第 1 条：夜间改读 app.appearance（dark 档，或 system 档+
+    /// 系统深色）&& app.nightModeForReader；口径与 AppThemePickerView /
+    /// PanghuReaderApp 的 isNightActive 一致。旧 app.nightMode 由
+    /// PanghuReaderApp 启动时迁移为 dark 档后退役，这里不再读它。
+    @AppStorage("app.appearance") private var appearanceRaw = "system"
+    /// 夜间模式是否正作用在阅读器上：夜间档（或跟随系统且系统深色）生效，
+    /// 且阅读器跟随开关开着。
+    private var nightModeActive: Bool {
+        (appearanceRaw == "dark" || (appearanceRaw == "system" && colorScheme == .dark)) && nightModeForReader
+    }
     @AppStorage("reader.turnMode") private var turnMode = "curl"
     @AppStorage("reader.turnModeVersion") private var turnModeVersion = 0
     /// 需求 4：默认主题/字体改过一次；只迁移仍停留在旧默认值（米黄/系统字体）
@@ -663,9 +672,14 @@ struct ReaderView: View {
         }
         .task {
             ensureProvider()
-            // 本地书源线路是本机测速，打开阅读器时不自动跑，避免阻塞/误切线路；
-            // 由右上角菜单里的「检测书源线路」按需触发。
-            guard let provider, provider.supportsSourceLines, provider.kind == .server else { return }
+            // 1.9.133 15：本地也自动测（本地测速已改并发，不再串行阻塞）。
+            guard let provider, provider.supportsSourceLines else { return }
+            // 1.9.133 14C：开读测速暂缓到首章上屏后，别和 zoom 动画抢主线程；
+            // 首章一直没上屏时本任务随视图消失取消，不常驻空转。
+            while !Task.isCancelled, loadedIndex == nil {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard !Task.isCancelled else { return }
             await refreshSourceLines()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 3600_000_000_000)
@@ -762,8 +776,6 @@ struct ReaderView: View {
             applyRejectedProgress(progress)
         }
         .onDisappear {
-            saveProgress(force: true)
-            flushReadingTime()
             stream.stop()
             pollTask?.cancel()
             preloadTask?.cancel()
@@ -778,7 +790,15 @@ struct ReaderView: View {
             // PF-36：退出阅读器时取消待处理的顶段节流刷新任务。
             topParagraphFlushTask?.cancel()
             tts.stop()
-            restoreScreenSettings()
+            // 1.9.133 14C：快照写盘与方向/亮度恢复挪到 pop 动画（约 0.35 秒）
+            // 结束后再执行，pop 期间只做轻量取消；写的是消失瞬间的状态，
+            // 视图已走也不影响落盘。
+            Task {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                saveProgress(force: true)
+                flushReadingTime()
+                restoreScreenSettings()
+            }
         }
         .sheet(isPresented: $showTOC) {
             ChapterListView(chapters: chapters, current: index, onRefresh: {
@@ -2084,6 +2104,8 @@ struct ReaderView: View {
                             discussionsComplete: discussionsCompleteChapter == index,
                             onRetry: { fetchChapterComments(sortedMarkers, force: true) }
                         )
+                        // 1.9.133 13b：本章说锚点，回翻落章末后评论后到时补滚到这里。
+                        .id("chapter-end")
                         .padding(.top, 10)
                         .opacity(isCommentRevealed(paragraphs.count) ? 1 : 0)
                         .scaleEffect(isCommentRevealed(paragraphs.count) ? 1 : 0.98)
@@ -2151,7 +2173,8 @@ struct ReaderView: View {
                                 pageBackward()
                             } else if index > 0 {
                                 Haptics.tap()
-                                Task { await loadChapter(index - 1) }
+                                // 1.9.133 13b：滚动回翻落上一章最后一页。
+                                Task { await loadChapter(index - 1, startAtEnd: true) }
                             }
                         }
                     }
@@ -2168,6 +2191,14 @@ struct ReaderView: View {
                 // 旋转恢复走待恢复分支：它要按段内 UTF-16 偏移定位，不能先按
                 // 段首贴顶，这里只 scrollTo 让锚点段布局。
                 restoreTarget = nil
+                // 1.9.133 13b 哨兵：restoreTarget == paragraphs.count 表示
+                // 落本章说锚点（段号只到 count - 1，不会撞上）；无评论时锚点
+                // 不存在，scrollTo 是空操作，用户仍停在末段。
+                if target >= paragraphs.count {
+                    pendingRestoreTarget = nil
+                    proxy.scrollTo("chapter-end", anchor: .top)
+                    return
+                }
                 // PF-37：旋转恢复若已被 updateTopParagraph 提前应用过（偏好更新
                 // 先于 onChange 到达），不再按段首重定位，避免抵消段内偏移。
                 if rotationAppliedParagraph == target,
@@ -2719,7 +2750,7 @@ struct ReaderView: View {
                 if provider?.supportsSourceLines == true {
                     Menu {
                         if sourceLines.isEmpty {
-                            Button("检测书源线路") { Task { await refreshSourceLines(announce: true) } }
+                            Button("检测书源线路") { Task { await refreshSourceLines(manual: true) } }
                         } else {
                             ForEach(sourceLines) { line in
                                 Button(lineTitle(line)) {
@@ -2727,7 +2758,7 @@ struct ReaderView: View {
                                 }
                             }
                             Divider()
-                            Button("重新检测延迟") { Task { await refreshSourceLines(announce: true) } }
+                            Button("重新检测延迟") { Task { await refreshSourceLines(manual: true) } }
                         }
                     } label: {
                         Label(
@@ -2785,7 +2816,8 @@ struct ReaderView: View {
     private func bottomMenuButton(for item: BottomMenuItem) -> some View {
         switch item {
         case .prevChapter:
-            Button { Task { await loadChapter(index - 1) } } label: {
+            // 1.9.133 13b：底部菜单「上一章」也落上一章最后一页。
+            Button { Task { await loadChapter(index - 1, startAtEnd: true) } } label: {
                 Label("上一章", systemImage: "chevron.left")
             }
             .disabled(index <= 0)
@@ -2847,40 +2879,49 @@ struct ReaderView: View {
         .padding(.bottom, 4)
     }
 
-    private func refreshSourceLines(announce: Bool = false) async {
+    /// 1.9.133 15：线路检测静默用最快线——测完、切线都不弹；只在全部线路
+    /// 不可用时弹一次（自动/手动同一条），其余失败只在手动点检测时提示。
+    /// manual=true 只影响“接口抛错 / 不支持”两条手动提示，不影响选线。
+    private func refreshSourceLines(manual: Bool = false) async {
         guard let provider, provider.supportsSourceLines else {
-            if announce { notice = "本地书源没有线路检测" }
+            if manual { notice = "本地书源没有线路检测" }
             return
         }
         guard let result = try? await provider.sourceLines() else {
-            if announce { notice = "检测失败：书源线路接口没有返回数据" }
+            if manual { notice = "检测失败：书源线路接口没有返回数据" }
             return
         }
         sourceLines = result.lines
         currentLineURL = result.current
         guard !result.lines.isEmpty else {
-            if announce { notice = "这个书源没有内置线路，只能走默认地址" }
+            // 这个书源没有内置线路：不弹，菜单状态本身已说明。
             return
         }
-        if announce {
+        let usable = result.lines.filter { $0.ok && $0.latency > 0 }.sorted { $0.latency < $1.latency }
+        if usable.isEmpty {
+            // 全部线路不可用：弹一次，继续用当前线路读，不动 currentLineURL、不清缓存。
             let detail = result.lines
                 .map { $0.ok ? "\($0.name) \($0.latency)ms" : "\($0.name) 超时" }
                 .joined(separator: "、")
-            notice = "共 \(result.lines.count) 条线路：\(detail)"
+            notice = "书源线路全部不可用：\(detail)，继续使用当前线路"
+            return
         }
-        let usable = result.lines.filter { $0.ok && $0.latency > 0 }.sorted { $0.latency < $1.latency }
-        if let best = usable.first, best.url != result.current {
-            let oldIdentity = provider.commentCacheIdentity
-            let oldBookUrl = book.bookUrl
-            try? await provider.setSourceLine(best.url)
-            ReaderCache.clearAllCommentCaches(bookUrl: oldBookUrl, identity: oldIdentity)
-            currentLineURL = best.url
-            lineNotice = "已切到低延迟线路：\(best.name)（\(best.latency)ms）"
-            if provider.kind == .local {
-                await reloadAfterLocalLineChange()
-            }
-            refreshParagraphComments()
+        guard let best = usable.first, best.url != result.current else { return }
+        // 防抖动：只在当前线路不可用、或最快比当前快 >100ms 时才切；
+        // 当前线路不在返回列表里时视为不可用，直接切。
+        let current = result.lines.first { $0.url == result.current }
+        let currentLatency = current?.latency ?? -1
+        let currentUsable = (current?.ok == true) && currentLatency > 0
+        guard !currentUsable || best.latency + 100 < currentLatency else { return }
+        let oldIdentity = provider.commentCacheIdentity
+        let oldBookUrl = book.bookUrl
+        try? await provider.setSourceLine(best.url)
+        ReaderCache.clearAllCommentCaches(bookUrl: oldBookUrl, identity: oldIdentity)
+        currentLineURL = best.url
+        if provider.kind == .local {
+            await reloadAfterLocalLineChange()
         }
+        refreshParagraphComments()
     }
 
     private func lineTitle(_ line: SourceLine) -> String {
@@ -2897,7 +2938,7 @@ struct ReaderView: View {
             try await provider.setSourceLine(line.url)
             ReaderCache.clearAllCommentCaches(bookUrl: oldBookUrl, identity: oldIdentity)
             currentLineURL = line.url
-            lineNotice = "已切换线路：\(line.name)"
+            // 1.9.133 15：手动点选线路不弹，只改菜单 ✓ 标记。
             if provider.kind == .local {
                 await reloadAfterLocalLineChange()
             }
@@ -2956,7 +2997,8 @@ struct ReaderView: View {
                 if pageMode {
                     pageBackward()
                 } else if index > 0 {
-                    Task { await loadChapter(index - 1) }
+                    // 1.9.133 13b：点左侧回翻与手势回翻一致，落上一章最后一页。
+                    Task { await loadChapter(index - 1, startAtEnd: true) }
                 }
             } else if x > width * 0.7 {
                 if pageMode {
@@ -3047,7 +3089,8 @@ struct ReaderView: View {
         if let previous = candidates.first?.key {
             restoreTarget = previous
         } else if index > 0 {
-            Task { await loadChapter(index - 1) }
+            // 1.9.133 13b：回翻落上一章最后一页（卷页由 wantsLastPage 接手）。
+            Task { await loadChapter(index - 1, startAtEnd: true) }
         }
         if let snapshot { playTurn(snapshot, forward: false) }
     }
@@ -3290,8 +3333,9 @@ struct ReaderView: View {
     /// 底色与字色仍按采样走（与成品主题同一口径），四色仍用自定义值。
     private var palette: ReaderPalette {
         _ = glassTintRevision
-        // 1.9.129：夜间模式跟随开时（app.nightMode + app.nightModeForReader
-        // 都开），整套调色板按成品主题“夜间”（ReaderTheme.dark）派生，
+        // 1.9.129：夜间模式跟随开时（nightModeActive：app.appearance
+        // 夜间档、或跟随系统且系统深色，且 app.nightModeForReader 开），
+        // 整套调色板按成品主题“夜间”（ReaderTheme.dark）派生，
         // 不用自定义背景图；不改用户存的 reader.theme，开关一关，下面的
         // 常规派生立即恢复。palette.isDark 因此变 true，8 处
         // preferredColorScheme（都读 palette.isDark）跟着切深色。
@@ -3810,7 +3854,17 @@ struct ReaderView: View {
             curlPageIndex = 0
         }
         if startAtEnd {
-            restoreTarget = turnMode == "scroll" ? max(0, paragraphs.count - 1) : nil
+            if turnMode == "scroll" {
+                // 1.9.133 13b：回翻落上一章最后一页；有 Top-3 时落本章说
+                // 锚点，否则落末段。开章瞬间评论尚未回填，这里通常走末段，
+                // 评论后到由 fetchChapterComments 补滚一次。
+                restoreTarget = (!sortedMarkers.isEmpty && !discussions.isEmpty)
+                    ? paragraphs.count // 哨兵：onChange 见 >= count 即 scrollTo("chapter-end")
+                    : max(0, paragraphs.count - 1)
+                endArrivalAt = Date()
+            } else {
+                restoreTarget = nil
+            }
         } else if offset > 0 {
             // 先还原到上次位置；如果还在第一段，就保留大章节标题，
             // 否则开头只剩正文、章节名被滚出屏幕。
@@ -3822,7 +3876,15 @@ struct ReaderView: View {
             if !cacheFallback { saveProgress(force: true) }
         }
         if let noticeMessage { notice = noticeMessage }
-        startPreload(after: next)
+        // 1.9.133 14C：预加载暂缓到上屏 + zoom 动画（约 0.35 秒）结束后再跑，
+        // 别和开场动画抢主线程；0.35 秒后已翻走即丢弃，不追着跑。
+        let preloadedNext = next
+        let presentedGeneration = generation
+        Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, presentedGeneration == loadGeneration, index == preloadedNext else { return }
+            startPreload(after: preloadedNext)
+        }
         return true
     }
 
@@ -3968,6 +4030,27 @@ struct ReaderView: View {
                 ? LocalDpParser.parse(cached.text).text
                 : cached.text
             if !ReaderKeyPrompt.isPrompt(cachedText) {
+                // 1.9.133 13a/B：首屏等 markers——有缓存正文的冷章首访也带
+                // 气泡上屏。盘上已有 markers 时开章快照直接认，不等；只有
+                // 完全没 markers 才等预取 5 秒竞速；超时按现有正文先上屏，
+                // 预取随后由回填接进来。只等 markers，不等面板/热评；网络
+                // 正文的章不等（不等正文先出）。
+                if provider.hasNativeComments,
+                   let fetchTask = dpFetchTask, dpFetchChapter == next {
+                    let cachedMarkers = ReaderCache.loadDP(bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)?.markers ?? []
+                    if cachedMarkers.isEmpty {
+                        if let prefetched = await awaitPrefetchTask(fetchTask, timeoutNanoseconds: 5_000_000_000),
+                           prefetched.cacheSavedAt == nil {
+                            ReaderCache.saveDP(
+                                bookUrl: book.bookUrl, index: next,
+                                markers: prefetched.markers, cards: prefetched.cards,
+                                identity: provider.commentCacheIdentity
+                            )
+                        }
+                        dpFetchTask = nil
+                        dpFetchChapter = -1
+                    }
+                }
                 let presented = await presentChapterWithExtras(
                     text: cachedText, next: next, generation: generation,
                     targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
@@ -4111,6 +4194,8 @@ struct ReaderView: View {
         discussionsRetryTask = nil
         discussionsRetryDoneKey = ""
         scrollCommentAnchorParagraph = nil
+        // 1.9.133 13b：回翻落章末的补滚标记随换章失效。
+        endArrivalAt = nil
         // 1.9.96：开章先拼排版快照（同步读盘上缓存），再算页码统计——
         // refreshPageStats / curlLayoutBody 用的评论材料只来自这份快照，
         // live 态已清掉，排版不读 live 态。快照只在开章时刷新一次。
@@ -4359,6 +4444,7 @@ struct ReaderView: View {
             failedDpCardNamespaces = fresh.failedCardNamespaces
             prefetchHotAvatars()
             revealNewCommentsAnimated()
+            scrollToChapterEndIfArrived()
         }
     }
 
@@ -4596,6 +4682,18 @@ struct ReaderView: View {
 
     /// 当前章 Top-3/热评拉取：缓存身份与 marker 指纹校验、部分失败只重试
     /// 失败段、任务取消与代次守卫，旧任务不覆盖新章、不清新标记。
+    /// 1.9.133 13b：回翻落章末后评论后到，若用户仍停在章末（自落章末起
+    /// 未再滚动），补滚到本章说锚点；只补一次（endArrivalAt 随即清掉）。
+    /// 门控：落章末后的程序化复位滚动会刷 lastScrollAt，容忍 1 秒内的
+    /// 这一次；之后用户再滚，lastScrollAt 就会晚于它，补滚不再触发。
+    private func scrollToChapterEndIfArrived() {
+        guard turnMode == "scroll", let arrivedAt = endArrivalAt,
+              !discussions.isEmpty, !paragraphs.isEmpty else { return }
+        endArrivalAt = nil
+        guard lastScrollAt <= arrivedAt.addingTimeInterval(1) else { return }
+        restoreTarget = paragraphs.count // 哨兵：onChange 见 >= count 即 scrollTo("chapter-end")
+    }
+
     private func fetchChapterComments(_ rawMarkers: [DpMarker], force: Bool = false) {
         guard let provider else {
             discussionsLoadedChapter = index
@@ -4673,6 +4771,7 @@ struct ReaderView: View {
                 if cached.isFresh() {
                     revealNewCommentsAnimated()
                     discussionsFetchedChapter = chapter
+                    scrollToChapterEndIfArrived()
                     return
                 }
                 if retryParagraphs.isEmpty, !cached.failedParagraphs.isEmpty {
@@ -4702,6 +4801,7 @@ struct ReaderView: View {
             if discussions != merged { discussions = merged }
             discussionsLoadedChapter = chapter
             revealNewCommentsAnimated()
+            scrollToChapterEndIfArrived()
             discussionsFailedParagraphs = result.failedParagraphs
             if result.complete {
                 discussionsCompleteChapter = chapter
@@ -4815,7 +4915,13 @@ struct ReaderView: View {
         dpFetchTask = Task {
             if let cached = await ReaderCache.loadDPAsync(
                 bookUrl: bookUrl, index: chapter, identity: identity
-            ), cached.isFresh() { return nil }
+            ), cached.isFresh() {
+                // 1.9.133 13a：无 url 的旧 markers 视为过期——2.0.17 之前写盘的
+                // DP 缓存没有 panel 地址，信任它面板会继续失败；只有带 url
+                // （或真空）的缓存才直接认，不发网络。
+                let hasURL = cached.markers.contains { !(($0.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+                if cached.markers.isEmpty || hasURL { return nil }
+            }
             guard !Task.isCancelled else { return nil }
             // 1.9.95：在途合并——预加载与当前章/静默刷新可能同时拉同一章，
             // 只发一次请求（见 dedupedCommentRequest）。
@@ -4928,6 +5034,11 @@ struct ReaderView: View {
                 hadCache = true
                 let markers = DpMarker.normalized(cached.markers)
                 let cards = provider.kind == .server ? DpCard.normalized(cached.cards) : []
+                // 1.9.133 13a：无 url 的旧 markers 视为过期（同 startDpPrefetch），
+                // 不信任这份新鲜缓存，继续往下直拉重取；旧 markers 先照常展示，
+                // 不清空、不弹窗。
+                let staleNoURL = provider.kind == .server && !markers.isEmpty
+                    && !markers.contains { !(($0.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
                 if markers != dpMarkers || cards != dpCards {
                     dpMarkers = markers
                     dpCards = cards
@@ -4939,7 +5050,7 @@ struct ReaderView: View {
                 // 后端新鲜缓存（含空）可信；本地新鲜空缓存不得挡住正文解析标记。
                 // 1.9.91：延迟重试（forceRefresh）绕过新鲜空缓存门——空结果写盘
                 // 后 5 分钟内是新鲜空缓存（dpEmptyTTL），不绕过重试会被直接挡住。
-                if cached.isFresh(), !forceRefresh, provider.kind == .server || !cached.isEmpty {
+                if cached.isFresh(), !forceRefresh, !staleNoURL, provider.kind == .server || !cached.isEmpty {
                     if cached.isEmpty { discussionsLoadedChapter = chapter }
                     return
                 }
@@ -5477,7 +5588,8 @@ struct ReaderView: View {
     /// 本地书源的段评是 qddp 网页：只静默预热阅读器会展示的前 3 段，
     /// 不截取所有段落，避免预加载变慢和流量过大。
     private func prefetchDpWebPages(for markers: [DpMarker], provider: any ReaderDataProvider) {
-        guard provider.kind == .local else { return }
+        // 1.9.133 13a：后端模式也预热前 3 段面板（2.0.17 起 markers 带 url，
+        // 与本地同款直拉链路；原来只放本地）。
         let themed = markers
             .filter { ($0.url ?? "").isEmpty == false }
             .sorted { $0.count > $1.count }
@@ -5589,6 +5701,8 @@ struct ReaderView: View {
             await loadChapter(target, restorePosition: latest?.position ?? book.durChapterPos, restoring: true)
             startPolling()
             notice = "已切换到「\(candidate.originName)」"
+            // 1.9.133 15：切源后补一次静默线路检测，菜单不再一直空着等下次开书。
+            await refreshSourceLines()
         } catch {
             // provider 可能已经切到新书，但目录没拿到；不要把旧正文继续挂在新书下面。
             book = provider.book

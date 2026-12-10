@@ -7,13 +7,14 @@ struct PanghuReaderApp: App {
     @StateObject private var documentImport = DocumentImportCenter.shared
     // 1.9.129：App 主题与阅读器解耦——App 读 app.theme，阅读器继续读
     // reader.theme，各自存选中值；首次启动时 app.theme 从当前 reader.theme
-    // 迁移过来。深色与否由 App 主题的 isDark 决定；
-    // app.appearance（跟随系统/浅色/深色）退役。
+    // 迁移过来。
+    // 1.9.133：夜间模式恢复三档，复用老 key app.appearance
+    //（system 跟随系统 / light 白天 / dark 夜间；老用户手机可能还存着值）。
+    // 夜间生效时 App 页面直接解析成品主题「夜间」ReaderTheme.dark；
+    // 其余时候深色与否仍由 app.theme 的 isDark 决定。
     @AppStorage("app.theme") private var themeRaw = ReaderTheme.lilac.rawValue
-    // 1.9.129：夜间模式（只管 App 页面）：开时强制深色；阅读器是否跟随
-    // 由 app.nightModeForReader 决定（阅读器侧在 ReaderView 的 palette
-    // 派生处读这两个 key）。
-    @AppStorage("app.nightMode") private var nightMode = false
+    @AppStorage("app.appearance") private var appearance = "system"
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var customThemes = CustomReaderThemeStore.shared
     @Environment(\.scenePhase) private var scenePhase
 
@@ -26,6 +27,13 @@ struct PanghuReaderApp: App {
                 forKey: "app.theme"
             )
         }
+        // 1.9.133：1.9.129 的 app.nightMode==true 迁移为 dark 档，之后退役
+        // app.nightMode（迁移完就删 key；只以夜间的旧开关为准，老的
+        // app.appearance 残留值不参与迁移）。
+        if UserDefaults.standard.bool(forKey: "app.nightMode") {
+            UserDefaults.standard.set("dark", forKey: "app.appearance")
+        }
+        UserDefaults.standard.removeObject(forKey: "app.nightMode")
         // 1.9.97：用户导入的字体是进程级注册，启动时重新注册一遍。
         CustomFontStore.registerAll()
         URLCache.shared = URLCache(
@@ -35,8 +43,16 @@ struct PanghuReaderApp: App {
         )
     }
 
+    /// 夜间是否正作用在 App 页面上：dark 档恒生效；system 档跟系统深色走。
+    private var isNightActive: Bool {
+        appearance == "dark" || (appearance == "system" && colorScheme == .dark)
+    }
+
     private var appPalette: AppPalette {
-        AppTheme.resolve(themeRaw: themeRaw, customThemes: customThemes.themes)
+        if isNightActive {
+            return AppTheme.resolve(themeRaw: ReaderTheme.dark.rawValue, customThemes: customThemes.themes)
+        }
+        return AppTheme.resolve(themeRaw: themeRaw, customThemes: customThemes.themes)
     }
 
     var body: some Scene {
@@ -51,7 +67,7 @@ struct PanghuReaderApp: App {
             }
             .environmentObject(session)
             .environment(\.appPalette, appPalette)
-            .preferredColorScheme(nightMode ? .dark : (appPalette.isDark ? .dark : .light))
+            .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
             .tint(appPalette.accent)
             .task {
                 await session.refreshUserInfo()

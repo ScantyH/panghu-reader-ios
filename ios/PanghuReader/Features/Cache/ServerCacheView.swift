@@ -16,9 +16,15 @@ struct ServerCacheView: View {
         Dictionary(uniqueKeysWithValues: groups.map { ($0.groupId, $0.groupName) })
     }
     private var grouped: [(String, [ServerCacheBook])] {
-        Dictionary(grouping: cachedBooks) { groupNames[$0.group] ?? "未分组" }
+        let sorted = Dictionary(grouping: cachedBooks) { groupNames[$0.group] ?? "未分组" }
             .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
             .map { ($0.key, $0.value.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) }
+        // 「未分组」显式固定放最后，不按组名字符串混排。
+        return sorted.sorted { ($0.0 == "未分组" ? 1 : 0) < ($1.0 == "未分组" ? 1 : 0) }
+    }
+
+    private func groupTotal(_ items: [ServerCacheBook]) -> Int {
+        items.reduce(0) { $0 + $1.cachedChapterCount }
     }
 
     var body: some View {
@@ -39,22 +45,20 @@ struct ServerCacheView: View {
                     }
 
                     ForEach(grouped, id: \.0) { group, items in
-                        Section("\(group)（\(items.count) 本）") {
-                            ForEach(items) { book in
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(book.name).font(.subheadline.weight(.medium)).lineLimit(1)
-                                        Text("已缓存 \(book.cachedChapterCount) / \(book.totalChapterNum) 章")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button("清除", role: .destructive) {
-                                        Task { await clear(book) }
-                                    }
+                        NavigationLink {
+                            ServerCacheGroupView(
+                                title: group,
+                                items: items,
+                                busy: $busy,
+                                onClear: { book in await clear(book) }
+                            )
+                        } label: {
+                            HStack {
+                                Text(group).font(.subheadline.weight(.medium))
+                                Spacer()
+                                Text("\(items.count) 本 · \(groupTotal(items)) 章")
                                     .font(.caption)
-                                    .disabled(busy)
-                                }
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -105,5 +109,41 @@ struct ServerCacheView: View {
             message = error.localizedDescription
         }
         busy = false
+    }
+}
+
+/// 服务端缓存分组详情页：列该组各书，行 UI 与清除逻辑与列表旧版一致。
+/// 清除后由父页 load() 重拉，回列表时统计刷新。
+private struct ServerCacheGroupView: View {
+    let title: String
+    let items: [ServerCacheBook]
+    @Binding var busy: Bool
+    let onClear: (ServerCacheBook) async -> Void
+
+    var body: some View {
+        List {
+            ForEach(items) { book in
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(book.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                        Text("已缓存 \(book.cachedChapterCount) / \(book.totalChapterNum) 章")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("清除", role: .destructive) {
+                        Task { await onClear(book) }
+                    }
+                    .font(.caption)
+                    .disabled(busy)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .overlay {
+            if busy { ProgressView().padding(18).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14)) }
+        }
     }
 }

@@ -51,7 +51,7 @@ struct LocalAllBookmarksView: View {
                 }
             }
         }
-        .navigationTitle("书签")
+        .navigationTitle("书签管理")
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(item: $opening) { bookmark in
             // 1.9.91：书签进阅读器也走 BookOpeningView + 关上滑，与其他入口同一套转场。

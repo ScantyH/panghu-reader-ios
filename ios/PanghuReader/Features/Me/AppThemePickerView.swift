@@ -5,15 +5,16 @@ import UniformTypeIdentifiers
 /// 19 套成品 + 我的主题，App 只读 app.theme——只管书架、发现、我的、
 /// 设置、播放页等 App 页面，不包括阅读器（阅读器自己读 reader.theme）。
 /// 深色主题把 App 页面切到深色；夜间模式见下面的“夜间模式”区。
-/// 入口：我的页「显示」区、设置搜索「外观主题」。
+/// 入口：我的页「显示」区。
 /// 复制 / 编辑 / 删除 / 导入与阅读器外观面板的“我的主题”区同款
 ///（CustomThemeEditorView 直接复用，编辑器里带导出；导入导出走
 /// 1.9.100 的 panghu-theme JSON 格式，不另起一套）。
 /// 自定义背景图只影响阅读器，这里选主题会关掉它（与阅读器面板同口径）。
 struct AppThemePickerView: View {
     @AppStorage("app.theme") private var themeRaw = ReaderTheme.lilac.rawValue
-    @AppStorage("app.nightMode") private var nightMode = false
+    @AppStorage("app.appearance") private var appearance = "system"
     @AppStorage("app.nightModeForReader") private var nightModeForReader = false
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("reader.customBackground") private var customBackground = false
     @StateObject private var customThemes = CustomReaderThemeStore.shared
     @Environment(\.appPalette) private var palette
@@ -24,9 +25,15 @@ struct AppThemePickerView: View {
 
     private let themes = ReaderTheme.allCases
 
+    /// 夜间是否正作用在 App 页面上：dark 档恒生效；system 档跟系统深色走。
+    /// 生效时成品主题网格置灰禁用，app.theme 选中值保留，关夜间即恢复。
+    private var isNightActive: Bool {
+        appearance == "dark" || (appearance == "system" && colorScheme == .dark)
+    }
+
     var body: some View {
         List {
-            Section("成品主题") {
+            Section {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 12)], spacing: 14) {
                     ForEach(themes) { theme in
                         Button {
@@ -73,19 +80,33 @@ struct AppThemePickerView: View {
                     }
                 }
                 .padding(.vertical, 4)
+                .disabled(isNightActive)
+            } header: {
+                Text("成品主题")
+            } footer: {
+                if isNightActive {
+                    Text("夜间模式生效中，App 页面用夜间黑背景；关掉夜间模式后恢复你选的主题。")
+                }
             }
             .listRowBackground(palette.cardFill)
 
-            // 1.9.129：夜间模式（只管 App 页面）：开时 App 页面强制深色；
-            // “阅读器跟随夜间模式”开了，夜间模式一开阅读器也切夜间黑色，
-            // 关了阅读器保持自己的主题。
+            // 1.9.133：夜间模式恢复三档（跟随系统 / 白天 / 夜间）：
+            // 夜间生效时 App 页面用成品主题「夜间」的黑背景；“阅读器跟随
+            // 夜间模式”开了，阅读器也切夜间黑色，关了阅读器保持自己的主题。
             Section {
-                Toggle("夜间模式", isOn: $nightMode)
-                Toggle("阅读器跟随夜间模式", isOn: $nightModeForReader)
+                Picker("夜间模式", selection: $appearance) {
+                    Text("跟随系统").tag("system")
+                    Text("白天").tag("light")
+                    Text("夜间").tag("dark")
+                }
+                .pickerStyle(.segmented)
+                if appearance == "dark" {
+                    Toggle("阅读器跟随夜间模式", isOn: $nightModeForReader)
+                }
             } header: {
                 Text("夜间模式")
             } footer: {
-                Text("夜间模式只管 App 页面；阅读器平时在阅读器里自己设主题。")
+                Text("夜间模式下 App 页面用夜间黑背景，选中的主题保留，关掉夜间模式后恢复；跟随系统时按系统明暗切换。")
             }
             .listRowBackground(palette.cardFill)
 
@@ -148,6 +169,7 @@ struct AppThemePickerView: View {
         }
         .appThemedList(palette: palette)
         .navigationTitle("外观主题")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: Binding(
             get: { editingThemeID != nil },
             set: { if !$0 { editingThemeID = nil } }

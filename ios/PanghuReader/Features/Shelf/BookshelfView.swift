@@ -473,10 +473,14 @@ struct BookshelfView: View {
                 } label: {
                     Label("书架分组", systemImage: "square.grid.2x2")
                 }
-                Picker("进度样式", selection: $shelfProgressStyle) {
-                    Text("进度条").tag("bar")
-                    Text("圆环").tag("ring")
-                    Text("百分比").tag("percent")
+                Menu {
+                    Picker("进度样式", selection: $shelfProgressStyle) {
+                        Text("进度条").tag("bar")
+                        Text("圆环").tag("ring")
+                        Text("百分比").tag("percent")
+                    }
+                } label: {
+                    Label("进度显示", systemImage: "chart.bar")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")

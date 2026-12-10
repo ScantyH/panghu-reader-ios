@@ -2,44 +2,220 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
+/// themeRaw（成品 rawValue 或 "custom:<id>"）→ 调色板（1.9.133 第 12 条）：
+/// 成品走 ReaderTheme.tintBaseColor/text/isDark，自定义走 store 的六色，
+/// 找不到（被删的自定义主题）回落淡紫。外观面板与设置页共用，
+/// 调用点不用各自拼；scrimOpacity 0，面板底就是 sheetFill 本身。
+private func panghuPalette(forThemeRaw themeRaw: String, customThemes: CustomReaderThemeStore) -> ReaderPalette {
+    let theme = ReaderTheme(rawValue: themeRaw) ?? .lilac
+    let custom: CustomReaderTheme? = {
+        guard let id = CustomReaderThemeStore.id(from: themeRaw) else { return nil }
+        return customThemes.theme(id: id)
+    }()
+    return ReaderPalette.make(
+        base: custom?.backgroundColor ?? theme.tintBaseColor,
+        text: custom?.textColor ?? theme.text,
+        isDark: custom?.isDark ?? theme.isDark,
+        scrimOpacity: 0,
+        custom: custom
+    )
+}
+
 /// 阅读页「外观」：所有会改变阅读界面显示的内容都集中在这里。
 struct ReaderDisplayPanel: View {
-    @Binding var fontSize: Double
-    @Binding var lineHeight: Double
-    @Binding var paragraphSpacing: Double
-    @Binding var letterSpacing: Double
-    @Binding var firstLineIndent: Double
-    @Binding var textAlignment: String
-    @Binding var themeRaw: String
-    @Binding var turnMode: String
-    @Binding var leftPadding: Double
-    @Binding var rightPadding: Double
-    @Binding var topPadding: Double
-    @Binding var bottomPadding: Double
-    @Binding var titleScale: Double
-    @Binding var fontName: String
-    @Binding var convertMode: String
-    @Binding var showPageHUD: Bool
-    @Binding var pageHUDAlign: String
-    @Binding var showPercentHUD: Bool
-    @Binding var percentHUDAlign: String
+    // 1.9.133（第 2 条）：真草稿——对外仍是 24 个 @Binding（调用点零改动，
+    // ReaderView 与 ReaderAppearancePage 的传参原样编译），对内全部改走
+    // 同名 @State 草稿：init 时从传入值初始化，改了先不生效，点「保存」
+    // 才一次性写回（save()），再调 onApply()，然后 dismiss。
+    // 内部代码一律读写草稿，不直接碰 source*；写回只在 save() 里。
+    // 注意：customBackground（@AppStorage，面板内部）同样走草稿，
+    // 只有选图的存盘/删图本身是立即的文件操作，不进草稿。
+    @Binding private var sourceFontSize: Double
+    @Binding private var sourceLineHeight: Double
+    @Binding private var sourceParagraphSpacing: Double
+    @Binding private var sourceLetterSpacing: Double
+    @Binding private var sourceFirstLineIndent: Double
+    @Binding private var sourceTextAlignment: String
+    @Binding private var sourceThemeRaw: String
+    @Binding private var sourceTurnMode: String
+    @Binding private var sourceLeftPadding: Double
+    @Binding private var sourceRightPadding: Double
+    @Binding private var sourceTopPadding: Double
+    @Binding private var sourceBottomPadding: Double
+    @Binding private var sourceTitleScale: Double
+    @Binding private var sourceFontName: String
+    @Binding private var sourceConvertMode: String
+    @Binding private var sourceShowPageHUD: Bool
+    @Binding private var sourcePageHUDAlign: String
+    @Binding private var sourceShowPercentHUD: Bool
+    @Binding private var sourcePercentHUDAlign: String
     /// 1.9.129：章节名 HUD 开关与位置（1.9.95 的做法恢复）——绑
     /// reader.showChapterHUD / reader.chapterHUDAlign，与 ReaderView
     /// 的 @AppStorage 同一份 key；位置取值 leading/center/trailing，
     /// 与页码/百分比 HUD 的三档一致。
-    @Binding var showChapterHUD: Bool
-    @Binding var chapterHUDAlign: String
-    @Binding var loadingStyle: String
-    @Binding var loadingSize: Double
-    @Binding var loadingSpeed: Double
+    @Binding private var sourceShowChapterHUD: Bool
+    @Binding private var sourceChapterHUDAlign: String
+    @Binding private var sourceLoadingStyle: String
+    @Binding private var sourceLoadingSize: Double
+    @Binding private var sourceLoadingSpeed: Double
     let onApply: () -> Void
     var showsTypographyExtras = true
+    /// 独立页（ReaderAppearancePage）传 false，藏掉内容区自绘 header，
+    /// 标题与「保存」走导航栏；阅读器内面板默认 true。
+    var showsHeader = true
+    /// 独立页工具栏「保存」的触发器：面板出现时把 save 闭包交出去，
+    /// 页面点保存时同步调它再 dismiss；阅读器内面板不用它。
+    var saveAction: Binding<(() -> Void)?> = .constant(nil)
+
+    @State private var fontSize: Double
+    @State private var lineHeight: Double
+    @State private var paragraphSpacing: Double
+    @State private var letterSpacing: Double
+    @State private var firstLineIndent: Double
+    @State private var textAlignment: String
+    @State private var themeRaw: String
+    @State private var turnMode: String
+    @State private var leftPadding: Double
+    @State private var rightPadding: Double
+    @State private var topPadding: Double
+    @State private var bottomPadding: Double
+    @State private var titleScale: Double
+    @State private var fontName: String
+    @State private var convertMode: String
+    @State private var showPageHUD: Bool
+    @State private var pageHUDAlign: String
+    @State private var showPercentHUD: Bool
+    @State private var percentHUDAlign: String
+    @State private var showChapterHUD: Bool
+    @State private var chapterHUDAlign: String
+    @State private var loadingStyle: String
+    @State private var loadingSize: Double
+    @State private var loadingSpeed: Double
+
+    init(
+        fontSize: Binding<Double>,
+        lineHeight: Binding<Double>,
+        paragraphSpacing: Binding<Double>,
+        letterSpacing: Binding<Double>,
+        firstLineIndent: Binding<Double>,
+        textAlignment: Binding<String>,
+        themeRaw: Binding<String>,
+        turnMode: Binding<String>,
+        leftPadding: Binding<Double>,
+        rightPadding: Binding<Double>,
+        topPadding: Binding<Double>,
+        bottomPadding: Binding<Double>,
+        titleScale: Binding<Double>,
+        fontName: Binding<String>,
+        convertMode: Binding<String>,
+        showPageHUD: Binding<Bool>,
+        pageHUDAlign: Binding<String>,
+        showPercentHUD: Binding<Bool>,
+        percentHUDAlign: Binding<String>,
+        showChapterHUD: Binding<Bool>,
+        chapterHUDAlign: Binding<String>,
+        loadingStyle: Binding<String>,
+        loadingSize: Binding<Double>,
+        loadingSpeed: Binding<Double>,
+        onApply: @escaping () -> Void,
+        showsTypographyExtras: Bool = true,
+        showsHeader: Bool = true,
+        saveAction: Binding<(() -> Void)?> = .constant(nil)
+    ) {
+        _sourceFontSize = fontSize
+        _fontSize = State(initialValue: fontSize.wrappedValue)
+        _sourceLineHeight = lineHeight
+        _lineHeight = State(initialValue: lineHeight.wrappedValue)
+        _sourceParagraphSpacing = paragraphSpacing
+        _paragraphSpacing = State(initialValue: paragraphSpacing.wrappedValue)
+        _sourceLetterSpacing = letterSpacing
+        _letterSpacing = State(initialValue: letterSpacing.wrappedValue)
+        _sourceFirstLineIndent = firstLineIndent
+        _firstLineIndent = State(initialValue: firstLineIndent.wrappedValue)
+        _sourceTextAlignment = textAlignment
+        _textAlignment = State(initialValue: textAlignment.wrappedValue)
+        _sourceThemeRaw = themeRaw
+        _themeRaw = State(initialValue: themeRaw.wrappedValue)
+        _sourceTurnMode = turnMode
+        _turnMode = State(initialValue: turnMode.wrappedValue)
+        _sourceLeftPadding = leftPadding
+        _leftPadding = State(initialValue: leftPadding.wrappedValue)
+        _sourceRightPadding = rightPadding
+        _rightPadding = State(initialValue: rightPadding.wrappedValue)
+        _sourceTopPadding = topPadding
+        _topPadding = State(initialValue: topPadding.wrappedValue)
+        _sourceBottomPadding = bottomPadding
+        _bottomPadding = State(initialValue: bottomPadding.wrappedValue)
+        _sourceTitleScale = titleScale
+        _titleScale = State(initialValue: titleScale.wrappedValue)
+        _sourceFontName = fontName
+        _fontName = State(initialValue: fontName.wrappedValue)
+        _sourceConvertMode = convertMode
+        _convertMode = State(initialValue: convertMode.wrappedValue)
+        _sourceShowPageHUD = showPageHUD
+        _showPageHUD = State(initialValue: showPageHUD.wrappedValue)
+        _sourcePageHUDAlign = pageHUDAlign
+        _pageHUDAlign = State(initialValue: pageHUDAlign.wrappedValue)
+        _sourceShowPercentHUD = showPercentHUD
+        _showPercentHUD = State(initialValue: showPercentHUD.wrappedValue)
+        _sourcePercentHUDAlign = percentHUDAlign
+        _percentHUDAlign = State(initialValue: percentHUDAlign.wrappedValue)
+        _sourceShowChapterHUD = showChapterHUD
+        _showChapterHUD = State(initialValue: showChapterHUD.wrappedValue)
+        _sourceChapterHUDAlign = chapterHUDAlign
+        _chapterHUDAlign = State(initialValue: chapterHUDAlign.wrappedValue)
+        _sourceLoadingStyle = loadingStyle
+        _loadingStyle = State(initialValue: loadingStyle.wrappedValue)
+        _sourceLoadingSize = loadingSize
+        _loadingSize = State(initialValue: loadingSize.wrappedValue)
+        _sourceLoadingSpeed = loadingSpeed
+        _loadingSpeed = State(initialValue: loadingSpeed.wrappedValue)
+        self.onApply = onApply
+        self.showsTypographyExtras = showsTypographyExtras
+        self.showsHeader = showsHeader
+        self.saveAction = saveAction
+        _storedCustomBackground = AppStorage(wrappedValue: false, "reader.customBackground")
+        _customBackground = State(initialValue: UserDefaults.standard.bool(forKey: "reader.customBackground"))
+    }
+
+    /// 保存：草稿一次性写回调用方（AppStorage），再调 onApply()；
+    /// 阅读器内 onApply 是 applyAppearanceIfChanged（key 变了才重排），
+    /// 独立页 onApply 是 {}。不 dismiss，调用方自己关。
+    private func save() {
+        sourceFontSize = fontSize
+        sourceLineHeight = lineHeight
+        sourceParagraphSpacing = paragraphSpacing
+        sourceLetterSpacing = letterSpacing
+        sourceFirstLineIndent = firstLineIndent
+        sourceTextAlignment = textAlignment
+        sourceThemeRaw = themeRaw
+        sourceTurnMode = turnMode
+        sourceLeftPadding = leftPadding
+        sourceRightPadding = rightPadding
+        sourceTopPadding = topPadding
+        sourceBottomPadding = bottomPadding
+        sourceTitleScale = titleScale
+        sourceFontName = fontName
+        sourceConvertMode = convertMode
+        sourceShowPageHUD = showPageHUD
+        sourcePageHUDAlign = pageHUDAlign
+        sourceShowPercentHUD = showPercentHUD
+        sourcePercentHUDAlign = percentHUDAlign
+        sourceShowChapterHUD = showChapterHUD
+        sourceChapterHUDAlign = chapterHUDAlign
+        sourceLoadingStyle = loadingStyle
+        sourceLoadingSize = loadingSize
+        sourceLoadingSpeed = loadingSpeed
+        storedCustomBackground = customBackground
+        onApply()
+    }
 
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
     /// 1.9.100（第 15 条第一刀）：自定义主题列表。
     @ObservedObject private var customThemes = CustomReaderThemeStore.shared
-    @AppStorage("reader.customBackground") private var customBackground = false
+    @AppStorage("reader.customBackground") private var storedCustomBackground: Bool
+    @State private var customBackground: Bool
     @State private var photoItem: PhotosPickerItem?
     /// 自定义背景上传失败时弹提示（TH-M5）。
     @State private var backgroundError = false
@@ -92,13 +268,23 @@ struct ReaderDisplayPanel: View {
         )
     }
 
+    /// 当前草稿主题的调色板（1.9.133 第 12 条，B 方案）：面板底与卡片
+    /// tint 都跟草稿主题走，换主题时面板当场预览，点保存才真正生效。
+    private var palette: ReaderPalette {
+        panghuPalette(forThemeRaw: themeRaw, customThemes: customThemes)
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
+            // 1.9.133（第 12 条，B 方案）：sheetFill 实色打底，玻璃留在上面——
+            // 面板底 ≈ 当前草稿主题的 sheetFill（牛皮纸下是浅牛皮纸），不再被
+            // 无 tint 玻璃漂白灰黄；卡片再叠 glassTint（见 section）。
+            palette.sheetFill.ignoresSafeArea()
             PanghuGlassBackground()
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
-                    header
+                    if showsHeader { header }
                     section("快速排版") { quickLayout }
                     section("阅读背景") { backgroundPicker }
                     // 1.9.100（第 15 条第一刀）：自定义主题单独放“我的主题”区，
@@ -155,10 +341,18 @@ struct ReaderDisplayPanel: View {
                     section("一键预设") { presets }
                 }
                 .padding(.horizontal, 18)
+                // 独立页藏了自绘 header（showsHeader false），顶上补 18pt，
+                // 与原来 header 自带的 padding top 齐平，不贴导航栏。
+                .padding(.top, showsHeader ? 0 : 18)
                 .padding(.bottom, 34)
             }
         }
-        .onAppear { customFonts = CustomFontStore.customFonts() }
+        .onAppear {
+            customFonts = CustomFontStore.customFonts()
+            // 独立页工具栏「保存」走这里交出去的闭包（同步写回 + onApply）。
+            saveAction.wrappedValue = { self.save() }
+        }
+        .onDisappear { saveAction.wrappedValue = nil }
         .sheet(isPresented: $showFontPicker) {
             MultiDocumentPicker(
                 contentTypes: [.font, .item],
@@ -208,7 +402,7 @@ struct ReaderDisplayPanel: View {
                 .foregroundStyle(.primary)
             HStack {
                 Spacer()
-                Button("完成") { onApply(); dismiss() }
+                Button("保存") { save(); dismiss() }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 18)
@@ -227,7 +421,7 @@ struct ReaderDisplayPanel: View {
                 .padding(.leading, 4)
             content()
                 .padding(16)
-                .panghuGlass(cornerRadius: 26)
+                .panghuGlass(cornerRadius: 26, tint: palette.glassTint)
         }
     }
 
@@ -780,7 +974,7 @@ struct ReaderDisplayPanel: View {
                 loadingSize = 1
                 loadingSpeed = 1
                 customBackground = false
-                onApply()
+                save()
                 dismiss()
             }
             .font(.subheadline)
@@ -817,6 +1011,13 @@ struct ReaderScreenPanel: View {
     let onApply: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    /// 1.9.133（第 12 条）：设置页底色跟当前阅读主题走（与外观面板同款），
+    /// 只读 reader.theme，不改它。
+    @AppStorage("reader.theme") private var screenThemeRaw = ReaderTheme.lilac.rawValue
+    /// 当前阅读主题的调色板（底色 sheetFill 用）。
+    private var palette: ReaderPalette {
+        panghuPalette(forThemeRaw: screenThemeRaw, customThemes: CustomReaderThemeStore.shared)
+    }
     @AppStorage("reader.preloadCount") private var preloadCount = 5
     /// 1.9.114：预载触发阈值——读到本章该比例时触发预载管线补位，
     /// 默认 75%，50% / 75% / 90% 三档；与 ReaderView 同一设置项
@@ -865,9 +1066,9 @@ struct ReaderScreenPanel: View {
 
                 Section {
                     // TH-L13：预加载数在这里可直接调，与“我的—网络缓存”
-                    // 用同一设置项（reader.preloadCount，0...20）。
-                    Stepper(value: $preloadCount, in: 0...20) {
-                        Text("自动预加载后 \(preloadCount) 章")
+                    // 用同一设置项（reader.preloadCount，0...50）。
+                    DragStepperRow(title: "自动预加载后", value: preloadCount, valueSuffix: " 章") { steps in
+                        preloadCount = min(50, max(0, preloadCount + steps))
                     }
                     Text(preloadCount == 0 ? "已关闭自动预加载" : "网络与本地小说都会向后预加载 \(preloadCount) 章，并额外预加载上一章")
                         .font(.footnote)
@@ -926,6 +1127,9 @@ struct ReaderScreenPanel: View {
             .toolbarBackground(.hidden, for: .navigationBar)
             .background(Color.clear)
             .background { PanghuGlassBackground() }
+            // 1.9.133（第 12 条）：与外观面板同款，sheetFill 实色打底、
+            // 玻璃在上（玻璃在前、实色在后，顺序别反）。
+            .background(palette.sheetFill)
         }
     }
 }
@@ -1058,14 +1262,18 @@ struct CustomThemeEditorView: View {
     }
 }
 
-/// 阅读外观独立页（1.9.129）：复用 ReaderDisplayPanel，绑定同一份 AppStorage；
-/// 原来是 SettingsSearchView.swift 里的私有包装，移到这里与面板放一起，
-/// 供我的页（MeView，显示 Section 主题条目正下方）与设置搜索共用同一页。
-/// 在阅读器外改完，下次进阅读器即生效，onApply 不需要重排当前阅读器
-/// （阅读器没打开）；面板里的「完成」点按后退回上一页。
+/// 阅读外观独立页（1.9.129）：复用 ReaderDisplayPanel，绑定同一份 AppStorage，
+/// 供我的页（MeView，显示 Section 主题条目正下方）使用。
+/// 1.9.133（第 2 条）：面板内是真草稿——改了先不生效，点导航栏「保存」
+/// 才写盘；内容区自绘 header 藏掉，标题进导航栏箭头行居中。
+/// 在阅读器外改完，下次进阅读器即生效，onApply 是 {}，不需要重排当前阅读器。
 /// 注意：这里的 themeRaw 仍是阅读器的 reader.theme，不与 App 主题
 /// （app.theme）串；App 主题只在 AppThemePickerView 里改。
 struct ReaderAppearancePage: View {
+    @Environment(\.dismiss) private var dismiss
+    /// 面板出现时交出来的 save 闭包（见 ReaderDisplayPanel.saveAction），
+    /// 工具栏「保存」点它写盘，再 dismiss。
+    @State private var panelSave: (() -> Void)?
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.9
     @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
@@ -1118,7 +1326,19 @@ struct ReaderAppearancePage: View {
             loadingStyle: $loadingStyle,
             loadingSize: $loadingSize,
             loadingSpeed: $loadingSpeed,
-            onApply: {}
+            onApply: {},
+            showsHeader: false,
+            saveAction: $panelSave
         )
+        .navigationTitle("外观")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("保存") {
+                    panelSave?()
+                    dismiss()
+                }
+            }
+        }
     }
 }

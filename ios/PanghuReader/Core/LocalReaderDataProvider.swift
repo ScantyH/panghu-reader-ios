@@ -504,15 +504,27 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             return SourceLinesResult(sourceName: source.name, current: current, lines: [])
         }
         let key = OfflineSourceVars.key(for: source.bookSourceUrl)
-        var lines: [SourceLine] = []
-        for item in items {
-            let result = await LocalSourceLineProbe.measure(item.url, key: key)
-            lines.append(SourceLine(
+        // 1.9.133 15：并发测速（原来串行，最坏一条线路 2 候选 × 2 方法 × 8 秒）；
+        // measure 本身逻辑（HEAD→GET、8 秒超时、/source/check）不动；结果按
+        // 原线路顺序拼回，不乱序。
+        let measured = await withTaskGroup(of: (url: String, result: (ms: Int?, reason: String?)).self) { group in
+            for item in items {
+                group.addTask {
+                    (url: item.url, result: await LocalSourceLineProbe.measure(item.url, key: key))
+                }
+            }
+            var byURL: [String: (ms: Int?, reason: String?)] = [:]
+            for await entry in group { byURL[entry.url] = entry.result }
+            return byURL
+        }
+        let lines: [SourceLine] = items.map { item in
+            let result = measured[item.url] ?? (ms: nil, reason: "不可用")
+            return SourceLine(
                 name: item.name,
                 url: item.url,
                 latency: result.ms ?? -1,
                 ok: result.ms != nil
-            ))
+            )
         }
         return SourceLinesResult(sourceName: source.name, current: current, lines: lines)
     }

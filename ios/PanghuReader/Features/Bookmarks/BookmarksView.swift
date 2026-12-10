@@ -50,7 +50,7 @@ struct BookmarksView: View {
                 .listStyle(.insetGrouped)
             }
         }
-        .navigationTitle("书签")
+        .navigationTitle("书签管理")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }

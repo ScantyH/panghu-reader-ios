@@ -65,7 +65,7 @@ enum LocalBackupExtras {
     // MARK: - 设置键清单（按 UserDefaults 里的实际类型分桶）
 
     static let stringKeys = [
-        "reader.theme", "app.theme", "reader.textAlignment", "reader.turnMode",
+        "reader.theme", "app.theme", "app.appearance", "reader.textAlignment", "reader.turnMode",
         "reader.pageHUDAlign", "reader.percentHUDAlign", "reader.loadingStyle",
         "reader.fontName", "reader.convert", "reader.menu.progressMode",
         "reader.screen.orientation", "shelf.progressStyle",
@@ -85,7 +85,7 @@ enum LocalBackupExtras {
     ]
     static let boolKeys = [
         "reader.showPageHUD", "reader.showPercentHUD", "reader.customBackground",
-        "app.nightMode", "app.nightModeForReader",
+        "app.nightModeForReader",
         "reader.menu.toc", "reader.menu.settings", "reader.menu.appearance",
         "reader.menu.prevChapter", "reader.menu.nextChapter",
         "reader.screen.showBrightness", "reader.screen.keepAwake",

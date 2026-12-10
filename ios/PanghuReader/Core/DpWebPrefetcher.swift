@@ -5,14 +5,18 @@ import WebKit
 ///
 /// 最多 2 个隐藏 WKWebView 有限并发（不是无限并发）：同 URL 请求合并、
 /// 当前章优先于查看全部/预加载、排队时间计入超时、排队可取消、失败
-/// 60 秒负缓存、navigation 身份校验、重定向/HTTP 状态/最终 URL 校验。
+/// 30 秒负缓存、navigation 身份校验、重定向/HTTP 状态/最终 URL 校验。
 /// 快照预热是最低优先级，只在有空闲 worker 且没有 HTML 请求排队时跑。
 @MainActor
 final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     static let shared = DpWebPrefetcher()
 
     private static let maxWorkers = 2
-    private static let negativeCacheTTL: TimeInterval = 60
+    /// 1.9.133 13a：失败负缓存由 60 秒改 30 秒——与评论 30 秒重试
+    /// （commentFailureRetryDelay）对齐，否则 30 秒重试撞上 60 秒负缓存、
+    /// 同 URL 直接返回 nil，重试永远拿不到新数据。注意：重试触发时刻
+    /// 与失败时刻相差略多于 30 秒（任务调度开销），边界上刚好放行。
+    private static let negativeCacheTTL: TimeInterval = 30
     private static let maxSnapshots = 24
 
     private final class Waiter {

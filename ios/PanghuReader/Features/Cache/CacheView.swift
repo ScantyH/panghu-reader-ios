@@ -24,6 +24,16 @@ struct CacheView: View {
         books.filter { (counts[$0.bookUrl] ?? 0) > 0 }
     }
 
+    /// 已缓存章节总数：只计 count > 0 的书，与服务端缓存统计口径一致。
+    private var totalCached: Int {
+        (cachedBooks + sourceBooks).reduce(0) { $0 + (counts[$1.bookUrl] ?? 0) }
+    }
+
+    /// 有缓存的书数：按 bookUrl 去重后计数。
+    private var bookCount: Int {
+        Set((cachedBooks + sourceBooks).map(\.bookUrl)).count
+    }
+
     /// 本地模式下有些缓存来自书源搜索，书不在本地书库里，也照样列出来。
     private var sourceBooks: [Book] {
         guard session.localMode else { return [] }
@@ -84,6 +94,13 @@ struct CacheView: View {
                 )
             } else {
                 List {
+                    Section {
+                        LabeledContent("已缓存章节", value: "\(totalCached) 章")
+                        LabeledContent("书籍", value: "\(bookCount) 本")
+                    } footer: {
+                        Text("这是本机缓存；服务端缓存请在「服务端缓存」里管理。")
+                    }
+
                     ForEach(sections) { section in
                         Section {
                             Button {

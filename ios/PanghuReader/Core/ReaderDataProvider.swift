@@ -18,7 +18,7 @@ protocol ReaderDataProvider: AnyObject {
     var book: Book { get }
     /// 后端有跨设备进度推送 / 轮询；本地书源没有。
     var supportsRemoteProgress: Bool { get }
-    /// 后端书源有线路检测；本地书源没有。
+    /// 后端与本地书源都有线路检测（后端是服务端测，本地是本机测）。
     var supportsSourceLines: Bool { get }
     /// 后端能直接返回原生段评；本地书源通常只有段评网页。
     var hasNativeComments: Bool { get }

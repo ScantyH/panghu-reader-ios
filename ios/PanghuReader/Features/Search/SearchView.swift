@@ -12,7 +12,7 @@ struct SearchView: View {
     @AppStorage("search.source") private var sourceScope = ""
     @AppStorage("search.selectedSources") private var selectedSourceRaw = ""
     @AppStorage("search.precise") private var preciseSearch = false
-    @AppStorage("search.concurrency") private var searchConcurrency = 6
+    @AppStorage("search.concurrency") private var searchConcurrency = 4
     /// 1.9.97：搜索历史（第 14 条），后端与本地搜索共用同一份。
     @AppStorage("search.history") private var searchHistoryRaw = ""
     private var searchHistory: [String] { SearchHistoryStore.history(from: searchHistoryRaw) }

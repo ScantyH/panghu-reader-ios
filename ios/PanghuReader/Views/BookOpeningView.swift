@@ -63,16 +63,13 @@ struct BookOpeningView<Content: View>: View {
                     }
             }
             .onChange(of: readerPushed) { _, pushed in
-                // 阅读器里点返回 = pop 回根视图：等系统 zoom 收回动画播完
-                // （约 0.35 秒）再关 fullScreenCover，封面回到点按处。
-                // dismissCover 晚 0.4 秒才执行，期间根视图的封面可见，
-                // 不会闪黑；cover 已关过时 dismiss 是空操作。
+                // 1.9.133 14C：阅读器里点返回 = pop 回根视图后立即关
+                // fullScreenCover，不再固定睡 400ms；先 pop、再 dismiss
+                // 的顺序不变。注意：dismiss 太早可能重现 1.9.93 的闪黑
+                // （dismiss 盖住 pop 动画），需真机核对。
                 guard !pushed, hasPushed, !coverDismissed else { return }
                 coverDismissed = true
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 400_000_000)
-                    dismissCover()
-                }
+                dismissCover()
             }
         } else {
             // 1.9.129：无封面分支也挂守卫——本分支没有自己的
@@ -100,6 +97,9 @@ struct BookOpeningView<Content: View>: View {
                 .position(x: source.midX, y: source.midY)
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .matchedTransitionSource(id: "cover", in: zoomNamespace)
+            // 1.9.133 14C：脉冲骨架从首帧就叠在封面占位上，不等内容。
+            ThreeDotPulse(tint: .primary.opacity(0.7), size: 0.9)
+                .position(x: source.midX, y: source.midY)
         }
         .task {
             // presentWithoutSlide 在点按瞬间关了 UIView 动画、下一主线程
@@ -120,6 +120,11 @@ struct BookOpeningView<Content: View>: View {
 /// 不动其他页面；阅读器返回仍走自己的返回按钮（pop 回封面再关 cover）。
 /// 1.9.129：改 internal——ReaderView 自身也要挂这只守卫（阅读期间全程
 /// 关掉系统左缘滑回），不再只靠 BookOpeningView 的 push 路径。
+/// 1.9.133 13b：别只靠 viewWillAppear 一次——viewWillAppear/viewDidAppear
+/// 两处都关，并加手势 delegate 否决（守卫活着 = 阅读器还在栈里，
+/// gestureRecognizerShouldBegin 恒返回 false）。zoom 转场若自带另一只
+/// 手势、静态无法证实，需真机钉死（见汇报）；程序化 pop（返回按钮）
+/// 不走手势，不受否决影响。
 struct PopGestureGuard: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> PopGestureGuardController {
         PopGestureGuardController()
@@ -128,15 +133,56 @@ struct PopGestureGuard: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: PopGestureGuardController, context: Context) {}
 }
 
-final class PopGestureGuardController: UIViewController {
+final class PopGestureGuardController: UIViewController, UIGestureRecognizerDelegate {
+    private weak var navController: UINavigationController?
+    private weak var originalDelegate: (any UIGestureRecognizerDelegate)?
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        navigationController?.interactivePopGestureRecognizer?.isEnabled = false
+        disablePopGesture()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // 系统在转场完成后可能重开手势，出现后也再断言一次。
+        disablePopGesture()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+        restorePopGesture()
+    }
+
+    private func disablePopGesture() {
+        guard let nav = navigationController else { return }
+        navController = nav
+        guard let gesture = nav.interactivePopGestureRecognizer else { return }
+        gesture.isEnabled = false
+        // 只在当前 delegate 不是另一只同款守卫时才记原 delegate，
+        // 避免两只守卫互相把对方当“原值”记下来。
+        if gesture.delegate == nil || !(gesture.delegate is PopGestureGuardController) {
+            originalDelegate = gesture.delegate
+        }
+        gesture.delegate = self
+    }
+
+    private func restorePopGesture() {
+        guard let nav = navController ?? navigationController,
+              let gesture = nav.interactivePopGestureRecognizer else { return }
+        // 只有 delegate 仍是自己时才动，避免把另一只守卫的设置盖掉；
+        // 原 delegate 没记过（后挂的第二只守卫）时不置空，等它析构后
+        // 弱引用自动失效，先挂的守卫会恢复。
+        if (gesture.delegate as AnyObject?) === (self as AnyObject),
+           let originalDelegate {
+            gesture.delegate = originalDelegate
+        }
+        gesture.isEnabled = true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // 守卫活着 = 阅读器还在栈里（宿主视图随阅读器一起进出栈）：
+        // 任何左缘滑回都否决；守卫没了 delegate 也随之失效，不影响其他页。
+        false
     }
 }
 

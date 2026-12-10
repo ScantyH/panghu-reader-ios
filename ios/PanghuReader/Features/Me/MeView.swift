@@ -53,7 +53,7 @@ struct MeView: View {
                         AppThemePickerView()
                     } label: {
                         HStack {
-                            Label("主题", systemImage: "paintpalette")
+                            Label("外观主题", systemImage: "paintpalette")
                             Spacer()
                             Text(AppTheme.displayName(themeRaw: themeRaw, customThemes: customThemes.themes))
                                 .font(.subheadline)
@@ -61,7 +61,6 @@ struct MeView: View {
                         }
                     }
                     // 1.9.129：阅读外观独立保留，提到我的页一级，放在主题正下方；
-                    // 与设置搜索里的条目推的是同一页（ReaderAppearancePage）。
                     NavigationLink {
                         ReaderAppearancePage()
                     } label: {
@@ -79,12 +78,7 @@ struct MeView: View {
                     NavigationLink {
                         if session.localMode { LocalAllBookmarksView() } else { BookmarksView() }
                     } label: {
-                        Label("书签", systemImage: "bookmark")
-                    }
-                    NavigationLink {
-                        if session.localMode { LocalRssView() } else { RssView() }
-                    } label: {
-                        Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
+                        Label("书签管理", systemImage: "bookmark")
                     }
                     NavigationLink {
                         AudiobookListView()
@@ -108,6 +102,11 @@ struct MeView: View {
                         if session.localMode { LocalReplaceRulesView() } else { ReplaceRulesView() }
                     } label: {
                         Label("替换规则", systemImage: "wand.and.stars")
+                    }
+                    NavigationLink {
+                        if session.localMode { LocalRssView() } else { RssView() }
+                    } label: {
+                        Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
                     }
                 }
                 .listRowBackground(palette.cardFill)
@@ -149,17 +148,10 @@ struct MeView: View {
                 }
                 .listRowBackground(palette.cardFill)
 
-                Section("设置") {
-                    NavigationLink {
-                        SettingsSearchView()
-                    } label: {
-                        Label("设置搜索", systemImage: "magnifyingglass")
-                    }
-                    NavigationLink {
-                        AboutView()
-                    } label: {
-                        Label("关于与版本信息", systemImage: "info.circle")
-                    }
+                NavigationLink {
+                    AboutView()
+                } label: {
+                    Label("关于与版本信息", systemImage: "info.circle")
                 }
                 .listRowBackground(palette.cardFill)
 
