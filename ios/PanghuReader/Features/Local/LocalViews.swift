@@ -45,7 +45,13 @@ private struct LocalSourceImportPayload: Identifiable {
     let items: [Any]
     let name: String
     /// 书源包里附带的替换规则（老格式没有，为空）。
-    let attachedRules: [ReplaceRule] = []
+    let attachedRules: [ReplaceRule]
+
+    init(items: [Any], name: String, attachedRules: [ReplaceRule] = []) {
+        self.items = items
+        self.name = name
+        self.attachedRules = attachedRules
+    }
 }
 
 struct LocalSourcesView: View {
@@ -108,6 +114,7 @@ struct LocalSourcesView: View {
                     ForEach(store.files) { item in
                         let sources = fileSources(item)
                         let visible = visibleSources(item)
+                        let enabledCount = sources.filter { sourceStore.isEnabled($0) }.count
                         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !visible.isEmpty {
                             HStack(spacing: 10) {
                                 Button {
@@ -126,7 +133,7 @@ struct LocalSourcesView: View {
                                             .foregroundStyle(.secondary)
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(item.name).font(.subheadline.weight(.medium)).lineLimit(1)
-                                            Text("\(sources.count) 个书源 · \(sources.filter { sourceStore.isEnabled($0) }.count) 个已启用")
+                                            Text("\(sources.count) 个书源 · \(enabledCount) 个已启用")
                                                 .font(.caption2)
                                                 .foregroundStyle(.secondary)
                                         }

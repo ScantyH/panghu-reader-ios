@@ -62,7 +62,7 @@ struct MCPSettingsView: View {
                     }
                 }
 
-                Section("访问令牌") {
+                Section {
                     HStack {
                         Text("••••••••••••••••")
                             .font(.system(.body, design: .monospaced))
@@ -86,6 +86,8 @@ struct MCPSettingsView: View {
                     Button("重置令牌", role: .destructive) {
                         showResetConfirm = true
                     }
+                } header: {
+                    Text("访问令牌")
                 } footer: {
                     Text("令牌只交给信任的 AI 客户端：拿到令牌就能改主题、改书源、上传素材、打开页面并截图。重置后旧配置立即失效。")
                 }

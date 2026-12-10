@@ -169,7 +169,7 @@ final class MCPServer: ObservableObject {
 
     private func startListening() {
         guard isOn, listener == nil else { return }
-        let listener = NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: Self.port)!)
+        guard let listener = try? NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: Self.port)!) else { return }
         self.listener = listener
         listener.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
@@ -393,7 +393,7 @@ final class MCPServer: ObservableObject {
 
     // MARK: - 响应拼装
 
-    static func httpResponse(status: Int, reason: String, body: Data, contentType: String = "application/json") -> Data {
+    nonisolated static func httpResponse(status: Int, reason: String, body: Data, contentType: String = "application/json") -> Data {
         var head = "HTTP/1.1 \(status) \(reason)\r\n"
         head += "Content-Type: \(contentType)\r\n"
         head += "Content-Length: \(body.count)\r\n"
@@ -403,7 +403,7 @@ final class MCPServer: ObservableObject {
         return data
     }
 
-    static func plainError(code: Int, message: String) -> Data {
+    nonisolated static func plainError(code: Int, message: String) -> Data {
         jsonData(["error": ["code": code, "message": message]])
     }
 
@@ -415,7 +415,7 @@ final class MCPServer: ObservableObject {
         jsonData(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
     }
 
-    static func jsonData(_ object: [String: Any]) -> Data {
+    nonisolated static func jsonData(_ object: [String: Any]) -> Data {
         (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
     }
 }

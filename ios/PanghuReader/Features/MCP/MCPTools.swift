@@ -167,7 +167,7 @@ enum MCPTools {
         definitions.contains { $0.name == name }
     }
 
-    static func businessJSON(_ json: [String: Any]) -> String {
+    nonisolated static func businessJSON(_ json: [String: Any]) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]),
               let text = String(data: data, encoding: .utf8) else { return "{}" }
         return text
@@ -471,7 +471,7 @@ enum MCPTools {
                 "trace": trace, "traceTruncated": false]
     }
 
-    private static func runSourceTest(operation: String, arguments: [String: Any], limit: Int, page: Int, timeout: Int, server: MCPServer, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
+    private static func runSourceTest(operation: String, arguments: [String: Any], limit: Int, page: Int, timeout: Int, server: MCPServer, note: (_: String, extra: [String: Any]) -> Void) async throws -> [String: Any] {
         let hasId = (arguments["id"] as? String)?.isEmpty == false
         let hasDraft = arguments["source"] as? [String: Any] != nil
         guard hasId != hasDraft else {
@@ -502,7 +502,7 @@ enum MCPTools {
         throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
     }
 
-    private static func testBackendSource(operation: String, id: String, client: APIClient, server: MCPServer, arguments: [String: Any], limit: Int, page: Int, timeout: Int, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
+    private static func testBackendSource(operation: String, id: String, client: APIClient, server: MCPServer, arguments: [String: Any], limit: Int, page: Int, timeout: Int, note: (_: String, extra: [String: Any]) -> Void) async throws -> [String: Any] {
         // 先确认书源已安装（source_test 不装新源，草稿请走 source 参数）。
         let rows = try await client.sourceList()
         guard rows.contains(where: { $0.bookSourceUrl == id }) else {
@@ -521,7 +521,7 @@ enum MCPTools {
             let book = try bookFromArgument(arguments)
             note("detail", extra: ["bookUrl": book.bookUrl])
             let info = try await client.bookInfo(url: book.bookUrl, origin: id)
-            note("detailDone")
+            note("detailDone", extra: [:])
             return ["book": bookJSON(info)]
         case "toc":
             let book = try bookFromArgument(arguments, originFallback: id)
@@ -556,7 +556,7 @@ enum MCPTools {
         }
     }
 
-    private static func testLocalSource(operation: String, source: OfflineSource, isDraft: Bool, arguments: [String: Any], limit: Int, page: Int, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
+    private static func testLocalSource(operation: String, source: OfflineSource, isDraft: Bool, arguments: [String: Any], limit: Int, page: Int, note: (_: String, extra: [String: Any]) -> Void) async throws -> [String: Any] {
         guard source.isRuleSource else {
             throw MCPToolError.message("WebView 书源不支持 MCP 测试，请在 App 内打开书源页验证")
         }
@@ -587,7 +587,7 @@ enum MCPTools {
                 return ["items": Array(found.prefix(limit)).map { offlineBookJSON($0) },
                         "total": found.count, "hasMore": found.count > limit]
             }
-            let value = try await runtime.search(key, page)
+            let value = try await runtime.search(key, page: page)
             let books = OfflineSourceStore.mapResults(value).compactMap { offlineBookFromRuntimeObject($0, source: source) }
             note("searched", extra: ["count": books.count, "via": "ruleEngine"])
             return ["items": Array(books.prefix(limit)).map { offlineBookJSON($0) },
@@ -596,7 +596,7 @@ enum MCPTools {
             let book = try offlineBookFromArgument(arguments, source: source)
             note("detail", extra: ["bookUrl": book.bookUrl])
             let info = try await runtime.info(book.bookUrl)
-            note("detailDone")
+            note("detailDone", extra: [:])
             if let dict = info as? [String: Any] { return ["book": dict] }
             if let array = info as? [Any] { return ["book": array] }
             if let text = info as? String { return ["bookText": text] }
@@ -616,7 +616,7 @@ enum MCPTools {
             guard chapter < chapters.count else {
                 throw MCPToolError.message("没有第 \(chapter) 章（目录共 \(chapters.count) 章）")
             }
-            let text = try await runtime.content(chapters[chapter].url)
+            let text = try await runtime.content(chapterUrl: chapters[chapter].url)
             note("contentDone", extra: ["length": text.count])
             return ["index": chapter, "title": chapters[chapter].title, "content": cappedContent(text),
                     "length": text.count, "truncated": text.count > contentPreviewLimit]
