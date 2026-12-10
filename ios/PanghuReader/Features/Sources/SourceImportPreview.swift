@@ -10,6 +10,16 @@ struct SourceImportPreview: View {
     let attachedRules: [ReplaceRule] = []
     let onImport: ([Any], [ReplaceRule]) -> Void
 
+    /// 显式 init：带默认值的 attachedRules 不进自动生成的成员初始化器，调用方传它会报多余参数。
+    init(items: [Any], existingURLs: Set<String>, sourceLabel: String,
+         attachedRules: [ReplaceRule] = [], onImport: @escaping ([Any], [ReplaceRule]) -> Void) {
+        self.items = items
+        self.existingURLs = existingURLs
+        self.sourceLabel = sourceLabel
+        self.attachedRules = attachedRules
+        self.onImport = onImport
+    }
+
     @State private var selected: Set<String> = []
     @State private var customGroup = false
     @State private var groupName = ""
