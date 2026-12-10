@@ -10,7 +10,7 @@ enum SourcePack {
     static let version = 1
 
     /// 从任意导入 JSON 里拆出书源对象 + 附带规则。
-    static func split(_ json: Any) -> (sources: [Any], rules: [ReplaceRule]) {
+    static func split(_ json: Any) -> (items: [Any], rules: [ReplaceRule]) {
         if let dict = json as? [String: Any],
            let array = (dict["sources"] as? [Any]) ?? (dict["bookSources"] as? [Any]) {
             return (array.filter { $0 is [String: Any] }, rules(from: dict["replaceRules"]))
@@ -19,14 +19,14 @@ enum SourcePack {
     }
 
     /// 导入的 items 数组里可能混着包对象（URL 订阅返回的单条就是整个包），展开它。
-    static func splitItems(_ items: [Any]) -> (sources: [Any], rules: [ReplaceRule]) {
+    static func splitItems(_ items: [Any]) -> (items: [Any], rules: [ReplaceRule]) {
         var sources: [Any] = []
         var rules: [ReplaceRule] = []
         for item in items {
             if let dict = item as? [String: Any],
                (dict["sources"] as? [Any]) != nil || (dict["bookSources"] as? [Any]) != nil {
                 let part = split(dict)
-                sources.append(contentsOf: part.sources)
+                sources.append(contentsOf: part.items)
                 rules.append(contentsOf: part.rules)
             } else {
                 sources.append(item)

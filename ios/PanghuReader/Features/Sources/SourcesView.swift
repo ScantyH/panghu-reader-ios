@@ -208,9 +208,12 @@ struct SourcesView: View {
                     }.value
                     let (allItems, allRules, labels, failed) = parsed
                     if !allItems.isEmpty {
-                        let label = labels.count == 1
-                            ? labels[0]
-                            : "\(labels.count) 个文件，共 \(allItems.count) 个书源"
+                        let label: String
+                        if labels.count == 1 {
+                            label = labels[0]
+                        } else {
+                            label = "\(labels.count) 个文件，共 \(allItems.count) 个书源"
+                        }
                         pendingImport = SourceImportPayload(items: allItems, label: label, attachedRules: allRules)
                     }
                     if !failed.isEmpty {
@@ -1334,6 +1337,12 @@ private struct SourceImportPayload: Identifiable {
     let items: [Any]
     let label: String
     /// 书源包里附带的替换规则（老格式没有，为空）。
-    let attachedRules: [ReplaceRule] = []
+    let attachedRules: [ReplaceRule]
+
+    init(items: [Any], label: String, attachedRules: [ReplaceRule] = []) {
+        self.items = items
+        self.label = label
+        self.attachedRules = attachedRules
+    }
 }
 
