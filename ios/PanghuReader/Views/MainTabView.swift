@@ -23,7 +23,7 @@ struct MainTabView: View {
                 .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }
                 .tag(3)
         }
-        .tint(.accentColor)
+        .tint(.primary)
         // 有声书 / 视频悬浮窗：退出播放页后贴在 Tab 栏上方继续播。
         // 三路音频互斥，同时最多一路在播；暂停的有声书和在播的视频
         // 可能同时各占一个悬浮窗，上下叠着显示。

@@ -91,12 +91,11 @@ struct ReaderView: View {
     /// 1.9.94（问题 7 半透明冻住的根因）：loading 在任何章节加载期间都
     /// 为真，旧实现把整页（含气泡覆盖层）dim 到 0.35——跨章翻页等下一章
     /// 时，旧章在慢网络下半透明冻住数秒（1.9.93 录屏 f_100/f_110/f_131
-    /// 整页发灰、气泡发白就是它）。只在无正文（初次开章）、或加载的
-    /// 就是当前章（同章重载）时 dim；跨章加载旧章保持全亮，等新章
-    /// 就绪再翻过去。
+    /// 整页发灰、气泡发白就是它）。
+    /// 1.9.135：跨章加载改回轻 dim——loading 期间都 dim，但 opacity 只
+    /// 到 0.9（见 body），点按上一章/下一章立刻有反馈，又不冻住观感。
     private var isContentDimmed: Bool {
-        guard loading else { return false }
-        return paragraphs.isEmpty || loadingTarget == nil || loadingTarget == index
+        loading
     }
     /// 旧章遮罩：正文已到手、评论还没齐时界面停在旧章（半透明）叠转圈。
     /// 1.9.89 正文先上屏后不再置起，只保留抢占时清掉它的复位（见 loadChapter）。
@@ -166,6 +165,13 @@ struct ReaderView: View {
     /// 避免清掉后一次 startPreload 新建的任务句柄（PF-40 靠句柄是否为空
     /// 判断正文 lane 是否空闲）。
     @State private var preloadGeneration = 0
+    /// 1.9.135：预加载当前窗口——换章时 startPreload 只重算窗口写这里，
+    /// 跑着的管线每做完一章就按最新窗口继续，不取消重跑；已完成章节的
+    /// 材料已在盘上，不丢。
+    @State private var preloadTargets: [Int] = []
+    /// 1.9.135：排版预热代次——点按换章与 loadChapter 入口各 +1；
+    /// prewarmPreparedChapter 取图期间代次变了，本次预热作废，不上屏。
+    @State private var prewarmGeneration = 0
     /// PF-01：尺寸还没到就已备好的排版材料，尺寸到达后补预热；
     /// prewarmLayout 是 @MainActor、尺寸未知时直接跳过，首批预热常只预了
     /// 文本、没预排版，暂存后在 onSizeChange 里重放。
@@ -262,11 +268,16 @@ struct ReaderView: View {
     @State private var curlReflowRevision = 0
     /// 1.9.96：开章排版快照——开章时同步读盘上缓存拼出的一份评论/卡片
     /// 材料（段评标记/卡片、热评、Top-3 状态、卡片原图），只供分页器
-    /// body 构建与 plainOffset 用。评论到达只更新 live 态（滚动模式、
-    /// 面板），绝不写这份快照、绝不碰分页器——当章排版只由
-    /// 开章时这一份快照决定，网络数据引起的排版变化推迟到下一章。
-    /// 1.9.98：卷页气泡也是这份快照拼的——有标记的段在段末留气泡槽位。
+    /// body 构建与 plainOffset 用。
+    /// 1.9.135：评论到达后在当前章内生效——live 态到达后经
+    /// scheduleLayoutExtrasSnapshotRefresh 防抖合并（0.3 秒）一次写回
+    /// 这份快照（见 refreshLayoutExtrasSnapshotIfChanged），卷页冷章首访
+    /// 本章也能出气泡/神评卡，不等下一访；滚动模式仍是 live 态，不走这里。
+    /// 快照指纹变了 body 才重算（curlLayoutBody 的盒子 key），指纹不变不重排。
     @State private var layoutExtrasSnapshot = LayoutExtrasSnapshot()
+    /// 1.9.135：快照刷新防抖任务——评论分批到达（markers → 热评 → 卡片图）
+    /// 时合并成一次快照写回，避免反复重排；换章时取消。
+    @State private var layoutExtrasSnapshotRefreshTask: Task<Void, Never>?
     /// 1.9.91 纯正文分页：页码/页数只由正文与排版参数决定，段评/热评/卡片图
     /// 不再进指纹——评论到了不再触发 .task 重跑与分页器重建，页码不再乱跳。
     /// 与 layoutBodyFingerprint 同一份口径（正文哈希 + 尺寸 + 主题/字体）。
@@ -559,7 +570,7 @@ struct ReaderView: View {
                 }
             }
                 .ignoresSafeArea()
-                .opacity(isContentDimmed ? 0.35 : 1)
+                .opacity(isContentDimmed ? 0.9 : 1)
                 .animation(.easeInOut(duration: 0.18), value: isContentDimmed)
                 .overlay(alignment: .top) {
                     if let syncBanner {
@@ -747,6 +758,12 @@ struct ReaderView: View {
         }
         .task {
             ensureProvider()
+            // 1.9.135：后端模式进阅读器就同步一份书源密钥到 APP 本地
+            // （2.0.18 新端点），面板直拉要用；与 loadChapters 并行跑，
+            // 不阻塞开读。本地模式没有这一步。
+            if let backend = provider as? BackendReaderDataProvider {
+                Task { await backend.ensureSourceKey() }
+            }
             guard provider != nil else {
                 error = "未登录或后端未连接"
                 loading = false
@@ -801,7 +818,7 @@ struct ReaderView: View {
             }
         }
         .sheet(isPresented: $showTOC) {
-            ChapterListView(chapters: chapters, current: index, onRefresh: {
+            ChapterListView(chapters: chapters, current: index, palette: palette, onRefresh: {
                 await refreshTOCUserInitiated()
             }) { target in
                 showTOC = false
@@ -809,7 +826,10 @@ struct ReaderView: View {
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
-            .presentationBackground(.clear)
+            // 1.9.135（面板统一）：sheet 层底色直接用 palette.sheetFill，
+            // 上拉到大尺寸、导航栏区也不再露白；面板体内另有 sheetFill
+            // 实色打底 + 玻璃在上（见 ChapterListView）。
+            .presentationBackground(palette.sheetFill)
             .preferredColorScheme(palette.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showTTS) {
@@ -852,7 +872,10 @@ struct ReaderView: View {
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
-            .presentationBackground(.clear)
+            // 1.9.135（面板统一）：sheet 层底色直接用 palette.sheetFill，
+            // 上拉到大尺寸也不再露白；面板体内已有 sheetFill 实色打底 +
+            // 玻璃在上（见 ReaderScreenPanel）。
+            .presentationBackground(palette.sheetFill)
             .preferredColorScheme(palette.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showAppearance, onDismiss: {
@@ -889,7 +912,10 @@ struct ReaderView: View {
             )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationBackground(.clear)
+                // 1.9.135（面板统一）：sheet 层底色直接用 palette.sheetFill，
+                // 上拉到大尺寸也不再露白；面板体内已有 sheetFill 实色打底 +
+                // 玻璃在上（见 ReaderDisplayPanel）。
+                .presentationBackground(palette.sheetFill)
                 .preferredColorScheme(palette.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSearch) {
@@ -1248,7 +1274,8 @@ struct ReaderView: View {
 
     /// 与 curlPager 完全相同的分页正文（1.9.129：标题已移出正文流）：段落文本 +
     /// CARD 标记（热评卡/图卡/章末 Top-3 的位图附件）。评论材料只来自
-    /// 开章快照（layoutExtrasSnapshot），评论到了不重算、不重排。
+    /// 排版快照（layoutExtrasSnapshot）；1.9.135 起评论到达后防抖写回快照
+    /// （refreshLayoutExtrasSnapshotIfChanged），指纹变了才重算一次。
     /// PF-06：结果缓存——指纹命中时直接返回，不再逐段拼全文、逐 UTF-16
     /// 建 paragraphMap；指纹见 layoutBodyFingerprint。
     /// textHash 随正文只算一次，供分页键复用（PF-39），不再每次全文 SHA-256。
@@ -1379,7 +1406,16 @@ struct ReaderView: View {
     /// 快照，到达本身不触发重算（第 4 条）。头像就绪与否不进指纹——
     /// 头像到了不重排，位图仍用占位头像，下次开章再换（与模板口径一致）。
     private var layoutExtrasSnapshotFingerprint: String {
-        let snap = layoutExtrasSnapshot
+        snapshotFingerprint(of: layoutExtrasSnapshot)
+    }
+
+    /// 排版快照指纹：决定 body 的快照输入（标记、卡片、热评内容、Top-3
+    /// 状态、已就绪的卡片原图）。同章重开、盘上评论变了也要按新快照
+    /// 重排，所以 curlLayoutBody 的盒子 key 要加这一份；1.9.135 起评论到达
+    /// 也会写回快照（refreshLayoutExtrasSnapshotIfChanged），到达本身
+    /// 只在指纹变了时触发一次重算（第 6 条）。头像就绪与否不进指纹——
+    /// 头像到了不重排，位图仍用占位头像，下次开章再换（与模板口径一致）。
+    private func snapshotFingerprint(of snap: LayoutExtrasSnapshot) -> String {
         let markers = DpMarker.normalized(snap.markers)
             .map { "\($0.paragraph)|\($0.count)" }.joined(separator: ",")
         let cards = DpCard.normalized(snap.cards)
@@ -1659,9 +1695,9 @@ struct ReaderView: View {
         let baseConfig = curlLayoutConfig(title: chapterTitle)
         let size = curlLayoutSize(config: baseConfig)
         let body = curlLayoutBody(size: size)
-        // 1.9.96：卡片恢复内联——body 的卡片附件（开章快照拼的）接进分页器。
-        // 评论到了只更新 live 态，不改 body，
-        // 所以不触发重建、页数恒定（第 4 条）。
+        // 1.9.96：卡片恢复内联——body 的卡片附件（排版快照拼的）接进分页器。
+        // 1.9.135：评论到达后防抖写回快照，指纹变了 body 才重建一次
+        // （refreshLayoutExtrasSnapshotIfChanged），不是每到一批就重建。
         let config = configWithCards(
             baseConfig,
             cardImages: body.cardImages, cardWidth: body.cardWidth,
@@ -1670,8 +1706,8 @@ struct ReaderView: View {
         )
         let text = body.text
         let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap, textHash: body.textHash)
-        // displayPages 恒等于 layout.pages：页数只由开章快照与排版参数决定，
-        // 评论到了不重排、不触发重建。
+        // displayPages 恒等于 layout.pages：页数只由排版快照与排版参数决定，
+        // 评论到达后快照防抖写回、指纹变了才重排一次。
         let displayPages = layout.pages
         return Group {
             if displayPages.isEmpty {
@@ -1879,6 +1915,9 @@ struct ReaderView: View {
             failedDpCardNamespaces = failed
             if !filled.isEmpty {
                 dpCardImages.merge(filled) { _, new in new }
+                // 1.9.135：卡片图到了也写回排版快照（防抖合并），冷章首访
+                // 本章就能出图卡，不等下一访。
+                scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
             }
         }
     }
@@ -2817,7 +2856,15 @@ struct ReaderView: View {
         switch item {
         case .prevChapter:
             // 1.9.133 13b：底部菜单「上一章」也落上一章最后一页。
-            Button { Task { await loadChapter(index - 1, startAtEnd: true) } } label: {
+            // 1.9.135：点按即时反馈——同步置轻量态（loadingTarget + loading，
+            // 旧章轻 dim 0.9），不等 loadChapter 的 Task 排到主线程；
+            // 同步作废当次排版预热（prewarmGeneration +1），换章优先。
+            Button {
+                prewarmGeneration += 1
+                loadingTarget = index - 1
+                loading = true
+                Task { await loadChapter(index - 1, startAtEnd: true) }
+            } label: {
                 Label("上一章", systemImage: "chevron.left")
             }
             .disabled(index <= 0)
@@ -2834,7 +2881,15 @@ struct ReaderView: View {
                 Label("设置", systemImage: "gearshape")
             }
         case .nextChapter:
-            Button { Task { await loadChapter(index + 1) } } label: {
+            // 1.9.135：点按即时反馈——同步置轻量态（loadingTarget + loading，
+            // 旧章轻 dim 0.9），不等 loadChapter 的 Task 排到主线程；
+            // 同步作废当次排版预热（prewarmGeneration +1），换章优先。
+            Button {
+                prewarmGeneration += 1
+                loadingTarget = index + 1
+                loading = true
+                Task { await loadChapter(index + 1) }
+            } label: {
                 Label("下一章", systemImage: "chevron.right")
             }
             .disabled(index + 1 >= chapters.count)
@@ -3979,9 +4034,15 @@ struct ReaderView: View {
         dpCardImagesTask?.cancel()
         dpRetryTask?.cancel()
         dpRetryTask = nil
+        // 1.9.135：快照刷新防抖任务随切章取消，不写新章。
+        layoutExtrasSnapshotRefreshTask?.cancel()
+        layoutExtrasSnapshotRefreshTask = nil
         // 1.9.95：热评 30 秒重试任务也随切章取消（新章的重试由 applyContent 重置后重排）。
         discussionsRetryTask?.cancel()
         discussionsRetryTask = nil
+        // 1.9.135：换章让路——正在跑的排版预热作废（prewarmPreparedChapter
+        // 取图回来后见代次变了就不上屏），不让预热分页抢换章的主线程。
+        prewarmGeneration += 1
         let targetBookUrl = book.bookUrl
         let targetProviderBookUrl = provider.book.bookUrl
         defer {
@@ -4030,27 +4091,10 @@ struct ReaderView: View {
                 ? LocalDpParser.parse(cached.text).text
                 : cached.text
             if !ReaderKeyPrompt.isPrompt(cachedText) {
-                // 1.9.133 13a/B：首屏等 markers——有缓存正文的冷章首访也带
-                // 气泡上屏。盘上已有 markers 时开章快照直接认，不等；只有
-                // 完全没 markers 才等预取 5 秒竞速；超时按现有正文先上屏，
-                // 预取随后由回填接进来。只等 markers，不等面板/热评；网络
-                // 正文的章不等（不等正文先出）。
-                if provider.hasNativeComments,
-                   let fetchTask = dpFetchTask, dpFetchChapter == next {
-                    let cachedMarkers = ReaderCache.loadDP(bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)?.markers ?? []
-                    if cachedMarkers.isEmpty {
-                        if let prefetched = await awaitPrefetchTask(fetchTask, timeoutNanoseconds: 5_000_000_000),
-                           prefetched.cacheSavedAt == nil {
-                            ReaderCache.saveDP(
-                                bookUrl: book.bookUrl, index: next,
-                                markers: prefetched.markers, cards: prefetched.cards,
-                                identity: provider.commentCacheIdentity
-                            )
-                        }
-                        dpFetchTask = nil
-                        dpFetchChapter = -1
-                    }
-                }
+                // 1.9.135：不等 markers——正文先上屏（恢复 1.9.132 行为），
+                // markers 由 refreshParagraphComments 回填；dpFetchTask 留给
+                // 回填消费（见 refreshParagraphComments），这里不再等 5 秒竞速。
+                // 冷章首访首屏无气泡、下一访才有，是已接受的代价。
                 let presented = await presentChapterWithExtras(
                     text: cachedText, next: next, generation: generation,
                     targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
@@ -4189,6 +4233,9 @@ struct ReaderView: View {
         dpRetryTask?.cancel()
         dpRetryTask = nil
         dpRetryDoneChapter = -1
+        // 1.9.135：快照刷新防抖任务随换章取消，不写新章。
+        layoutExtrasSnapshotRefreshTask?.cancel()
+        layoutExtrasSnapshotRefreshTask = nil
         // 1.9.95：热评 30 秒重试标记随换章重置。
         discussionsRetryTask?.cancel()
         discussionsRetryTask = nil
@@ -4230,8 +4277,12 @@ struct ReaderView: View {
     /// 需求 3 精确版 Top-3 的取数：对全部有评论的段各拉一次 sort:"hot" 的
     /// 首屏（limit 条，一般为 1），各段第 1 名再由调用方全局取 agree 前三。
     /// 缓存结构不变（仍是整章一个 [ParagraphDiscussion]，现在是 N 段 ×limit 条），
-    /// 旧缓存 24h 内仍是旧形状，接受过渡期，不强行清缓存。
-    /// 并发上限 4 路分批拉取（PF-04），避免 N 段同时打后端；单段失败跳过。
+    /// 旧缓存 30 秒内仍是旧形状，接受过渡期，不强行清缓存。
+    /// 并发上限 8 路分批拉取（CommentRequestLimiter，1.9.135 从 4 放到 8，
+    /// 与每批 8 段对齐），避免 N 段同时打后端；单段失败跳过。
+    /// 1.9.135：四组互动并行出——热评不再等整章拉完才交付，每批到一批
+    /// 就经 onBatch 流式交给调用方，Top-3 随到随现；作者说胖虎没有该
+    /// 功能，不适用，不新造。
     /// 本地书源书走面板 HTML 解析链路（需求 1），hot 是首屏内最热、
     /// 不是全段最热；绝不调后端接口。
     private struct HotFirstsResult {
@@ -4250,7 +4301,8 @@ struct ReaderView: View {
         provider: any ReaderDataProvider,
         limit: Int,
         stopWhenChapterChanges: Bool,
-        priority: CommentFetchPriority = .current
+        priority: CommentFetchPriority = .current,
+        onBatch: (([ParagraphDiscussion], [Int]) -> Void)? = nil
     ) async -> HotFirstsResult {
         let markers = DpMarker.normalized(rawMarkers)
         var collected: [ParagraphDiscussion] = []
@@ -4331,6 +4383,10 @@ struct ReaderView: View {
                 if let discussion { collected.append(discussion) }
                 if let failedParagraph { failed.append(failedParagraph) }
             }
+            // 1.9.135：每批 8 段到一批就流式交一批，不等整章拉完才出 Top-3；
+            // 调用方（fetchChapterComments）把累计结果写进 live 态，神评卡
+            // 随到随现。静默刷新（fetchHotData）不传 onBatch，仍整章一次写回。
+            onBatch?(ParagraphDiscussion.normalized(collected), Array(Set(failed)).sorted())
         }
         return HotFirstsResult(
             discussions: ParagraphDiscussion.normalized(collected),
@@ -4397,6 +4453,68 @@ struct ReaderView: View {
         return snapshot
     }
 
+    /// 1.9.135：用当前 live 态拼一份排版快照（与 takeLayoutExtrasSnapshot
+    /// 同一份形状，供评论到达后写回 layoutExtrasSnapshot）。
+    /// 盘上缓存可能还没写盘（刚到的 markers/discussions 先在内存里），
+    /// 所以不用读盘；discussions 只认与当前 markers 指纹一致的 live 讨论，
+    /// 指纹对不上（旧章/旧标记的残留）不进快照；卡片原图优先用已清洗好的
+    /// live 图，缺的从盘上补。
+    private func liveLayoutExtrasSnapshot(chapter: Int) -> LayoutExtrasSnapshot {
+        var snapshot = LayoutExtrasSnapshot()
+        guard localFileBook == nil, let provider else { return snapshot }
+        snapshot.markers = DpMarker.normalized(dpMarkers)
+        snapshot.cards = DpCard.normalized(dpCards)
+        let fingerprint = ReaderCache.markerFingerprint(snapshot.markers)
+        if discussionsMarkerFingerprint == fingerprint {
+            snapshot.discussions = ParagraphDiscussion.normalized(discussions)
+            snapshot.top3State = Top3DiscussionState(
+                complete: discussionsCompleteChapter == chapter,
+                failedParagraphs: discussionsFailedParagraphs
+            )
+        }
+        let reference = UIColor(palette.hotCardFill)
+        let accent = UIColor(palette.accent)
+        for card in snapshot.cards {
+            if let image = dpCardImages[card.src] {
+                snapshot.cardImages[card.src] = image
+                continue
+            }
+            let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
+            if let image = DpCardImageStore.shared.cleanedImage(
+                namespace: namespace, reference: reference, accent: accent
+            ) {
+                snapshot.cardImages[card.src] = image
+            }
+        }
+        return snapshot
+    }
+
+    /// 1.9.135：评论到达后约 0.3 秒把 live 态合并回排版快照（防抖合并，
+    /// markers/热评/卡片图分批到达只触发一次重排）。滚动模式不用（live 态
+    /// 已直接展示）。换章/翻走后任务取消或守卫拦住，不写别的章。
+    private func scheduleLayoutExtrasSnapshotRefresh(chapter: Int) {
+        guard turnMode != "scroll" else { return }
+        layoutExtrasSnapshotRefreshTask?.cancel()
+        layoutExtrasSnapshotRefreshTask = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            refreshLayoutExtrasSnapshotIfChanged(chapter: chapter)
+        }
+    }
+
+    /// 快照写回唯一入口：live 态拼出的快照指纹与当前快照一致就不碰；
+    /// 变了才一次写回，并 bump curlReflowRevision 让分页器按当前页首
+    /// 锚点重定位（.task 重跑 resetCurlAnchorForReflow + syncCurlPage），
+    /// 正在读的那页不动、不顶走。
+    private func refreshLayoutExtrasSnapshotIfChanged(chapter: Int) {
+        guard turnMode != "scroll", localFileBook == nil,
+              chapter == index, loadedIndex == chapter else { return }
+        let next = liveLayoutExtrasSnapshot(chapter: chapter)
+        guard snapshotFingerprint(of: next) != layoutExtrasSnapshotFingerprint else { return }
+        layoutExtrasSnapshot = next
+        curlReflowRevision += 1
+    }
+
     private func buildChapterExtras(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) async -> AssembledChapterExtras {
         // 热评要等标记、卡片图要等卡片：先等标记，再并行拉热评和卡片图。
         let dp = await fetchDPData(chapter: chapter, provider: provider, bookUrl: bookUrl)
@@ -4444,6 +4562,7 @@ struct ReaderView: View {
             failedDpCardNamespaces = fresh.failedCardNamespaces
             prefetchHotAvatars()
             revealNewCommentsAnimated()
+            scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
             scrollToChapterEndIfArrived()
         }
     }
@@ -4480,18 +4599,15 @@ struct ReaderView: View {
         }
         var result: DpCommentsResult?
         if let task = dpFetchTask, dpFetchChapter == chapter {
-            // 1.9.89：5 秒竞速消费预取（见 awaitPrefetchTask），超时先取消
-            // 预取再返回 nil——直接 await 一个 Never 任务等不到取消，
-            // 网络一卡就会拖到 40 秒请求超时。
-            result = await awaitPrefetchTask(task, timeoutNanoseconds: 5_000_000_000)
+            // 1.9.135：预取不再做 5 秒竞速（孤岛口径：单次调用 HTTP 20 秒
+            // 超时，见 APIClient.paragraphComments；正文不等评论，静默刷新
+            // 拖住了只影响气泡到达，不拦开读）。
+            do { result = try await task.value } catch { result = nil }
             dpFetchTask = nil
             dpFetchChapter = -1
         }
         if result == nil {
-            // 1.9.92：直拉同样 8 秒竞速（与 refreshParagraphComments 同一套
-            // helper），不等 APIClient 40 秒超时——这里是秒开后的静默刷新，
-            // 拖住了一样是气泡迟迟不出。
-            result = await fetchParagraphCommentsWithTimeout(index: chapter, provider: provider)
+            result = await fetchParagraphCommentsDirect(index: chapter, provider: provider)
         }
         if let result {
             let markers = DpMarker.normalized(result.markers)
@@ -4511,8 +4627,8 @@ struct ReaderView: View {
             }
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled else { return (markers, cards) }
-            // 1.9.92：这里也是直拉，同样 8 秒竞速。
-            if let retry = await fetchParagraphCommentsWithTimeout(index: chapter, provider: provider) {
+            // 1.9.135：重试也是直拉，不再做 8 秒竞速（同上，HTTP 20 秒超时）。
+            if let retry = await fetchParagraphCommentsDirect(index: chapter, provider: provider) {
                 let retryMarkers = DpMarker.normalized(retry.markers)
                 let retryCards = provider.kind == .server ? DpCard.normalized(retry.cards) : []
                 if !retryMarkers.isEmpty || !retryCards.isEmpty {
@@ -4782,13 +4898,31 @@ struct ReaderView: View {
             let targets = retryParagraphs.isEmpty
                 ? markers
                 : markers.filter { retryParagraphs.contains($0.paragraph) }
+            // 1.9.135：热评按批流式出——每批 8 段到一批就写进 live 态，
+            // Top-3 随到随现，不等整章拉完；正文不等评论，只影响评论到达。
             let result = await fetchHotFirsts(
                 markers: targets,
                 chapter: chapter,
                 provider: provider,
                 limit: 1,
                 stopWhenChapterChanges: true,
-                priority: .current
+                priority: .current,
+                onBatch: { batchDiscussions, batchFailed in
+                    guard chapter == index else { return }
+                    let mergedBatch: [ParagraphDiscussion]
+                    if retryParagraphs.isEmpty {
+                        mergedBatch = batchDiscussions
+                    } else {
+                        let kept = base.filter { !retryParagraphs.contains($0.marker.paragraph) }
+                        mergedBatch = ParagraphDiscussion.normalized(kept + batchDiscussions)
+                    }
+                    if discussions != mergedBatch { discussions = mergedBatch }
+                    discussionsLoadedChapter = chapter
+                    discussionsFailedParagraphs = batchFailed
+                    revealNewCommentsAnimated()
+                    scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
+                    scrollToChapterEndIfArrived()
+                }
             )
             guard isCurrent() else { return }
             let merged: [ParagraphDiscussion]
@@ -4801,6 +4935,7 @@ struct ReaderView: View {
             if discussions != merged { discussions = merged }
             discussionsLoadedChapter = chapter
             revealNewCommentsAnimated()
+            scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
             scrollToChapterEndIfArrived()
             discussionsFailedParagraphs = result.failedParagraphs
             if result.complete {
@@ -4931,49 +5066,18 @@ struct ReaderView: View {
         }
     }
 
-    /// 带超时竞速地消费段评预取（5 秒）：预取任务本身取消后才会停，
-    /// 直接 await 一个 Never 任务等不到取消。超时先取消预取任务再返回
-    /// nil——被取消的预取任务的 .value 会抛错，竞速子任务随即收尾，
-    /// 调用方继续用旧缓存或直接拉取，不再等到 40 秒请求超时。
-    private func awaitPrefetchTask(_ task: Task<DpCommentsResult?, Error>, timeoutNanoseconds: UInt64) async -> DpCommentsResult? {
-        await withTaskGroup(of: DpCommentsResult?.self) { group in
-            group.addTask { try? await task.value }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
-                return nil
-            }
-            for await value in group {
-                group.cancelAll()
-                task.cancel()
-                return value
-            }
-            return nil
-        }
-    }
 
-    /// 评论直拉 8 秒竞速：超时返回 nil，不等 APIClient 40 秒超时；
-    /// 调用方按空结果走 30 秒重试。请求本身随任务取消。
-    /// 口径与正文 8 秒竞速（fetchContentWithTimeout）一致。
+    /// 1.9.135：评论直拉不再做 8 秒竞速分层（孤岛口径：单次调用 HTTP 20 秒
+    /// 超时，见 APIClient.paragraphComments 的 timeout: 20；正文 8 秒竞速
+    /// fetchContentWithTimeout 保留，正文不等评论）。直拉只等这一次调用，
+    /// 失败/超时返回 nil，调用方按空结果走 30 秒重试。
     /// 1.9.95：在途合并——直拉与预取/静默刷新可能同时拉同一章，
-    /// 只发一次请求（见 dedupedCommentRequest）；key 在竞速组外算好，
-    /// 组内子任务取消只取消等待，不取消共享请求。
-    private func fetchParagraphCommentsWithTimeout(index: Int, provider: any ReaderDataProvider) async -> DpCommentsResult? {
+    /// 只发一次请求（见 dedupedCommentRequest）；调用方取消只取消等待，
+    /// 不取消共享请求。
+    private func fetchParagraphCommentsDirect(index: Int, provider: any ReaderDataProvider) async -> DpCommentsResult? {
         let key = "dp#\(provider.book.bookUrl)#\(index)#\(provider.commentCacheIdentity)"
-        return await withTaskGroup(of: DpCommentsResult?.self) { group in
-            group.addTask {
-                try? await dedupedCommentRequest(key: key) {
-                    try await provider.paragraphComments(index: index)
-                }
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                return nil
-            }
-            for await value in group {
-                group.cancelAll()
-                return value
-            }
-            return nil
+        return try? await dedupedCommentRequest(key: key) {
+            try await provider.paragraphComments(index: index)
         }
     }
 
@@ -5045,6 +5149,7 @@ struct ReaderView: View {
                     loadDpCardImages()
                     prefetchDpWebPages(for: markers, provider: provider)
                     revealNewCommentsAnimated()
+                    scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
                 }
                 if !markers.isEmpty { fetchChapterComments(markers) }
                 // 后端新鲜缓存（含空）可信；本地新鲜空缓存不得挡住正文解析标记。
@@ -5057,19 +5162,21 @@ struct ReaderView: View {
             }
             var result: DpCommentsResult?
             if let task = dpFetchTask, dpFetchChapter == chapter {
-                result = await awaitPrefetchTask(task, timeoutNanoseconds: 5_000_000_000)
+                // 1.9.135：预取不再做 5 秒竞速（孤岛口径：单次调用 HTTP 20 秒
+                // 超时，见 APIClient.paragraphComments）。
+                do { result = try await task.value } catch { result = nil }
                 if dpFetchChapter == chapter {
                     dpFetchTask = nil
                     dpFetchChapter = -1
                 }
             }
-            // 1.9.91：预取 5 秒竞速超时不是“已拉取”——超时后必须继续直接拉。
+            // 1.9.91：预取失败不是“已拉取”——失败后必须继续直接拉。
             // 旧代码用 consumedPrefetch 直接跳过后续拉取，任务结束、标记仍空、
             // 本章还标为已完成，就是无缓存章气泡全程不出的根因之一。
-            // 1.9.92：直拉本身也加 8 秒竞速，不等 APIClient 40 秒超时——
+            // 1.9.92/1.9.135：直拉不再做 8 秒竞速（HTTP 20 秒超时）——
             // 超时按空结果走，后面 30 秒重试会再补一次。
             if result == nil {
-                result = await fetchParagraphCommentsWithTimeout(index: chapter, provider: provider)
+                result = await fetchParagraphCommentsDirect(index: chapter, provider: provider)
             }
             guard isCurrent() else { return }
             if let result {
@@ -5083,6 +5190,7 @@ struct ReaderView: View {
                         prefetchDpWebPages(for: markers, provider: provider)
                         if !markers.isEmpty { fetchChapterComments(markers) }
                         revealNewCommentsAnimated()
+                        scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
                     }
                     // 本地从 DP 缓存返回的结果带 cacheSavedAt，不重写自续期。
                     if result.cacheSavedAt == nil {
@@ -5095,9 +5203,9 @@ struct ReaderView: View {
                     if provider.kind == .server, !hadCache {
                         try? await Task.sleep(nanoseconds: 1_200_000_000)
                         guard isCurrent() else { return }
-                        // 1.9.92：这里也是直拉，同样 8 秒竞速，别等 40 秒超时
-                        // 拖住后面的 30 秒重试。
-                        if let retry = await fetchParagraphCommentsWithTimeout(index: chapter, provider: provider),
+                        // 1.9.135：这里也是直拉，不再做 8 秒竞速（HTTP 20 秒超时），
+                        // 别拖住后面的 30 秒重试。
+                        if let retry = await fetchParagraphCommentsDirect(index: chapter, provider: provider),
                            !retry.markers.isEmpty || !retry.cards.isEmpty {
                             let retryMarkers = DpMarker.normalized(retry.markers)
                             let retryCards = DpCard.normalized(retry.cards)
@@ -5105,6 +5213,7 @@ struct ReaderView: View {
                             dpCards = retryCards
                             loadDpCardImages()
                             revealNewCommentsAnimated()
+                            scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
                             if retry.cacheSavedAt == nil {
                                 ReaderCache.saveDP(
                                     bookUrl: currentBook.bookUrl, index: chapter,
@@ -5331,16 +5440,15 @@ struct ReaderView: View {
 
     /// 1.9.113：恢复预加载管线（1.9.96 删定义时整条管线被删，调用点
     /// startPreload(after:) 成了孤儿调用，预加载根本不跑）。
-    /// 单条顺序管线：按目标顺序一章一章全量做齐（正文+段评+热评+卡片图
-    /// +排版预热+面板首页预取），做完一章再进下一章。读到哪、重算窗口
-    /// 到哪，后台就补到哪。取数走当前章同一条路径（fetchDPData /
-    /// fetchHotData / fetchCardImages），不另起一套——缓存口径、去重、
-    /// TTL 与当前章一致，预热好的章进章时直接走秒开快路。
+    /// 1.9.135：两段管线——快相（正文+markers）先扫完整个窗口，慢相
+    /// （热评+卡片图+排版预热+面板首页预取）再逐章补；上一章的正文+
+    /// markers 不再排在下一章的慢尾巴之后。换章只重算窗口写
+    /// preloadTargets，不取消跑着的任务：管线每做完一章就按最新窗口
+    /// 继续，已做完章节的材料已在盘上，不丢。取数走当前章同一条路径
+    /// （fetchDPData / fetchHotData / fetchCardImages），不另起一套——
+    /// 缓存口径、去重、TTL 与当前章一致，预热好的章进章时直接走秒开快路。
     private func startPreload(after chapter: Int, count: Int? = nil) {
         guard let provider, !chapters.isEmpty else { return }
-        // PF-27：旧的预加载任务一起取消，只留最新一轮。
-        preloadCommentsTask?.cancel()
-        preloadTask?.cancel()
         let targets = fullAssemblyTargets(after: chapter, count: count)
         guard !targets.isEmpty else { return }
         // 超出本轮预加载范围的暂存预热直接丢弃（PF-01），避免滚动模式下
@@ -5351,23 +5459,56 @@ struct ReaderView: View {
         let providerBookUrl = provider.book.bookUrl
         let convert = convertMode
         preloadGeneration += 1
-        let generation = preloadGeneration
+        // 1.9.135：只重算窗口，不取消跑着的管线（PF-27 的全取消改成
+        // 下面 guard preloadTask == nil 的“已在跑就复用”）。
+        preloadTargets = targets
+        guard preloadTask == nil else { return }
         preloadTask = Task {
-            for target in targets {
-                if Task.isCancelled { return }
-                await preloadChapterFully(
-                    target,
-                    provider: provider,
-                    currentBook: currentBook,
-                    titles: titles,
-                    providerBookUrl: providerBookUrl,
-                    convert: convert
-                )
+            // 快相材料由本任务持有，慢相直接用，不重拉正文。
+            var fastMaterials: [Int: (text: String, markers: [DpMarker], cards: [DpCard])] = [:]
+            var fastDone: Set<Int> = []
+            var slowDone: Set<Int> = []
+            while !Task.isCancelled {
+                let window = preloadTargets
+                if window.isEmpty { break }
+                // 快相优先：窗口里任何一章的正文+markers 没做完，都先做
+                // 快相，不让慢相堵住后面的章。
+                if let target = window.first(where: { !fastDone.contains($0) }) {
+                    if let materials = await preloadChapterFast(
+                        target,
+                        provider: provider,
+                        currentBook: currentBook,
+                        titles: titles,
+                        providerBookUrl: providerBookUrl,
+                        convert: convert
+                    ) {
+                        fastMaterials[target] = materials
+                    }
+                    fastDone.insert(target)
+                    continue
+                }
+                if let target = window.first(where: { !slowDone.contains($0) }) {
+                    if let materials = fastMaterials[target] {
+                        await preloadChapterSlow(
+                            target,
+                            text: materials.text,
+                            markers: materials.markers,
+                            cards: materials.cards,
+                            provider: provider,
+                            currentBook: currentBook,
+                            titles: titles,
+                            providerBookUrl: providerBookUrl
+                        )
+                    }
+                    slowDone.insert(target)
+                    continue
+                }
+                break
             }
-            // PF-40 靠句柄是否为空判断预加载是否空闲：只有最新一代才清句柄。
-            if generation == preloadGeneration {
-                preloadTask = nil
-            }
+            // PF-40 靠句柄是否为空判断预加载是否空闲：任务退出时清句柄。
+            // 本任务与 startPreload 同在 @MainActor 串行，清句柄与新建
+            // 任务之间没有交错，不会清掉新任务的句柄。
+            preloadTask = nil
         }
     }
 
@@ -5413,21 +5554,18 @@ struct ReaderView: View {
         startPreload(after: index)
     }
 
-    /// 预加载单章全量：正文 + 段评 + 热评 + 卡片图 + 排版预热 + 面板首页
-    /// 预取，一次做齐再进下一章。每一步都是缓存优先、缺了直接拉（不等
-    /// 别的 lane）；无缓存的章走书源网络拉取——后端模式一次批量请求整章
-    /// 热评，本地模式本地解析，都是最快的路。写盘口径与当前章一致，
-    /// 预热好的章进章时直接走秒开快路（正文 + 段评 + 热评 + 本章说 +
-    /// 卡片图齐了直接上屏，见 loadChapter 的缓存分支）。
-    private func preloadChapterFully(
+    /// 1.9.135：预加载快相——正文 + 段评先行（快）。每一步都是缓存优先、
+    /// 缺了直接拉（不等别的 lane）；无缓存的章走书源网络拉取。返回慢相
+    /// 要用的材料（正文+markers+cards）；失败/取消返回 nil，慢相跳过该章。
+    private func preloadChapterFast(
         _ target: Int,
         provider: any ReaderDataProvider,
         currentBook: Book,
         titles: [Chapter],
         providerBookUrl: String,
         convert: String
-    ) async {
-        if Task.isCancelled { return }
+    ) async -> (text: String, markers: [DpMarker], cards: [DpCard])? {
+        if Task.isCancelled { return nil }
         let isLocalFile = localFileBook != nil
         // 1) 正文：缓存优先，缺了再拉（8 秒竞速，不让一章慢章拖住整条队列）。
         var resolvedText: String?
@@ -5438,19 +5576,37 @@ struct ReaderView: View {
         if resolvedText == nil {
             guard case .success(let text) = await fetchContentWithTimeout(index: target, convert: convert.isEmpty ? nil : convert, provider: provider),
                   !Task.isCancelled,
-                  provider.book.bookUrl == providerBookUrl else { return }
+                  provider.book.bookUrl == providerBookUrl else { return nil }
             let title = titles.indices.contains(target) ? titles[target].title : ""
             if !isLocalFile {
                 ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text, convert: convert)
             }
             resolvedText = text
         }
-        guard let text = resolvedText, !text.isEmpty, !Task.isCancelled else { return }
+        guard let text = resolvedText, !text.isEmpty, !Task.isCancelled else { return nil }
         // 2) 段评：走当前章同一条取数路径（fetchDPData：新鲜缓存→预取
         // 竞速→直拉→写缓存）；空结果不重试、不等 1.2 秒，不拖住队列。
         let (markers, cards) = await fetchDPData(chapter: target, provider: provider, bookUrl: currentBook.bookUrl, skipEmptyRetry: true)
+        if Task.isCancelled { return nil }
+        guard provider.book.bookUrl == providerBookUrl else { return nil }
+        return (text: text, markers: markers, cards: cards)
+    }
+
+    /// 1.9.135：预加载慢相——热评 + 卡片图 + 排版预热 + 面板首页预取
+    /// 后行（慢）。正文+markers 用快相已备好的材料，不重拉。写盘口径与
+    /// 当前章一致，预热好的章进章时直接走秒开快路（正文 + 段评 + 热评 +
+    /// 本章说 + 卡片图齐了直接上屏，见 loadChapter 的缓存分支）。
+    private func preloadChapterSlow(
+        _ target: Int,
+        text: String,
+        markers: [DpMarker],
+        cards: [DpCard],
+        provider: any ReaderDataProvider,
+        currentBook: Book,
+        titles: [Chapter],
+        providerBookUrl: String
+    ) async {
         if Task.isCancelled { return }
-        guard provider.book.bookUrl == providerBookUrl else { return }
         // 3) 热评：走当前章同一条取数路径（fetchHotData）；预载优先级
         // 最低，不与当前章抢请求；失败段只记失败，不拖垮整章。
         let hot = await fetchHotData(markers: markers, chapter: target, provider: provider, bookUrl: currentBook.bookUrl, priority: .preload)
@@ -5491,6 +5647,9 @@ struct ReaderView: View {
         provider: any ReaderDataProvider
     ) async {
         guard !text.isEmpty, !Task.isCancelled else { return }
+        // 1.9.135：换章让路——取图期间用户点了换章（prewarmGeneration 变了），
+        // 本次预热作废，不调 prewarmLayout、不暂存，换章优先。
+        let prewarmGenerationAtStart = prewarmGeneration
         let normalizedCards = DpCard.normalized(cards)
         // PF-08：预加载阶段下载失败的卡片图，本章预热不再反复请求。
         let pending = normalizedCards.filter {
@@ -5501,6 +5660,7 @@ struct ReaderView: View {
             failedDpCardImages.insert("\(index)#\(namespace)")
         }
         if Task.isCancelled { return }
+        guard prewarmGenerationAtStart == prewarmGeneration else { return }
         if curlViewSize.width <= 1 || curlViewSize.height <= 1 {
             // PF-01：尺寸还没到，先把已备好的排版材料暂存，尺寸到达后补预热；
             // 不丢弃，避免首批预热只预了文本、没预排版。
@@ -5828,7 +5988,7 @@ struct ThreeDotPulse: View {
 }
 
 enum ReaderTheme: String, CaseIterable, Identifiable {
-    case paper, paper1, paper2, mist, leaf, white, green, gray, lilac, dark, parchment, flax, landscape, inkwash, blackboard, kraft, jade, linen, plum
+    case white, landscape, linen, green, gray, mist, plum, leaf, paper, paper1, lilac, jade, paper2, inkwash, flax, parchment, kraft, blackboard, dark
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -5847,8 +6007,8 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .landscape: return "山水"
         case .inkwash: return "水墨"
         case .blackboard: return "黑板报"
-        // kraft 是从起点读书提取的牛皮纸（TH-M6：与旧纸 paper2 的“牛皮纸”重名，改名区分）。
-        case .kraft: return "起点牛皮纸"
+        // kraft 是从起点读书提取的信封色（TH-M6：曾叫“起点牛皮纸”，与 paper2 的“牛皮纸”重名，改名“信封”区分）。
+        case .kraft: return "信封"
         case .jade: return "玉色"
         case .linen: return "亚麻色"
         case .plum: return "梅红"
@@ -5975,6 +6135,9 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
 private struct ChapterListView: View {
     let chapters: [Chapter]
     let current: Int
+    /// 1.9.135（面板统一）：当前阅读背景的调色板，面板底色 sheetFill 用，
+    /// 与外观/设置面板同一口径，随阅读主题自适应。
+    let palette: ReaderPalette
     /// CT-B05：目录页下拉刷新回调（由阅读器接 refreshTOCUserInitiated）。
     let onRefresh: (() async -> Void)?
     let select: (Int) -> Void
@@ -6020,7 +6183,7 @@ private struct ChapterListView: View {
                             HStack {
                                 Text(chapter.title)
                                     .font(.subheadline)
-                                    .foregroundStyle(chapter.index == current ? Color.accentColor : .primary)
+                                    .foregroundStyle(.primary)
                                     .lineLimit(1)
                                 Spacer()
                                 if chapter.index == current {
@@ -6043,7 +6206,12 @@ private struct ChapterListView: View {
                     if let onRefresh { await onRefresh() }
                 }
                 .toolbarBackground(.hidden, for: .navigationBar)
+                // 1.9.135（面板统一，与外观/设置面板同款 B 方案）：
+                // sheetFill 实色打底 + 无 tint 玻璃在上，面板底跟当前阅读
+                // 背景走，不再被无 tint 玻璃漂白偏冷；.background 越后越靠
+                // 里层（sheetFill 在最底），顺序别反。
                 .background { PanghuGlassBackground() }
+                .background(palette.sheetFill)
                 .searchable(text: $query, prompt: "搜索章节")
                 .task(id: chapters) {
                     var index: [Character: [Chapter]] = [:]

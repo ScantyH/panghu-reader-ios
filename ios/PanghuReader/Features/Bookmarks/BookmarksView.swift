@@ -6,6 +6,9 @@ struct BookmarksView: View {
     @State private var books: [String: Book] = [:]
     @State private var loading = true
     @State private var error: String?
+    /// 1.9.135：书签入口改 fullScreenCover（与其他入口统一），不再经
+    /// 我的页外层 NavigationStack 直推，堵外层栈旁路。
+    @State private var opening: Bookmark?
 
     private struct BookmarkSection: Identifiable {
         let url: String
@@ -52,6 +55,25 @@ struct BookmarksView: View {
         }
         .navigationTitle("书签管理")
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(item: $opening) { bookmark in
+            if let book = books[bookmark.bookUrl] {
+                // 1.9.129：书签入口也走 BookOpeningView——之前直推
+                // ReaderView，没有 PopGestureGuard，左缘右滑会直接退出阅读。
+                // 1.9.135：改 fullScreenCover，不再经我的页外层 NavigationStack
+                // 直推——外层栈的 interactivePopGestureRecognizer 没人关，
+                // 是 zoom 拖拽之外的第二条退出旁路。封面走服务端代理地址
+                // （与书架同一口径），内存没图时 BookOpeningView 直接显示
+                // 内容、不闪一下。
+                BookOpeningView(
+                    coverURL: session.client?.coverURL(for: book),
+                    title: book.name
+                ) {
+                    ReaderView(book: book, startChapter: bookmark.chapterIndex)
+                }
+            }
+        }
+        // 1.9.91：关掉 fullScreenCover 默认上滑，只留封面放大过渡。
+        .transaction { $0.disablesAnimations = true }
         .task { await load() }
         .refreshable { await load() }
         .onChange(of: bookmarks) { _, _ in recomputeGrouped() }
@@ -84,21 +106,13 @@ struct BookmarksView: View {
         }
         .contentShape(Rectangle())
 
-        if let book = books[section.url] {
-            NavigationLink {
-                // 1.9.129：书签入口也走 BookOpeningView——之前直推
-                // ReaderView，没有 PopGestureGuard，左缘右滑会直接退出阅读。
-                // 封面走服务端代理地址（与书架同一口径），内存没图时
-                // BookOpeningView 直接显示内容、不闪一下。
-                BookOpeningView(
-                    coverURL: session.client?.coverURL(for: book),
-                    title: book.name
-                ) {
-                    ReaderView(book: book, startChapter: bookmark.chapterIndex)
-                }
+        if books[section.url] != nil {
+            Button {
+                opening = bookmark
             } label: {
                 content
             }
+            .buttonStyle(.plain)
             .swipeActions {
                 Button(role: .destructive) {
                     Task { await remove(bookmark) }

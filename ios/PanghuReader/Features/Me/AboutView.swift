@@ -15,7 +15,7 @@ struct AboutView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "books.vertical.fill")
                         .font(.system(size: 46))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(.primary)
                     Text("胖虎阅读").font(.title3.bold())
                     Text("版本 \(version)").font(.caption).foregroundStyle(.secondary)
                     Text(session.localMode ? "本地模式" : "后端模式")

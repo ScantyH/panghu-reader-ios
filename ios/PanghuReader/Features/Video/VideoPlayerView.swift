@@ -341,7 +341,7 @@ struct VideoPlayerView: View {
                                     .foregroundStyle(.green)
                             } else if isCurrent {
                                 Image(systemName: isPlaying ? "waveform" : "play.circle.fill")
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(Color.primary)
                             } else {
                                 Text("\(index + 1)")
                                     .font(.subheadline)
@@ -351,7 +351,7 @@ struct VideoPlayerView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(episode.title)
                                     .font(.subheadline)
-                                    .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
+                                    .foregroundStyle(isCurrent ? Color.primary : Color.primary)
                                     .lineLimit(1)
                                 HStack(spacing: 6) {
                                     Text(episode.duration > 0

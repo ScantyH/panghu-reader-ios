@@ -258,7 +258,57 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         // 1.9.129：后端图卡（DpCard）自带白底，直接丢掉，只留 markers；
         // 像本地模式一样 cards 恒空，Top-3 成为唯一的本章说。清洗逻辑不动。
         markersByChapter[index] = result.markers
+        // 1.9.135：markers 到手就顺手同步书源密钥（fire-and-forget，不阻塞
+        // 段评返回）——面板直拉在 markers 之后才跑，密钥到时多半已就位。
+        Task { await ensureSourceKey() }
         return DpCommentsResult(markers: result.markers, cards: [], cacheSavedAt: result.cacheSavedAt)
+    }
+
+    /// 1.9.135：后端模式从后端拉一份书源密钥存 APP 本地（2.0.18 新端点
+    /// getBookSourceKey），之后面板/热评按本地模式链路直拉。只在本地
+    /// 没有密钥时拉一次；并发调用共用同一份在途任务。密钥只写
+    /// OfflineSourceVars（本地模式同款 UserDefaults 变量表），永不进
+    /// 日志/缓存文件/聊天。
+    private var keySyncTask: Task<Void, Never>?
+    func ensureSourceKey() async {
+        if let task = keySyncTask { await task.value; return }
+        let origin = book.origin
+        guard !origin.isEmpty, OfflineSourceVars.key(for: origin).isEmpty else { return }
+        let client = self.client
+        let task = Task {
+            guard let result = try? await client.bookSourceKey(url: origin),
+                  result.hasKey, !result.key.isEmpty else { return }
+            var vars = OfflineSourceVars.load(origin)
+            vars["密钥"] = result.key
+            vars["key"] = result.key
+            OfflineSourceVars.save(origin, vars)
+        }
+        keySyncTask = task
+        await task.value
+        keySyncTask = nil
+    }
+
+    /// 1.9.135：面板直拉用的带密钥地址——与后端 fetchParagraphPanel 拼
+    /// panelUrl 同款：当前线路 host 改写（有选线时）+ 查询参数 k。
+    /// 返回 nil 时调用方用 dpPageURL 的原地址直拉（无 k）；k 只进这一次
+    /// 网络请求，绝不进面板缓存的 panelURL（缓存仍用原始 marker 地址）。
+    private func signedPanelPageURL(from rawURL: String) -> URL? {
+        guard let pageURL = dpPageURL(panelURL: rawURL, theme: "light", background: "") else { return nil }
+        var components = URLComponents(url: pageURL, resolvingAgainstBaseURL: false)
+        if !sourceLineURL.isEmpty,
+           let lineURL = URL(string: sourceLineURL),
+           let lineHost = lineURL.host, !lineHost.isEmpty {
+            if let scheme = lineURL.scheme { components?.scheme = scheme }
+            components?.host = lineHost
+        }
+        let key = OfflineSourceVars.key(for: book.origin)
+        if !key.isEmpty {
+            var items = components?.queryItems ?? []
+            items.removeAll { $0.name == "k" }
+            items.append(URLQueryItem(name: "k", value: key))
+            components?.queryItems = items
+        }
+        return components?.url ?? pageURL
     }
 
     /// 1.9.129：不再走批量分支。直接抛错，触发 ReaderView
@@ -329,8 +379,10 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         return DpPanelResult(limit: limit, panelURL: url, unavailableReason: "htmlOnly")
     }
 
-    /// 取某段面板首屏评论：raw 缓存（TTL+身份+URL）→ WKWebView 池取 HTML
-    /// → 后台解析。刷新失败时可用过期缓存兜底并标记 stale。
+    /// 取某段面板首屏评论：raw 缓存（TTL+身份+URL）→ URLSession 直拉
+    /// HTML（带 k 的签名地址，1.9.135；不再受 2 个 WKWebView worker 限制）
+    /// → 后台解析；直拉拿不到/解析不出 __QD_BOOT__ 时回退 WKWebView 池
+    /// （需要 JS 渲染的面板仍能出）。刷新失败时可用过期缓存兜底并标记 stale。
     /// 与 LocalReaderDataProvider.localPanelComments 同款实现。
     private func localPanelComments(index: Int, paragraph: Int, url: String,
                                     forceRefresh: Bool,
@@ -351,14 +403,29 @@ final class BackendReaderDataProvider: ReaderDataProvider {
               let pageURL = dpPageURL(panelURL: url, theme: "light", background: "") else {
             return stalePanel(cached)
         }
-        let html = await DpWebPrefetcher.shared.fetchHTML(
-            for: pageURL, timeout: 15, priority: priority, forceRefresh: forceRefresh
-        )
-        guard !Task.isCancelled, let html else { return stalePanel(cached) }
-        let parsed = await Task.detached(priority: .utility) {
-            LocalDpPanelParser.parse(html: html, baseURL: pageURL)
-        }.value
-        guard let parsed else { return stalePanel(cached) }
+        // 解析用无 k 的原地址作 baseURL：相对地址解析不带 k，不外泄密钥。
+        func parse(_ html: String) async -> LocalDpPanelParser.ParsedPanel? {
+            await Task.detached(priority: .utility) {
+                LocalDpPanelParser.parse(html: html, baseURL: pageURL)
+            }.value
+        }
+        let signedURL = signedPanelPageURL(from: url) ?? pageURL
+        var parsed: LocalDpPanelParser.ParsedPanel?
+        if !Task.isCancelled,
+           let directHTML = await DpWebPrefetcher.fetchHTMLDirectly(url: signedURL) {
+            parsed = await parse(directHTML)
+        }
+        if parsed == nil, !Task.isCancelled {
+            // 直拉失败或 HTML 里没有 __QD_BOOT__：回退 WKWebView（带 JS 渲染）。
+            // 回退只传无 k 的原地址——带 k 的地址绝不进 DpWebPrefetcher
+            // 的请求表/负缓存（那两处以 URL 字符串作 key）。
+            if let html = await DpWebPrefetcher.shared.fetchHTML(
+                for: pageURL, timeout: 20, priority: priority, forceRefresh: forceRefresh
+            ) {
+                parsed = await parse(html)
+            }
+        }
+        guard !Task.isCancelled, let parsed else { return stalePanel(cached) }
         ReaderCache.saveDpPanel(
             bookUrl: book.bookUrl, index: index, paragraph: paragraph,
             tab: "raw", sort: "default",
@@ -485,7 +552,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         guard let reviewURL = reviewComponents.url,
               resolveSafeURL(reviewURL.absoluteString, allowDataMedia: false) != nil
         else { return DpRepliesResult() }
-        var request = URLRequest(url: reviewURL, timeoutInterval: 15)
+        var request = URLRequest(url: reviewURL, timeoutInterval: 20)
         request.setValue(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
             forHTTPHeaderField: "User-Agent"

@@ -192,7 +192,7 @@ struct StorageUsageView: View {
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
-            .tint(.blue)
+            .tint(.primary)
             .controlSize(.regular)
             .disabled(usage.totalBytes == 0)
             Spacer()
@@ -218,7 +218,7 @@ struct StorageUsageView: View {
 
             if limitMB > 0 {
                 ProgressView(value: min(1, Double(usage.totalBytes) / Double(max(1, limitBytes))))
-                    .tint(usage.totalBytes > limitBytes ? .red : .blue)
+                    .tint(usage.totalBytes > limitBytes ? .red : .primary)
             }
 
             Text(limitMB > 0

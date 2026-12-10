@@ -99,7 +99,8 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     /// 加载面板页并取回 outerHTML。失败、超时、取消返回 nil。
     /// 同 URL 并发调用合并为一次加载；排队时间计入 timeout；
     /// forceRefresh 绕过失败负缓存（不绕过正在进行的合并请求）。
-    func fetchHTML(for url: URL, timeout: TimeInterval = 15,
+    /// 1.9.135：默认超时按孤岛 HTTP 口径 20 秒。
+    func fetchHTML(for url: URL, timeout: TimeInterval = 20,
                    priority: CommentFetchPriority = .current,
                    requiredSubstring: String? = "__QD_BOOT__",
                    forceRefresh: Bool = false) async -> String? {
@@ -145,6 +146,32 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
                 self.cancelWaiter(requestKey: key, waiterID: waiterID)
             }
         }
+    }
+
+    /// 1.9.135：面板 HTML 改走 URLSession 直接拉（同 1.9.131 回复直拉的
+    /// 款式：浏览器 UA + Referer、带 k 的地址由调用方拼好传进来），不再受
+    /// 2 个 WKWebView worker 限制；URLSession 并发不走 worker 池，热评逐段
+    /// 拉的并行度只受 CommentRequestLimiter 管。只认 2xx（孤岛只缓存 2xx），
+    /// 超时按孤岛 HTTP 口径 20 秒；失败返回 nil，调用方回退 WKWebView。
+    /// 注意：带 k 的地址只进这一次网络请求，绝不进 DpWebPrefetcher 的
+    /// 请求表/负缓存（那两处以 URL 字符串作 key，k 会进内存 key）。
+    nonisolated static func fetchHTMLDirectly(url: URL, timeout: TimeInterval = 20) async -> String? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else { return nil }
+        let origin = "\(scheme)://\(host)"
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.setValue(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            forHTTPHeaderField: "User-Agent"
+        )
+        request.setValue("\(origin)/", forHTTPHeaderField: "Referer")
+        request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        guard !Task.isCancelled,
+              let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let html = String(data: data, encoding: .utf8), !html.isEmpty
+        else { return nil }
+        return html
     }
 
     /// 后台预热快照：最低优先级、去重、数量有上限。
@@ -223,7 +250,7 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     private func start(_ request: HTMLRequest, on worker: Worker) {
         request.workerID = worker.id
         worker.requestKey = request.key
-        let remaining = request.waiters.values.map { $0.deadline.timeIntervalSinceNow }.max() ?? 15
+        let remaining = request.waiters.values.map { $0.deadline.timeIntervalSinceNow }.max() ?? 20
         let navigation = worker.webView.load(URLRequest(
             url: request.url,
             cachePolicy: .useProtocolCachePolicy,

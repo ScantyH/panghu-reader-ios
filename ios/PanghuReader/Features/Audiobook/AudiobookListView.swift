@@ -116,7 +116,7 @@ private struct AudiobookRow: View {
                     if isPlaying {
                         Image(systemName: "waveform")
                             .font(.caption)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.primary)
                     }
                 }
                 Text("\(book.author.isEmpty ? "未知作者" : book.author) · 共 \(book.episodes.count) 集 · 已下载 \(book.episodes.filter { $0.isDownloaded }.count) 集")

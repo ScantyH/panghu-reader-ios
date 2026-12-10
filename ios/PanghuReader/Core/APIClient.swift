@@ -984,11 +984,22 @@ struct APIClient {
         ], idempotent: true)
     }
 
+    /// 1.9.135：单次调用按孤岛 HTTP 口径 20 秒超时（原默认 15 秒）。
     func paragraphComments(book: Book, index: Int) async throws -> DpCommentsResult {
         try await post("reader3/getParagraphComments", body: [
             "bookUrl": book.bookUrl,
             "index": index,
-        ], idempotent: true)
+        ], timeout: 20, idempotent: true)
+    }
+
+    /// 1.9.135：按 bookSourceUrl 取一份完整书源的密钥（2.0.18 新端点）。
+    /// 后端只回这一份书源的 key；App 拿到后存本地 OfflineSourceVars
+    /// （本地模式同款机制），面板/热评按本地模式链路直拉。密钥永不进
+    /// 日志、不进缓存文件，只进 UserDefaults 的书源变量表。
+    func bookSourceKey(url: String) async throws -> BookSourceKeyResult {
+        try await post("reader3/getBookSourceKey", body: [
+            "bookSourceUrl": url,
+        ], timeout: 10, idempotent: true)
     }
 
     /// 整章热评批量接口：一次请求带回全部段的热评首条。

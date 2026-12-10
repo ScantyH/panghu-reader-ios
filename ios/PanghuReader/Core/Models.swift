@@ -49,6 +49,14 @@ struct BookSourceLite: Decodable {
     var requiresKey: Bool = false
 }
 
+/// POST /reader3/getBookSourceKey 的返回（2.0.18）：只回这一份书源的密钥。
+/// hasKey 为 false 或 key 为空时 App 不写本地变量、不覆盖已有密钥。
+struct BookSourceKeyResult: Decodable {
+    var bookSourceUrl: String = ""
+    var hasKey: Bool = false
+    var key: String = ""
+}
+
 /// 书源密钥检测结果（getBookSourceLite 里 keyCheck 的形态；
 /// 后端 _keyCheck 是 {valid, message, checkedAt: 毫秒时间戳}）。
 struct BookSourceKeyCheck: Decodable {

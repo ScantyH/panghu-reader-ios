@@ -134,7 +134,7 @@ struct SourceImportPreview: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: selected.contains(row.id) ? "checkmark.square.fill" : "square")
-                                    .foregroundStyle(selected.contains(row.id) ? Color.accentColor : Color.secondary)
+                                    .foregroundStyle(selected.contains(row.id) ? Color.primary : Color.secondary)
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
                                         Text(row.name).font(.subheadline).lineLimit(1)

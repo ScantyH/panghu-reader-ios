@@ -41,7 +41,7 @@ struct LocalSourceBatchView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: selected.contains(source.bookSourceUrl) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected.contains(source.bookSourceUrl) ? Color.accentColor : Color.secondary)
+                                    .foregroundStyle(selected.contains(source.bookSourceUrl) ? Color.primary : Color.secondary)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(source.name).font(.subheadline).lineLimit(1)
                                     Text(source.group.isEmpty ? "未分组" : source.group)

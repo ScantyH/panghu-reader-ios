@@ -182,20 +182,25 @@ enum ReaderCache {
     /// 空缓存挡住、气泡一直不出；5 分钟后重进即重拉，找回段评。
     /// 后端段评异步生成也不怕漏：章内 30 秒延迟重试会再拉一次（见
     /// refreshParagraphComments 的 forceRefresh），重进本章最多 5 分钟
-    /// 拉一次，不会高频打后端。非空结果 24 小时，过期后后台静默刷新、
-    /// 先显示旧缓存。
+    /// 拉一次，不会高频打后端。非空结果 30 秒（1.9.135 孤岛口径，原 24 小时），
+    /// 过期后后台静默刷新、先显示旧缓存。
+    /// 1.9.135：评论缓存改孤岛口径——声明式默认 30 秒（cay.http 默认
+    /// 0–300 秒，默认 300 秒见 panelTTL/rawPanelTTL）。过期即 SWR：
+    /// 先显示旧缓存、再后台刷新（调用方按 isFresh() 判断，见
+    /// fetchDPData/fetchHotData/localPanelComments），不靠长 TTL 认旧缓存。
     static let dpEmptyTTL: TimeInterval = 300
     /// 1.9.95：评论拉取失败后的延迟重试间隔（模板口径 30 秒）——
     /// 段评空结果重试与热评/本章说失败重试共用，每章 + 每份指纹最多一次。
-    /// TTL 本身不动：24 小时新鲜度是秒开认旧缓存的前提，缩短会多打
-    /// 后端；SWR 靠“过期先显示旧缓存、再后台刷新”实现，不靠短 TTL。
+    /// TTL 本身已改 30 秒：SWR 靠“过期先显示旧缓存、再后台刷新”实现。
     static let commentFailureRetryDelay: TimeInterval = 30
-    static let dpTTL: TimeInterval = 24 * 3600
-    /// PF-19：神评/讨论缓存 TTL 24 小时，过期后后台静默刷新、先显示旧缓存。
-    static let discussionsTTL: TimeInterval = 24 * 3600
+    static let dpTTL: TimeInterval = 30
+    /// PF-19：神评/讨论缓存 TTL 30 秒（1.9.135 孤岛口径），过期后后台
+    /// 静默刷新、先显示旧缓存。
+    static let discussionsTTL: TimeInterval = 30
     /// 面板展示缓存与本地 raw 首屏缓存的 TTL；过期后刷新，失败时可用旧值兜底。
-    static let panelTTL: TimeInterval = 24 * 3600
-    static let rawPanelTTL: TimeInterval = 6 * 3600
+    /// 1.9.135：按 cay.http 口径 0–300 秒，默认 300 秒。
+    static let panelTTL: TimeInterval = 300
+    static let rawPanelTTL: TimeInterval = 300
     static let rawChapterTTL: TimeInterval = 7 * 24 * 3600
 
     /// PF-18/PF-19：段评缓存条目（含写入时间，供调用方判断新鲜度）。
@@ -213,7 +218,7 @@ enum ReaderCache {
     }
 
     /// 热评/讨论缓存条目。complete=false 表示有段失败/html-only/不支持，
-    /// 只能作部分结果展示，不能冒充新鲜精确 Top-3，也不能按 24h 新鲜缓存。
+    /// 只能作部分结果展示，不能冒充新鲜精确 Top-3，也不能按 30 秒新鲜缓存。
     struct DiscussionsCacheEntry {
         let discussions: [ParagraphDiscussion]
         let savedAt: TimeInterval

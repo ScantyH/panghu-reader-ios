@@ -172,11 +172,15 @@ final class PopGestureGuardController: UIViewController, UIGestureRecognizerDele
         // 只有 delegate 仍是自己时才动，避免把另一只守卫的设置盖掉；
         // 原 delegate 没记过（后挂的第二只守卫）时不置空，等它析构后
         // 弱引用自动失效，先挂的守卫会恢复。
-        if (gesture.delegate as AnyObject?) === (self as AnyObject),
-           let originalDelegate {
-            gesture.delegate = originalDelegate
+        // 1.9.135 加固：isEnabled = true 也只在 delegate 仍是自己时才
+        // 恢复——两只守卫同时挂着时，任一只 disappear 都无条件重开会把
+        // 手势放回，盖掉另一只守卫的禁用。
+        if (gesture.delegate as AnyObject?) === (self as AnyObject) {
+            if let originalDelegate {
+                gesture.delegate = originalDelegate
+            }
+            gesture.isEnabled = true
         }
-        gesture.isEnabled = true
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

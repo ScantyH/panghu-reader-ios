@@ -72,17 +72,17 @@ struct ContinueWatchingCard: View {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.12))
+                        .fill(Color.primary.opacity(0.12))
                         .frame(width: 52, height: 52)
                     Image(systemName: "film")
                         .font(.title2)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Color.primary)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text("继续看")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.primary)
                         Text(series.title)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
@@ -95,7 +95,7 @@ struct ContinueWatchingCard: View {
                 }
                 Spacer()
                 Image(systemName: "play.fill")
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.primary)
             }
             .padding(12)
             .background(palette.cardFill,

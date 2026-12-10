@@ -68,7 +68,7 @@ struct PanghuReaderApp: App {
             .environmentObject(session)
             .environment(\.appPalette, appPalette)
             .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
-            .tint(appPalette.accent)
+            .tint(.primary)
             .task {
                 await session.refreshUserInfo()
                 Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }

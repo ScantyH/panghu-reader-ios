@@ -259,7 +259,7 @@ struct BookshelfView: View {
                         Spacer(minLength: 4)
                     }
                     .padding(10)
-                    .background(Color.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 if showShelfSearch {
                     HStack(spacing: 8) {
@@ -393,10 +393,10 @@ struct BookshelfView: View {
                 Image(systemName: icon).font(.system(size: 13, weight: .medium))
                 if viewMode == mode { Text(title).font(.caption2.weight(.medium)) }
             }
-            .foregroundStyle(viewMode == mode ? Color.accentColor : .secondary)
+            .foregroundStyle(viewMode == mode ? Color.primary : .secondary)
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
-            .background(viewMode == mode ? Color.accentColor.opacity(0.14) : Color.clear, in: Capsule())
+            .background(viewMode == mode ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -532,7 +532,7 @@ struct BookshelfView: View {
                 content.overlay(alignment: .topTrailing) {
                     Image(systemName: selected.contains(book.bookUrl) ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
-                        .foregroundStyle(selected.contains(book.bookUrl) ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(selected.contains(book.bookUrl) ? Color.primary : Color.secondary)
                         .background(Circle().fill(Color(uiColor: .systemBackground)).padding(3))
                         .padding(6)
                 }
@@ -1130,7 +1130,7 @@ private struct BookCard: View {
             if book.hasUpdate, !book.latestChapterTitle.isEmpty {
                 Text("最新：\(book.latestChapterTitle)")
                     .font(.caption2)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.primary)
                     .lineLimit(1)
             }
             if book.totalChapterNum > 0 {
@@ -1168,7 +1168,7 @@ private struct BookRow: View {
                 if book.durChapterTime > 0 {
                     Text("已读：\(book.durChapterTitle.isEmpty ? "第 \(book.durChapterIndex + 1) 章" : book.durChapterTitle)")
                         .font(.caption2)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Color.primary)
                         .lineLimit(1)
                 } else {
                     Text(book.totalChapterNum > 0 ? "共 \(book.totalChapterNum) 章" : "章节数待同步")
@@ -1179,7 +1179,7 @@ private struct BookRow: View {
                 if !book.latestChapterTitle.isEmpty {
                     Text("最新：\(book.latestChapterTitle)")
                         .font(.caption2)
-                        .foregroundStyle(book.hasUpdate ? Color.accentColor : .secondary)
+                        .foregroundStyle(book.hasUpdate ? Color.primary : .secondary)
                         .lineLimit(1)
                 }
                 ShelfProgressView(value: book.progressFraction, style: progressStyle).padding(.top, 2)

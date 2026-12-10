@@ -247,7 +247,7 @@ struct ReaderDisplayPanel: View {
         systemFontOptions.filter { UIFont(name: $0.name, size: 12) != nil }
     }
 
-    private let backgrounds: [ReaderTheme] = [.paper, .paper1, .paper2, .mist, .leaf, .white, .green, .gray, .lilac, .dark, .parchment, .flax, .landscape, .inkwash, .blackboard, .kraft, .jade, .linen, .plum]
+    private let backgrounds: [ReaderTheme] = ReaderTheme.allCases
     /// 1.9.97 第一批 slide/fade/none；1.9.101 第二批 fold/vertical/ripple，
     /// 九种翻页方式齐了（模板 Cay 的 pageMode 九种同款）。
     private let turnModes: [(id: String, title: String, icon: String)] = [
@@ -489,7 +489,7 @@ struct ReaderDisplayPanel: View {
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05), in: Capsule())
+                .background(active ? Color.primary.opacity(0.18) : Color.primary.opacity(0.05), in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -571,7 +571,7 @@ struct ReaderDisplayPanel: View {
                             .foregroundStyle(.primary)
                             .padding(4)
                     }
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(customBackground ? Color.accentColor : Color.clear, lineWidth: 2))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(customBackground ? Color.primary : Color.clear, lineWidth: 2))
                 }
                 .buttonStyle(.plain)
                 // 无图时禁用（TH-M4）：没上传过图点它会亮起选中态、实际仍显示主题背景，
@@ -783,7 +783,7 @@ struct ReaderDisplayPanel: View {
                 Text("\(Int(firstLineIndent)) 字").font(.caption).foregroundStyle(.secondary)
             }
             Slider(value: $firstLineIndent, in: 0...2, step: 1)
-                .tint(.accentColor)
+                .tint(.primary)
         }
     }
 
@@ -796,7 +796,7 @@ struct ReaderDisplayPanel: View {
             }
             .font(.subheadline)
             Slider(value: $titleScale, in: 1.0...1.8, step: 0.05)
-                .tint(.accentColor)
+                .tint(.primary)
 
             Divider().overlay(Color.primary.opacity(0.08))
 
@@ -872,7 +872,7 @@ struct ReaderDisplayPanel: View {
                 Text(display).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             Slider(value: value, in: range)
-                .tint(.accentColor)
+                .tint(.primary)
         }
     }
 
@@ -888,10 +888,10 @@ struct ReaderDisplayPanel: View {
                             Image(systemName: mode.icon).font(.system(size: 19, weight: .medium))
                             Text(mode.title).font(.system(size: 10))
                         }
-                        .foregroundStyle(turnMode == mode.id ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(turnMode == mode.id ? Color.primary : Color.secondary)
                         .frame(maxWidth: .infinity)
                         .frame(height: 58)
-                        .background(turnMode == mode.id ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+                        .background(turnMode == mode.id ? Color.primary.opacity(0.18) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
                     }
                     .buttonStyle(.plain)
                 }

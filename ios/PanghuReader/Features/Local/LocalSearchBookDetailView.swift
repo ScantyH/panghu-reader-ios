@@ -91,7 +91,7 @@ struct LocalSearchBookDetailView: View {
                     .padding(.vertical, 11)
             }
             .buttonStyle(.bordered)
-            .tint(shelfBook == nil ? .accentColor : .secondary)
+            .tint(shelfBook == nil ? .primary : .secondary)
 
             Button {
                 dismiss()

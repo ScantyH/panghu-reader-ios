@@ -250,7 +250,7 @@ struct LocalRssView: View {
                 .font(.caption)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(selectedGroup == value ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                .background(selectedGroup == value ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
                 .foregroundStyle(selectedGroup == value ? Color.white : Color.secondary)
         }
         .buttonStyle(.plain)
@@ -320,7 +320,7 @@ struct LocalRssView: View {
                         } label: {
                             HStack(alignment: .top, spacing: 8) {
                                 Circle()
-                                    .fill(readStore.isRead(article.link) ? Color.clear : Color.accentColor)
+                                    .fill(readStore.isRead(article.link) ? Color.clear : Color.primary)
                                     .frame(width: 6, height: 6)
                                     .padding(.top, 7)
                                 VStack(alignment: .leading, spacing: 4) {

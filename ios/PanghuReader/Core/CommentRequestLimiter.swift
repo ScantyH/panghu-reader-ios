@@ -1,11 +1,13 @@
 import Foundation
 
 /// 全局评论请求限流：当前章、查看全部、预加载共用同一上限，
-/// 避免三处各开 4 并发叠加成 12 个面板请求。等待者按优先级调度，
+/// 避免三处各开并发叠加成一堆面板请求。等待者按优先级调度，
 /// 取消时从队列移除，不占用名额。
+/// 1.9.135：面板直拉改走 URLSession，不再受 2 个 WKWebView worker 限制，
+/// 上限从 4 放到 8（与 fetchHotFirsts 每批 8 段对齐），一章热评一批并行出。
 @MainActor
 final class CommentRequestLimiter {
-    static let shared = CommentRequestLimiter(limit: 4)
+    static let shared = CommentRequestLimiter(limit: 8)
 
     private let limit: Int
     private var active = 0
