@@ -51,6 +51,10 @@ protocol ReaderDataProvider: AnyObject {
                                tab: String, sort: String, panelURLHint: String?,
                                forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult
     func commentReplies(index: Int, paragraph: Int, rootReviewId: String, page: Int) async throws -> DpRepliesResult
+    /// 四组互动的本章说/作者说预留组（孤岛 chapter/authorNote）：
+    /// 后端新接口未到前默认实现返回空，单项失败留空、不阻塞整章；
+    /// 接口到位后在具体 provider 里实现，ReaderView 不再改。
+    func chapterInteraction(index: Int) async -> ChapterInteractionResult
     func mediaURL(_ src: String) -> URL?
     func dpPageURL(panelURL: String, theme: String, background: String) -> URL?
 
@@ -73,6 +77,10 @@ extension ReaderDataProvider {
 
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult {
         throw ReaderProviderError.unsupported
+    }
+
+    func chapterInteraction(index: Int) async -> ChapterInteractionResult {
+        .empty
     }
 
     /// 兼容既有调用点的默认不强制刷新；需要绕过 raw 面板缓存时显式传 true。
@@ -414,7 +422,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         let signedURL = signedPanelPageURL(from: url) ?? pageURL
         var parsed: LocalDpPanelParser.ParsedPanel?
         if !Task.isCancelled,
-           let directHTML = await DpWebPrefetcher.fetchHTMLDirectly(url: signedURL) {
+           let directHTML = await DpWebPrefetcher.fetchHTMLDirectly(url: signedURL, cacheTTL: forceRefresh ? 0 : nil) {
             parsed = await parse(directHTML)
         }
         if parsed == nil, !Task.isCancelled {
@@ -595,10 +603,12 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                     if !trimmed.isEmpty, !titles.contains(trimmed) { titles.append(trimmed) }
                 }
             }
+            let images = reviewJSONImages(item)
+            let audio = reviewJSONString(item["Audio"] ?? item["audio"] ?? item["AudioUrl"] ?? item["audioUrl"])
             return DpReply(
                 id: rawID.isEmpty
                     ? DpComment.stableID(user: user.isEmpty ? "书友" : user, content: content,
-                                         time: time, floor: floor, images: [], audio: "")
+                                         time: time, floor: floor, images: images, audio: audio)
                     : rawID,
                 user: user.isEmpty ? "书友" : user,
                 avatar: reviewJSONString(item["UserHeadIcon"] ?? item["HeadIcon"] ?? item["Avatar"] ?? item["UserAvatar"]),
@@ -607,7 +617,20 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                 agree: max(0, reviewJSONInt(item["AgreeAmount"] ?? item["agree"] ?? item["LikeCount"]) ?? 0),
                 time: time,
                 floor: floor,
-                titles: Array(titles.prefix(2))
+                titles: Array(titles.prefix(2)),
+                isAuthor: reviewJSONBool(item["IsAuthor"] ?? item["isAuthor"] ?? item["AuthorFlag"]),
+                replyTo: reviewJSONString(item["ReplyTo"] ?? item["replyTo"] ?? item["ReplyToUser"]
+                    ?? item["ReplyUserName"] ?? item["RefferUserName"])
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                timeText: reviewJSONString(item["TimeText"] ?? item["timeText"] ?? item["CreateTimeText"])
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                location: reviewJSONString(item["Location"] ?? item["location"] ?? item["IpLocation"] ?? item["Area"])
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                ip: reviewJSONString(item["Ip"] ?? item["ip"] ?? item["IP"]),
+                images: images,
+                audio: audio,
+                audioTime: max(0, reviewJSONInt(item["AudioTime"] ?? item["audioTime"]
+                    ?? item["Duration"] ?? item["AudioDuration"]) ?? 0)
             )
         }
         let slice = Array(replies.prefix(pageSize))
@@ -616,6 +639,38 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             total: max(total, replies.count),
             hasMore: page * pageSize < max(total, replies.count)
         )
+    }
+
+    private func reviewJSONBool(_ value: Any?) -> Bool {
+        switch value {
+        case let bool as Bool: return bool
+        case let number as NSNumber: return number.doubleValue != 0
+        case let string as String:
+            return ["true", "1", "yes", "y"].contains(
+                string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        default: return false
+        }
+    }
+
+    private func reviewJSONImages(_ item: [String: Any]) -> [String] {
+        var images: [String] = []
+        for key in ["Images", "images", "ImageList", "imageList", "Pics", "pics"] {
+            for raw in (item[key] as? [Any]) ?? [] {
+                let value: String
+                if let dict = raw as? [String: Any] {
+                    value = reviewJSONString(dict["Url"] ?? dict["url"] ?? dict["Src"] ?? dict["src"])
+                } else {
+                    value = reviewJSONString(raw)
+                }
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, !images.contains(trimmed) { images.append(trimmed) }
+            }
+        }
+        for key in ["Image", "image", "Img", "img", "Pic", "pic"] {
+            let trimmed = reviewJSONString(item[key]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !images.contains(trimmed) { images.append(trimmed) }
+        }
+        return images
     }
 
     /// 回复 JSON 取值小工具（与 LocalDpPanelParser 同款钳制口径，数字/字符串都认）。

@@ -58,7 +58,7 @@ enum NativeRuleSearch {
             }
         }
 
-        guard let (data, http) = try? await SourceHTTP.fetch(request) else { return nil }
+        guard let (data, http) = try? await SourceHTTP.fetch(request, cacheTTL: options.cacheTTL, charset: options.charset) else { return nil }
         let mime = http.value(forHTTPHeaderField: "Content-Type")
         guard let text = SourceHTTP.decode(data, charset: options.charset, contentType: mime),
               text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{")

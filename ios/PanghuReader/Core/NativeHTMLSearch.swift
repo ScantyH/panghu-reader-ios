@@ -46,7 +46,7 @@ enum NativeHTMLSearch {
                 request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             }
         }
-        guard let (data, http) = try? await SourceHTTP.fetch(request) else { return nil }
+        guard let (data, http) = try? await SourceHTTP.fetch(request, cacheTTL: options.cacheTTL, charset: options.charset) else { return nil }
         let mime = http.value(forHTTPHeaderField: "Content-Type")
         guard let html = SourceHTTP.decode(data, charset: options.charset, contentType: mime) else { return nil }
 

@@ -3,19 +3,55 @@ import WebKit
 
 /// 全 App 可清理缓存的总量与上限管理。
 ///
-/// 统计范围：阅读正文 / 段评标记 / 本章说评论 / 目录缓存 + URL 图片缓存。
-/// 自定义阅读背景、本地头像等用户数据在 Application Support，不计入也不会被清除。
+/// 三分类（孤岛口径，组内保留胖虎细分）：
+/// - 图片与请求：URLCache + 封面磁盘缓存 + 神评卡原图 + 请求层短缓存；
+/// - 正文与互动：正文 / 段评·本章说 / 排版产物 / 目录·其它；
+/// - 音频：已下载有声书集（可重新下载）；本地导入集是用户数据不计。
+/// 自定义阅读背景、本地头像、本地书等用户数据不计入也不会被清除。
 enum AppCache {
     struct Usage {
         var chapterBytes: Int64 = 0
         var commentBytes: Int64 = 0
+        /// 图片与请求组总量（URLCache+封面+卡图+短缓存）。
         var imageBytes: Int64 = 0
         var otherBytes: Int64 = 0
         /// 1.9.144 B：排版产物（页范围+卡位图，子限 300MB）。
         var layoutBytes: Int64 = 0
+        /// 已下载音频（本地导入不计）。
+        var audioBytes: Int64 = 0
+        // 图片与请求组细分（展示用，已含在 imageBytes 里）。
+        var coverBytes: Int64 = 0
+        var cardImageBytes: Int64 = 0
+        var httpCacheBytes: Int64 = 0
+        var urlCacheBytes: Int64 = 0
 
+        var imageAndRequestBytes: Int64 { imageBytes }
+        var textAndInteractionBytes: Int64 {
+            chapterBytes + commentBytes + layoutBytes + otherBytes
+        }
         var totalBytes: Int64 {
-            chapterBytes + commentBytes + imageBytes + otherBytes + layoutBytes
+            textAndInteractionBytes + imageBytes + audioBytes
+        }
+    }
+
+    enum Category: String, CaseIterable, Identifiable {
+        case imageAndRequest
+        case textAndInteraction
+        case audio
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .imageAndRequest: return "图片与请求"
+            case .textAndInteraction: return "正文与互动"
+            case .audio: return "音频"
+            }
+        }
+        func bytes(in usage: Usage) -> Int64 {
+            switch self {
+            case .imageAndRequest: return usage.imageAndRequestBytes
+            case .textAndInteraction: return usage.textAndInteractionBytes
+            case .audio: return usage.audioBytes
+            }
         }
     }
 
@@ -94,28 +130,69 @@ enum AppCache {
         UserDefaults.standard.set(date.timeIntervalSince1970, forKey: scanTimestampKey)
     }
 
-    static func usage() -> Usage {
+    static func usage() async -> Usage {
         let classified = ReaderCache.classifiedBytes()
+        let urlCache = max(0, Int64(URLCache.shared.currentDiskUsage))
+        let cover = CoverCache.diskBytes()
+        let http = await SourceHTTPCache.shared.currentBytes()
+        let audio = await MainActor.run { AudiobookStore.shared.downloadedAudioBytes }
         return Usage(
             chapterBytes: classified.chapter,
             commentBytes: classified.dp + classified.comments,
-            imageBytes: max(0, Int64(URLCache.shared.currentDiskUsage)),
+            imageBytes: urlCache + cover + classified.cardImages + http,
             otherBytes: classified.toc + classified.other,
-            layoutBytes: classified.layout
+            layoutBytes: classified.layout,
+            audioBytes: audio,
+            coverBytes: cover,
+            cardImageBytes: classified.cardImages,
+            httpCacheBytes: http,
+            urlCacheBytes: urlCache
         )
     }
 
-    /// 清除本 App 的全部可清理缓存，返回清除前的大小。
+    /// 按三分类单独清理，互不误伤；返回清除前该组大小。
     @discardableResult
-    static func clearAll() -> Int64 {
-        let before = usage().totalBytes
-        ReaderCache.clear()
-        readerBytesStore.set(0)
-        URLCache.shared.removeAllCachedResponses()
-        WKWebsiteDataStore.default().removeData(
-            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-            modifiedSince: .distantPast
-        ) {}
+    static func clearCategory(_ category: Category) async -> Int64 {
+        let before = category.bytes(in: await usage())
+        switch category {
+        case .imageAndRequest:
+            URLCache.shared.removeAllCachedResponses()
+            _ = ReaderCache.clearAllCardImages()
+            await SourceHTTPCache.shared.clear()
+            await MainActor.run { CoverCache.shared.clearAll() }
+            // 只清网页磁盘/内存缓存，不动 Cookie/登录态（旧 clearAll
+            // 全清会把本地书源登录一起清掉，这里收窄）。
+            await WKWebsiteDataStore.default().removeData(
+                ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache],
+                modifiedSince: .distantPast
+            )
+            resetReaderBytesCache()
+        case .textAndInteraction:
+            ReaderCache.clearTextAndInteraction()
+            readerBytesStore.set(nil)
+        case .audio:
+            await MainActor.run { _ = AudiobookStore.shared.clearDownloadedAudio() }
+        }
+        markScanned(Date())
+        return before
+    }
+
+    /// 只清排版产物（正文与互动组内的单独入口，可重算）。
+    static func clearLayoutOnly() {
+        ReaderCache.clearLayoutOnly()
+        readerBytesStore.set(nil)
+        markScanned(Date())
+    }
+
+    /// 清除本 App 的全部可清理缓存（三组全清），返回清除前的大小。
+    /// 本地导入音频、本地书、自定义背景/头像等用户数据不删。
+    @discardableResult
+    static func clearAll() async -> Int64 {
+        let before = await usage().totalBytes
+        for category in Category.allCases {
+            _ = await clearCategory(category)
+        }
+        readerBytesStore.set(nil)
         markScanned(Date())
         return before
     }
@@ -131,6 +208,8 @@ enum AppCache {
     }
 
     /// 超过上限时：先按修改时间删最旧的阅读缓存，再清图片/网络缓存，最后继续删阅读缓存。
+    /// 上限只约束阅读缓存+URLCache：已下载音频是用户主动下载、封面有
+    /// 自己的 LRU 上限，都不参与自动逐出（存储页手动清）。
     /// 总量用增量维护的缓存值，不再每次列目录（PF-26）；逐出量由 evictOldest
     /// 内部报回增量，缓存值始终与磁盘一致。
     static func enforceLimit() {

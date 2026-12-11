@@ -166,7 +166,10 @@ struct DpPanelView: View {
                         theme: theme,
                         palette: resolvedPalette,
                         mediaURL: { provider.mediaURL($0) },
-                        onReplies: (provider.supportsCommentReplies || !comment.replies.isEmpty)
+                        // 孤岛口径：replyCount>0 才建楼中楼区（内嵌回复同理）；
+                        // 0 回复不给可点空入口。
+                        onReplies: ((comment.replyCount > 0 || !comment.replies.isEmpty)
+                            && (provider.supportsCommentReplies || !comment.replies.isEmpty))
                             ? { Task { await toggleReplies(comment) } }
                             : nil
                     )
@@ -278,6 +281,7 @@ struct DpPanelView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Text(reply.user).font(.caption2.weight(.semibold))
+                            if reply.isAuthor { authorBadge }
                             ForEach(reply.titles, id: \.self) { title in
                                 Text(title).font(.system(size: 9)).padding(.horizontal, 4)
                                     .background(resolvedPalette.text.opacity(0.1), in: Capsule())
@@ -290,10 +294,35 @@ struct DpPanelView: View {
                             .font(.system(size: 10))
                             .foregroundStyle(resolvedPalette.secondaryText)
                         }
-                        if !reply.quote.isEmpty {
-                            Text("「\(reply.quote)」").font(.caption2).foregroundStyle(resolvedPalette.secondaryText).lineLimit(2)
+                        if !reply.replyTo.isEmpty {
+                            Text("回复 @\(reply.replyTo)")
+                                .font(.caption2).foregroundStyle(resolvedPalette.accent)
                         }
-                        Text(reply.content.isEmpty ? "[空回复]" : reply.content).font(.footnote).foregroundStyle(resolvedPalette.text)
+                        if !reply.quote.isEmpty {
+                            Text("「\(DpEmojiText.convert(reply.quote))」").font(.caption2).foregroundStyle(resolvedPalette.secondaryText).lineLimit(2)
+                        }
+                        Text(reply.displayText).font(.footnote).foregroundStyle(resolvedPalette.text)
+                        if !reply.images.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(Array(reply.images.enumerated()), id: \.offset) { _, image in
+                                        AsyncImage(url: provider.mediaURL(image)) { phase in
+                                            if let image = phase.image {
+                                                image.resizable().scaledToFill()
+                                            } else {
+                                                resolvedPalette.text.opacity(0.06)
+                                            }
+                                        }
+                                        .frame(width: 96, height: 76)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+                                }
+                            }
+                        }
+                        if !reply.audio.isEmpty, let url = provider.mediaURL(reply.audio) {
+                            DpAudioButton(url: url, seconds: reply.audioTime, tint: resolvedPalette.accent)
+                        }
+                        replyMeta(reply)
                     }
                     .padding(.vertical, 4)
                 }
@@ -309,6 +338,27 @@ struct DpPanelView: View {
         }
         .padding(.leading, 34)
         .padding(.vertical, 4)
+    }
+
+    private var authorBadge: some View {
+        Text("作者")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(resolvedPalette.accent)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+    }
+
+    @ViewBuilder
+    private func replyMeta(_ reply: DpReply) -> some View {
+        let parts = [reply.displayLocation,
+                     reply.timeText.isEmpty ? DpCommentCard.timeText(reply.time) : reply.timeText]
+            .filter { !$0.isEmpty }
+        if !parts.isEmpty {
+            Text(parts.joined(separator: " · "))
+                .font(.system(size: 10))
+                .foregroundStyle(resolvedPalette.secondaryText)
+        }
     }
 
     // MARK: - 数据
@@ -495,6 +545,14 @@ struct DpCommentCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(comment.user).font(.caption.weight(.semibold))
+                        if comment.isAuthor {
+                            Text("作者")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(resolvedPalette.accent)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+                        }
                         ForEach(Array(comment.titles.enumerated()), id: \.offset) { _, title in
                             Text(title)
                                 .font(.system(size: 9))
@@ -505,9 +563,12 @@ struct DpCommentCard: View {
                     }
                     HStack(spacing: 4) {
                         if comment.floor > 0 { Text("第 \(comment.floor) 楼 · ") }
-                        Text(comment.ip)
-                        if !comment.ip.isEmpty { Text("·") }
-                        Text(Self.timeText(comment.time))
+                        if !comment.displayLocation.isEmpty {
+                            Text(comment.displayLocation)
+                            Text("·")
+                        }
+                        // timeText 非空优先（上游格式化文字），否则按 time 算。
+                        Text(comment.timeText.isEmpty ? Self.timeText(comment.time) : comment.timeText)
                     }
                     .font(.system(size: 10))
                     .foregroundStyle(resolvedPalette.secondaryText)
@@ -515,6 +576,17 @@ struct DpCommentCard: View {
                 Spacer()
             }
 
+            if !comment.replyTo.isEmpty {
+                Text("回复 @\(comment.replyTo)")
+                    .font(.caption2)
+                    .foregroundStyle(resolvedPalette.accent)
+            }
+            if !comment.quote.isEmpty {
+                Text("「\(DpEmojiText.convert(comment.quote))」")
+                    .font(.caption2)
+                    .foregroundStyle(resolvedPalette.secondaryText)
+                    .lineLimit(2)
+            }
             Text(comment.displayText)
                 .font(.callout)
                 .foregroundStyle(resolvedPalette.text)
@@ -586,7 +658,7 @@ struct DpCommentCard: View {
         .clipShape(Circle())
     }
 
-    private static func timeText(_ stamp: Int) -> String {
+    static func timeText(_ stamp: Int) -> String {
         guard stamp > 0 else { return "" }
         let seconds = stamp > 10_000_000_000 ? Double(stamp) / 1000 : Double(stamp)
         return SharedDateFormatters.relativeDayTime(Date(timeIntervalSince1970: seconds))

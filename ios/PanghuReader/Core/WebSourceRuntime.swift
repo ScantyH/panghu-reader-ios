@@ -404,7 +404,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
                 request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             }
         }
-        guard let (data, http) = try? await SourceHTTP.fetch(request) else { return nil }
+        guard let (data, http) = try? await SourceHTTP.fetch(request, cacheTTL: 0) else { return nil }
         let mime = http.value(forHTTPHeaderField: "Content-Type")
         return SourceHTTP.decode(data, charset: "", contentType: mime) ?? LocalLibrary.decodeText(data)
     }

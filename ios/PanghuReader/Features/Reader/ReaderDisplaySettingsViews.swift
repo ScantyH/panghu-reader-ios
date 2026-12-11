@@ -1134,6 +1134,9 @@ struct ReaderScreenPanel: View {
     @AppStorage("reader.menu.settings") private var menuShowSettings = true
     @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = true
     @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
+    /// 评论交付：默认关=正文先上屏、评论齐了只重排一次；
+    /// 开=正文等评论组齐了再显示（失败留空、最多等 3 秒）。
+    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = false
 
     var body: some View {
         // 阶段 B：弃系统 Form（白卡 + 黑开关，与外观两套皮），改与
@@ -1216,6 +1219,15 @@ struct ReaderScreenPanel: View {
                     }
                 }
                 .font(.subheadline)
+            }
+
+            ReaderSheetSection(
+                title: "评论",
+                palette: palette,
+                footer: "关：正文先上屏，段评/热评齐了只重排一次。开：正文等评论齐了再显示，单项失败留空、最多等 3 秒。已缓存章两种都同帧显示。"
+            ) {
+                Toggle("评论齐了再显示", isOn: $commentsWaitAll)
+                    .font(.subheadline)
             }
 
             ReaderSheetSection(

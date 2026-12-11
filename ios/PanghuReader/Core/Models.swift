@@ -120,6 +120,21 @@ extension KeyedDecodingContainer {
         return nil
     }
 
+    /// 布尔宽容解析：Bool / 数字（非 0 为真）/ 字符串（true/1/yes）都认，
+    /// 旧后端不返回该字段时为 nil（调用方按 false/空处理，不造假）。
+    func flexBool(_ key: Key) -> Bool? {
+        if let value = try? decodeIfPresent(Bool.self, forKey: key) { return value }
+        if let value = flexInt(key) { return value != 0 }
+        if let value = try? decodeIfPresent(String.self, forKey: key) {
+            switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1", "yes", "y": return true
+            case "false", "0", "no", "n", "": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+
     func flexString(_ key: Key) -> String? {
         if let value = try? decodeIfPresent(String.self, forKey: key) { return value }
         if let value = try? decodeIfPresent(Int.self, forKey: key) { return String(value) }
@@ -831,14 +846,21 @@ struct DpMarker: Identifiable, Codable, Hashable {
     let count: Int
     /// 本地书源的段评网页地址；后端返回的 marker 没有这个字段。
     let url: String?
+    /// 该段是否有热评（孤岛 paragraphCounts.hot）；旧后端不返回为 false。
+    let hot: Bool
+    /// 段落哈希 key（孤岛 paragraphCounts.key，列表请求用它定位段）；
+    /// 旧后端不返回为 nil，不强转整数、不造假。
+    let key: String?
     var id: Int { paragraph }
 
-    enum CodingKeys: String, CodingKey { case paragraph, count, url }
+    enum CodingKeys: String, CodingKey { case paragraph, count, url, hot, key }
 
-    init(paragraph: Int, count: Int, url: String? = nil) {
+    init(paragraph: Int, count: Int, url: String? = nil, hot: Bool = false, key: String? = nil) {
         self.paragraph = paragraph
         self.count = count
         self.url = url
+        self.hot = hot
+        self.key = key
     }
 
     init(from decoder: Decoder) throws {
@@ -846,6 +868,9 @@ struct DpMarker: Identifiable, Codable, Hashable {
         paragraph = container.flexInt(.paragraph) ?? 0
         count = container.flexInt(.count) ?? 0
         url = try? container.decodeIfPresent(String.self, forKey: .url)
+        hot = container.flexBool(.hot) ?? false
+        let rawKey = container.flexString(.key)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        key = (rawKey?.isEmpty == true) ? nil : rawKey
     }
 
     func encode(to encoder: Encoder) throws {
@@ -853,6 +878,8 @@ struct DpMarker: Identifiable, Codable, Hashable {
         try container.encode(paragraph, forKey: .paragraph)
         try container.encode(count, forKey: .count)
         try container.encodeIfPresent(url, forKey: .url)
+        if hot { try container.encode(true, forKey: .hot) }
+        try container.encodeIfPresent(key, forKey: .key)
     }
 }
 
@@ -929,10 +956,19 @@ struct DpComment: Identifiable, Codable, Hashable {
     let titles: [String]
     /// 本地面板首屏若内嵌楼中楼则保留；后端评论通常为空，回复走接口。
     let replies: [DpReply]
+    /// 是否作者本人（孤岛 isAuthor）；旧后端不返回为 false，不猜。
+    let isAuthor: Bool
+    /// 回复对象用户名（孤岛 replyTo，是用户名不是 id）；无为 ""。
+    let replyTo: String
+    /// 上游格式化时间文字（孤岛 timeText）；非空时展示优先于 time。
+    let timeText: String
+    /// 地区（孤岛 location）；与 ip 并存，展示取 location 优先、ip 兜底。
+    let location: String
 
     enum CodingKeys: String, CodingKey {
         case id, user, avatar, content, quote, agree, disagree, ip, time
-        case images, audio, audioTime, floor, replyCount, titles, replies
+        case images, audio, audioTime, audioDuration, floor, replyCount, titles, replies
+        case isAuthor, authorFlag, replyTo, replyToUser, timeText, location
     }
 
     init(from decoder: Decoder) throws {
@@ -942,7 +978,16 @@ struct DpComment: Identifiable, Codable, Hashable {
         let decodedContent = container.flexString(.content) ?? ""
         let decodedQuote = container.flexString(.quote) ?? ""
         let decodedTime = min(max(0, container.flexTime(.time) ?? 0), 253_402_300_799_000)
-        let decodedImages = (try? container.decodeIfPresent([String].self, forKey: .images)) ?? []
+        // images 可能是 URL 数组也可能是单串（孤岛字段面），两种都认。
+        let decodedImages: [String]
+        if let list = try? container.decodeIfPresent([String].self, forKey: .images) {
+            decodedImages = list
+        } else if let single = container.flexString(.images),
+                  !single.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            decodedImages = [single]
+        } else {
+            decodedImages = []
+        }
         let decodedAudio = container.flexString(.audio) ?? ""
         let decodedFloor = max(0, container.flexInt(.floor) ?? 0)
         let decodedID = container.flexString(.id)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -960,18 +1005,50 @@ struct DpComment: Identifiable, Codable, Hashable {
         time = decodedTime
         images = decodedImages
         audio = decodedAudio
-        audioTime = max(0, container.flexInt(.audioTime) ?? 0)
+        audioTime = max(0, container.flexInt(.audioTime) ?? container.flexInt(.audioDuration) ?? 0)
         floor = decodedFloor
         replyCount = max(0, container.flexInt(.replyCount) ?? 0)
         titles = (try? container.decodeIfPresent([String].self, forKey: .titles)) ?? []
         replies = DpReply.normalized((try? container.decodeIfPresent([DpReply].self, forKey: .replies)) ?? [])
+        isAuthor = container.flexBool(.isAuthor) ?? container.flexBool(.authorFlag) ?? false
+        replyTo = (container.flexString(.replyTo) ?? container.flexString(.replyToUser) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        timeText = (container.flexString(.timeText) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        location = (container.flexString(.location) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(user, forKey: .user)
+        try container.encode(avatar, forKey: .avatar)
+        try container.encode(content, forKey: .content)
+        try container.encode(quote, forKey: .quote)
+        try container.encode(agree, forKey: .agree)
+        try container.encode(disagree, forKey: .disagree)
+        try container.encode(ip, forKey: .ip)
+        try container.encode(time, forKey: .time)
+        try container.encode(images, forKey: .images)
+        try container.encode(audio, forKey: .audio)
+        try container.encode(audioTime, forKey: .audioTime)
+        try container.encode(floor, forKey: .floor)
+        try container.encode(replyCount, forKey: .replyCount)
+        try container.encode(titles, forKey: .titles)
+        try container.encode(replies, forKey: .replies)
+        if isAuthor { try container.encode(true, forKey: .isAuthor) }
+        if !replyTo.isEmpty { try container.encode(replyTo, forKey: .replyTo) }
+        if !timeText.isEmpty { try container.encode(timeText, forKey: .timeText) }
+        if !location.isEmpty { try container.encode(location, forKey: .location) }
     }
 
     /// 本地面板 HTML 解析用：直接用已解析的字段构造（后端 JSON 解码走上面的 init(from:)）。
     init(id: String, user: String, avatar: String, content: String, quote: String,
          agree: Int, disagree: Int, ip: String, time: Int, images: [String],
          audio: String, audioTime: Int, floor: Int, replyCount: Int, titles: [String],
-         replies: [DpReply] = []) {
+         replies: [DpReply] = [], isAuthor: Bool = false, replyTo: String = "",
+         timeText: String = "", location: String = "") {
         self.id = id
         self.user = user
         self.avatar = avatar
@@ -988,7 +1065,154 @@ struct DpComment: Identifiable, Codable, Hashable {
         self.replyCount = replyCount
         self.titles = titles
         self.replies = DpReply.normalized(replies)
+        self.isAuthor = isAuthor
+        self.replyTo = replyTo
+        self.timeText = timeText
+        self.location = location
     }
+
+    /// 展示用地区：location 优先，旧数据只有 ip 时用 ip。
+    var displayLocation: String { location.isEmpty ? ip : location }
+}
+
+/// 评论表情标记转换层（孤岛 emoji 配置的胖虎落点）：pattern 第 1 捕获组
+/// 是表情编号，map 映射文字表情、image 模板映射图片表情（image 优先）。
+/// 起点系 `[fn=N]` 先行：编号与具体表情的对应表上游未给全，未知编号
+/// 显示为「[表情N]」而不是原样露出标记，也不编造具体表情；将来后端/
+/// 书源下发 map/image 时只填配置、不改展示代码。content 是文字，
+/// 不接受 HTML（与孤岛口径一致）。
+struct DpEmojiConfig: Codable, Hashable {
+    var pattern: String = #"\[fn=(\d+)\]"#
+    var map: [String: String] = [:]
+    /// 图片表情模板，`{n}` 占位编号；非空时优先于 map（孤岛口径）。
+    var imageTemplate: String = ""
+
+    static let qidianFn = DpEmojiConfig()
+}
+
+enum DpEmojiText {
+    /// 把文本里的表情标记换成可读文字；图片模板命中时先落为
+    /// 「[表情N]」占位文字（图片渲染层未接前不假装已显示图片，
+    /// 模板地址由 imageURL(for:in:) 供后续图片层取用）。
+    static func convert(_ text: String, config: DpEmojiConfig = .qidianFn) -> String {
+        guard text.contains("[fn=") || !config.map.isEmpty else { return text }
+        guard let regex = try? NSRegularExpression(pattern: config.pattern) else { return text }
+        let ns = text as NSString
+        var result = ""
+        var cursor = 0
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            guard match.numberOfRanges > 1 else { continue }
+            result += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            let code = ns.substring(with: match.range(at: 1))
+            if let mapped = config.map[code], !mapped.isEmpty {
+                result += mapped
+            } else {
+                result += "[表情\(code)]"
+            }
+            cursor = match.range.location + match.range.length
+        }
+        result += ns.substring(from: cursor)
+        return result
+    }
+
+    static func imageURL(forCode code: String, config: DpEmojiConfig = .qidianFn) -> URL? {
+        guard !config.imageTemplate.isEmpty else { return nil }
+        return URL(string: config.imageTemplate.replacingOccurrences(of: "{n}", with: code))
+    }
+}
+
+/// 本章说分页（孤岛 chapter 操作）模型预留：后端新接口未到前不造假
+/// 数据、不占 UI；接口到位后 provider 直接解码这一份。hasMore 判定
+/// 顺序照孤岛：hasMore → !isEnd → 条数×page<total → 非空。
+struct ChapterCommentsPage: Decodable {
+    let comments: [DpComment]
+    let total: Int
+    let page: Int
+    let hasMoreFlag: Bool?
+    let isEnd: Bool?
+    let cursor: String?
+
+    enum CodingKeys: String, CodingKey {
+        case comments, total, page, hasMore, isEnd, cursor
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        comments = DpComment.normalized(
+            (try? container.decodeIfPresent([DpComment].self, forKey: .comments)) ?? [])
+        total = max(0, container.flexInt(.total) ?? 0)
+        page = max(1, container.flexInt(.page) ?? 1)
+        hasMoreFlag = container.flexBool(.hasMore)
+        isEnd = container.flexBool(.isEnd)
+        cursor = container.flexString(.cursor)
+    }
+
+    init(comments: [DpComment] = [], total: Int = 0, page: Int = 1,
+         hasMore: Bool? = nil, isEnd: Bool? = nil, cursor: String? = nil) {
+        self.comments = DpComment.normalized(comments)
+        self.total = max(0, total)
+        self.page = max(1, page)
+        self.hasMoreFlag = hasMore
+        self.isEnd = isEnd
+        self.cursor = cursor
+    }
+
+    var hasMore: Bool {
+        if let hasMoreFlag { return hasMoreFlag }
+        if let isEnd { return !isEnd }
+        if total > 0 { return comments.count * page < total }
+        return !comments.isEmpty
+    }
+}
+
+/// 作者说（孤岛 authorNote）模型预留：text 非空才算有作者说，
+/// time/images/user/avatar 可选；后端接口未到前恒为空、不占位。
+struct AuthorNote: Decodable, Hashable {
+    let text: String
+    let time: Int
+    let timeText: String
+    let images: [String]
+    let user: String
+    let avatar: String
+
+    enum CodingKeys: String, CodingKey { case text, time, timeText, images, user, avatar }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        text = (container.flexString(.text) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        time = max(0, container.flexTime(.time) ?? 0)
+        timeText = (container.flexString(.timeText) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let list = try? container.decodeIfPresent([String].self, forKey: .images) {
+            images = list
+        } else if let single = container.flexString(.images), !single.isEmpty {
+            images = [single]
+        } else {
+            images = []
+        }
+        user = container.flexString(.user) ?? ""
+        avatar = container.flexString(.avatar) ?? ""
+    }
+
+    init(text: String = "", time: Int = 0, timeText: String = "",
+         images: [String] = [], user: String = "", avatar: String = "") {
+        self.text = text
+        self.time = time
+        self.timeText = timeText
+        self.images = images
+        self.user = user
+        self.avatar = avatar
+    }
+
+    var isEmpty: Bool { text.isEmpty }
+}
+
+/// 四组互动里「本章说/作者说」预留组的结果：单项失败留空，
+/// 不阻塞整章交付（孤岛 parallel 口径）。
+struct ChapterInteractionResult {
+    var chapterPage: ChapterCommentsPage? = nil
+    var authorNote: AuthorNote? = nil
+    var authorNoteComments: ChapterCommentsPage? = nil
+    static let empty = ChapterInteractionResult()
 }
 
 struct DpCounts: Decodable, Hashable {
@@ -1078,8 +1302,22 @@ struct DpReply: Identifiable, Codable, Hashable {
     let time: Int
     let floor: Int
     let titles: [String]
+    /// 与父评论同字段面（孤岛 replies）：作者标记/回复对象/时间文字/地区/媒体。
+    /// 旧后端不返回为空/false，不造假。
+    let isAuthor: Bool
+    let replyTo: String
+    let timeText: String
+    let location: String
+    let ip: String
+    let images: [String]
+    let audio: String
+    let audioTime: Int
 
-    enum CodingKeys: String, CodingKey { case id, user, avatar, content, quote, agree, time, floor, titles }
+    enum CodingKeys: String, CodingKey {
+        case id, user, avatar, content, quote, agree, time, floor, titles
+        case isAuthor, authorFlag, replyTo, replyToUser, timeText, location, ip
+        case images, audio, audioTime, audioDuration
+    }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -1102,10 +1340,52 @@ struct DpReply: Identifiable, Codable, Hashable {
         time = decodedTime
         floor = decodedFloor
         titles = (try? container.decodeIfPresent([String].self, forKey: .titles)) ?? []
+        isAuthor = container.flexBool(.isAuthor) ?? container.flexBool(.authorFlag) ?? false
+        replyTo = (container.flexString(.replyTo) ?? container.flexString(.replyToUser) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        timeText = (container.flexString(.timeText) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        location = (container.flexString(.location) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        ip = container.flexString(.ip) ?? ""
+        if let list = try? container.decodeIfPresent([String].self, forKey: .images) {
+            images = list
+        } else if let single = container.flexString(.images),
+                  !single.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            images = [single]
+        } else {
+            images = []
+        }
+        audio = container.flexString(.audio) ?? ""
+        audioTime = max(0, container.flexInt(.audioTime) ?? container.flexInt(.audioDuration) ?? 0)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(user, forKey: .user)
+        try container.encode(avatar, forKey: .avatar)
+        try container.encode(content, forKey: .content)
+        try container.encode(quote, forKey: .quote)
+        try container.encode(agree, forKey: .agree)
+        try container.encode(time, forKey: .time)
+        try container.encode(floor, forKey: .floor)
+        try container.encode(titles, forKey: .titles)
+        if isAuthor { try container.encode(true, forKey: .isAuthor) }
+        if !replyTo.isEmpty { try container.encode(replyTo, forKey: .replyTo) }
+        if !timeText.isEmpty { try container.encode(timeText, forKey: .timeText) }
+        if !location.isEmpty { try container.encode(location, forKey: .location) }
+        if !ip.isEmpty { try container.encode(ip, forKey: .ip) }
+        if !images.isEmpty { try container.encode(images, forKey: .images) }
+        if !audio.isEmpty { try container.encode(audio, forKey: .audio) }
+        if audioTime > 0 { try container.encode(audioTime, forKey: .audioTime) }
     }
 
     init(id: String, user: String, avatar: String, content: String, quote: String,
-         agree: Int, time: Int, floor: Int, titles: [String]) {
+         agree: Int, time: Int, floor: Int, titles: [String],
+         isAuthor: Bool = false, replyTo: String = "", timeText: String = "",
+         location: String = "", ip: String = "", images: [String] = [],
+         audio: String = "", audioTime: Int = 0) {
         self.id = id
         self.user = user
         self.avatar = avatar
@@ -1115,6 +1395,24 @@ struct DpReply: Identifiable, Codable, Hashable {
         self.time = time
         self.floor = floor
         self.titles = titles
+        self.isAuthor = isAuthor
+        self.replyTo = replyTo
+        self.timeText = timeText
+        self.location = location
+        self.ip = ip
+        self.images = images
+        self.audio = audio
+        self.audioTime = audioTime
+    }
+
+    var displayLocation: String { location.isEmpty ? ip : location }
+    var displayText: String {
+        let trimmed = DpEmojiText.convert(content.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !trimmed.isEmpty { return trimmed }
+        if !images.isEmpty && !audio.isEmpty { return "[图片 · 语音]" }
+        if !images.isEmpty { return "[图片]" }
+        if !audio.isEmpty { return "[语音]" }
+        return "[空回复]"
     }
 }
 
@@ -1151,13 +1449,15 @@ extension DpMarker {
         var exact = Set<DpMarker>()
         var byParagraph: [Int: [DpMarker]] = [:]
         for marker in markers {
-            let clean = DpMarker(
+            let cleanURL = marker.url?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanKey = marker.key?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = DpMarker(
                 paragraph: max(-1, marker.paragraph),
                 count: max(0, marker.count),
-                url: marker.url?.trimmingCharacters(in: .whitespacesAndNewlines)
+                url: (cleanURL?.isEmpty == true) ? nil : cleanURL,
+                hot: marker.hot,
+                key: (cleanKey?.isEmpty == true) ? nil : cleanKey
             )
-            let normalizedURL = (clean.url?.isEmpty == true) ? nil : clean.url
-            let value = DpMarker(paragraph: clean.paragraph, count: clean.count, url: normalizedURL)
             guard exact.insert(value).inserted else { continue }
             byParagraph[value.paragraph, default: []].append(value)
         }
@@ -1176,7 +1476,11 @@ extension DpMarker {
                 count = maxByURL.values.max() ?? 0
             }
             let url = distinctURLs.max { (maxByURL[$0] ?? 0) < (maxByURL[$1] ?? 0) }
-            return DpMarker(paragraph: paragraph, count: count, url: url)
+            return DpMarker(
+                paragraph: paragraph, count: count, url: url,
+                hot: group.contains { $0.hot },
+                key: group.compactMap(\.key).first
+            )
         }
     }
 }
@@ -1239,13 +1543,14 @@ extension DpComment {
             user: user, avatar: avatar, content: content, quote: quote,
             agree: agree, disagree: disagree, ip: ip, time: time,
             images: images, audio: audio, audioTime: audioTime, floor: floor,
-            replyCount: replyCount, titles: titles, replies: replies
+            replyCount: replyCount, titles: titles, replies: replies,
+            isAuthor: isAuthor, replyTo: replyTo, timeText: timeText, location: location
         )
     }
 
     /// 纯图片/纯音频/空正文评论也是有效评论，Top-3 与查看全部不得丢弃。
     var displayText: String {
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = DpEmojiText.convert(content.trimmingCharacters(in: .whitespacesAndNewlines))
         if !trimmed.isEmpty { return trimmed }
         if !images.isEmpty && !audio.isEmpty { return "[图片 · 语音]" }
         if !images.isEmpty { return "[图片]" }
@@ -1294,21 +1599,56 @@ extension DpComment {
             floor: max(floor, other.floor),
             replyCount: max(replyCount, other.replyCount),
             titles: titles,
-            replies: DpReply.normalized(replies + other.replies)
+            replies: DpReply.normalized(replies + other.replies),
+            isAuthor: isAuthor || other.isAuthor,
+            replyTo: replyTo.isEmpty ? other.replyTo : replyTo,
+            timeText: timeText.isEmpty ? other.timeText : timeText,
+            location: location.isEmpty ? other.location : location
         )
     }
 }
 
 extension DpReply {
+    /// 同 ID 合并字段（后到的媒体/作者标记/replyTo 不被先到的空值挡住），
+    /// 保留首次出现顺序；多层回复已在上游拍平一层，不递归。
     static func normalized(_ replies: [DpReply]) -> [DpReply] {
-        var seen = Set<String>()
-        return replies.filter { reply in
+        var order: [String] = []
+        var byID: [String: DpReply] = [:]
+        for reply in replies {
             let key = reply.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? DpComment.stableID(user: reply.user, content: reply.content, time: reply.time,
-                                     floor: reply.floor, images: [], audio: "")
+                                     floor: reply.floor, images: reply.images, audio: reply.audio)
                 : reply.id
-            return seen.insert(key).inserted
+            if let existing = byID[key] {
+                var images = existing.images
+                for image in reply.images where !images.contains(image) { images.append(image) }
+                var titles = existing.titles
+                for title in reply.titles where !titles.contains(title) { titles.append(title) }
+                byID[key] = DpReply(
+                    id: existing.id,
+                    user: reply.user.count > existing.user.count ? reply.user : existing.user,
+                    avatar: existing.avatar.isEmpty ? reply.avatar : existing.avatar,
+                    content: reply.content.count > existing.content.count ? reply.content : existing.content,
+                    quote: reply.quote.count > existing.quote.count ? reply.quote : existing.quote,
+                    agree: max(existing.agree, reply.agree),
+                    time: max(existing.time, reply.time),
+                    floor: max(existing.floor, reply.floor),
+                    titles: titles,
+                    isAuthor: existing.isAuthor || reply.isAuthor,
+                    replyTo: existing.replyTo.isEmpty ? reply.replyTo : existing.replyTo,
+                    timeText: existing.timeText.isEmpty ? reply.timeText : existing.timeText,
+                    location: existing.location.isEmpty ? reply.location : existing.location,
+                    ip: existing.ip.isEmpty ? reply.ip : existing.ip,
+                    images: images,
+                    audio: existing.audio.isEmpty ? reply.audio : existing.audio,
+                    audioTime: max(existing.audioTime, reply.audioTime)
+                )
+            } else {
+                order.append(key)
+                byID[key] = reply
+            }
         }
+        return order.compactMap { byID[$0] }
     }
 }
 

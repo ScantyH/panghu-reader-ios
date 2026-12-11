@@ -69,7 +69,7 @@ final class LocalSourcesStore: ObservableObject {
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
-        let (data, _) = try await SourceHTTP.fetch(request)
+        let (data, _) = try await SourceHTTP.fetch(request, cacheTTL: 0)
         return (data, url.lastPathComponent.isEmpty ? "订阅.json" : url.lastPathComponent)
     }
 

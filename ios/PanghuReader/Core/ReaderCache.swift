@@ -241,7 +241,7 @@ enum ReaderCache {
     /// marker 集合指纹：段号、条数、面板 URL 任一变化，旧 Top-3 都不再精确。
     static func markerFingerprint(_ markers: [DpMarker]) -> String {
         hash(DpMarker.normalized(markers).map {
-            "\($0.paragraph)|\($0.count)|\($0.url ?? "")"
+            "\($0.paragraph)|\($0.count)|\($0.url ?? "")|\($0.hot ? 1 : 0)|\($0.key ?? "")"
         })
     }
 
@@ -1481,6 +1481,33 @@ enum ReaderCache {
         CurlLayoutDiskCache.clearAll() // 1.9.144 B：排版产物一并清
     }
 
+    /// 三分类清理之「正文与互动」：正文/段评/本章说/目录/排版产物一并清，
+    /// 神评卡原图（归图片组）保留，不跨组误伤。排版产物连带清
+    /// （材料没了产物无意义，且可重算）。
+    static func clearTextAndInteraction() {
+        generationStore.bumpAll()
+        forgetAllMemory()
+        packStore.removeAll()
+        invalidateCountsIndex()
+        if let files = try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: nil
+        ) {
+            for url in files where !url.lastPathComponent.hasPrefix("cardimg-") {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        try? FileManager.default.removeItem(at: packRoot)
+        CurlLayoutDiskCache.clearAll()
+        AppCache.resetReaderBytesCache()
+    }
+
+    /// 只清排版产物（可重算、释放最快），正文与评论材料保留，
+    /// 下次打开按材料重排。
+    static func clearLayoutOnly() {
+        CurlLayoutDiskCache.clearAll()
+        AppCache.resetReaderBytesCache()
+    }
+
     // MARK: - PF-15 chapterCounts 内存缓存 + 轻量索引
     //
     // 注意：缓存文件以 bookUrl 的 SHA-256 哈希命名（见 file()），文件名里
@@ -1641,6 +1668,8 @@ enum ReaderCache {
         var comments: Int64 = 0
         var toc: Int64 = 0
         var other: Int64 = 0
+        /// 神评卡原图（cardimg-*.png）：归「图片与请求」组，不再混进其它。
+        var cardImages: Int64 = 0
     }
 
     /// 按文件内容给缓存分类，存储用量页用来展示明细。
@@ -1649,6 +1678,10 @@ enum ReaderCache {
         for info in files() {
             if info.url.path.contains("ReaderLayoutCache") {
                 result.layout += info.size
+                continue
+            }
+            if info.url.lastPathComponent.hasPrefix("cardimg-") {
+                result.cardImages += info.size
                 continue
             }
             guard let data = try? Data(contentsOf: info.url),

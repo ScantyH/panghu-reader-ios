@@ -523,9 +523,24 @@ struct ChapterCommentsSection: View {
         HStack(alignment: .top, spacing: 8) {
             avatar(for: item.comment)
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.comment.user)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(resolvedPalette.secondaryText)
+                HStack(spacing: 5) {
+                    Text(item.comment.user)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(resolvedPalette.secondaryText)
+                    if item.comment.isAuthor {
+                        Text("作者")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(resolvedPalette.accent)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+                    }
+                    if !item.comment.timeText.isEmpty {
+                        Text(item.comment.timeText)
+                            .font(.system(size: 10))
+                            .foregroundStyle(resolvedPalette.secondaryText)
+                    }
+                }
                 Text(item.comment.displayText)
                     .font(.footnote)
                     .foregroundStyle(resolvedPalette.text.opacity(0.9))
@@ -967,7 +982,9 @@ struct ParagraphDiscussion: Identifiable, Codable, Equatable {
             let marker = DpMarker(
                 paragraph: paragraph,
                 count: max(0, discussion.marker.count),
-                url: discussion.marker.url
+                url: discussion.marker.url,
+                hot: discussion.marker.hot,
+                key: discussion.marker.key
             )
             if let existing = markers[paragraph] {
                 markers[paragraph] = DpMarker.normalized([existing, marker]).first ?? existing
@@ -1258,9 +1275,19 @@ struct Top3CommentsArtCard: View {
                                 .foregroundStyle(resolvedPalette.text.opacity(0.3))
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(row.comment.user)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(resolvedPalette.secondaryText)
+                            HStack(spacing: 5) {
+                                Text(row.comment.user)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(resolvedPalette.secondaryText)
+                                if row.comment.isAuthor {
+                                    Text("作者")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(resolvedPalette.accent)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+                                }
+                            }
                             Text(row.comment.displayText)
                                 .font(.footnote)
                                 .foregroundStyle(resolvedPalette.text.opacity(0.9))

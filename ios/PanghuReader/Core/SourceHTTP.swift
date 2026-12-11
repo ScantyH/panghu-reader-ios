@@ -10,6 +10,9 @@ enum SourceHTTP {
         var method: String = "GET"
         var body: String = ""
         var headers: [String: String] = [:]
+        /// 书源声明的请求层短缓存秒数（孤岛 cache 0–300，0 关）；
+        /// nil = 未声明，走默认 30 秒（仅无 body 的 GET）。
+        var cacheTTL: TimeInterval? = nil
     }
 
     static func split(_ raw: String) -> Options {
@@ -25,6 +28,11 @@ enum SourceHTTP {
             return options
         }
         options.charset = (dict["charset"] as? String) ?? ""
+        if let cache = dict["cache"] as? NSNumber {
+            options.cacheTTL = SourceHTTPCache.normalizedTTL(cache.doubleValue)
+        } else if let cache = dict["cache"] as? String, let value = Double(cache) {
+            options.cacheTTL = SourceHTTPCache.normalizedTTL(value)
+        }
         options.method = ((dict["method"] as? String) ?? "GET").uppercased()
         if let body = dict["body"] as? String { options.body = body }
         if let headers = dict["headers"] as? [String: Any] {
@@ -152,14 +160,27 @@ enum SourceHTTP {
     /// 用 30 秒；非 2xx 一律抛错——调用方不需要读错误页正文。
     /// 注意：需要把状态码/正文原样交给上层（如 RuleSourceRuntime 的 JS 桥、
     /// LocalSourceLineProbe 的分段探活）的地方不要用它，继续直调 URLSession。
-    static func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    /// cacheTTL：nil = 默认（无 body 的 GET 30 秒）；显式 0 关、最大 300。
+    /// 短缓存只管发不发网络，永不判展示过期（见 SourceHTTPCache 铁律）；
+    /// POST/带 body 永远直发。脚本驱动的请求（ajax/http.Get）应显式传 0，
+    /// 避免轮询类脚本读到 30 秒前的旧响应。
+    static func fetch(
+        _ request: URLRequest,
+        cacheTTL: TimeInterval? = nil,
+        charset: String = ""
+    ) async throws -> (Data, HTTPURLResponse) {
         var request = request
         if request.timeoutInterval == 60 {
             request.timeoutInterval = 30
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw SourceHTTPError.notHTTPResponse
+        let (data, http) = try await SourceHTTPCache.shared.fetch(
+            request, ttl: cacheTTL, charset: charset
+        ) { req in
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                throw SourceHTTPError.notHTTPResponse
+            }
+            return (data, http)
         }
         guard (200..<300).contains(http.statusCode) else {
             throw SourceHTTPError.httpStatus(http.statusCode)

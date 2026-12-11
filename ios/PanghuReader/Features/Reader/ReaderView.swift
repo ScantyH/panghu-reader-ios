@@ -186,6 +186,15 @@ struct ReaderView: View {
     /// refreshParagraphComments 优先消费它，不再等正文回来才发段评。
     @State private var dpFetchTask: Task<DpCommentsResult?, Error>?
     @State private var dpFetchChapter = -1
+    /// 四组并行（正文∥段评数∥热评批量∥本章说/作者说预留组）：
+    /// loadChapter 开头与正文同发，单项失败留空、不阻塞整章。
+    @State private var hotPrefetchTask: Task<Void, Never>?
+    @State private var hotPrefetchChapter = -1
+    @State private var chapterInteractionTask: Task<Void, Never>?
+    @State private var chapterInteractionChapter = -1
+    @State private var chapterInteractionResult = ChapterInteractionResult.empty
+    /// 「评论齐了再显示」严格交付开关（默认关：先上屏、齐了只重排一次）。
+    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = false
     /// PF-27：段评刷新任务句柄，切章/重复触发时取消旧任务，
     /// 避免旧任务的 1.2s 等待空转。
     @State private var dpRefreshTask: Task<Void, Never>?
@@ -282,6 +291,7 @@ struct ReaderView: View {
     /// 1.9.135：快照刷新防抖任务——评论分批到达（markers → 热评 → 卡片图）
     /// 时合并成一次快照写回，避免反复重排；换章时取消。
     @State private var layoutExtrasSnapshotRefreshTask: Task<Void, Never>?
+    @State private var layoutExtrasSnapshotRefreshChapter = -1
     /// 1.9.91 纯正文分页：页码/页数只由正文与排版参数决定，段评/热评/卡片图
     /// 不再进指纹——评论到了不再触发 .task 重跑与分页器重建，页码不再乱跳。
     /// 与 layoutBodyFingerprint 同一份口径（正文哈希 + 尺寸 + 主题/字体）。
@@ -893,6 +903,8 @@ struct ReaderView: View {
             // PF-27：退出阅读器时把本次新增的后台任务句柄一并取消。
             preloadCommentsTask?.cancel()
             dpFetchTask?.cancel()
+            hotPrefetchTask?.cancel()
+            chapterInteractionTask?.cancel()
             dpRefreshTask?.cancel()
             dpCardImagesTask?.cancel()
             openProgressTask?.cancel()
@@ -3304,6 +3316,17 @@ struct ReaderView: View {
             loading = false
             return false
         }
+        // 严格交付（开关开）：正文等四组齐了再上屏，单项失败留空，
+        // 超时上限 3 秒先到为准，绝不无限转圈；默认关时零等待。
+        if commentsWaitAll {
+            await waitForChapterInteractionGroups(chapter: next, generation: generation)
+            guard generation == loadGeneration,
+                  targetBookUrl == book.bookUrl,
+                  provider.book.bookUrl == targetProviderBookUrl else {
+                loading = false
+                return false
+            }
+        }
         index = next
         if boundaryLoadTarget == nil { displayedChapterTitle = chapterTitle }
         wantsLastPage = startAtEnd && turnMode != "scroll"
@@ -3457,6 +3480,7 @@ struct ReaderView: View {
         // 1.9.135：快照刷新防抖任务随切章取消，不写新章。
         layoutExtrasSnapshotRefreshTask?.cancel()
         layoutExtrasSnapshotRefreshTask = nil
+        layoutExtrasSnapshotRefreshChapter = -1
         // 1.9.95：热评 30 秒重试任务也随切章取消（新章的重试由 applyContent 重置后重排）。
         discussionsRetryTask?.cancel()
         discussionsRetryTask = nil
@@ -3495,6 +3519,10 @@ struct ReaderView: View {
         // 缓存分支之后，走 presentChapterWithExtras 快路的有缓存章根本没
         // 预取，段评只能等上屏后现拉，气泡比正文晚约 2 秒（1.9.93 录屏）。
         startDpPrefetch(for: next)
+        // 四组同发：段评数（上）∥ 热评批量 ∥ 本章说/作者说预留组，
+        // 与正文拉取并行；热评入参先用盘上 markers，没有则等段评数
+        // 到达后立刻批量（仍在正文上屏前/同时跑），失败留空。
+        startChapterInteractionPrefetch(for: next)
         let expectedTitle = chapters.indices.contains(next) ? chapters[next].title : ""
         // 1.9.90 秒开只认正文：盘上有正文就直接上屏，不等段评/热评/卡片图；
         // 评论由回填与静默刷新随后接进来并动画展开。
@@ -3658,6 +3686,7 @@ struct ReaderView: View {
         // 1.9.135：快照刷新防抖任务随换章取消，不写新章。
         layoutExtrasSnapshotRefreshTask?.cancel()
         layoutExtrasSnapshotRefreshTask = nil
+        layoutExtrasSnapshotRefreshChapter = -1
         // 1.9.95：热评 30 秒重试标记随换章重置。
         discussionsRetryTask?.cancel()
         discussionsRetryTask = nil
@@ -3913,12 +3942,34 @@ struct ReaderView: View {
     /// 1.9.135：评论到达后约 0.3 秒把 live 态合并回排版快照（防抖合并，
     /// markers/热评/卡片图分批到达只触发一次重排）。滚动模式不用（live 态
     /// 已直接展示）。换章/翻走后任务取消或守卫拦住，不写别的章。
+    /// 交付口径：默认先上屏，评论组齐了只重排一次——首次到达起
+    /// 3 秒上限计时（后续到达不重置），四组全结束（热评定稿/失败
+    /// 且卡图到齐）提前一次写回；超时先到也一次写回。写回后清
+    /// 计时，后续退避补拉是新一轮，再合并一次，不连环重排。
     private func scheduleLayoutExtrasSnapshotRefresh(chapter: Int) {
         guard turnMode != "scroll" else { return }
+        let hotSettled = discussionsCompleteChapter == chapter
+            || discussionsFetchFailedChapter == chapter
+            || (discussionsLoadedChapter == chapter && dpMarkers.isEmpty)
+        let cardsSettled = dpCards.allSatisfy { dpCardImages[$0.src] != nil }
+        if hotSettled && cardsSettled {
+            layoutExtrasSnapshotRefreshTask?.cancel()
+            layoutExtrasSnapshotRefreshTask = nil
+            layoutExtrasSnapshotRefreshChapter = -1
+            refreshLayoutExtrasSnapshotIfChanged(chapter: chapter)
+            return
+        }
+        if layoutExtrasSnapshotRefreshTask != nil,
+           layoutExtrasSnapshotRefreshChapter == chapter {
+            return // 已在等齐/等超时，不重置上限
+        }
         layoutExtrasSnapshotRefreshTask?.cancel()
+        layoutExtrasSnapshotRefreshChapter = chapter
         layoutExtrasSnapshotRefreshTask = Task {
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled else { return }
+            layoutExtrasSnapshotRefreshTask = nil
+            layoutExtrasSnapshotRefreshChapter = -1
             refreshLayoutExtrasSnapshotIfChanged(chapter: chapter)
         }
     }
@@ -4288,49 +4339,80 @@ struct ReaderView: View {
                     retryParagraphs = cached.failedParagraphs
                 }
             }
-            guard isCurrent() else { return }
-            let targets = retryParagraphs.isEmpty
-                ? markers
-                : markers.filter { retryParagraphs.contains($0.paragraph) }
-            // 1.9.135：热评按批流式出——每批 8 段到一批就写进 live 态，
-            // Top-3 随到随现，不等整章拉完；正文不等评论，只影响评论到达。
-            let result = await fetchHotFirsts(
-                markers: targets,
-                chapter: chapter,
-                provider: provider,
-                limit: 1,
-                stopWhenChapterChanges: true,
-                priority: .current,
-                onBatch: { batchDiscussions, batchFailed in
-                    guard chapter == index else { return }
-                    let mergedBatch: [ParagraphDiscussion]
-                    if retryParagraphs.isEmpty {
-                        mergedBatch = batchDiscussions
-                    } else {
-                        let kept = base.filter { !retryParagraphs.contains($0.marker.paragraph) }
-                        mergedBatch = ParagraphDiscussion.normalized(kept + batchDiscussions)
-                    }
-                    if discussions != mergedBatch { discussions = mergedBatch }
+            // 四组并行里热评组可能已在跑（loadChapter 同发）：先等它
+            // 定稿落盘，避免当前章再发一份批量；它失败/为空再走下面补差集。
+            if !force, hotPrefetchChapter == chapter, let hotTask = hotPrefetchTask {
+                await hotTask.value
+                guard isCurrent() else { return }
+                if let cached = await ReaderCache.loadDiscussionsAsync(
+                    bookUrl: currentBook.bookUrl, index: chapter, identity: identity
+                ), cached.markerFingerprint == fingerprint, cached.isFresh() {
+                    if discussions != cached.discussions { discussions = cached.discussions }
                     discussionsLoadedChapter = chapter
-                    discussionsFailedParagraphs = batchFailed
+                    discussionsFailedParagraphs = cached.failedParagraphs
+                    discussionsCompleteChapter = chapter
+                    discussionsFetchedChapter = chapter
                     revealNewCommentsAnimated()
                     scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
                     scrollToChapterEndIfArrived()
+                    return
                 }
+                if base.isEmpty,
+                   let cached = await ReaderCache.loadDiscussionsAsync(
+                       bookUrl: currentBook.bookUrl, index: chapter, identity: identity
+                   ), cached.markerFingerprint == fingerprint {
+                    base = cached.discussions
+                    if retryParagraphs.isEmpty { retryParagraphs = cached.failedParagraphs }
+                }
+            }
+            guard isCurrent() else { return }
+            // 只补差集：已有讨论的段不重拉（markers 后到新增段+失败段才拉）。
+            let baseParagraphs = Set(base.map { $0.marker.paragraph })
+            let targets: [DpMarker]
+            if !retryParagraphs.isEmpty {
+                targets = markers.filter { retryParagraphs.contains($0.paragraph) }
+            } else if !force, !base.isEmpty {
+                targets = markers.filter { !baseParagraphs.contains($0.paragraph) }
+            } else {
+                targets = markers
+            }
+            if targets.isEmpty {
+                discussionsLoadedChapter = chapter
+                if discussionsFailedParagraphs.isEmpty {
+                    discussionsCompleteChapter = chapter
+                    discussionsFetchedChapter = chapter
+                }
+                revealNewCommentsAnimated()
+                scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
+                scrollToChapterEndIfArrived()
+                return
+            }
+            // 当前章接批量热评（与预加载同路）：后端一次取整章，
+            // 逐段只作批量失败回退+标题段 -1（fetchHotFirstsBatch 内）。
+            // 整组到齐一次交付，不再逐批流式重排。
+            let result = await fetchHotFirstsBatch(
+                markers: targets,
+                chapter: chapter,
+                provider: provider,
+                priority: .current
             )
             guard isCurrent() else { return }
+            // 合并只增不减：空/部分结果永不覆盖已有讨论；
+            // force 且完整时以新结果为准（上游删评能反映）。
             let merged: [ParagraphDiscussion]
-            if retryParagraphs.isEmpty {
+            if force, result.complete, retryParagraphs.isEmpty, targets.count == markers.count {
                 merged = result.discussions
             } else {
-                let kept = base.filter { !retryParagraphs.contains($0.marker.paragraph) }
+                let freshParagraphs = Set(result.discussions.map { $0.marker.paragraph })
+                let markerParagraphs = Set(markers.map(\.paragraph))
+                let kept = base.filter {
+                    markerParagraphs.contains($0.marker.paragraph)
+                        && !freshParagraphs.contains($0.marker.paragraph)
+                }
                 merged = ParagraphDiscussion.normalized(kept + result.discussions)
             }
             if discussions != merged { discussions = merged }
             discussionsLoadedChapter = chapter
-            revealNewCommentsAnimated()
-            scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
-            scrollToChapterEndIfArrived()
             discussionsFailedParagraphs = result.failedParagraphs
             if result.complete {
                 discussionsCompleteChapter = chapter
@@ -4340,6 +4422,9 @@ struct ReaderView: View {
                 discussionsCompleteChapter = -1
                 discussionsFetchFailedChapter = chapter
             }
+            revealNewCommentsAnimated()
+            scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
+            scrollToChapterEndIfArrived()
             ReaderCache.saveDiscussions(
                 bookUrl: currentBook.bookUrl, index: chapter, discussions: merged,
                 identity: identity, markerFingerprint: fingerprint,
@@ -4440,6 +4525,87 @@ struct ReaderView: View {
             throw NSError(domain: "ReaderView", code: 2, userInfo: [NSLocalizedDescriptionKey: "评论请求返回类型异常"])
         }
         return result
+    }
+
+    /// 四组并行之热评组+本章说/作者说预留组：loadChapter 开头与
+    /// 正文、段评数同发。热评入参先用盘上 markers；没有则等段评数
+    /// 组到达后立刻批量（markers 后到只补差集由 fetchChapterComments
+    /// 负责）。单项失败留空，绝不阻塞正文（严格开关除外，见
+    /// waitForChapterInteractionGroups 的 3 秒上限）。
+    private func startChapterInteractionPrefetch(for chapter: Int) {
+        hotPrefetchTask?.cancel()
+        chapterInteractionTask?.cancel()
+        hotPrefetchChapter = chapter
+        chapterInteractionChapter = chapter
+        chapterInteractionResult = .empty
+        guard let provider, localFileBook == nil else {
+            hotPrefetchTask = nil
+            chapterInteractionTask = nil
+            return
+        }
+        let bookUrl = book.bookUrl
+        let identity = provider.commentCacheIdentity
+        // 本章说/作者说预留组：后端接口未到前 provider 返回空，
+        // 不造假数据、不占 UI；接口到位后结果落 chapterInteractionResult。
+        chapterInteractionTask = Task {
+            let result = await provider.chapterInteraction(index: chapter)
+            guard !Task.isCancelled, chapterInteractionChapter == chapter,
+                  book.bookUrl == bookUrl,
+                  provider.commentCacheIdentity == identity else { return }
+            chapterInteractionResult = result
+        }
+        guard supportsChapterDiscussions(provider) else {
+            hotPrefetchTask = nil
+            return
+        }
+        hotPrefetchTask = Task {
+            var markers: [DpMarker] = []
+            if let cached = ReaderCache.loadDP(bookUrl: bookUrl, index: chapter, identity: identity) {
+                markers = DpMarker.normalized(cached.markers)
+            }
+            if markers.isEmpty, let dpTask = dpFetchTask, dpFetchChapter == chapter {
+                if let result = try? await dpTask.value, let result {
+                    markers = DpMarker.normalized(result.markers)
+                }
+            }
+            if markers.isEmpty,
+               let cached = await ReaderCache.loadDPAsync(
+                   bookUrl: bookUrl, index: chapter, identity: identity) {
+                markers = DpMarker.normalized(cached.markers)
+            }
+            guard !Task.isCancelled, !markers.isEmpty,
+                  book.bookUrl == bookUrl,
+                  provider.commentCacheIdentity == identity else { return }
+            _ = await fetchHotData(
+                markers: markers, chapter: chapter,
+                provider: provider, bookUrl: bookUrl, priority: .current
+            )
+        }
+    }
+
+    /// 严格交付等待：等段评数/热评/本章说作者说三组结束，3 秒上限
+    /// 先到为准；单项失败已在各组内留空，这里不抛错、不无限等。
+    /// 只等本章实际发出的组（本地书源无段评数预取就不等它）。
+    private func waitForChapterInteractionGroups(chapter: Int, generation: Int) async {
+        let dpTask = (dpFetchChapter == chapter) ? dpFetchTask : nil
+        let hotTask = (hotPrefetchChapter == chapter) ? hotPrefetchTask : nil
+        let interactionTask = (chapterInteractionChapter == chapter) ? chapterInteractionTask : nil
+        guard dpTask != nil || hotTask != nil || interactionTask != nil else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                if let dpTask { _ = try? await dpTask.value }
+                if let hotTask { await hotTask.value }
+                if let interactionTask { await interactionTask.value }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+            for await _ in group {
+                group.cancelAll()
+                break
+            }
+        }
+        _ = generation
     }
 
     private func startDpPrefetch(for chapter: Int) {
@@ -5314,6 +5480,8 @@ struct ReaderView: View {
         // PF-27：换源时把本次新增的后台任务句柄一并取消。
         preloadCommentsTask?.cancel()
         dpFetchTask?.cancel()
+        hotPrefetchTask?.cancel()
+        chapterInteractionTask?.cancel()
         dpRefreshTask?.cancel()
         dpCardImagesTask?.cancel()
         openProgressTask?.cancel()

@@ -47,6 +47,36 @@ final class CoverCache {
         return entry.hiRes ?? entry.thumb
     }
 
+    /// 封面磁盘缓存目录（存储页统计/清理用，与 init 同口径）。
+    nonisolated static var diskFolder: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent("CoverImages", isDirectory: true)
+    }
+
+    nonisolated static func diskBytes() -> Int64 {
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: diskFolder, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        return urls.reduce(0) { total, url in
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true else { return total }
+            return total + Int64(values.fileSize ?? 0)
+        }
+    }
+
+    /// 清封面缓存：磁盘文件 + 内存/高清/钉住表一并清（钉住不清，
+    /// 清完打开动画还会拿旧图，与「已清除」口径不符）。
+    func clearAll() {
+        memory.removeAllObjects()
+        hiResMemory.removeAllObjects()
+        pinned.removeAll()
+        try? FileManager.default.removeItem(at: Self.diskFolder)
+        try? FileManager.default.createDirectory(
+            at: Self.diskFolder, withIntermediateDirectories: true)
+    }
+
     /// 内存上限 80MB；磁盘上限 200MB / 500 个文件。
     private static let memoryLimit = 80 * 1024 * 1024
     private static let diskLimitBytes: Int64 = 200 * 1024 * 1024

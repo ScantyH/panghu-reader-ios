@@ -266,6 +266,54 @@ final class AudiobookStore: ObservableObject {
         downloadNotes.removeValue(forKey: episodeID)
     }
 
+    /// 已下载（可重新下载）音频总字节：只有带远程地址的集才算缓存，
+    /// 本地导入的集是用户数据，不统计、不清理。
+    var downloadedAudioBytes: Int64 {
+        var total: Int64 = 0
+        for book in books {
+            for episode in book.episodes {
+                guard let remote = episode.remoteURL, !remote.isEmpty,
+                      let name = episode.localFileName else { continue }
+                let url = baseDir.appendingPathComponent(book.id.uuidString, isDirectory: true)
+                    .appendingPathComponent(name)
+                if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+                    total += Int64(size)
+                }
+            }
+        }
+        return total
+    }
+
+    /// 三分类清理之「音频」：删已下载集的本地文件并清 localFileName
+    /// （集与远程地址保留，可重新下载/流式播）；本地导入集不动。
+    /// 正在下载的集先取消，避免清完又落盘。返回释放字节。
+    @discardableResult
+    func clearDownloadedAudio() -> Int64 {
+        var freed: Int64 = 0
+        var changed = false
+        for bookIndex in books.indices {
+            for episodeIndex in books[bookIndex].episodes.indices {
+                let episode = books[bookIndex].episodes[episodeIndex]
+                guard let remote = episode.remoteURL, !remote.isEmpty else { continue }
+                if downloadProgress[episode.id] != nil {
+                    cancelDownload(episodeID: episode.id)
+                }
+                guard let name = episode.localFileName else { continue }
+                let url = baseDir.appendingPathComponent(
+                    books[bookIndex].id.uuidString, isDirectory: true
+                ).appendingPathComponent(name)
+                if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+                    freed += Int64(size)
+                }
+                try? FileManager.default.removeItem(at: url)
+                books[bookIndex].episodes[episodeIndex].localFileName = nil
+                changed = true
+            }
+        }
+        if changed { save() }
+        return freed
+    }
+
     /// 本书已下载文件总字节数（下载管理页用）。
     func downloadedBytes(bookID: UUID) -> Int64 {
         let dir = baseDir.appendingPathComponent(bookID.uuidString, isDirectory: true)

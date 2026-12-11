@@ -202,7 +202,16 @@ enum LocalDpPanelParser {
             floor: floor,
             replyCount: replyCount,
             titles: titlesValue(item),
-            replies: replies
+            replies: replies,
+            isAuthor: boolValue(item["IsAuthor"] ?? item["isAuthor"] ?? item["AuthorFlag"]
+                ?? dict(item["User"] ?? item["user"])?["IsAuthor"]),
+            replyTo: stringValue(item["ReplyTo"] ?? item["replyTo"] ?? item["ReplyToUser"]
+                ?? item["ReplyUserName"] ?? item["RefferUserName"])
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+            timeText: stringValue(item["TimeText"] ?? item["timeText"] ?? item["CreateTimeText"]
+                ?? item["PublishTimeText"]).trimmingCharacters(in: .whitespacesAndNewlines),
+            location: stringValue(item["Location"] ?? item["location"] ?? item["IpLocation"]
+                ?? item["IPLocation"] ?? item["Area"]).trimmingCharacters(in: .whitespacesAndNewlines)
         )
     }
 
@@ -223,20 +232,42 @@ enum LocalDpPanelParser {
                 let floor = max(0, intValue(dict["Floor"] ?? dict["floor"]))
                 let rawID = stringValue(dict["Id"] ?? dict["id"] ?? dict["ReviewId"])
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                let replyImages = mediaImages(dict, content: stringValue(
+                    dict["Content"] ?? dict["content"] ?? dict["Text"]), baseURL: baseURL)
+                let replyAudio = resolveMediaURL(
+                    stringValue(dict["Audio"] ?? dict["audio"] ?? dict["AudioUrl"] ?? dict["audioUrl"]),
+                    baseURL: baseURL) ?? ""
                 return DpReply(
                     id: rawID.isEmpty
                         ? DpComment.stableID(user: user, content: content, time: time,
-                                             floor: floor, images: [], audio: "")
+                                             floor: floor, images: replyImages, audio: replyAudio)
                         : rawID,
                     user: user,
                     avatar: resolveMediaURL(
-                        stringValue(dict["Avatar"] ?? dict["avatar"]), baseURL: baseURL) ?? "",
+                        stringValue(dict["Avatar"] ?? dict["avatar"] ?? dict["UserHeadIcon"]
+                            ?? dict["HeadIcon"]), baseURL: baseURL) ?? "",
                     content: content,
-                    quote: stripHTML(stringValue(dict["Quote"] ?? dict["quote"])),
-                    agree: max(0, intValue(dict["Agree"] ?? dict["agree"] ?? dict["LikeCount"])),
+                    quote: stripHTML(stringValue(dict["Quote"] ?? dict["quote"]
+                        ?? dict["RefferContent"] ?? dict["Original"])),
+                    agree: max(0, intValue(dict["Agree"] ?? dict["agree"] ?? dict["LikeCount"]
+                        ?? dict["AgreeAmount"])),
                     time: time,
                     floor: floor,
-                    titles: titlesValue(dict)
+                    titles: titlesValue(dict),
+                    isAuthor: boolValue(dict["IsAuthor"] ?? dict["isAuthor"] ?? dict["AuthorFlag"]),
+                    replyTo: stringValue(dict["ReplyTo"] ?? dict["replyTo"] ?? dict["ReplyToUser"]
+                        ?? dict["ReplyUserName"] ?? dict["RefferUserName"])
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                    timeText: stringValue(dict["TimeText"] ?? dict["timeText"]
+                        ?? dict["CreateTimeText"]).trimmingCharacters(in: .whitespacesAndNewlines),
+                    location: stringValue(dict["Location"] ?? dict["location"]
+                        ?? dict["IpLocation"] ?? dict["Area"])
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                    ip: stringValue(dict["Ip"] ?? dict["ip"] ?? dict["IP"]),
+                    images: replyImages,
+                    audio: replyAudio,
+                    audioTime: max(0, intValue(dict["AudioTime"] ?? dict["audioTime"]
+                        ?? dict["Duration"] ?? dict["AudioDuration"]))
                 )
             }
             if !replies.isEmpty { return DpReply.normalized(replies) }
@@ -244,13 +275,50 @@ enum LocalDpPanelParser {
         return []
     }
 
-    private static func titlesValue(_ item: [String: Any]) -> [String] {
-        var titles: [String] = []
-        for key in ["Titles", "titles", "TitleList", "Badges", "badges"] {
+    private static func boolValue(_ value: Any?) -> Bool {
+        switch value {
+        case let bool as Bool: return bool
+        case let number as NSNumber: return number.doubleValue != 0
+        case let string as String:
+            return ["true", "1", "yes", "y"].contains(
+                string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        default: return false
+        }
+    }
+
+    /// 回复媒体图：正文内嵌图 + Images/Image 字段，与父评论同口径。
+    private static func mediaImages(_ item: [String: Any], content: String, baseURL: URL?) -> [String] {
+        var images = extractImages(from: content, baseURL: baseURL)
+        for key in ["Images", "images", "ImageList", "imageList", "Pics", "pics"] {
             for raw in array(item[key]) ?? [] {
                 let value: String
                 if let dict = dict(raw) {
-                    value = stringValue(dict["Name"] ?? dict["name"] ?? dict["Title"] ?? dict["title"])
+                    value = stringValue(dict["Url"] ?? dict["url"] ?? dict["Src"] ?? dict["src"])
+                } else {
+                    value = stringValue(raw)
+                }
+                if let resolved = resolveMediaURL(value, baseURL: baseURL), !images.contains(resolved) {
+                    images.append(resolved)
+                }
+            }
+        }
+        for key in ["Image", "image", "Img", "img", "Pic", "pic"] {
+            if let resolved = resolveMediaURL(stringValue(item[key]), baseURL: baseURL),
+               !images.contains(resolved) {
+                images.append(resolved)
+            }
+        }
+        return images
+    }
+
+    private static func titlesValue(_ item: [String: Any]) -> [String] {
+        var titles: [String] = []
+        for key in ["Titles", "titles", "TitleList", "TitleInfoList", "Badges", "badges"] {
+            for raw in array(item[key]) ?? [] {
+                let value: String
+                if let dict = dict(raw) {
+                    value = stringValue(dict["Name"] ?? dict["name"] ?? dict["Title"] ?? dict["title"]
+                        ?? dict["TitleName"] ?? dict["BadgeName"])
                 } else {
                     value = stringValue(raw)
                 }

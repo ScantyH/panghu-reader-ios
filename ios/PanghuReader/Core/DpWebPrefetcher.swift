@@ -155,7 +155,9 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     /// 超时按孤岛 HTTP 口径 20 秒；失败返回 nil，调用方回退 WKWebView。
     /// 注意：带 k 的地址只进这一次网络请求，绝不进 DpWebPrefetcher 的
     /// 请求表/负缓存（那两处以 URL 字符串作 key，k 会进内存 key）。
-    nonisolated static func fetchHTMLDirectly(url: URL, timeout: TimeInterval = 8) // 1.9.144 C：直拉超时 20→8 秒封顶尾延迟 async -> String? {
+    nonisolated static func fetchHTMLDirectly(
+        url: URL, timeout: TimeInterval = 8, cacheTTL: TimeInterval? = nil
+    ) async -> String? { // 1.9.144 C：直拉超时 20→8 秒封顶尾延迟
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty else { return nil }
         let origin = "\(scheme)://\(host)"
@@ -166,9 +168,20 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
         )
         request.setValue("\(origin)/", forHTTPHeaderField: "Referer")
         request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        // 请求层短缓存（默认 30 秒、仅 2xx、在途合并）：只决定发不发
+        // 网络，不判面板展示过期；forceRefresh 时调用方传 0 绕过。
+        // key 只存哈希，带 k 的地址不以明文进缓存表。
         guard !Task.isCancelled,
-              let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let (data, http) = try? await SourceHTTPCache.shared.fetch(
+                  request, ttl: cacheTTL
+              ) { req in
+                  let (data, response) = try await URLSession.shared.data(for: req)
+                  guard let http = response as? HTTPURLResponse else {
+                      throw SourceHTTPError.notHTTPResponse
+                  }
+                  return (data, http)
+              },
+              (200..<300).contains(http.statusCode),
               let html = String(data: data, encoding: .utf8), !html.isEmpty
         else { return nil }
         return html

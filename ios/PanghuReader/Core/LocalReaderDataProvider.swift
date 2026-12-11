@@ -129,7 +129,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             LocalDpParser.parse(raw)
         }.value
         markersByChapter[index] = DpMarker.normalized(parsed.markers.map {
-            DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
+            DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url, hot: $0.hot, key: $0.key)
         })
         let text = await Task.detached(priority: .userInitiated) { [self] in
             convertText(parsed.text, mode: convert)
@@ -267,7 +267,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
                 LocalDpParser.parse(raw)
             }.value
             let markers = DpMarker.normalized(parsed.markers.map {
-                DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
+                DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url, hot: $0.hot, key: $0.key)
             })
             markersByChapter[index] = markers
             return DpCommentsResult(markers: markers, cards: [])
@@ -301,7 +301,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
                     LocalDpParser.parse(raw)
                 }.value
                 let markers = DpMarker.normalized(parsed.markers.map {
-                    DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
+                    DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url, hot: $0.hot, key: $0.key)
                 })
                 markersByChapter[index] = markers
                 url = markers.first { $0.paragraph == paragraph }?.url ?? ""
@@ -404,7 +404,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         let signedURL = signedPanelPageURL(from: url) ?? pageURL
         var parsed: LocalDpPanelParser.ParsedPanel?
         if !Task.isCancelled,
-           let directHTML = await DpWebPrefetcher.fetchHTMLDirectly(url: signedURL) {
+           let directHTML = await DpWebPrefetcher.fetchHTMLDirectly(url: signedURL, cacheTTL: forceRefresh ? 0 : nil) {
             parsed = await parse(directHTML)
         }
         if parsed == nil, !Task.isCancelled {
