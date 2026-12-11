@@ -447,8 +447,9 @@ enum MediaSourceContent {
             if let raw = dict["audioDecoder"], !(raw is NSNull) {
                 decoder = try AudioDecoderDescriptor.parse(raw)
                 if decoder?.headers == nil {
-                    decoder?.headers = headers(dict["headers"] ?? dict["audioHeaders"])
-                    decoder?.hadHeaders = decoder?.headers != nil
+                    let parsedHeaders = headers(dict["headers"] ?? dict["audioHeaders"])
+                    decoder?.headers = parsedHeaders
+                    decoder?.hadHeaders = parsedHeaders != nil
                 }
             }
             var cues: [AudioSubtitleCue]?
@@ -1072,6 +1073,7 @@ private struct CENCKeyStream {
 
     private static func encryptBlock(key: Data, counter: [UInt8]) -> [UInt8] {
         var output = [UInt8](repeating: 0, count: 16)
+        let outputCount = output.count
         var moved = 0
         let status = key.withUnsafeBytes { keyBytes in
             counter.withUnsafeBytes { counterBytes in
@@ -1083,7 +1085,7 @@ private struct CENCKeyStream {
                         keyBytes.baseAddress, key.count,
                         nil,
                         counterBytes.baseAddress, counter.count,
-                        outputBytes.baseAddress, output.count,
+                        outputBytes.baseAddress, outputCount,
                         &moved)
                 }
             }
