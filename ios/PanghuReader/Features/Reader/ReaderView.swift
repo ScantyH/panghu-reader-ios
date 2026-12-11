@@ -2180,12 +2180,11 @@ struct ReaderView: View {
                             // 无热评的段仍显示图卡兜底（插图段没有讨论，不受影响）。
                             // 章节级「本章讨论」图卡不在这里铺——章末已有原生 Top-3。
                             if discussionMap[offset]?.hot == nil {
-                                ForEach(visibleCards(for: offset, from: cardMap[offset] ?? [])) { card in
-                                    DpCardView(card: card, theme: theme, provider: provider, tint: glassTint, palette: palette, onRetry: { refreshParagraphComments() })
-                                        .opacity(isCommentRevealed(offset) ? 1 : 0)
-                                        .scaleEffect(isCommentRevealed(offset) ? 1 : 0.98)
-                                        .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
-                                }
+                                ParagraphCardList(
+                                    cards: visibleCards(for: offset, from: cardMap[offset] ?? []),
+                                    theme: theme, provider: provider, tint: glassTint,
+                                    palette: palette, revealed: isCommentRevealed(offset),
+                                    onRetry: { refreshParagraphComments() })
                             }
                             if shouldShowHot(paragraph: offset, cards: visibleCards(for: offset, from: cardMap[offset] ?? []), hot: discussionMap[offset]?.hot),
                                let discussion = discussionMap[offset],
@@ -5525,7 +5524,7 @@ struct ReaderView: View {
                 markers = DpMarker.normalized(cached.markers)
             }
             if markers.isEmpty, let dpTask = dpFetchTask, dpFetchChapter == chapter {
-                if let result = try? await dpTask.value, let result {
+                if let result = try? await dpTask.value {
                     markers = DpMarker.normalized(result.markers)
                 }
             }
@@ -7341,6 +7340,28 @@ struct SourceSwitchSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+/// 段落图卡列表（独立 struct）：从正文大表达式里摘出来，
+/// 避免编译器对 content 整体类型检查超时。
+private struct ParagraphCardList: View {
+    let cards: [DpCard]
+    let theme: ReaderTheme
+    let provider: (any ReaderDataProvider)?
+    let tint: Color
+    let palette: ReaderPalette
+    let revealed: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        ForEach(cards) { card in
+            DpCardView(card: card, theme: theme, provider: provider,
+                       tint: tint, palette: palette, onRetry: onRetry)
+                .opacity(revealed ? 1 : 0)
+                .scaleEffect(revealed ? 1 : 0.98)
+                .animation(.easeOut(duration: 0.25), value: revealed)
         }
     }
 }
