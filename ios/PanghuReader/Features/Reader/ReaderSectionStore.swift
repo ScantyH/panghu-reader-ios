@@ -1,0 +1,380 @@
+import SwiftUI
+import UIKit
+
+// MARK: - 二期 无缝接章·滚动：多章驻留模型 + 复合坐标
+//
+// 照孤岛 reader.seamless / reader.keepReadSections 的开关语义与可见行为
+// 仿制（内部驻留/淘汰策略文档未明示，自定）：滚动模式同一流里章节首尾
+// 相接、已读章保留回看。内部实现要点：
+// - 不合并多章文本：每 section 仍是独立一章，排版产物 key 原样命中，
+//   分页缓存版本不动（现 v20）。
+// - 坐标系升级为 ChapterAnchor（章+段+段内字偏移），ScrollView id、
+//   偏移偏好、气泡回调全部带章号，跨章不撞 key。
+// - section 视图/段行全部独立 struct，ReaderView body 只做 ForEach 组装，
+//   防类型嵌套栈溢出复发（1.9.140 根因）。
+
+/// 复合锚点：章 + 段 + 段内字偏移（进度/书签/段评/TTS/搜索共用）。
+struct ChapterAnchor: Hashable {
+    var chapter: Int
+    var paragraph: Int
+    var charOffset: Int = 0
+
+    /// ScrollView 定位 id（段行）。
+    var id: String { "sec-\(chapter)-p-\(paragraph)" }
+    static func titleID(chapter: Int) -> String { "sec-\(chapter)-title" }
+    static func endID(chapter: Int) -> String { "sec-\(chapter)-end" }
+
+    static func < (lhs: ChapterAnchor, rhs: ChapterAnchor) -> Bool {
+        if lhs.chapter != rhs.chapter { return lhs.chapter < rhs.chapter }
+        if lhs.paragraph != rhs.paragraph { return lhs.paragraph < rhs.paragraph }
+        return lhs.charOffset < rhs.charOffset
+    }
+}
+
+enum ReaderSectionState: Equatable {
+    case loading
+    case ready
+    case failed(String)
+}
+
+/// 一章驻留段的材料快照。当前章渲染时由 ReaderView 用 live 态覆盖，
+/// 其余章用这里的快照（ChapterPack 种子 + 后台回填）。
+struct ReaderSection: Identifiable {
+    var chapterIndex: Int
+    var title: String
+    var paragraphs: [String] = []
+    var markers: [DpMarker] = []
+    var cards: [DpCard] = []
+    var discussions: [ParagraphDiscussion] = []
+    var discussionsComplete: Bool = false
+    var failedParagraphs: [Int] = []
+    var state: ReaderSectionState = .loading
+
+    var id: Int { chapterIndex }
+    var charCount: Int { paragraphs.reduce(0) { $0 + ($1 as NSString).length } }
+    var sortedMarkers: [DpMarker] { DpMarker.normalized(markers) }
+}
+
+/// 驻留窗口策略（纯逻辑，可单测口径）：上限 7 章 + 总字数软顶，
+/// 超出优先卸载距当前章最远的 section；当前章永不卸载。
+enum ReaderSectionStore {
+    static let maxResidentSections = 7
+    /// 总字数软顶（约 7 章长章量级）；超顶同样按距离卸载。
+    static let maxResidentChars = 420_000
+
+    /// 按章号有序插入/替换，返回新数组（不做淘汰）。
+    static func upsert(_ section: ReaderSection, into sections: [ReaderSection]) -> [ReaderSection] {
+        var result = sections.filter { $0.chapterIndex != section.chapterIndex }
+        result.append(section)
+        return result.sorted { $0.chapterIndex < $1.chapterIndex }
+    }
+
+    /// 淘汰：keepRead 关时只留当前章与下一章（向前接章仍可用，
+    /// 已读不保留）；开时按上限/软顶卸载距当前最远者。
+    static func evict(_ sections: [ReaderSection], current: Int, keepRead: Bool) -> [ReaderSection] {
+        var result = sections.sorted { $0.chapterIndex < $1.chapterIndex }
+        if !keepRead {
+            result = result.filter { $0.chapterIndex == current || $0.chapterIndex == current + 1 }
+        }
+        while result.count > maxResidentSections
+                || result.reduce(0, { $0 + $1.charCount }) > maxResidentChars {
+            let candidates = result.filter { $0.chapterIndex != current }
+            guard let victim = candidates.max(by: {
+                abs($0.chapterIndex - current) < abs($1.chapterIndex - current)
+            }) else { break }
+            result.removeAll { $0.chapterIndex == victim.chapterIndex }
+        }
+        return result
+    }
+
+    /// 视口锚点是否接近流尾（触发 append 下一章）：锚点在最后一章
+    /// 的最后 6 段内，或最后一章本身还没装配好。
+    static func shouldAppend(sections: [ReaderSection], anchor: ChapterAnchor, chapterCount: Int) -> Bool {
+        guard let last = sections.last, last.chapterIndex + 1 < chapterCount else { return false }
+        if anchor.chapter < last.chapterIndex { return false }
+        if last.state != .ready { return anchor.chapter >= last.chapterIndex - 1 }
+        return anchor.paragraph >= max(0, last.paragraphs.count - 6)
+    }
+
+    /// 视口锚点是否接近流首（触发 prepend 上一章）：锚点在第一章
+    /// 前 6 段内。keepRead 关时不向后接（已读不保留）。
+    static func shouldPrepend(sections: [ReaderSection], anchor: ChapterAnchor, keepRead: Bool) -> Bool {
+        guard keepRead, let first = sections.first, first.chapterIndex > 0 else { return false }
+        return anchor.chapter == first.chapterIndex && anchor.paragraph <= 6
+    }
+}
+
+/// 段落屏内偏移偏好（复合锚点版）：minY 为视口相对坐标。
+struct SectionParagraphOffsetKey: PreferenceKey {
+    static var defaultValue: [ChapterAnchor: CGFloat] = [:]
+    static func reduce(value: inout [ChapterAnchor: CGFloat],
+                       nextValue: () -> [ChapterAnchor: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+/// 偏移盒子（引用类型，不参与渲染）：与单章 OffsetsBox 同口径。
+final class SectionOffsetsBox {
+    var values: [ChapterAnchor: CGFloat] = [:]
+}
+
+/// section 渲染样式包：全部来自 ReaderView 现有排版/主题体系，
+/// UI 统一走胖虎皮，不引入第二套 token。
+struct ReaderSectionStyle {
+    var fontName: String
+    var fontSize: Double
+    var lineHeight: Double
+    var letterSpacing: Double
+    var textAlignment: String
+    var firstLineIndent: Double
+    var paragraphSpacing: Double
+    var titleScale: Double
+    var theme: ReaderTheme
+    var palette: ReaderPalette
+    var glassTint: Color
+    var bubbleConfig: BubbleStyleConfig
+    var hotTemplate: HotCardTemplate
+
+    func indented(_ paragraph: String) -> String {
+        let count = max(0, min(2, Int(firstLineIndent.rounded())))
+        return String(repeating: "　", count: count) + paragraph
+    }
+
+    var titleFont: Font {
+        let size = fontSize * titleScale
+        return fontName.isEmpty ? .system(size: size, weight: .bold)
+            : .custom(fontName, size: size).weight(.bold)
+    }
+}
+
+/// 一章 section 视图（独立 struct）：大标题进流 + 段行 + 章末本章说
+/// + 章间分隔；加载中/失败占位带重试（胖虎 palette + accent 胶囊）。
+@MainActor
+struct ReaderSectionView: View {
+    let section: ReaderSection
+    let isCurrent: Bool
+    let style: ReaderSectionStyle
+    let provider: (any ReaderDataProvider)?
+    /// 当前章评论揭示动画口径；非当前章恒 true（已读回看不重播）。
+    let revealed: (Int) -> Bool
+    /// TTS 跟读高亮段（仅当前章有值）。
+    let ttsHighlightParagraph: Int?
+    let visibleCards: (Int, [DpCard]) -> [DpCard]
+    let shouldShowHot: (Int, [DpCard], DpComment?) -> Bool
+    let onBubble: (ChapterAnchor, DpMarker, String) -> Void
+    let onHot: (ChapterAnchor, DpMarker) -> Void
+    let onOpenAll: (Int) -> Void
+    let onRetrySection: (Int) -> Void
+    let onRetryComments: (Int) -> Void
+    let onQuote: (String) -> Void
+
+    private var markerMap: [Int: DpMarker] {
+        Dictionary(DpMarker.normalized(section.markers).map { ($0.paragraph, $0) },
+                   uniquingKeysWith: { first, _ in first })
+    }
+    private var cardMap: [Int: [DpCard]] {
+        Dictionary(grouping: DpCard.normalized(section.cards), by: \.paragraph)
+    }
+    private var discussionMap: [Int: ParagraphDiscussion] {
+        Dictionary(ParagraphDiscussion.normalized(section.discussions).map { ($0.marker.paragraph, $0) },
+                   uniquingKeysWith: { first, _ in first })
+    }
+
+    var body: some View {
+        let markers = markerMap
+        let cards = cardMap
+        let discussions = discussionMap
+        VStack(alignment: .leading, spacing: max(0, style.fontSize * style.paragraphSpacing)) {
+            if !section.title.isEmpty {
+                HStack(alignment: .bottom, spacing: 8) {
+                    Text(section.title)
+                        .font(style.titleFont)
+                        .foregroundStyle(style.palette.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let titleMarker = markers[-1] {
+                        Button {
+                            onBubble(ChapterAnchor(chapter: section.chapterIndex, paragraph: -1),
+                                     titleMarker, section.title)
+                        } label: {
+                            DpBubbleLabel(count: titleMarker.count, palette: style.palette,
+                                          config: style.bubbleConfig)
+                                .opacity(revealed(-1) ? 1 : 0)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .id(ChapterAnchor.titleID(chapter: section.chapterIndex))
+                .padding(.top, 18)
+                .padding(.bottom, 2)
+            }
+            switch section.state {
+            case .loading:
+                HStack(spacing: 10) {
+                    ProgressView().tint(style.palette.accent)
+                    Text("正在加载本章…")
+                        .font(.callout)
+                        .foregroundStyle(style.palette.secondaryText)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 28)
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(message)
+                        .font(.callout)
+                        .foregroundStyle(style.palette.secondaryText)
+                    Button("重试本章") { onRetrySection(section.chapterIndex) }
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(style.palette.accent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(style.palette.accent.opacity(0.14), in: Capsule())
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 24)
+            case .ready:
+                if section.paragraphs.isEmpty {
+                    Text("本章内容为空，可能是书源没有返回正文")
+                        .font(.callout)
+                        .foregroundStyle(style.palette.secondaryText)
+                        .padding(.vertical, 24)
+                }
+                ForEach(Array(section.paragraphs.enumerated()), id: \.offset) { offset, paragraph in
+                    ReaderSectionParagraphRow(
+                        anchor: ChapterAnchor(chapter: section.chapterIndex, paragraph: offset),
+                        paragraph: paragraph,
+                        marker: markers[offset],
+                        cards: visibleCards(offset, cards[offset] ?? []),
+                        discussion: discussions[offset],
+                        style: style,
+                        provider: provider,
+                        revealed: revealed(offset),
+                        highlighted: isCurrent && ttsHighlightParagraph == offset,
+                        shouldShowHot: shouldShowHot,
+                        onBubble: onBubble,
+                        onHot: onHot,
+                        onRetryComments: { onRetryComments(section.chapterIndex) },
+                        onQuote: onQuote
+                    )
+                }
+                if !section.sortedMarkers.isEmpty {
+                    ChapterCommentsSection(
+                        discussions: section.discussions,
+                        markers: section.sortedMarkers,
+                        theme: style.theme,
+                        provider: provider,
+                        onOpen: { marker in
+                            onHot(ChapterAnchor(chapter: section.chapterIndex,
+                                                paragraph: marker.paragraph), marker)
+                        },
+                        onOpenAll: { onOpenAll(section.chapterIndex) },
+                        tint: style.glassTint,
+                        palette: style.palette,
+                        incomplete: !section.discussionsComplete && !section.failedParagraphs.isEmpty,
+                        discussionsComplete: section.discussionsComplete,
+                        onRetry: { onRetryComments(section.chapterIndex) },
+                        template: style.hotTemplate
+                    )
+                    .id(ChapterAnchor.endID(chapter: section.chapterIndex))
+                    .padding(.top, 10)
+                    .opacity(revealed(section.paragraphs.count) ? 1 : 0)
+                }
+            }
+            // 章间分隔：胖虎 palette 弱化线，不用孤岛皮。
+            Rectangle()
+                .fill(style.palette.secondaryText.opacity(0.18))
+                .frame(height: 1)
+                .padding(.vertical, 14)
+        }
+    }
+}
+
+/// 段行（独立 struct）：正文 + 气泡 + 图卡/热评卡，与单章滚动行同口径。
+@MainActor
+struct ReaderSectionParagraphRow: View {
+    let anchor: ChapterAnchor
+    let paragraph: String
+    let marker: DpMarker?
+    let cards: [DpCard]
+    let discussion: ParagraphDiscussion?
+    let style: ReaderSectionStyle
+    let provider: (any ReaderDataProvider)?
+    let revealed: Bool
+    let highlighted: Bool
+    let shouldShowHot: (Int, [DpCard], DpComment?) -> Bool
+    let onBubble: (ChapterAnchor, DpMarker, String) -> Void
+    let onHot: (ChapterAnchor, DpMarker) -> Void
+    let onRetryComments: () -> Void
+    let onQuote: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            JustifiedParagraphView(
+                text: style.indented(paragraph),
+                fontName: style.fontName,
+                fontSize: CGFloat(style.fontSize),
+                lineHeight: CGFloat(style.lineHeight),
+                letterSpacing: CGFloat(style.letterSpacing),
+                alignment: style.textAlignment == "center" ? .center
+                    : (style.textAlignment == "justify" ? .justified : .left),
+                color: UIColor(style.palette.text)
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let marker {
+                Button {
+                    onBubble(anchor, marker, paragraph)
+                } label: {
+                    DpBubbleLabel(count: marker.count, palette: style.palette,
+                                  config: style.bubbleConfig)
+                        .opacity(revealed ? 1 : 0)
+                        .scaleEffect(revealed ? 1 : 0.6)
+                        .animation(.easeOut(duration: 0.25), value: revealed)
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if discussion?.hot == nil {
+                ForEach(cards) { card in
+                    DpCardView(card: card, theme: style.theme, provider: provider,
+                               tint: style.glassTint, palette: style.palette,
+                               onRetry: onRetryComments)
+                        .opacity(revealed ? 1 : 0)
+                }
+            }
+            if shouldShowHot(anchor.paragraph, cards, discussion?.hot),
+               let discussion, let hot = discussion.hot {
+                GodCommentCard(comment: hot, theme: style.theme, tint: style.glassTint,
+                               palette: style.palette, template: style.hotTemplate,
+                               provider: provider) {
+                    onHot(anchor, discussion.marker)
+                }
+                .padding(.top, 2)
+                .opacity(revealed ? 1 : 0)
+            }
+        }
+        .id(anchor.id)
+        .background(
+            highlighted ? style.palette.accent.opacity(0.13) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+        .background(
+            GeometryReader { geometry in
+                Color.clear.preference(
+                    key: SectionParagraphOffsetKey.self,
+                    value: [anchor: geometry.frame(in: .named("reader")).minY]
+                )
+            }
+        )
+        .contextMenu {
+            Button {
+                onQuote(paragraph)
+            } label: {
+                Label("以此段做笔记", systemImage: "note.text")
+            }
+            Button {
+                UIPasteboard.general.string = paragraph
+            } label: {
+                Label("复制本段", systemImage: "doc.on.doc")
+            }
+        }
+    }
+}

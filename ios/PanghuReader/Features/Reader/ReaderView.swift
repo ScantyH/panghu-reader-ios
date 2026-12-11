@@ -197,6 +197,26 @@ struct ReaderView: View {
     @State private var chapterInteractionResult = ChapterInteractionResult.empty
     /// 「评论齐了再显示」严格交付开关（默认关：先上屏、齐了只重排一次）。
     @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = false
+    /// 二期 无缝接章（孤岛 reader.seamless）：滚动模式同一流跨章不断流，
+    /// 默认开；关 = 回退旧换章模型，行为与改版前一致。
+    @AppStorage("reader.seamless") private var seamlessReading = true
+    /// 二期 保留已读章节（孤岛 reader.keepReadSections）：已读 section
+    /// 留在流里回看，默认开；关 = 只留当前章（+下一章预接）。
+    @AppStorage("reader.keepReadSections") private var keepReadSections = true
+    /// 多章驻留窗口（当前章渲染用 live 态覆盖，其余用快照）。
+    @State private var sections: [ReaderSection] = []
+    @State private var sectionTasks: [Int: Task<Void, Never>] = [:]
+    @State private var sectionGeneration = 0
+    @State private var sectionOffsetsBox = SectionOffsetsBox()
+    /// prepend 锚点补偿：插入上一章前记下当前锚点段的屏内位置，
+    /// 布局更新后按位移补偿 scrollPosition，视口不跳。
+    @State private var pendingPrependAnchor: ChapterAnchor?
+    @State private var pendingPrependOffset: CGFloat?
+    @State private var pendingPrependArmedAt = Date.distantPast
+    /// 无缝流顶段更新节流（与单章 PF-36 同口径 100ms 合批）。
+    @State private var sectionTopThrottleDeadline = Date.distantPast
+    @State private var pendingSectionOffsets: [ChapterAnchor: CGFloat]?
+    @State private var sectionTopFlushTask: Task<Void, Never>?
     /// PF-27：段评刷新任务句柄，切章/重复触发时取消旧任务，
     /// 避免旧任务的 1.2s 等待空转。
     @State private var dpRefreshTask: Task<Void, Never>?
@@ -644,6 +664,8 @@ struct ReaderView: View {
             Group {
                 if turnMode != "scroll" {
                     curlPager.id(styleRevision)
+                } else if seamlessActive {
+                    seamlessContent
                 } else {
                     content
                 }
@@ -951,6 +973,10 @@ struct ReaderView: View {
             discussionsRetryTask?.cancel()
             // PF-36：退出阅读器时取消待处理的顶段节流刷新任务。
             topParagraphFlushTask?.cancel()
+            // 二期：退出阅读器取消邻章装配任务，不后台空转。
+            for task in sectionTasks.values { task.cancel() }
+            sectionTasks = [:]
+            sectionTopFlushTask?.cancel()
             tts.stop()
             // 1.9.133 14C：快照写盘与方向/亮度恢复挪到 pop 动画（约 0.35 秒）
             // 结束后再执行，pop 期间只做轻量取消；写的是消失瞬间的状态，
@@ -962,6 +988,17 @@ struct ReaderView: View {
                 restoreScreenSettings()
             }
         }
+        // 二期：无缝/保留已读开关或翻页模式变化时重建驻留窗口；
+        // 关开关清窗口回退旧换章，开开关以当前章为中心重新接章。
+        .onChange(of: seamlessReading) { _ in resetSeamlessSections() }
+        .onChange(of: keepReadSections) { _ in
+            if seamlessActive {
+                sections = ReaderSectionStore.evict(
+                    sections, current: index, keepRead: keepReadSections)
+                ensureNeighborSections()
+            }
+        }
+        .onChange(of: turnMode) { _ in resetSeamlessSections() }
         // 1.9.141 拆阅读器阶段 1：12 个 sheet + alert 摘到 ReaderSheetsModifier
         // （ReaderSheets.swift），body 只挂一层，不再逐层包进 body 类型。
         .modifier(ReaderSheetsModifier(
@@ -1019,6 +1056,17 @@ struct ReaderView: View {
             guard index + 1 < chapters.count else { return }
             let fromIndex = index
             let generation = tts.generation
+            // 二期：无缝流里下一章已驻留就直接晋升续读，不重载整章；
+            // 未驻留/未就绪回退 loadChapter 旧路径。
+            if seamlessActive,
+               let next = sections.first(where: { $0.chapterIndex == fromIndex + 1 }),
+               next.state == .ready {
+                promoteSection(chapter: fromIndex + 1, paragraph: 0)
+                guard tts.generation == generation, index == fromIndex + 1 else { return }
+                topParagraph = 0
+                startTTS()
+                return
+            }
             Task {
                 await loadChapter(fromIndex + 1)
                 guard tts.generation == generation, index == fromIndex + 1 else { return }
@@ -2160,6 +2208,508 @@ struct ReaderView: View {
         }
     }
 
+    // MARK: - 二期 无缝接章·滚动
+
+    /// 无缝流生效条件：开关开 + 滚动模式。分页模式三期再做真页流，
+    /// 本期分页行为不变（预排产物快换章）。
+    private var seamlessActive: Bool {
+        seamlessReading && turnMode == "scroll"
+    }
+
+    /// 当前章 live 态拼成的 section（渲染覆盖快照，评论回填实时可见）。
+    private var liveSection: ReaderSection {
+        ReaderSection(
+            chapterIndex: index,
+            title: chapterTitle,
+            paragraphs: paragraphs,
+            markers: dpMarkers,
+            cards: dpCards,
+            discussions: discussions,
+            discussionsComplete: discussionsCompleteChapter == index,
+            failedParagraphs: discussionsFailedParagraphs,
+            state: .ready
+        )
+    }
+
+    private var sectionStyle: ReaderSectionStyle {
+        ReaderSectionStyle(
+            fontName: fontName, fontSize: fontSize, lineHeight: lineHeight,
+            letterSpacing: letterSpacing, textAlignment: textAlignment,
+            firstLineIndent: firstLineIndent, paragraphSpacing: paragraphSpacing,
+            titleScale: titleScale, theme: theme, palette: palette,
+            glassTint: glassTint, bubbleConfig: bubbleConfig, hotTemplate: hotTemplate
+        )
+    }
+
+    /// 以当前章为中心重建驻留窗口（上屏/跳章/开关切换时）。
+    private func resetSeamlessSections() {
+        sectionGeneration += 1
+        for task in sectionTasks.values { task.cancel() }
+        sectionTasks = [:]
+        sectionOffsetsBox.values = [:]
+        pendingPrependAnchor = nil
+        pendingPrependOffset = nil
+        guard seamlessActive, !paragraphs.isEmpty else {
+            sections = []
+            return
+        }
+        sections = [liveSection]
+        ensureNeighborSections()
+    }
+
+    /// 卸载上方 section 前钉住锚点，布局后由 handleSectionOffsets
+    /// 同量补偿 scrollPosition，视口不跳（与 prepend 共用机制）。
+    private func armScrollCompensation() {
+        guard pendingPrependAnchor == nil else { return }
+        let anchor = ChapterAnchor(chapter: index, paragraph: topParagraph)
+        pendingPrependAnchor = anchor
+        pendingPrependOffset = sectionOffsetsBox.values[anchor]
+        pendingPrependArmedAt = Date()
+    }
+
+    /// 补齐相邻章：下一章恒预接；上一章仅 keepRead 开时预接。
+    private func ensureNeighborSections() {
+        guard seamlessActive else { return }
+        if index + 1 < chapters.count {
+            loadSectionIfNeeded(chapter: index + 1)
+        }
+        if keepReadSections, index > 0 {
+            loadSectionIfNeeded(chapter: index - 1)
+        }
+        if keepReadSections {
+            armScrollCompensation()
+            sections = ReaderSectionStore.evict(sections, current: index, keepRead: keepReadSections)
+        }
+    }
+
+    private func loadSectionIfNeeded(chapter: Int, force: Bool = false) {
+        guard seamlessActive, chapters.indices.contains(chapter), chapter != index else { return }
+        if let existing = sections.first(where: { $0.chapterIndex == chapter }) {
+            if existing.state == .ready, !force { return }
+            if existing.state == .loading, sectionTasks[chapter] != nil, !force { return }
+        }
+        let title = chapters[chapter].title
+        let isPrepend = (sections.first?.chapterIndex ?? chapter) > chapter
+        if isPrepend {
+            // prepend 前钉住当前锚点段屏内位置，布局后补偿防跳动。
+            let anchor = ChapterAnchor(chapter: index, paragraph: topParagraph)
+            pendingPrependAnchor = anchor
+            pendingPrependOffset = sectionOffsetsBox.values[anchor]
+            pendingPrependArmedAt = Date()
+        }
+        sections = ReaderSectionStore.upsert(
+            ReaderSection(chapterIndex: chapter, title: title, state: .loading),
+            into: sections
+        )
+        if keepReadSections || sections.count > ReaderSectionStore.maxResidentSections {
+            sections = ReaderSectionStore.evict(sections, current: index, keepRead: keepReadSections)
+        }
+        sectionTasks[chapter]?.cancel()
+        let generation = sectionGeneration
+        let bookUrl = book.bookUrl
+        sectionTasks[chapter] = Task {
+            let section = await fetchSectionMaterial(chapter: chapter, title: title)
+            guard !Task.isCancelled, generation == sectionGeneration,
+                  bookUrl == book.bookUrl, seamlessActive else { return }
+            sectionTasks[chapter] = nil
+            // 装配期间用户已滚进该章并晋升：live 态为准，不覆盖。
+            guard chapter != index else { return }
+            armScrollCompensation()
+            sections = ReaderSectionStore.upsert(section, into: sections)
+            if keepReadSections || sections.count > ReaderSectionStore.maxResidentSections {
+                sections = ReaderSectionStore.evict(sections, current: index, keepRead: keepReadSections)
+            }
+        }
+    }
+
+    /// 邻章材料装配：正文先查缓存（ChapterPack/旧缓存同口径）再拉取，
+    /// 评论先用数据包种子、缺了后台补段评+热评批量；失败降级为
+    /// failed 占位可重试，绝不阻塞当前章阅读。
+    private func fetchSectionMaterial(chapter: Int, title: String) async -> ReaderSection {
+        guard let provider else {
+            return ReaderSection(chapterIndex: chapter, title: title,
+                                 state: .failed("本章加载失败，请重试"))
+        }
+        var text: String?
+        if localFileBook == nil,
+           let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: chapter, convert: convertMode),
+           cached.title.isEmpty || cached.title == title {
+            text = cached.text
+        }
+        if text == nil {
+            do {
+                let fetched = try await provider.content(
+                    index: chapter, convert: convertMode.isEmpty ? nil : convertMode)
+                if ReaderKeyPrompt.isPrompt(fetched) {
+                    return ReaderSection(chapterIndex: chapter, title: title,
+                                         state: .failed("这个书源需要密钥，请到书源管理填写后再阅读"))
+                }
+                text = fetched
+                if localFileBook == nil {
+                    ReaderCache.saveChapter(bookUrl: book.bookUrl, index: chapter,
+                                            title: title, text: fetched, convert: convertMode)
+                }
+            } catch {
+                return ReaderSection(chapterIndex: chapter, title: title,
+                                     state: .failed("本章加载失败：\(error.localizedDescription)"))
+            }
+        }
+        var rawText = text ?? ""
+        if provider.kind == .local,
+           rawText.hasPrefix("@html:") || rawText.contains("<") {
+            rawText = LocalDpParser.parse(rawText).text
+        }
+        let sectionParagraphs = rawText.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var section = ReaderSection(
+            chapterIndex: chapter, title: title,
+            paragraphs: sectionParagraphs, state: .ready
+        )
+        // 评论种子：数据包 identity 匹配才用，切源旧评论不串章。
+        if localFileBook == nil,
+           let pack = ReaderCache.loadChapterPack(bookUrl: book.bookUrl, index: chapter),
+           pack.identity == nil || pack.identity == provider.commentCacheIdentity {
+            section.markers = pack.markers ?? []
+            section.cards = pack.dpCards
+            section.discussions = pack.discussions ?? []
+            section.discussionsComplete = pack.discussionsComplete
+            section.failedParagraphs = pack.failedParagraphs
+        }
+        // 缺段评时后台补拉（单项失败留空）；热评批量一次取整章，
+        // 失败回退等晋升后 refreshParagraphComments 逐段补齐。
+        if section.markers.isEmpty, localFileBook == nil {
+            if let result = try? await provider.paragraphComments(index: chapter),
+               !result.markers.isEmpty || !result.cards.isEmpty {
+                section.markers = DpMarker.normalized(result.markers)
+                section.cards = provider.kind == .server ? DpCard.normalized(result.cards) : []
+                if result.cacheSavedAt == nil {
+                    ReaderCache.saveDP(bookUrl: book.bookUrl, index: chapter,
+                                       markers: section.markers, cards: section.cards,
+                                       identity: provider.commentCacheIdentity)
+                }
+            }
+        }
+        if section.discussions.isEmpty, !section.markers.isEmpty, localFileBook == nil {
+            let paragraphIDs = section.sortedMarkers.map(\.paragraph).filter { $0 >= 0 }
+            if !paragraphIDs.isEmpty,
+               let hot = try? await provider.chapterHotComments(
+                   index: chapter, paragraphs: paragraphIDs, limit: 1),
+               !hot.discussions.isEmpty {
+                section.discussions = hot.discussions
+                section.failedParagraphs = hot.failedParagraphs
+                section.discussionsComplete = hot.failedParagraphs.isEmpty
+                ReaderCache.saveDiscussions(
+                    bookUrl: book.bookUrl, index: chapter,
+                    discussions: hot.discussions,
+                    identity: provider.commentCacheIdentity,
+                    markerFingerprint: ReaderCache.markerFingerprint(section.markers),
+                    complete: section.discussionsComplete,
+                    failedParagraphs: hot.failedParagraphs
+                )
+            }
+        }
+        return section
+    }
+
+    /// 滚进邻章时晋升为当前章：旧章 live 态先落快照，新章材料直接
+    /// 上 live 态（不走 loadChapter、不重载、不清评论），随后单路回填
+    /// 补齐评论、预加载补位、进度按复合锚点结算（格式不变）。
+    private func promoteSection(chapter: Int, paragraph: Int) {
+        guard chapter != index,
+              let section = sections.first(where: { $0.chapterIndex == chapter }),
+              section.state == .ready else { return }
+        sections = ReaderSectionStore.upsert(liveSection, into: sections)
+        index = chapter
+        paragraphs = section.paragraphs
+        dpMarkers = section.markers
+        dpCards = section.cards
+        discussions = section.discussions
+        discussionsCompleteChapter = section.discussionsComplete ? chapter : -1
+        discussionsFailedParagraphs = section.failedParagraphs
+        discussionsLoadedChapter = discussions.isEmpty ? -1 : chapter
+        discussionsFetchingChapter = -1
+        discussionsFetchFailedChapter = -1
+        discussionsFetchRetriedChapter = -1
+        discussionsMarkerFingerprint = ReaderCache.markerFingerprint(section.markers)
+        revealedCommentParagraphs = Set(section.markers.map(\.paragraph))
+            .union([section.paragraphs.count])
+        cachedTotalChars = section.charCount
+        layoutBodyParagraphsHash = CurlLayoutDiskCache.sha256Hex(
+            section.paragraphs.joined(separator: "\n"))
+        layoutExtrasSnapshot = takeLayoutExtrasSnapshot(chapter: chapter)
+        loadedBookUrl = book.bookUrl
+        loadedIndex = chapter
+        displayedChapterTitle = chapterTitle
+        titleScrolledOut = false
+        topParagraph = min(max(0, paragraph), max(0, paragraphs.count - 1))
+        pendingChapters += 1
+        if keepReadSections {
+            armScrollCompensation()
+            sections = ReaderSectionStore.evict(sections, current: index, keepRead: keepReadSections)
+        }
+        ensureNeighborSections()
+        refreshParagraphComments()
+        loadDpCardImages()
+        startPreload(after: chapter)
+        scheduleSave()
+    }
+
+    /// 无缝流偏移上报（节流合批）：prepend 补偿、顶段锚点结算、
+    /// 跨章晋升、接章触发、进度保存。
+    private func handleSectionOffsetsThrottled(_ values: [ChapterAnchor: CGFloat]) {
+        sectionOffsetsBox.values = values
+        let now = Date()
+        guard now >= sectionTopThrottleDeadline else {
+            pendingSectionOffsets = values
+            guard sectionTopFlushTask == nil else { return }
+            sectionTopFlushTask = Task {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                sectionTopFlushTask = nil
+                if let pending = pendingSectionOffsets {
+                    pendingSectionOffsets = nil
+                    handleSectionOffsets(pending)
+                }
+            }
+            return
+        }
+        sectionTopThrottleDeadline = now.addingTimeInterval(0.1)
+        handleSectionOffsets(values)
+    }
+
+    private func handleSectionOffsets(_ values: [ChapterAnchor: CGFloat]) {
+        sectionOffsetsBox.values = values
+        // prepend 补偿：锚点段被新插入的上一章顶下去多少，滚动同量
+        // 下移多少，正在看的段回到原屏内位置；2 秒过期不补偿。
+        if let anchor = pendingPrependAnchor {
+            if Date().timeIntervalSince(pendingPrependArmedAt) > 2 {
+                pendingPrependAnchor = nil
+                pendingPrependOffset = nil
+            } else if let minY = values[anchor],
+                      let before = pendingPrependOffset,
+                      let point = scrollPosition.point {
+                let delta = minY - before
+                if abs(delta) > 0.5 {
+                    scrollPosition = ScrollPosition(
+                        point: CGPoint(x: point.x, y: point.y + delta))
+                }
+                pendingPrependAnchor = nil
+                pendingPrependOffset = nil
+            }
+        }
+        let visible = values.filter { $0.value <= 140 && $0.value > -500 }
+        let candidate = visible.max { $0.value < $1.value }?.key
+            ?? values.min { $0.value < $1.value }?.key
+        guard let candidate else { return }
+        if candidate.chapter != index {
+            promoteSection(chapter: candidate.chapter, paragraph: candidate.paragraph)
+        } else if candidate.paragraph != topParagraph {
+            topParagraph = candidate.paragraph
+            curlPageStartOffset = plainOffset(ofParagraph: candidate.paragraph)
+            if !paragraphs.isEmpty, chapterProgressFraction >= preloadThreshold {
+                ensureNextChapterPrefetched()
+            }
+            scheduleSave()
+        }
+        // keepRead 关：滚过本章开头后再卸载已读 section（带补偿），
+        // 刚跨章时不抽走视口上方内容。
+        if !keepReadSections, candidate.chapter == index, candidate.paragraph > 6,
+           sections.contains(where: { $0.chapterIndex < index }) {
+            armScrollCompensation()
+            sections = ReaderSectionStore.evict(
+                sections, current: index, keepRead: keepReadSections)
+        }
+        // 接章触发：近流尾 append、近流首 prepend（keepRead 开时）。
+        if ReaderSectionStore.shouldAppend(
+            sections: sections, anchor: candidate, chapterCount: chapters.count),
+           let last = sections.last {
+            loadSectionIfNeeded(chapter: last.chapterIndex + 1)
+        }
+        if ReaderSectionStore.shouldPrepend(
+            sections: sections, anchor: candidate, keepRead: keepReadSections),
+           let first = sections.first {
+            loadSectionIfNeeded(chapter: first.chapterIndex - 1)
+        }
+    }
+
+    private func openSectionBubble(anchor: ChapterAnchor, marker: DpMarker, quote: String) {
+        lastDPTap = Date()
+        // 面板按当前章取数：邻章气泡先晋升该章再开面板，不串章。
+        if anchor.chapter != index {
+            promoteSection(chapter: anchor.chapter, paragraph: max(0, anchor.paragraph))
+        }
+        dpPanelQuote = quote
+        dpPanelTarget = marker
+    }
+
+    private func openSectionHot(anchor: ChapterAnchor, marker: DpMarker) {
+        if anchor.chapter != index {
+            promoteSection(chapter: anchor.chapter, paragraph: max(0, anchor.paragraph))
+        }
+        openDpPanel(marker)
+    }
+
+    /// 无缝流正文：同一 LazyVStack 多 section，大标题进流，
+    /// 「下一章 →」按钮删除（流自然接续），关开关回退单章 content。
+    private var seamlessContent: some View {
+        let style = sectionStyle
+        let live = liveSection
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: max(0, fontSize * paragraphSpacing)) {
+                    Color.clear
+                        .frame(height: 0)
+                        .background(
+                            GeometryReader { geometry in
+                                Color.clear.preference(
+                                    key: ScrollOffsetKey.self,
+                                    value: geometry.frame(in: .named("reader")).minY
+                                )
+                            }
+                        )
+                    ForEach(sections) { section in
+                        ReaderSectionView(
+                            section: section.chapterIndex == index ? live : section,
+                            isCurrent: section.chapterIndex == index,
+                            style: style,
+                            provider: provider,
+                            revealed: { paragraph in
+                                section.chapterIndex != index || isCommentRevealed(paragraph)
+                            },
+                            ttsHighlightParagraph: (tts.speaking && tts.followReading)
+                                ? tts.currentParagraphIndex : nil,
+                            visibleCards: { paragraph, cards in
+                                visibleCards(for: paragraph, from: cards)
+                            },
+                            shouldShowHot: { paragraph, cards, hot in
+                                shouldShowHot(paragraph: paragraph, cards: cards, hot: hot)
+                            },
+                            onBubble: { anchor, marker, quote in
+                                openSectionBubble(anchor: anchor, marker: marker, quote: quote)
+                            },
+                            onHot: { anchor, marker in
+                                openSectionHot(anchor: anchor, marker: marker)
+                            },
+                            onOpenAll: { chapter in
+                                if chapter != index {
+                                    promoteSection(chapter: chapter, paragraph: 0)
+                                }
+                                showAllCommentsSheet = true
+                            },
+                            onRetrySection: { chapter in
+                                loadSectionIfNeeded(chapter: chapter, force: true)
+                            },
+                            onRetryComments: { chapter in
+                                if chapter == index {
+                                    fetchChapterComments(sortedMarkers, force: true)
+                                } else {
+                                    loadSectionIfNeeded(chapter: chapter, force: true)
+                                }
+                            },
+                            onQuote: { quote in
+                                quickQuote = quote
+                                showQuickNote = true
+                            }
+                        )
+                    }
+                    if let last = sections.last, last.chapterIndex + 1 >= chapters.count {
+                        Text("已是最后一章")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(palette.text.opacity(0.7))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 34)
+                    }
+                }
+                .frame(maxWidth: iPadLayout.isPad ? iPadLayout.maxReadingTextWidth : .infinity,
+                       alignment: .leading)
+                .padding(.leading, leftPadding)
+                .padding(.trailing, rightPadding)
+                .padding(.top, CGFloat(topPadding) + windowSafeAreaInsets.top)
+                .padding(.bottom, CGFloat(bottomPadding) + windowSafeAreaInsets.bottom
+                         + scrollHUDReservedBottom)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .coordinateSpace(name: "reader")
+            .scrollPosition($scrollPosition)
+            .onPreferenceChange(SectionParagraphOffsetKey.self) { values in
+                handleSectionOffsetsThrottled(values)
+            }
+            .onPreferenceChange(ScrollOffsetKey.self) { y in
+                handleScroll(y)
+            }
+            .gesture(
+                SpatialTapGesture().onEnded { value in
+                    handleTap(at: value.location)
+                }
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 40)
+                    .onEnded { value in
+                        // 横滑在无缝流里按页翻动（跨章同流），不再换章。
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
+                        if dx < 0 {
+                            pageForwardSeamless(proxy: proxy)
+                        } else {
+                            pageBackwardSeamless(proxy: proxy)
+                        }
+                    }
+            )
+            .onChange(of: restoreTarget) { target in
+                guard let target else { return }
+                suppressTitleSwitch()
+                restoreTarget = nil
+                if target >= paragraphs.count {
+                    pendingRestoreTarget = nil
+                    proxy.scrollTo(ChapterAnchor.endID(chapter: index), anchor: .top)
+                    return
+                }
+                if target < 0 {
+                    pendingRestoreTarget = nil
+                    proxy.scrollTo(ChapterAnchor.titleID(chapter: index), anchor: .top)
+                    return
+                }
+                let anchor = ChapterAnchor(chapter: index, paragraph: target)
+                if let minY = sectionOffsetsBox.values[anchor],
+                   let point = scrollPosition.point {
+                    scrollPosition = ScrollPosition(
+                        point: CGPoint(x: point.x, y: point.y + minY))
+                    return
+                }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    proxy.scrollTo(anchor.id, anchor: .top)
+                }
+            }
+        }
+    }
+
+    private func pageForwardSeamless(proxy: ScrollViewProxy) {
+        Haptics.tap()
+        let viewport = UIScreen.main.bounds.height
+        let candidates = sectionOffsetsBox.values
+            .filter { $0.value > viewport * 0.72 }
+            .sorted { $0.value < $1.value }
+        if let next = candidates.first?.key {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                proxy.scrollTo(next.id, anchor: .top)
+            }
+        }
+    }
+
+    private func pageBackwardSeamless(proxy: ScrollViewProxy) {
+        Haptics.tap()
+        let viewport = UIScreen.main.bounds.height
+        let candidates = sectionOffsetsBox.values
+            .filter { $0.value < -viewport * 0.35 }
+            .sorted { $0.value > $1.value }
+        if let previous = candidates.first?.key {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                proxy.scrollTo(previous.id, anchor: .top)
+            }
+        }
+    }
+
     // MARK: - 覆盖控制条
 
     private var scrollHUDReservedBottom: CGFloat {
@@ -2273,7 +2823,7 @@ struct ReaderView: View {
     /// 仍保留，大小切换只跟章节/页码走。
     private var bigChapterTitleVisible: Bool {
         guard !chapterTitle.isEmpty else { return false }
-        if turnMode == "scroll" { return !titleScrolledOut }
+        if turnMode == "scroll" { return !seamlessActive && !titleScrolledOut }
         // 首帧未同步：chapterPage 还是初值 1 / 旧章页码，不按它判断，
         // 先不显示大标题，等 onPageChanged / syncCurlPage 刷新后再定。
         guard titlePageSynced else { return false }
@@ -3423,6 +3973,9 @@ struct ReaderView: View {
         // 并动画展开（见 revealNewCommentsAnimated）。
         loadedBookUrl = book.bookUrl
         loadedIndex = next
+        // 二期：无缝滚动以本章为中心重建驻留窗口（目录跳章/底栏换章
+        // 都走这里）；关开关时清窗口回退旧换章行为。
+        resetSeamlessSections()
         topParagraph = 0
         loading = false
         let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))

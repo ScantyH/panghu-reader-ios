@@ -353,7 +353,6 @@ struct ChapterCommentsSection: View {
     var tint: Color? = nil
     var palette: ReaderPalette? = nil
     var incomplete: Bool = false
-    var template: HotCardTemplate = HotCardTemplateStore.current()
     /// 本章讨论是否已拉完：items 为空时靠它区分加载中与真空态。
     var discussionsComplete: Bool = false
     var onRetry: (() -> Void)? = nil

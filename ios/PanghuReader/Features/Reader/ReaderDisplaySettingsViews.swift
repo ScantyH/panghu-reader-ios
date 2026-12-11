@@ -1453,6 +1453,9 @@ struct ReaderScreenPanel: View {
     /// 评论交付：默认关=正文先上屏、评论齐了只重排一次；
     /// 开=正文等评论组齐了再显示（失败留空、最多等 3 秒）。
     @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = false
+    /// 二期 无缝接章/保留已读：与 ReaderView 同 key，默认开。
+    @AppStorage("reader.seamless") private var seamlessReading = true
+    @AppStorage("reader.keepReadSections") private var keepReadSections = true
     /// 菜单落位（操作）：与 ReaderView / ReaderSheets 同 key。
     @AppStorage("reader.tap.leftAction") private var tapLeftAction = "prev"
     @AppStorage("reader.tap.centerAction") private var tapCenterAction = "menu"
@@ -1556,6 +1559,19 @@ struct ReaderScreenPanel: View {
                     .font(.subheadline)
             }
 
+
+            ReaderSheetSection(
+                title: "无缝接章",
+                palette: palette,
+                footer: "滚动模式下章节首尾相接不断流，下一章提前装配好直接续读；保留已读时读过的章节留在流里可回滚回看。关无缝接章回退逐章换章；分页模式暂不受影响。"
+            ) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Toggle("无缝接章", isOn: $seamlessReading)
+                    Toggle("保留已读章节", isOn: $keepReadSections)
+                        .disabled(!seamlessReading)
+                }
+                .font(.subheadline)
+            }
 
             ReaderSheetSection(
                 title: "操作",
