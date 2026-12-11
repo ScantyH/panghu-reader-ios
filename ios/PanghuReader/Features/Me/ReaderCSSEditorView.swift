@@ -42,139 +42,11 @@ struct ReaderCSSEditorView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    // 五期区域增至 11 个（阅读四区 + 书架/详情/发现/
-                    // 菜单/顶栏/底栏/评论），分段放不下改菜单选择。
-                    Picker("区域", selection: $region) {
-                        ForEach(ReaderCSSRegion.allCases) { item in
-                            Text(item.displayName).tag(item)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    Picker("日夜", selection: $night) {
-                        Text("日间").tag(false)
-                        Text("夜间").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    Toggle("夜间单独样式", isOn: Binding(
-                        get: { overlay.separateNight },
-                        set: { value in
-                            var next = overlay
-                            next.separateNight = value
-                            overlays.update(next, for: themeRaw)
-                        }))
-                    Toggle("绑定应用与阅读主题", isOn: Binding(
-                        get: { overlay.bound },
-                        set: { value in
-                            var next = overlay
-                            next.bound = value
-                            overlays.update(next, for: themeRaw)
-                            if value {
-                                overlays.syncBinding(changedTo: themeRaw, isAppSide: false)
-                            }
-                        }))
-                } header: {
-                    Text(themeName.isEmpty ? "CSS 叠加层" : "「\(themeName)」CSS 叠加层")
-                } footer: {
-                    Text("CSS 叠加在成品/自定义主题之上，清空即恢复底座；夜间单独样式开时夜间用夜间 CSS，关时用日间 CSS 里的 @dark 块。绑定后应用与阅读主题切换同步。")
-                }
-                .listRowBackground(appPalette.cardFill)
-
-                Section("预览（测试文本）") {
-                    TextField("测试标题", text: $overlays.testTitle)
-                        .font(.headline)
-                        .onSubmit { overlays.saveTestText() }
-                    Text(previewAttributed)
-                        .lineSpacing(previewLineSpacing)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(previewStyle.swiftUIColor("background-color")
-                                    ?? Color.primary.opacity(0.05),
-                                    in: RoundedRectangle(cornerRadius: 10))
-                    TextField("测试正文", text: $overlays.testBody, axis: .vertical)
-                        .font(.caption)
-                        .lineLimit(2...4)
-                        .onSubmit { overlays.saveTestText() }
-                }
-                .listRowBackground(appPalette.cardFill)
-
-                Section("\(region.displayName) CSS\(night ? "（夜间）" : "")") {
-                    TextEditor(text: $draft)
-                        .font(.system(size: 13, design: .monospaced))
-                        .frame(minHeight: 180)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    ForEach(sheet.errors, id: \.self) { error in
-                        Label(error, systemImage: "xmark.octagon.fill")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                    ForEach(sheet.warnings, id: \.self) { warning in
-                        Label(warning, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                    if !sheet.scripts.isEmpty {
-                        Label("@js 脚本块 \(sheet.scripts.count) 个（沙箱求值，失败回退底座）",
-                              systemImage: "curlybraces")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if sheet.errors.isEmpty && sheet.warnings.isEmpty && !draft.isEmpty {
-                        Label("解析通过", systemImage: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                    }
-                    HStack(spacing: 10) {
-                        Button("保存") { save() }
-                            .buttonStyle(.borderedProminent)
-                        Button("填入示例") {
-                            if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                draft = region.sample
-                            } else {
-                                confirmSample = true
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        Button("清空", role: .destructive) { confirmClear = true }
-                            .buttonStyle(.bordered)
-                    }
-                }
-                .listRowBackground(appPalette.cardFill)
-
-                Section("五期语法速记") {
-                    Text(Self.syntaxHelp)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .listRowBackground(appPalette.cardFill)
-
-                Section("主题包") {
-                    if let exportURL {
-                        ShareLink(item: exportURL) {
-                            Label("导出主题包", systemImage: "square.and.arrow.up")
-                        }
-                    } else {
-                        Button {
-                            exportURL = ReaderThemePack.exportFile(
-                                themeRaw: themeRaw,
-                                name: themeName.isEmpty ? "胖虎主题" : themeName)
-                        } label: {
-                            Label("生成主题包", systemImage: "shippingbox")
-                        }
-                    }
-                    Button {
-                        showImport = true
-                    } label: {
-                        Label("导入主题包…", systemImage: "square.and.arrow.down")
-                    }
-                    Button("恢复默认（清空全部 CSS）", role: .destructive) {
-                        confirmRestore = true
-                    }
-                } footer: {
-                    Text("胖虎主题包含含六色/成品底座、日夜 CSS、引用素材与字体、自定义背景原图；导入孤岛 .cay 只映射文档明示的阅读区 CSS 子集，布局/Dock 等未覆盖字段会提示忽略，不保证完整互通。")
-                }
-                .listRowBackground(appPalette.cardFill)
+                regionSection
+                previewSection
+                editorSection
+                syntaxSection
+                packSection
             }
             .appThemedList(palette: appPalette)
             .navigationTitle("主题 CSS")
@@ -250,6 +122,151 @@ struct ReaderCSSEditorView: View {
             }
         }
     }
+
+    @ViewBuilder private var regionSection: some View {
+    Section {
+        // 五期区域增至 11 个（阅读四区 + 书架/详情/发现/
+        // 菜单/顶栏/底栏/评论），分段放不下改菜单选择。
+        Picker("区域", selection: $region) {
+            ForEach(ReaderCSSRegion.allCases) { item in
+                Text(item.displayName).tag(item)
+            }
+        }
+        .pickerStyle(.menu)
+        Picker("日夜", selection: $night) {
+            Text("日间").tag(false)
+            Text("夜间").tag(true)
+        }
+        .pickerStyle(.segmented)
+        Toggle("夜间单独样式", isOn: Binding(
+            get: { overlay.separateNight },
+            set: { value in
+                var next = overlay
+                next.separateNight = value
+                overlays.update(next, for: themeRaw)
+            }))
+        Toggle("绑定应用与阅读主题", isOn: Binding(
+            get: { overlay.bound },
+            set: { value in
+                var next = overlay
+                next.bound = value
+                overlays.update(next, for: themeRaw)
+                if value {
+                    overlays.syncBinding(changedTo: themeRaw, isAppSide: false)
+                }
+            }))
+    } header: {
+        Text(themeName.isEmpty ? "CSS 叠加层" : "「\(themeName)」CSS 叠加层")
+    } footer: {
+        Text("CSS 叠加在成品/自定义主题之上，清空即恢复底座；夜间单独样式开时夜间用夜间 CSS，关时用日间 CSS 里的 @dark 块。绑定后应用与阅读主题切换同步。")
+    }
+    .listRowBackground(appPalette.cardFill)
+    }
+
+    @ViewBuilder private var previewSection: some View {
+    Section("预览（测试文本）") {
+        TextField("测试标题", text: $overlays.testTitle)
+            .font(.headline)
+            .onSubmit { overlays.saveTestText() }
+        Text(previewAttributed)
+            .lineSpacing(previewLineSpacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(previewStyle.swiftUIColor("background-color")
+                        ?? Color.primary.opacity(0.05),
+                        in: RoundedRectangle(cornerRadius: 10))
+        TextField("测试正文", text: $overlays.testBody, axis: .vertical)
+            .font(.caption)
+            .lineLimit(2...4)
+            .onSubmit { overlays.saveTestText() }
+    }
+    .listRowBackground(appPalette.cardFill)
+    }
+
+    @ViewBuilder private var editorSection: some View {
+    Section("\(region.displayName) CSS\(night ? "（夜间）" : "")") {
+        TextEditor(text: $draft)
+            .font(.system(size: 13, design: .monospaced))
+            .frame(minHeight: 180)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+        ForEach(sheet.errors, id: \.self) { error in
+            Label(error, systemImage: "xmark.octagon.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+        ForEach(sheet.warnings, id: \.self) { warning in
+            Label(warning, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+        if !sheet.scripts.isEmpty {
+            Label("@js 脚本块 \(sheet.scripts.count) 个（沙箱求值，失败回退底座）",
+                  systemImage: "curlybraces")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        if sheet.errors.isEmpty && sheet.warnings.isEmpty && !draft.isEmpty {
+            Label("解析通过", systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
+        }
+        HStack(spacing: 10) {
+            Button("保存") { save() }
+                .buttonStyle(.borderedProminent)
+            Button("填入示例") {
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    draft = region.sample
+                } else {
+                    confirmSample = true
+                }
+            }
+            .buttonStyle(.bordered)
+            Button("清空", role: .destructive) { confirmClear = true }
+                .buttonStyle(.bordered)
+        }
+    }
+    .listRowBackground(appPalette.cardFill)
+    }
+
+    @ViewBuilder private var syntaxSection: some View {
+    Section("五期语法速记") {
+        Text(Self.syntaxHelp)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+    .listRowBackground(appPalette.cardFill)
+    }
+
+    @ViewBuilder private var packSection: some View {
+    Section("主题包") {
+        if let exportURL {
+            ShareLink(item: exportURL) {
+                Label("导出主题包", systemImage: "square.and.arrow.up")
+            }
+        } else {
+            Button {
+                exportURL = ReaderThemePack.exportFile(
+                    themeRaw: themeRaw,
+                    name: themeName.isEmpty ? "胖虎主题" : themeName)
+            } label: {
+                Label("生成主题包", systemImage: "shippingbox")
+            }
+        }
+        Button {
+            showImport = true
+        } label: {
+            Label("导入主题包…", systemImage: "square.and.arrow.down")
+        }
+        Button("恢复默认（清空全部 CSS）", role: .destructive) {
+            confirmRestore = true
+        }
+    } footer: {
+        Text("胖虎主题包含含六色/成品底座、日夜 CSS、引用素材与字体、自定义背景原图；导入孤岛 .cay 只映射文档明示的阅读区 CSS 子集，布局/Dock 等未覆盖字段会提示忽略，不保证完整互通。")
+    }
+    .listRowBackground(appPalette.cardFill)
+    }
+
 
     /// 预览富文本：content 替换、::before/::after、::match 高亮
     /// 与阅读器同口径（载荷挂在 previewStyle 里）。
