@@ -2130,7 +2130,6 @@ struct ReaderView: View {
                 )
                 .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
                 .frame(maxWidth: .infinity, alignment: .trailing)
-            }
     }
 
     @ViewBuilder private func hotCommentCard(offset: Int, discussion: ParagraphDiscussion, hot: DpComment) -> some View {
