@@ -272,9 +272,9 @@ struct ReaderSectionView: View {
                         tint: style.glassTint,
                         palette: style.palette,
                         incomplete: !section.discussionsComplete && !section.failedParagraphs.isEmpty,
+                        css: style.css, cssDark: style.cssDark,
                         discussionsComplete: section.discussionsComplete,
                         onRetry: { onRetryComments(section.chapterIndex) },
-                        css: style.css, cssDark: style.cssDark,
                         template: style.hotTemplate
                     )
                     .id(ChapterAnchor.endID(chapter: section.chapterIndex))
