@@ -25,7 +25,8 @@ enum NativeRuleExplore {
             fileID: source.fileID,
             fileName: source.fileName
         )
-        return await NativeHTMLSearch.search(source: temp, keyword: "")
+        guard let list = await NativeHTMLSearch.search(source: temp, keyword: "") else { return nil }
+        return await SourceModuleEngine.transformBookList(books: list, operation: .explore, sourceID: source.id)
     }
 }
 

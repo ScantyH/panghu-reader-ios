@@ -444,17 +444,17 @@ final class OfflineSourceStore: ObservableObject {
             if source.isRuleSource,
                let nativeBooks = await NativeRuleSearch.search(source: source, keyword: word),
                !nativeBooks.isEmpty {
-                return SearchOutcome(source: source, books: nativeBooks, error: nil)
+                return SearchOutcome(source: source, books: await SourceModuleEngine.transformBookList(books: nativeBooks, operation: .search, sourceID: source.id), error: nil)
             }
             if source.isRuleSource,
                let htmlBooks = await NativeHTMLSearch.search(source: source, keyword: word),
                !htmlBooks.isEmpty {
-                return SearchOutcome(source: source, books: htmlBooks, error: nil)
+                return SearchOutcome(source: source, books: await SourceModuleEngine.transformBookList(books: htmlBooks, operation: .search, sourceID: source.id), error: nil)
             }
             let runtime = try await runtime(for: source)
             let value = try await runtime.search(word, page: 1)
             let books = value.compactMap { makeBook($0, source: source) }
-            return SearchOutcome(source: source, books: books, error: nil)
+            return SearchOutcome(source: source, books: await SourceModuleEngine.transformBookList(books: books, operation: .search, sourceID: source.id), error: nil)
         } catch {
             var message = error.localizedDescription
             if message.contains("暂不支持") || message.contains("需要同步网络") {
