@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct BookmarksView: View {
     @EnvironmentObject private var session: Session
@@ -9,6 +10,8 @@ struct BookmarksView: View {
     /// 1.9.135：书签入口改 fullScreenCover（与其他入口统一），不再经
     /// 我的页外层 NavigationStack 直推，堵外层栈旁路。
     @State private var opening: Bookmark?
+    /// 1.9.142：书签行屏幕坐标（按书签 id 记），封面放大从点按行起跳。
+    @State private var rowFrames: [String: CGRect] = [:]
 
     private struct BookmarkSection: Identifiable {
         let url: String
@@ -67,7 +70,11 @@ struct BookmarksView: View {
                 // 1.9.136：自定义转场里没有任何手势，退出只走左上角箭头。
                 BookOpeningView(
                     coverURL: session.client?.coverURL(for: book),
-                    title: book.name
+                    title: book.name,
+                    key: book.bookUrl,
+                    sourceFrame: bookmarkSourceFrame(bookmark),
+                    coverImage: session.client?.coverURL(for: book).flatMap { CoverCache.shared.cached($0) },
+                    cornerRadius: 8
                 ) {
                     ReaderView(book: book, startChapter: bookmark.chapterIndex)
                 }
@@ -106,10 +113,23 @@ struct BookmarksView: View {
             Spacer()
         }
         .contentShape(Rectangle())
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
+            rowFrames[bookmark.id] = $0
+            if let frame = derivedCoverFrame(from: $0) {
+                CoverFrameRegistry.shared.register(key: bookmark.bookUrl, frame: frame, cornerRadius: 8)
+            }
+        }
 
-        if books[section.url] != nil {
+        if let book = books[section.url] {
             Button {
-                opening = bookmark
+                // 1.9.142：封面放大打开（行里无封面图，起点取行左侧推算矩形；
+                // 内存没图时占位位图放大、异步换高清图）。
+                let url = session.client?.coverURL(for: book)
+                CoverZoomOverlay.shared.open(CoverZoomRequest(
+                    key: book.bookUrl, title: book.name, coverURL: url,
+                    image: url.flatMap { CoverCache.shared.cached($0) },
+                    sourceFrame: bookmarkSourceFrame(bookmark), cornerRadius: 8
+                )) { opening = bookmark }
             } label: {
                 content
             }
@@ -131,6 +151,19 @@ struct BookmarksView: View {
                     }
                 }
         }
+    }
+
+    /// 书签行没有封面图：放大起点取点按行的左侧一个 120×160 竖版矩形
+    /// （与本地书签同一口径），上下钳在屏幕内。
+    private func derivedCoverFrame(from row: CGRect) -> CGRect? {
+        let screen = UIScreen.main.bounds
+        let size = CGSize(width: 120, height: 160)
+        let y = min(max(0, row.midY - size.height / 2), max(0, screen.height - size.height))
+        return CGRect(x: row.minX, y: y, width: size.width, height: size.height)
+    }
+
+    private func bookmarkSourceFrame(_ bookmark: Bookmark) -> CGRect? {
+        rowFrames[bookmark.id].flatMap { derivedCoverFrame(from: $0) }
     }
 
     private func load() async {

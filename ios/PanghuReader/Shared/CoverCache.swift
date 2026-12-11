@@ -16,6 +16,11 @@ final class CoverCache {
     private let folder: URL
     /// 在途请求去重表：key = 去 token 后 URL 的 SHA-256。
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    /// 1.9.142 高清封面独立内存缓存（封面放大动画全屏用，不落盘）：
+    /// 缩略图最大边 420px 放大到全屏必糊，动画中异步换原图（上限
+    /// 1400px）。单张约 10MB，上限 60MB。
+    private let hiResMemory = NSCache<NSURL, UIImage>()
+    private var hiResInFlight: [String: Task<UIImage?, Never>] = [:]
 
     /// 内存上限 80MB；磁盘上限 200MB / 500 个文件。
     private static let memoryLimit = 80 * 1024 * 1024
@@ -26,6 +31,7 @@ final class CoverCache {
 
     private init() {
         memory.totalCostLimit = Self.memoryLimit
+        hiResMemory.totalCostLimit = 60 * 1024 * 1024
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         folder = base.appendingPathComponent("CoverImages", isDirectory: true)
@@ -82,6 +88,35 @@ final class CoverCache {
         return image
     }
 
+    /// 1.9.142：高清封面（最大边 1400px）——封面放大动画全屏显示用。
+    /// 磁盘里存的已是 420px 缩略图，高清必须回源下载或读本地文件原图；
+    /// 只进独立内存缓存、不落盘。取不到返回 nil，动画层保持缩略图。
+    func loadHiRes(_ url: URL) async -> UIImage? {
+        if let image = hiResMemory.object(forKey: memoryKey(for: url)) { return image }
+        let key = Self.cacheKey(for: url)
+        if let existing = hiResInFlight[key] { return await existing.value }
+        let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+            await Self.fetchHiRes(url: url)
+        }
+        hiResInFlight[key] = task
+        let image = await task.value
+        hiResInFlight.removeValue(forKey: key)
+        if let image {
+            hiResMemory.setObject(image, forKey: memoryKey(for: url), cost: Self.cost(of: image))
+        }
+        return image
+    }
+
+    private nonisolated static func fetchHiRes(url: URL) async -> UIImage? {
+        if url.isFileURL {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return downsampledImage(from: data, maxPixelSize: 1400)
+        }
+        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
+        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+        return downsampledImage(from: data, maxPixelSize: 1400)
+    }
+
     private static func cost(of image: UIImage) -> Int {
         guard let cg = image.cgImage else { return 0 }
         return cg.width * cg.height * 4
@@ -97,11 +132,11 @@ final class CoverCache {
         }
         if url.isFileURL {
             guard let data = try? Data(contentsOf: url) else { return nil }
-            return downsampledImage(from: data)
+            return downsampledImage(from: data, maxPixelSize: maxPixelSize)
         }
         let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
         guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let image = downsampledImage(from: data) else { return nil }
+              let image = downsampledImage(from: data, maxPixelSize: maxPixelSize) else { return nil }
         // 落盘：缩略图 JPEG + LRU 清理（超限才扫目录）。
         if let jpeg = image.jpegData(compressionQuality: 0.85) {
             try? jpeg.write(to: diskURL, options: .atomic)
@@ -111,7 +146,7 @@ final class CoverCache {
     }
 
     /// 按显示尺寸下采样（CGImageSource 缩略图，带方向修正）；失败时回落原图。
-    private nonisolated static func downsampledImage(from data: Data) -> UIImage? {
+    private nonisolated static func downsampledImage(from data: Data, maxPixelSize: Int) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return UIImage(data: data)
         }

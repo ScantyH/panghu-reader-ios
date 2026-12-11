@@ -142,14 +142,22 @@ struct OfflineSearchView: View {
             }
             .sheet(item: $previewBook) { book in
                 LocalSearchBookDetailView(book: book) {
+                    // 等详情 sheet 退场露出网格封面，再封面放大打开。
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        opening = book
+                        // 离线封面本就是原图，coverURL 传 nil 跳过高清换图
+                        // （CoverCache 回源下载没带 Referer，可能 403）。
+                        CoverZoomOverlay.shared.open(CoverZoomRequest(
+                            key: book.bookUrl, title: book.name,
+                            image: OfflineCoverCache.shared.object(
+                                forKey: "\(book.coverUrl)|\(book.referer)" as NSString),
+                            sourceFrame: coverFrames[book.bookUrl], cornerRadius: 8
+                        )) { opening = book }
                     }
                 }
             }
             .fullScreenCover(item: $opening) { book in
                 BookOpeningView(
-                    coverURL: URL(string: book.coverUrl), title: book.name,
+                    coverURL: nil, title: book.name, key: book.bookUrl,
                     sourceFrame: coverFrames[book.bookUrl],
                     // 离线封面走自己的 OfflineCoverCache（带 Referer 下载），
                     // CoverCache 里查不到，必须在这里同步取出来传进去，
@@ -220,7 +228,10 @@ struct OfflineSearchView: View {
                     Button {
                         previewBook = book
                     } label: {
-                        LocalSearchCard(book: book) { coverFrames[book.bookUrl] = $0 }
+                        LocalSearchCard(book: book) {
+                            coverFrames[book.bookUrl] = $0
+                            CoverFrameRegistry.shared.register(key: book.bookUrl, frame: $0, cornerRadius: 8)
+                        }
                     }
                     .buttonStyle(PressableCardStyle())
                     .contextMenu {

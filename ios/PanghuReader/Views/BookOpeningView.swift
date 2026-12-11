@@ -1,122 +1,70 @@
 import SwiftUI
 import UIKit
 
-/// 1.9.140：回退 1.9.134 老打开方式——1.9.136 的 UIKit 自定义转场容器
-/// 使 SwiftUI 求值路径变深，点「继续阅读」时 36 层嵌套类型递归解析爆
-/// 主线程栈闪退；删容器入口、恢复系统 zoom，左滑退出暂时回来。
-/// 打开书籍的转场：系统 zoom（iOS 18+ NavigationTransition.zoom）——
-/// 封面从点按处放大进阅读器，阅读器本身就是放大的卡片，加载脉冲在
-/// 卡片里从第一帧就可见；点按立刻放大，不等网络。
-/// 实现：9 个入口都走这里，内部包一层 NavigationStack——根视图是
-/// 点按处的封面（matchedTransitionSource），出现后立刻 push 阅读器，
-/// 目标带 .navigationTransition(.zoom(...))。入口的 fullScreenCover
-/// 与 presentWithoutSlide 不动。
-/// 1.9.94 门控的去向：旧门控防的是“淡出中的半透明封面盖在正文上”
-/// （1.9.93 录屏 d_014 重影）；系统 zoom 里没有叠在正文上的封面层——
-/// 阅读器本身就是从封面放大的卡片，重影在结构上不可能出现，门控随
-/// 旧的手写动画一起退掉，不是回退，是被转场本身替代。大标题闪
-/// （d_013）靠 1.9.94 在 ReaderView 里恒关大标题解决，不动。
-/// 左缘滑回：push 自带左缘滑回手势，会和卷页横向拖动打架——
-/// PopGestureGuard（模板 Cay 的 ReaderZoomDismissGuard 同款）在阅读器
-/// 出现时关掉 interactivePopGestureRecognizer、消失时恢复，只影响本栈。
-/// 无封面时不走 NavigationStack，直接显示内容（旧的淡入行为）。
+/// 1.9.142：封面放大点开动画（见 CoverZoomOverlay）——封面像 App 图标
+/// 一样从原位放大至全屏、淡出露阅读页，关闭反之缩回原位。系统 zoom
+/// （NavigationStack + matchedTransitionSource + 延迟 push）已删，不留
+/// 双轨；本视图退化为「content 直呈 + 注入关闭回调」：入口点按时先调
+/// CoverZoomOverlay.open 挂动画层再呈现本 cover，阅读页在动画层底下
+/// 预热；返回箭头调注入的 onClose 走缩小动画。没有 NavigationStack
+/// 就没有左缘滑回，禁左滑退出天然成立。入口没走 open() 的（MCP 程序
+/// 触发）由 onAppear 兜底补动画/降级淡入。
 struct BookOpeningView<Content: View>: View {
     let coverURL: URL?
     let title: String
-    /// 点按时封面的屏幕坐标（global）；不传时从屏幕中心放大。
+    /// 书标识（bookUrl/bookID），关闭回位查 CoverFrameRegistry 用。
+    let key: String?
+    /// 点按时封面的屏幕坐标（global）；不传时降级淡入淡出。
     let sourceFrame: CGRect?
-    /// 点按时已缓存的封面图（同步取到才有放大动画）；不传时按 coverURL 查内存缓存。
+    /// 点按时已缓存的封面图；不传时按 coverURL 查内存缓存，再没有用占位位图。
     let coverImage: UIImage?
+    /// 入口封面圆角，放大归零、关闭缩回时恢复。
+    let cornerRadius: CGFloat
     let content: Content
 
     init(
         coverURL: URL?,
         title: String,
+        key: String? = nil,
         sourceFrame: CGRect? = nil,
         coverImage: UIImage? = nil,
+        cornerRadius: CGFloat = 8,
         @ViewBuilder content: () -> Content
     ) {
         self.coverURL = coverURL
         self.title = title
+        self.key = key
         self.sourceFrame = sourceFrame
         self.coverImage = coverImage
+        self.cornerRadius = cornerRadius
         self.content = content()
-        // CoverCache.cached 只查内存、同步无 IO，init 里就能定有没有图：
-        // 有图走系统 zoom，没图直接显示内容（旧的淡入行为），不闪一下。
-        self._image = State(initialValue: coverImage ?? coverURL.flatMap { CoverCache.shared.cached($0) })
     }
 
-    @Namespace private var zoomNamespace
-    @State private var image: UIImage?
-    @State private var readerPushed = false
-    @State private var hasPushed = false
-    @State private var coverDismissed = false
     @Environment(\.dismiss) private var dismissCover
 
     var body: some View {
-        if let image {
-            NavigationStack {
-                zoomRoot(image: image)
-                    .navigationDestination(isPresented: $readerPushed) {
-                        content
-                            .navigationTransition(.zoom(sourceID: "cover", in: zoomNamespace))
-                            .navigationBarBackButtonHidden(true)
-                            .toolbar(.hidden, for: .navigationBar)
-                            .background(PopGestureGuard())
-                    }
+        content
+            .environment(\.readerOnClose, { CoverZoomOverlay.shared.close { dismissCover() } } as (() -> Void)?)
+            .onAppear {
+                // 入口已走 open() 时这里是空转；MCP 等没走的在这里补。
+                CoverZoomOverlay.shared.beginIfNeeded(CoverZoomRequest(
+                    key: key,
+                    title: title,
+                    coverURL: coverURL,
+                    image: coverImage,
+                    sourceFrame: sourceFrame,
+                    cornerRadius: cornerRadius
+                ))
             }
-            .onChange(of: readerPushed) { _, pushed in
-                // 1.9.133 14C：阅读器里点返回 = pop 回根视图后立即关
-                // fullScreenCover，不再固定睡 400ms；先 pop、再 dismiss
-                // 的顺序不变。注意：dismiss 太早可能重现 1.9.93 的闪黑
-                // （dismiss 盖住 pop 动画），需真机核对。
-                guard !pushed, hasPushed, !coverDismissed else { return }
-                coverDismissed = true
-                dismissCover()
+            .onDisappear {
+                // 程序化 dismiss（非返回箭头）时清动画状态；
+                // 正常关闭流程中 phase 是 closing，这里不误清。
+                CoverZoomOverlay.shared.resetIfOpen()
             }
-        } else {
-            // 1.9.129：无封面分支也挂守卫——本分支没有自己的
-            // NavigationStack，但调用方（如书签 NavigationLink）把它
-            // 推在外层栈里时，守卫照样能关掉外层栈的左缘滑回。
-            content
-                .background(PopGestureGuard())
-        }
-    }
-
-    private func zoomRoot(image: UIImage) -> some View {
-        let screen = UIScreen.main.bounds
-        let source = sourceFrame ?? CGRect(
-            x: (screen.width - 120) / 2,
-            y: (screen.height - 160) / 2,
-            width: 120,
-            height: 160
-        )
-        return ZStack {
-            Color(uiColor: .systemBackground).ignoresSafeArea()
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: source.width, height: source.height)
-                .position(x: source.midX, y: source.midY)
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .matchedTransitionSource(id: "cover", in: zoomNamespace)
-            // 1.9.133 14C：脉冲骨架从首帧就叠在封面占位上，不等内容。
-            ThreeDotPulse(tint: .primary.opacity(0.7), size: 0.9)
-                .position(x: source.midX, y: source.midY)
-        }
-        .task {
-            // presentWithoutSlide 在点按瞬间关了 UIView 动画、下一主线程
-            // 轮次再恢复；等 50ms 再 push，zoom 动画不会被刚关掉的动画撞掉。
-            // 50ms 人眼无感，点按仍是立刻放大。
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            guard !Task.isCancelled else { return }
-            hasPushed = true
-            readerPushed = true
-        }
     }
 }
 
-/// 系统 zoom 的左缘滑回守卫：push 自带左缘滑回手势，卷页翻页也是横向
+/// 左缘滑回守卫：push 自带左缘滑回手势，卷页翻页也是横向
 /// 拖动，左缘右滑会被系统认成退出阅读器。SwiftUI 没有原生开关（截至
 /// iOS 17 仍无公开 API），用一个空 UIViewController 在出现时关掉
 /// interactivePopGestureRecognizer、消失时恢复——只影响本栈，

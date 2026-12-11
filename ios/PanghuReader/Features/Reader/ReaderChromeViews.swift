@@ -148,6 +148,8 @@ struct ReaderChapterTitleRow: View {
     let onLastDpTap: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    /// 1.9.142：关闭走封面缩小动画（BookOpeningView 注入），没注入回落 dismiss。
+    @Environment(\.readerOnClose) private var readerOnClose
     @AppStorage("reader.showChapterHUD") private var showChapterHUD = true
     @AppStorage("reader.leftPadding") private var leftPadding = 8.0
 
@@ -178,7 +180,7 @@ struct ReaderChapterTitleRow: View {
             // 视觉槽位 18（chevron 居中，左右各留约 5pt），热区仍是 22×30：
             // Image 先框 18 宽，再框 22 宽左对齐，视觉宽度与热区分离。
             // 透明度只挂在 chevron 的 Image 上，不挂在 Button 上，22×30 热区全程可点。
-            Button { dismiss() } label: {
+            Button { if let readerOnClose { readerOnClose() } else { dismiss() } } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.text.opacity(0.8))
@@ -302,7 +304,7 @@ struct ReaderHUDView: View {
 }
 
 /// 原 topBar。菜单项的显隐判断在 ReaderView 算好以 Bool 传入，
-/// 动作走回调 / 个别 Binding，dismiss 走环境（与原 ReaderView 同一份）。
+/// 动作走回调 / 个别 Binding，关闭走注入的 onClose（封面缩小动画）。
 @MainActor
 struct ReaderTopBar: View {
     let bookName: String
@@ -333,11 +335,13 @@ struct ReaderTopBar: View {
     let onOpenWeb: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    /// 1.9.142：关闭走封面缩小动画（BookOpeningView 注入），没注入回落 dismiss。
+    @Environment(\.readerOnClose) private var readerOnClose
     @AppStorage("reader.convert") private var convertMode = ""
 
     var body: some View {
         HStack(spacing: 12) {
-            Button { dismiss() } label: {
+            Button { if let readerOnClose { readerOnClose() } else { dismiss() } } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 20, weight: .semibold))
                     .frame(width: 34, height: 34)

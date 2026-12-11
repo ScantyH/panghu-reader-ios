@@ -175,7 +175,7 @@ struct BookshelfView: View {
                 Text(updateMessage ?? "")
             }
             // 1.9.105：MCP 打开阅读器（app_open read）。封面位置没有点按坐标，
-            // 只传封面地址，BookOpeningView 按 coverURL 查内存缓存做放大。
+            // 1.9.142：不做假放大，BookOpeningView 出现时降级淡入、关闭淡出。
             .fullScreenCover(item: $mcpNavigator.openBook) { request in
                 BookOpeningView(
                     coverURL: request.book.flatMap { coverURL(for: $0) }
@@ -1018,8 +1018,12 @@ private struct ContinueReadingCard: View {
     var body: some View {
         Button {
             zoomImage = coverURL.flatMap { CoverCache.shared.cached($0) }
-            // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 presentWithoutSlide，顶层函数）。
-            presentWithoutSlide { showReader = true }
+            // 1.9.142：点封面/「继续阅读」字同一条路——封面从原位放大
+            // 至全屏、淡出露阅读页（CoverZoomOverlay 先挂动画层再呈现）。
+            CoverZoomOverlay.shared.open(CoverZoomRequest(
+                key: book.bookUrl, title: book.name, coverURL: coverURL,
+                image: zoomImage, sourceFrame: coverFrame, cornerRadius: 6
+            )) { showReader = true }
         } label: {
             HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1057,7 +1061,10 @@ private struct ContinueReadingCard: View {
                     .frame(width: 94, height: 126)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
-                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { coverFrame = $0 }
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
+                        coverFrame = $0
+                        CoverFrameRegistry.shared.register(key: book.bookUrl, frame: $0, cornerRadius: 6)
+                    }
             }
             .padding(20)
             .background(palette.cardFill,
@@ -1068,8 +1075,10 @@ private struct ContinueReadingCard: View {
             BookOpeningView(
                 coverURL: coverURL,
                 title: book.name,
+                key: book.bookUrl,
                 sourceFrame: coverFrame,
-                coverImage: zoomImage
+                coverImage: zoomImage,
+                cornerRadius: 6
             ) {
                 if let localBook {
                     ReaderView(localFileBook: localBook)

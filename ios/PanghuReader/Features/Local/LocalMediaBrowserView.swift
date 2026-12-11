@@ -5,6 +5,8 @@ import WebKit
 struct LocalMediaBrowserView: View {
     let book: OfflineSearchBook
     @Environment(\.dismiss) private var dismiss
+    /// 1.9.142：关闭走封面缩小动画（BookOpeningView 注入），没注入回落 dismiss。
+    @Environment(\.readerOnClose) private var readerOnClose
 
     var body: some View {
         NavigationStack {
@@ -14,7 +16,7 @@ struct LocalMediaBrowserView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { dismiss() }
+                        Button("关闭") { if let readerOnClose { readerOnClose() } else { dismiss() } }
                     }
                 }
         }

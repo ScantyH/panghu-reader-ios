@@ -126,13 +126,28 @@ struct BookDetailView: View {
         }
     }
 
+    /// 1.9.142：封面放大打开——点封面/点按钮同一条路。
+    private func openReader() {
+        let url = session.client?.coverURL(for: detail)
+        zoomImage = url.flatMap { CoverCache.shared.cached($0) }
+        CoverZoomOverlay.shared.open(CoverZoomRequest(
+            key: detail.bookUrl, title: detail.name, coverURL: url,
+            image: zoomImage, sourceFrame: coverFrame, cornerRadius: 8
+        )) { showReader = true }
+    }
+
     private var header: some View {
         HStack(alignment: .top, spacing: 16) {
             CoverImage(url: session.client?.coverURL(for: detail), name: detail.name)
                 .frame(width: 112, height: 150)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { coverFrame = $0 }
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
+                    coverFrame = $0
+                    CoverFrameRegistry.shared.register(key: detail.bookUrl, frame: $0, cornerRadius: 8)
+                }
+                // 1.9.142：点封面与点「继续阅读」按钮同一打开动作。
+                .onTapGesture { openReader() }
             VStack(alignment: .leading, spacing: 8) {
                 Text(detail.name).font(.title3.weight(.semibold)).lineLimit(2)
                 Text(detail.author).font(.subheadline).foregroundStyle(.secondary)
@@ -173,9 +188,7 @@ struct BookDetailView: View {
     private var actions: some View {
         VStack(spacing: 12) {
             Button {
-                zoomImage = session.client?.coverURL(for: detail).flatMap { CoverCache.shared.cached($0) }
-                // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 presentWithoutSlide，顶层函数）。
-                presentWithoutSlide { showReader = true }
+                openReader()
             } label: {
                 Text(detail.durChapterTime > 0 ? "继续阅读" : "开始阅读")
                     .font(.body.weight(.semibold))
@@ -189,8 +202,10 @@ struct BookDetailView: View {
                 BookOpeningView(
                     coverURL: session.client?.coverURL(for: detail),
                     title: detail.name,
+                    key: detail.bookUrl,
                     sourceFrame: coverFrame,
-                    coverImage: zoomImage
+                    coverImage: zoomImage,
+                    cornerRadius: 8
                 ) {
                     ReaderView(book: detail)
                 }

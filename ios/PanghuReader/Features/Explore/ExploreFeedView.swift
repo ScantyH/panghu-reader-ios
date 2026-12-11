@@ -267,6 +267,8 @@ struct ExploreFeedSection: View {
 
     @State private var previewBook: OfflineSearchBook?
     @State private var opening: OfflineSearchBook?
+    /// 1.9.142：发现卡片封面屏幕坐标（按 bookUrl 记），封面放大从原位起跳。
+    @State private var coverFrames: [String: CGRect] = [:]
     /// 1.9.106：本节实测宽度（onGeometryChange 量到，分屏/旋转后会变），
     /// 网格列数按它算；量到之前按 3 列先排一帧。
     @State private var sectionWidth: CGFloat = 0
@@ -324,17 +326,27 @@ struct ExploreFeedSection: View {
         .padding(.top, 6)
         .sheet(item: $previewBook) { book in
             LocalSearchBookDetailView(book: book) {
+                // 等详情 sheet 退场露出网格封面，再封面放大打开。
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    opening = book
+                    // 离线封面本就是原图，coverURL 传 nil 跳过高清换图。
+                    CoverZoomOverlay.shared.open(CoverZoomRequest(
+                        key: book.bookUrl, title: book.name,
+                        image: OfflineCoverCache.shared.object(
+                            forKey: "\(book.coverUrl)|\(book.referer)" as NSString),
+                        sourceFrame: coverFrames[book.bookUrl], cornerRadius: 8
+                    )) { opening = book }
                 }
             }
         }
         .fullScreenCover(item: $opening) { book in
             BookOpeningView(
-                coverURL: URL(string: book.coverUrl),
+                coverURL: nil,
                 title: book.name,
+                key: book.bookUrl,
+                sourceFrame: coverFrames[book.bookUrl],
                 coverImage: OfflineCoverCache.shared.object(
-                    forKey: "\(book.coverUrl)|\(book.referer)" as NSString)
+                    forKey: "\(book.coverUrl)|\(book.referer)" as NSString),
+                cornerRadius: 8
             ) {
                 if book.mediaType != 0 {
                     LocalMediaBrowserView(book: book)
@@ -415,6 +427,10 @@ struct ExploreFeedSection: View {
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
+                    coverFrames[feedBook.bookUrl] = $0
+                    CoverFrameRegistry.shared.register(key: feedBook.bookUrl, frame: $0, cornerRadius: 8)
+                }
             Text(feedBook.name)
                 .font(.footnote.weight(.semibold))
                 .lineLimit(2, reservesSpace: true)

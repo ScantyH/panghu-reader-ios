@@ -83,8 +83,8 @@ struct LocalBookDetailView: View {
         }
         .fullScreenCover(isPresented: $showReader) {
             BookOpeningView(
-                coverURL: coverURL, title: book.title,
-                sourceFrame: coverFrame, coverImage: zoomImage
+                coverURL: coverURL, title: book.title, key: book.id,
+                sourceFrame: coverFrame, coverImage: zoomImage, cornerRadius: 8
             ) {
                 ReaderView(localFileBook: book)
             }
@@ -122,13 +122,27 @@ struct LocalBookDetailView: View {
         }
     }
 
+    /// 1.9.142：封面放大打开——点封面/点按钮同一条路。
+    private func openReader() {
+        zoomImage = coverURL.flatMap { CoverCache.shared.cached($0) }
+        CoverZoomOverlay.shared.open(CoverZoomRequest(
+            key: book.id, title: book.title, coverURL: coverURL,
+            image: zoomImage, sourceFrame: coverFrame, cornerRadius: 8
+        )) { showReader = true }
+    }
+
     private var header: some View {
         HStack(alignment: .top, spacing: 16) {
             LocalCoverView(book: book, coverURL: coverURL)
                 .frame(width: 112, height: 150)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { coverFrame = $0 }
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
+                    coverFrame = $0
+                    CoverFrameRegistry.shared.register(key: book.id, frame: $0, cornerRadius: 8)
+                }
+                // 1.9.142：点封面与点「继续阅读」按钮同一打开动作。
+                .onTapGesture { openReader() }
             VStack(alignment: .leading, spacing: 8) {
                 Text(book.title).font(.title3.weight(.semibold)).lineLimit(2)
                 Text(book.author.isEmpty ? "本地书籍" : book.author)
@@ -154,9 +168,7 @@ struct LocalBookDetailView: View {
     private var actions: some View {
         HStack(spacing: 12) {
             Button {
-                zoomImage = coverURL.flatMap { CoverCache.shared.cached($0) }
-                // 1.9.91：只留封面放大，去掉 withAnimation 包裹的上滑（见 presentWithoutSlide，顶层函数）。
-                presentWithoutSlide { showReader = true }
+                openReader()
             } label: {
                 Label(book.progressIndex > 0 ? "继续阅读" : "开始阅读", systemImage: "book")
                     .frame(maxWidth: .infinity)

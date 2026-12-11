@@ -20,7 +20,14 @@ struct LocalAllBookmarksView: View {
             }
             ForEach(sorted) { bookmark in
                 Button {
-                    opening = bookmark
+                    // 1.9.142：封面放大打开（起点取行左侧推算矩形）。
+                    let url = bookmarkCoverURL(bookmark.bookID)
+                    CoverZoomOverlay.shared.open(CoverZoomRequest(
+                        key: bookmark.bookID, title: bookTitle(bookmark.bookID),
+                        coverURL: url,
+                        image: url.flatMap { CoverCache.shared.cached($0) },
+                        sourceFrame: bookmarkSourceFrame(bookmark), cornerRadius: 8
+                    )) { opening = bookmark }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(bookTitle(bookmark.bookID))
@@ -39,6 +46,10 @@ struct LocalAllBookmarksView: View {
                     }
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
                         rowFrames[bookmark.id] = $0
+                        if let frame = bookmarkSourceFrame(bookmark) {
+                            CoverFrameRegistry.shared.register(
+                                key: bookmark.bookID, frame: frame, cornerRadius: 8)
+                        }
                     }
                 }
                 .buttonStyle(.plain)
@@ -60,8 +71,10 @@ struct LocalAllBookmarksView: View {
             BookOpeningView(
                 coverURL: bookmarkCoverURL(bookmark.bookID),
                 title: bookTitle(bookmark.bookID),
+                key: bookmark.bookID,
                 sourceFrame: bookmarkSourceFrame(bookmark),
-                coverImage: bookmarkCoverURL(bookmark.bookID).flatMap { CoverCache.shared.cached($0) }
+                coverImage: bookmarkCoverURL(bookmark.bookID).flatMap { CoverCache.shared.cached($0) },
+                cornerRadius: 8
             ) {
                 if let book = library.book(byID: bookmark.bookID) {
                     // PF-10：目录里的章节只有标题，段落定位用的正文按书懒加载。

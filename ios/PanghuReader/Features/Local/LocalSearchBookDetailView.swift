@@ -46,6 +46,12 @@ struct LocalSearchBookDetailView: View {
                 .frame(width: 112, height: 150)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
+                // 1.9.142：点封面与点「开始阅读」同一打开动作（封面放大动画
+                // 从网格卡片封面原位起跳，frame 在注册表里）。
+                .onTapGesture {
+                    dismiss()
+                    onRead()
+                }
 
             VStack(alignment: .leading, spacing: 7) {
                 Text(book.name)
