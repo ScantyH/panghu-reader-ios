@@ -462,7 +462,7 @@ final class AudiobookStore: ObservableObject {
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]
         ) else { return 0 }
-        let topLevel = urls.reduce(0) { total, url in
+        let topLevel = urls.reduce(Int64(0)) { total, url in
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   values.isRegularFile == true else { return total }
             return total + Int64(values.fileSize ?? 0)
