@@ -41,12 +41,11 @@ struct AudioSubtitleCue: Identifiable, Codable, Hashable {
         _ container: KeyedDecodingContainer<CodingKeys>, _ keys: [CodingKeys]
     ) -> Double? {
         for key in keys {
-            if let value = try? container.decodeIfPresent(Double.self, forKey: key),
-               let value {
+            if let value = try? container.decodeIfPresent(Double.self, forKey: key) {
                 return value
             }
             if let value = try? container.decodeIfPresent(String.self, forKey: key),
-               let value, let parsed = AudioSubtitleParser.parseTimeValue(value) {
+               let parsed = AudioSubtitleParser.parseTimeValue(value) {
                 return parsed
             }
         }
@@ -58,7 +57,7 @@ struct AudioSubtitleCue: Identifiable, Codable, Hashable {
     ) -> String? {
         for key in keys {
             if let value = try? container.decodeIfPresent(String.self, forKey: key),
-               let value, !value.isEmpty {
+               !value.isEmpty {
                 return value
             }
         }
