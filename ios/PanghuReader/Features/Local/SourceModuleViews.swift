@@ -1248,7 +1248,7 @@ struct SourceModuleVideoView: View {
             if !title.isEmpty {
                 Text(title).font(.subheadline.weight(.medium))
             }
-            VideoPlayer(player: player)
+            AVKit.VideoPlayer(player: player)
                 .frame(height: 200)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
