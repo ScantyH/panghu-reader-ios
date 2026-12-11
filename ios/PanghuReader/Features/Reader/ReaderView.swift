@@ -5667,11 +5667,12 @@ struct ChapterListView: View {
     }
 }
 
-private extension LabelStyle where Self == VerticalLabelStyle {
+// ReaderChromeViews 共用，放宽为 internal（1.9.142 编译修）
+extension LabelStyle where Self == VerticalLabelStyle {
     static var vstack: VerticalLabelStyle { VerticalLabelStyle() }
 }
 
-private struct VerticalLabelStyle: LabelStyle {
+struct VerticalLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         VStack(spacing: 4) {
             configuration.icon.font(.system(size: 20, weight: .medium))
