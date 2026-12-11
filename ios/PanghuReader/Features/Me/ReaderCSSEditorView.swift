@@ -10,6 +10,9 @@ struct ReaderCSSEditorView: View {
     /// 正在编辑的主题（成品 rawValue 或 custom:<id>）。
     let themeRaw: String
     var themeName: String = ""
+
+    /// 五期语法速记（独立常量，避免正文大表达式类型检查超时）。
+    private static let syntaxHelp = "::match(/正则/flags) { color:…; text-background:…; font-weight: bold; } 片段高亮（字号跟正文）\n::before/::after { content: \"文字\" / url(asset:名称) / url(data:…) / url(https:…) }\ncontent: \"替换文字\" 段落/标题/标签替换，{{text}} 为原文\n:regex(/正则/)、:if(count>=100)、:js(ctx.count>10) 条件\n@js { return { hot: ctx.count>=500 } } 后 js(hot ? '#e5484d' : '#333')\ncolor: http(\"https://…\", 300) 联网样式（ttl 秒，首次空、到数刷新）\n-cay-bubble: url(asset:bubble.svg) 图片气泡，SVG 可用 {{count}}/{{color}}"
     @ObservedObject private var overlays = ReaderThemeOverlayStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appPalette) private var appPalette
@@ -140,7 +143,7 @@ struct ReaderCSSEditorView: View {
                 .listRowBackground(appPalette.cardFill)
 
                 Section("五期语法速记") {
-                    Text("::match(/正则/flags) { color:…; text-background:…; font-weight: bold; } 片段高亮（字号跟正文）\n::before/::after { content: \"文字\" / url(asset:名称) / url(data:…) / url(https:…) }\ncontent: \"替换文字\" 段落/标题/标签替换，{{text}} 为原文\n:regex(/正则/)、:if(count>=100)、:js(ctx.count>10) 条件\n@js { return { hot: ctx.count>=500 } } 后 js(hot ? '#e5484d' : '#333')\ncolor: http(\"https://…\", 300) 联网样式（ttl 秒，首次空、到数刷新）\n-cay-bubble: url(asset:bubble.svg) 图片气泡，SVG 可用 {{count}}/{{color}}")
+                    Text(Self.syntaxHelp)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
