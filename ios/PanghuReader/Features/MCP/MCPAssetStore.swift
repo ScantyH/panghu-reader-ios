@@ -17,7 +17,7 @@ enum MCPAssetStore {
         }
     }
 
-    private static var directory: URL {
+    private nonisolated static var directory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         let dir = base.appendingPathComponent("PanghuReader/MCPAssets", isDirectory: true)
@@ -73,7 +73,7 @@ enum MCPAssetStore {
         return (name: fileName, size: bytes.count, reference: "url(asset:\(fileName))")
     }
 
-    static func fileURL(for name: String) -> URL {
+    nonisolated static func fileURL(for name: String) -> URL {
         directory.appendingPathComponent(name)
     }
 }
