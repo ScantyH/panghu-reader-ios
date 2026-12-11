@@ -7,6 +7,7 @@ struct TTSPlayerView: View {
     @StateObject private var serviceStore = TTSServiceStore()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appPalette) private var palette
+    @State private var newRoleName = 
 
     var body: some View {
         NavigationStack {
@@ -42,6 +43,18 @@ struct TTSPlayerView: View {
                             .font(.title3)
                             .lineSpacing(6)
                             .foregroundStyle(tts.currentText.isEmpty ? .secondary : .primary)
+                        if tts.multiRoleEnabled, !tts.currentSegmentText.isEmpty {
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(tts.currentRoleName)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(palette.cardFill, in: Capsule())
+                                Text(tts.currentSegmentText)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         if !tts.nextText.isEmpty {
                             Text(tts.nextText)
                                 .font(.subheadline)
@@ -199,12 +212,71 @@ struct TTSPlayerView: View {
                             .disabled(tts.stopAtChapterEnd)
                     }
 
+                    // 多角色朗读
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("多角色朗读").font(.caption).foregroundStyle(.secondary)
+                        Toggle("多角色片段化（旁白/对话分音色）", isOn: $tts.multiRoleEnabled)
+                        if tts.multiRoleEnabled {
+                            if let message = tts.scriptFallbackMessage {
+                                Text(message)
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                            ForEach(tts.roles) { role in
+                                roleRow(role)
+                            }
+                            HStack(spacing: 8) {
+                                TextField("新角色名", text: $newRoleName)
+                                    .textFieldStyle(.roundedBorder)
+                                Button("添加角色") {
+                                    tts.addRole(name: newRoleName)
+                                    newRoleName = ""
+                                }
+                                .disabled(newRoleName.trimmingCharacters(in: .whitespaces).isEmpty
+                                          || tts.roles.count >= 12)
+                            }
+                            HStack {
+                                Button("恢复默认角色") { tts.resetRoles() }
+                                    .font(.caption)
+                                Spacer()
+                                Text("音色留空时旁白跟主音色、其余跟对话音色")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Toggle("角色脚本（自定义分角色规则）", isOn: $tts.roleScriptEnabled)
+                            if tts.roleScriptEnabled {
+                                NavigationLink("编辑角色脚本…") {
+                                    TTSRoleScriptEditorView(tts: tts)
+                                }
+                                .font(.subheadline)
+                                if tts.roleScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Text("脚本为空，当前用内置按引号分对话规则。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(palette.cardFill, in: RoundedRectangle(cornerRadius: 14))
+
                     // 听书设置
                     VStack(alignment: .leading, spacing: 10) {
                         Text("听书设置").font(.caption).foregroundStyle(.secondary)
                         Toggle("对话区分（对话换音色）", isOn: $tts.dialogueDistinction)
+                            .disabled(tts.multiRoleEnabled)
+                        if tts.multiRoleEnabled {
+                            Text("多角色开启时对话区分由角色表接管。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                         if tts.engineKind.isOnlineEngine {
-                            Toggle("预载下一段", isOn: $tts.prefetchNext)
+                            Toggle("预合成后续段落", isOn: $tts.prefetchNext)
+                            if tts.prefetchNext {
+                                Stepper("预合成段数：\(tts.preSynthesizeCount) 段",
+                                        value: $tts.preSynthesizeCount, in: 1...5)
+                                Toggle("片段拼接去静音", isOn: $tts.trimSilence)
+                            }
                         }
                         Toggle("去静音段落（只含标点的段不读）", isOn: $tts.skipSilence)
                         Toggle("跟读高亮（读到哪段亮哪段）", isOn: $tts.followReading)
@@ -246,6 +318,140 @@ struct TTSPlayerView: View {
                 .font(.caption)
                 .foregroundStyle(configured ? Color.secondary : Color.red)
                 .lineLimit(1)
+        }
+    }
+}
+
+extension TTSPlayerView {
+    /// 角色行：名字可改、音色按当前引擎选（Edge/系统下拉，HTTP 类填音色名），
+    /// 旁白与对话不可删，其余角色可删。改动即时持久化并失效预合成缓存。
+    @ViewBuilder
+    fileprivate func roleRow(_ role: TTSRole) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                TextField("角色名", text: Binding(
+                    get: { role.name },
+                    set: { var updated = role; updated.name = $0; tts.updateRole(updated) }
+                ))
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: 110)
+                Spacer()
+                if !role.isLocked {
+                    Button(role: .destructive) {
+                        tts.removeRole(id: role.id)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .font(.caption)
+                }
+            }
+            if tts.engineKind == .edge {
+                Picker("音色", selection: Binding(
+                    get: { role.voice },
+                    set: { var updated = role; updated.voice = $0; tts.updateRole(updated) }
+                )) {
+                    Text(role.isNarration ? "跟随主音色" : "跟随对话音色").tag("")
+                    if !role.voice.isEmpty,
+                       !EdgeTTSClient.chineseVoices.contains(where: { $0.name == role.voice }) {
+                        Text("当前：\(role.voice)（非在线音色，朗读时跟随）").tag(role.voice)
+                    }
+                    ForEach(EdgeTTSClient.chineseVoices) { voice in
+                        Text("\(voice.displayName) · \(voice.detail)").tag(voice.name)
+                    }
+                }
+                .pickerStyle(.menu)
+            } else if tts.engineKind == .system {
+                Picker("音色", selection: Binding(
+                    get: { role.voice },
+                    set: { var updated = role; updated.voice = $0; tts.updateRole(updated) }
+                )) {
+                    Text("跟随主音色（音调区分）").tag("")
+                    if !role.voice.isEmpty, !tts.voices.contains(where: { $0.identifier == role.voice }) {
+                        Text("当前：\(role.voice)（非系统音色，朗读时跟随）").tag(role.voice)
+                    }
+                    ForEach(tts.voices, id: \.identifier) { voice in
+                        Text("\(voice.name) · \(voice.language)").tag(voice.identifier)
+                    }
+                }
+                .pickerStyle(.menu)
+            } else {
+                TextField("音色名（留空跟随）", text: Binding(
+                    get: { role.voice },
+                    set: { var updated = role; updated.voice = $0; tts.updateRole(updated) }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.subheadline)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// 角色脚本编辑页：约定说明、示例、测试、清空。保存即持久化；
+/// 脚本出错朗读时自动回退内置规则并在听书页提示，不中断。
+private struct TTSRoleScriptEditorView: View {
+    @ObservedObject var tts: TTSController
+    @State private var draft = ""
+    @State private var testMessage: String?
+    @State private var testOK = false
+    private let sample = "他推开门，说道：“你终于来了。”她笑了笑：“等你很久了。”"
+
+    var body: some View {
+        Form {
+            Section {
+                Text("约定：脚本里定义 splitRoles(text)，返回 [{role, text}] 数组，role 只能用角色表里的 id（narration / dialogue / male / female 及你新增的角色）。每段朗读前调用一次；脚本出错、返回不合法时自动回退内置按引号分对话规则。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("脚本") {
+                TextEditor(text: $draft)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(minHeight: 220)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                HStack {
+                    Button("填入示例") { draft = TTSRoleSplitter.exampleScript }
+                    Spacer()
+                    Button("清空", role: .destructive) { draft = "" }
+                }
+                .font(.subheadline)
+            }
+            Section("测试") {
+                Text("样例：\(sample)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("用样例测试") { runTest() }
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let testMessage {
+                    Text(testMessage)
+                        .font(.caption)
+                        .foregroundStyle(testOK ? Color.green : Color.red)
+                }
+            }
+            Section {
+                Button("保存脚本") {
+                    tts.roleScript = draft
+                    testMessage = "已保存，下一段起生效；已预合成的后续段已失效重合成。"
+                    testOK = true
+                }
+                .font(.subheadline.weight(.semibold))
+            }
+        }
+        .navigationTitle("角色脚本")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { draft = tts.roleScript }
+    }
+
+    private func runTest() {
+        switch TTSRoleSplitter.testScript(draft, sample: sample, config: tts.multiRoleConfig) {
+        case .success(let raw):
+            testOK = true
+            testMessage = "切分成功：" + raw.map { "[\($0.roleID)] \($0.text)" }.joined(separator: " ")
+        case .failure(let message):
+            testOK = false
+            testMessage = "\(message)；朗读时会回退内置规则。"
         }
     }
 }

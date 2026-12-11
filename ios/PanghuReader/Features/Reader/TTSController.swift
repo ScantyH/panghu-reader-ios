@@ -36,6 +36,11 @@ final class TTSController: NSObject, ObservableObject {
     @Published private(set) var readParagraphCount = 0
     @Published private(set) var usingFallback = false
     @Published private(set) var lastError: String?
+    /// 当前正在读的角色片段（多角色对齐显示）；旧整段模式为整段旁白片段。
+    @Published private(set) var currentSegmentText = ""
+    @Published private(set) var currentRoleName = ""
+    /// 角色脚本出错已回退内置规则的提示（不中断朗读），听书页展示。
+    @Published private(set) var scriptFallbackMessage: String?
     /// 本章自然读完时 +1，阅读器据此续读下一章（见 ReaderView）。
     @Published private(set) var chapterFinishedToken = 0
 
@@ -79,6 +84,75 @@ final class TTSController: NSObject, ObservableObject {
     @Published var sleepMinutes = 0 {
         didSet { UserDefaults.standard.set(sleepMinutes, forKey: "tts.sleepMinutes"); restartSleepTimerIfNeeded() }
     }
+    // 多角色与预合成（大改版一期）。改动即失效已预合成的后续段，当前段播完后按新设置合成。
+    @Published var multiRoleEnabled = false {
+        didSet { UserDefaults.standard.set(multiRoleEnabled, forKey: "tts.multiRole"); applySettingsToEngine() }
+    }
+    @Published var roles: [TTSRole] = TTSRole.defaults {
+        didSet {
+            if let data = try? JSONEncoder().encode(roles) {
+                UserDefaults.standard.set(data, forKey: "tts.roles")
+            }
+            applySettingsToEngine()
+        }
+    }
+    @Published var roleScriptEnabled = false {
+        didSet { UserDefaults.standard.set(roleScriptEnabled, forKey: "tts.roleScriptEnabled"); applySettingsToEngine() }
+    }
+    @Published var roleScript = "" {
+        didSet { UserDefaults.standard.set(roleScript, forKey: "tts.roleScript"); applySettingsToEngine() }
+    }
+    @Published var preSynthesizeCount = 2 {
+        didSet {
+            let clamped = min(5, max(1, preSynthesizeCount))
+            if clamped != preSynthesizeCount { preSynthesizeCount = clamped; return }
+            UserDefaults.standard.set(preSynthesizeCount, forKey: "tts.preSynthesizeCount")
+            applySettingsToEngine()
+        }
+    }
+    @Published var trimSilence = true {
+        didSet { UserDefaults.standard.set(trimSilence, forKey: "tts.trimSilence"); applySettingsToEngine() }
+    }
+
+    var multiRoleConfig: TTSMultiRoleConfig {
+        TTSMultiRoleConfig(
+            enabled: multiRoleEnabled,
+            roles: roles,
+            scriptEnabled: roleScriptEnabled,
+            script: roleScript,
+            preSynthesizeCount: preSynthesizeCount,
+            trimSilence: trimSilence
+        )
+    }
+
+    // MARK: - 角色表管理（听书页）
+
+    func updateRole(_ role: TTSRole) {
+        guard let index = roles.firstIndex(where: { $0.id == role.id }) else { return }
+        roles[index] = role
+    }
+
+    /// 新增角色：id 由名字派生并去重，音色留空跟随对话音色，用户再在列表里选。
+    func addRole(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, roles.count < 12 else { return }
+        var id = "role-" + trimmed.lowercased().replacingOccurrences(of: " ", with: "-")
+        var suffix = 2
+        while roles.contains(where: { $0.id == id }) {
+            id = "role-\(trimmed.lowercased())-\(suffix)"
+            suffix += 1
+        }
+        roles.append(TTSRole(id: id, name: trimmed))
+    }
+
+    func removeRole(id: String) {
+        guard let role = roles.first(where: { $0.id == id }), !role.isLocked else { return }
+        roles.removeAll { $0.id == id }
+    }
+
+    func resetRoles() {
+        roles = TTSRole.defaults
+    }
 
     var voices: [AVSpeechSynthesisVoice] {
         AVSpeechSynthesisVoice.speechVoices()
@@ -115,6 +189,21 @@ final class TTSController: NSObject, ObservableObject {
         continuousReading = defaults.object(forKey: "tts.continuousReading") as? Bool ?? true
         stopAtChapterEnd = defaults.object(forKey: "tts.stopAtChapterEnd") as? Bool ?? false
         sleepMinutes = defaults.integer(forKey: "tts.sleepMinutes")
+        multiRoleEnabled = defaults.object(forKey: "tts.multiRole") as? Bool ?? false
+        if let data = defaults.data(forKey: "tts.roles"),
+           let saved = try? JSONDecoder().decode([TTSRole].self, from: data), !saved.isEmpty {
+            // 兜底角色缺失（老备份/手改）时补回，保证切分永远有旁白与对话可落。
+            var restored = saved
+            for fallback in TTSRole.defaults where fallback.isLocked
+                && !restored.contains(where: { $0.id == fallback.id }) {
+                restored.append(fallback)
+            }
+            roles = restored
+        }
+        roleScriptEnabled = defaults.object(forKey: "tts.roleScriptEnabled") as? Bool ?? false
+        roleScript = defaults.string(forKey: "tts.roleScript") ?? ""
+        preSynthesizeCount = min(5, max(1, defaults.object(forKey: "tts.preSynthesizeCount") as? Int ?? 2))
+        trimSilence = defaults.object(forKey: "tts.trimSilence") as? Bool ?? true
         exclusivityObserver = NotificationCenter.default.addObserver(
             forName: .mediaPlaybackBegan, object: nil, queue: .main
         ) { [weak self] notification in
@@ -147,6 +236,9 @@ final class TTSController: NSObject, ObservableObject {
         currentQueuePosition = nil
         usingFallback = false
         lastError = nil
+        currentSegmentText = ""
+        currentRoleName = ""
+        scriptFallbackMessage = nil
         sleepFired = false
         generation += 1
         speaking = true
@@ -215,7 +307,16 @@ final class TTSController: NSObject, ObservableObject {
         let engine = makeEngine(kind: kind)
         activeKind = kind
         self.engine = engine
+        engine.multiRoleConfig = multiRoleConfig
         engine.onParagraphStarted = { [weak self] index in self?.paragraphStarted(index) }
+        engine.onSegmentStarted = { [weak self] segment in
+            guard let self, self.speaking else { return }
+            self.currentSegmentText = segment.text
+            self.currentRoleName = segment.roleName
+        }
+        engine.onScriptFallback = { [weak self] message in
+            self?.scriptFallbackMessage = "\(message)，已回退内置按引号分对话规则"
+        }
         engine.onFinished = { [weak self] in self?.engineFinished() }
         engine.onError = { [weak self] error, index in self?.engineFailed(error, at: index) }
         engine.start(paragraphs: Array(queue.dropFirst(queuePosition)))
@@ -278,9 +379,12 @@ final class TTSController: NSObject, ObservableObject {
         }
     }
 
-    /// 语速/音色等改动从下一段起生效，不打断正在读的段。
+    /// 语速/音色等改动从下一段起生效，不打断正在读的段；
+    /// 已按旧设置预合成的后续段全部失效丢弃，避免换了音色还播旧音频。
     private func applySettingsToEngine() {
         guard let engine else { return }
+        engine.multiRoleConfig = multiRoleConfig
+        engine.invalidatePrefetch()
         if let edge = engine as? EdgeTTSEngine {
             edge.rate = rate
             edge.voiceName = edgeVoiceName
@@ -345,6 +449,8 @@ final class TTSController: NSObject, ObservableObject {
         currentText = ""
         previousText = ""
         nextText = ""
+        currentSegmentText = ""
+        currentRoleName = ""
         currentParagraphIndex = nil
         currentQueuePosition = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

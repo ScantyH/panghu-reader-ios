@@ -45,6 +45,13 @@ struct LocalTTSBackup: Codable {
     var continuousReading: Bool?
     var stopAtChapterEnd: Bool?
     var sleepMinutes: Int?
+    // 多角色与预合成（大改版一期）：新字段全可选，老备份照样能解。
+    var multiRole: Bool?
+    var roles: [TTSRole]?
+    var roleScriptEnabled: Bool?
+    var roleScript: String?
+    var preSynthesizeCount: Int?
+    var trimSilence: Bool?
     var http: HttpTTSConfig?
     var custom: CustomTTSConfig?
     var mimo: MiMoTTSConfig?
@@ -141,6 +148,8 @@ enum LocalBackupExtras {
                 || defaults.object(forKey: "tts.voice") != nil
                 || defaults.object(forKey: "tts.edgeVoice") != nil
                 || defaults.object(forKey: "tts.dialogueVoice") != nil
+                || defaults.object(forKey: "tts.multiRole") != nil
+                || defaults.object(forKey: "tts.roles") != nil
                 || TTSServiceStore.load(HttpTTSConfig.self, key: TTSServiceStore.httpKey) != nil
                 || TTSServiceStore.load(CustomTTSConfig.self, key: TTSServiceStore.customKey) != nil
                 || TTSServiceStore.load(MiMoTTSConfig.self, key: TTSServiceStore.mimoKey) != nil
@@ -158,6 +167,14 @@ enum LocalBackupExtras {
         if defaults.object(forKey: "tts.continuousReading") != nil { backup.continuousReading = defaults.bool(forKey: "tts.continuousReading") }
         if defaults.object(forKey: "tts.stopAtChapterEnd") != nil { backup.stopAtChapterEnd = defaults.bool(forKey: "tts.stopAtChapterEnd") }
         if defaults.object(forKey: "tts.sleepMinutes") != nil { backup.sleepMinutes = defaults.integer(forKey: "tts.sleepMinutes") }
+        if defaults.object(forKey: "tts.multiRole") != nil { backup.multiRole = defaults.bool(forKey: "tts.multiRole") }
+        if let data = defaults.data(forKey: "tts.roles") {
+            backup.roles = try? JSONDecoder().decode([TTSRole].self, from: data)
+        }
+        if defaults.object(forKey: "tts.roleScriptEnabled") != nil { backup.roleScriptEnabled = defaults.bool(forKey: "tts.roleScriptEnabled") }
+        backup.roleScript = defaults.string(forKey: "tts.roleScript")
+        if defaults.object(forKey: "tts.preSynthesizeCount") != nil { backup.preSynthesizeCount = defaults.integer(forKey: "tts.preSynthesizeCount") }
+        if defaults.object(forKey: "tts.trimSilence") != nil { backup.trimSilence = defaults.bool(forKey: "tts.trimSilence") }
         backup.http = TTSServiceStore.load(HttpTTSConfig.self, key: TTSServiceStore.httpKey)
         if var custom = TTSServiceStore.load(CustomTTSConfig.self, key: TTSServiceStore.customKey) {
             // 带凭证的请求头不进备份（名字含 auth/key/token 的都去掉）。
@@ -188,6 +205,14 @@ enum LocalBackupExtras {
         if let value = backup.continuousReading { defaults.set(value, forKey: "tts.continuousReading") }
         if let value = backup.stopAtChapterEnd { defaults.set(value, forKey: "tts.stopAtChapterEnd") }
         if let value = backup.sleepMinutes { defaults.set(value, forKey: "tts.sleepMinutes") }
+        if let value = backup.multiRole { defaults.set(value, forKey: "tts.multiRole") }
+        if let value = backup.roles, !value.isEmpty, let data = try? JSONEncoder().encode(value) {
+            defaults.set(data, forKey: "tts.roles")
+        }
+        if let value = backup.roleScriptEnabled { defaults.set(value, forKey: "tts.roleScriptEnabled") }
+        if let value = backup.roleScript { defaults.set(value, forKey: "tts.roleScript") }
+        if let value = backup.preSynthesizeCount { defaults.set(min(5, max(1, value)), forKey: "tts.preSynthesizeCount") }
+        if let value = backup.trimSilence { defaults.set(value, forKey: "tts.trimSilence") }
         if let http = backup.http, let data = try? JSONEncoder().encode(http) {
             defaults.set(data, forKey: TTSServiceStore.httpKey)
         }
