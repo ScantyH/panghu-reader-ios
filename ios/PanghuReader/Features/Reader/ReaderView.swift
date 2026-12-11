@@ -2082,6 +2082,67 @@ struct ReaderView: View {
         settleDisplayedTitle()
     }
 
+    // 正文段落子视图拆分（防 content 大表达式类型检查超时）。
+    @ViewBuilder private func justifiedParagraph(offset: Int, paragraph: String, markerCount: Int) -> some View {
+            JustifiedParagraphView(
+                text: indented(paragraph),
+                fontName: fontName,
+                fontSize: CGFloat(fontSize),
+                lineHeight: CGFloat(lineHeight),
+                letterSpacing: CGFloat(letterSpacing),
+                alignment: textAlignment == "center" ? .center : (textAlignment == "justify" ? .justified : .left),
+                color: UIColor(palette.text),
+                cssStyle: cssResolved.content.resolve(
+                    part: nil,
+                    context: ReaderCSSContext(
+                        text: paragraph,
+                        count: markerCount,
+                        index: offset, total: paragraphs.count,
+                        dark: cssDark,
+                        width: Double(UIScreen.main.bounds.width),
+                        height: Double(UIScreen.main.bounds.height),
+                        pageMode: turnMode),
+                    baseFontSize: fontSize)
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func paragraphBubble(offset: Int, paragraph: String, marker: DpMarker) -> some View {
+                Button {
+                    lastDPTap = Date()
+                    dpPanelQuote = paragraph
+                    dpPanelTarget = marker
+                } label: {
+                    DpBubbleLabel(count: marker.count, palette: palette,
+                                  config: bubbleConfig)
+                        .opacity(isCommentRevealed(offset) ? 1 : 0)
+                        .scaleEffect(isCommentRevealed(offset) ? 1 : 0.6)
+                        .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
+                }
+                .buttonStyle(.plain)
+                .background(
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: DPBubbleFrameKey.self,
+                            value: [offset: geometry.frame(in: .named("reader"))]
+                        )
+                    }
+                )
+                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+    }
+
+    @ViewBuilder private func hotCommentCard(offset: Int, discussion: ParagraphDiscussion, hot: DpComment) -> some View {
+                GodCommentCard(comment: hot, theme: theme, tint: glassTint, palette: palette, template: hotTemplate, css: cssResolved, cssDark: cssDark, provider: provider) {
+                    openDpPanel(discussion.marker)
+                }
+                .padding(.top, 2)
+                .opacity(isCommentRevealed(offset) ? 1 : 0)
+                .scaleEffect(isCommentRevealed(offset) ? 1 : 0.98)
+                .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
+    }
+
     // MARK: - 正文
 
     private var content: some View {
@@ -2131,50 +2192,10 @@ struct ReaderView: View {
                     // 章节级“本章讨论”卡片不在这里铺，统一放到章末“本章说”。
                     ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
                         VStack(alignment: .leading, spacing: 6) {
-                            JustifiedParagraphView(
-                                text: indented(paragraph),
-                                fontName: fontName,
-                                fontSize: CGFloat(fontSize),
-                                lineHeight: CGFloat(lineHeight),
-                                letterSpacing: CGFloat(letterSpacing),
-                                alignment: textAlignment == "center" ? .center : (textAlignment == "justify" ? .justified : .left),
-                                color: UIColor(palette.text),
-                                cssStyle: cssResolved.content.resolve(
-                                    part: nil,
-                                    context: ReaderCSSContext(
-                                        text: paragraph,
-                                        count: markerMap[offset]?.count ?? 0,
-                                        index: offset, total: paragraphs.count,
-                                        dark: cssDark,
-                                        width: Double(UIScreen.main.bounds.width),
-                                        height: Double(UIScreen.main.bounds.height),
-                                        pageMode: turnMode),
-                                    baseFontSize: fontSize)
-                            )
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            justifiedParagraph(offset: offset, paragraph: paragraph,
+                                               markerCount: markerMap[offset]?.count ?? 0)
                             if let marker = markerMap[offset] {
-                                Button {
-                                    lastDPTap = Date()
-                                    dpPanelQuote = paragraph
-                                    dpPanelTarget = marker
-                                } label: {
-                                    DpBubbleLabel(count: marker.count, palette: palette,
-                                                  config: bubbleConfig)
-                                        .opacity(isCommentRevealed(offset) ? 1 : 0)
-                                        .scaleEffect(isCommentRevealed(offset) ? 1 : 0.6)
-                                        .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
-                                }
-                                .buttonStyle(.plain)
-                                .background(
-                                    GeometryReader { geometry in
-                                        Color.clear.preference(
-                                            key: DPBubbleFrameKey.self,
-                                            value: [offset: geometry.frame(in: .named("reader"))]
-                                        )
-                                    }
-                                )
-                                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
-                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                paragraphBubble(offset: offset, paragraph: paragraph, marker: marker)
                             }
                             // 有原生热评的段不显示图卡，本地热评卡取而代之；
                             // 无热评的段仍显示图卡兜底（插图段没有讨论，不受影响）。
@@ -2189,13 +2210,7 @@ struct ReaderView: View {
                             if shouldShowHot(paragraph: offset, cards: visibleCards(for: offset, from: cardMap[offset] ?? []), hot: discussionMap[offset]?.hot),
                                let discussion = discussionMap[offset],
                                let hot = discussion.hot {
-                                GodCommentCard(comment: hot, theme: theme, tint: glassTint, palette: palette, template: hotTemplate, css: cssResolved, cssDark: cssDark, provider: provider) {
-                                    openDpPanel(discussion.marker)
-                                }
-                                .padding(.top, 2)
-                                .opacity(isCommentRevealed(offset) ? 1 : 0)
-                                .scaleEffect(isCommentRevealed(offset) ? 1 : 0.98)
-                                .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
+                                hotCommentCard(offset: offset, discussion: discussion, hot: hot)
                             }
                         }
                         .id(offset)
@@ -2251,9 +2266,9 @@ struct ReaderView: View {
                             palette: palette,
                             incomplete: discussionsCompleteChapter != index
                                 && !discussionsFailedParagraphs.isEmpty,
+                            css: cssResolved, cssDark: cssDark,
                             discussionsComplete: discussionsCompleteChapter == index,
                             onRetry: { fetchChapterComments(sortedMarkers, force: true) },
-                            css: cssResolved, cssDark: cssDark,
                             template: hotTemplate
                         )
                         // 1.9.133 13b：本章说锚点，回翻落章末后评论后到时补滚到这里。
