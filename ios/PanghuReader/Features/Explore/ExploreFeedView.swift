@@ -421,6 +421,45 @@ struct ExploreFeedSection: View {
     }
 
     private func card(_ feedBook: ExploreFeedCache.FeedBook, coverURL: URL?) -> some View {
+        // 六期 bookRow 区域（发现卡与书架行共用）：无自定义文档时
+        // fallback 原生卡逐字不变，封面坐标注册仍在原生卡内。
+        LayoutAreaHost(
+            area: .bookRow,
+            slots: [
+                LayoutSlot("card") { nativeCard(feedBook, coverURL: coverURL) },
+                LayoutSlot("cover") {
+                    CoverImage(url: coverURL, name: feedBook.name)
+                        .aspectRatio(3.0 / 4.0, contentMode: .fill)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                },
+                LayoutSlot("title") {
+                    Text(feedBook.name).font(.footnote.weight(.semibold)).lineLimit(2)
+                },
+                LayoutSlot("author") {
+                    Text(feedBook.author.isEmpty ? "未知作者" : feedBook.author)
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                },
+            ],
+            context: exploreBookContext(feedBook)
+        ) {
+            nativeCard(feedBook, coverURL: coverURL)
+        }
+    }
+
+    private func exploreBookContext(
+        _ feedBook: ExploreFeedCache.FeedBook
+    ) -> LayoutContext {
+        var context = LayoutContext(area: .bookRow)
+        context.book = [
+            "name": .string(feedBook.name),
+            "author": .string(feedBook.author),
+            "bookUrl": .string(feedBook.bookUrl),
+            "coverUrl": .string(feedBook.coverUrl),
+        ]
+        return context
+    }
+
+    private func nativeCard(_ feedBook: ExploreFeedCache.FeedBook, coverURL: URL?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             CoverImage(url: coverURL, name: feedBook.name)
                 .aspectRatio(3.0 / 4.0, contentMode: .fill)

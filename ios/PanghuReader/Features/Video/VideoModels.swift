@@ -14,10 +14,26 @@ struct VideoEpisode: Identifiable, Codable, Hashable {
     var danmakuFileName: String?
     var played: Bool
     var order: Int
+    // 六期 书源协议字段（全部可选，旧 JSON 缺键兼容）：
+    /// 需要 CENC 解密的标记。密钥只进 VideoStore 内存注册表、永不落盘；
+    /// 重启后只有此标记时明确提示需要书源重新提供密钥。
+    var needsVideoDecoder: Bool?
+    /// 单集评论上下文（与有声同口径，视频页暂不展示评论 tab）。
+    var commentContext: EpisodeCommentContext?
+    var sourceChapterID: String?
+    /// 书源内嵌字幕（视频字幕渲染未做，先存模型不丢数据）。
+    var subtitles: [AudioSubtitleCue]?
+    var subtitleText: String?
+    var subtitleURL: String?
 
     init(id: UUID = UUID(), title: String, duration: Double = 0,
          localFileName: String? = nil, remoteURL: String? = nil,
-         danmakuFileName: String? = nil, played: Bool = false, order: Int = 0) {
+         danmakuFileName: String? = nil, played: Bool = false, order: Int = 0,
+         needsVideoDecoder: Bool? = nil,
+         commentContext: EpisodeCommentContext? = nil,
+         sourceChapterID: String? = nil,
+         subtitles: [AudioSubtitleCue]? = nil, subtitleText: String? = nil,
+         subtitleURL: String? = nil) {
         self.id = id
         self.title = title
         self.duration = duration
@@ -26,10 +42,17 @@ struct VideoEpisode: Identifiable, Codable, Hashable {
         self.danmakuFileName = danmakuFileName
         self.played = played
         self.order = order
+        self.needsVideoDecoder = needsVideoDecoder
+        self.commentContext = commentContext
+        self.sourceChapterID = sourceChapterID
+        self.subtitles = subtitles
+        self.subtitleText = subtitleText
+        self.subtitleURL = subtitleURL
     }
 
     /// 这一集有没有能播的视频（本地文件或远程地址）。
     var hasVideo: Bool { localFileName != nil || !(remoteURL ?? "").isEmpty }
+    var isEncrypted: Bool { needsVideoDecoder == true }
     /// 已下载 = 本地已有文件（与 AudiobookEpisode 同口径）。
     var isDownloaded: Bool { localFileName != nil }
     var isLocal: Bool { localFileName != nil }
@@ -48,10 +71,19 @@ struct VideoSeries: Identifiable, Codable, Hashable {
     var currentPosition: Double
     /// 最近一次看的时间戳（“继续看”按它排序）。
     var updatedAt: TimeInterval
+    // 六期 书源协议字段（全部可选，旧 JSON 缺键兼容）：
+    var sourceID: String?
+    var commentBookUrl: String?
+    var commentOrigin: String?
+    var audioBook: AudioBookLink?
+    var readerButton: ReaderButtonConfig?
 
     init(id: UUID = UUID(), title: String, author: String = "", coverURL: String = "",
          episodes: [VideoEpisode] = [], currentEpisodeIndex: Int = 0,
-         currentPosition: Double = 0, updatedAt: TimeInterval = Date().timeIntervalSince1970) {
+         currentPosition: Double = 0, updatedAt: TimeInterval = Date().timeIntervalSince1970,
+         sourceID: String? = nil, commentBookUrl: String? = nil,
+         commentOrigin: String? = nil, audioBook: AudioBookLink? = nil,
+         readerButton: ReaderButtonConfig? = nil) {
         self.id = id
         self.title = title
         self.author = author
@@ -60,6 +92,11 @@ struct VideoSeries: Identifiable, Codable, Hashable {
         self.currentEpisodeIndex = currentEpisodeIndex
         self.currentPosition = currentPosition
         self.updatedAt = updatedAt
+        self.sourceID = sourceID
+        self.commentBookUrl = commentBookUrl
+        self.commentOrigin = commentOrigin
+        self.audioBook = audioBook
+        self.readerButton = readerButton
     }
 
     var currentEpisode: VideoEpisode? {

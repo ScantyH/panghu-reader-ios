@@ -913,12 +913,32 @@ enum ReaderCSSRegionResolver {
     private static let lock = NSLock()
     private static var cache: [String: ReaderCSSSheet] = [:]
 
-    /// 只解析目标区域一份（书架逐卡调用，靠 CSS 文本哈希缓存，
-    /// 不重复解析全部 11 区）。
+    /// 六期 CSS-4：阅读区读 reader.theme、应用区读 app.theme；
+    /// 指定主题该区域 CSS 为空时回退另一边（两边都有时指定边优先，
+    /// 不合并）。旧签名保留，书架/详情等既有调用自动获得回退。
     @MainActor
     static func sheet(region: ReaderCSSRegion, dark: Bool) -> ReaderCSSSheet {
-        let themeRaw = UserDefaults.standard.string(forKey: "reader.theme")
+        let readerRaw = UserDefaults.standard.string(forKey: "reader.theme")
             ?? ReaderTheme.lilac.rawValue
+        let appRaw = UserDefaults.standard.string(forKey: "app.theme")
+            ?? readerRaw
+        let primary = region.isReadingRegion ? readerRaw : appRaw
+        let fallback = region.isReadingRegion ? appRaw : readerRaw
+        let primaryCSS = ReaderThemeOverlayStore.shared
+            .overlay(for: primary).css(region: region, dark: dark)
+        if primaryCSS.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           fallback != primary {
+            return sheet(region: region, dark: dark, themeRaw: fallback)
+        }
+        return sheet(region: region, dark: dark, themeRaw: primary)
+    }
+
+    /// 指定主题取区域 sheet（不做另一边回退）：theme_test_css /
+    /// 编辑器预览 / 绑定核对用。只解析目标区域一份（书架逐卡调用，
+    /// 靠 CSS 文本哈希缓存，不重复解析全部 15 区）。
+    @MainActor
+    static func sheet(region: ReaderCSSRegion, dark: Bool,
+                      themeRaw: String) -> ReaderCSSSheet {
         let css = ReaderThemeOverlayStore.shared
             .overlay(for: themeRaw).css(region: region, dark: dark)
         let key = region.rawValue + "\u{1}"

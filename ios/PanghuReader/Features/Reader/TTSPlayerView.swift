@@ -32,95 +32,22 @@ struct TTSPlayerView: View {
                             .foregroundStyle(.red)
                     }
 
-                    // 当前段落
-                    VStack(alignment: .leading, spacing: 10) {
-                        if !tts.previousText.isEmpty {
-                            Text(tts.previousText)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
+                    // 六期 listenControls 区域：段落/进度/控制进插槽，
+                    // 下方语音与设置不动；无自定义文档时 fallback 原生不变。
+                    LayoutAreaHost(
+                        area: .listenControls,
+                        slots: [
+                            LayoutSlot("paragraph") { listenParagraph },
+                            LayoutSlot("progress") { listenProgress },
+                            LayoutSlot("controls") { listenControlsRow },
+                        ],
+                        context: listenLayoutContext
+                    ) {
+                        VStack(alignment: .leading, spacing: 18) {
+                            listenParagraph
+                            listenProgress
+                            listenControlsRow
                         }
-                        Text(tts.currentText.isEmpty ? (tts.speaking ? "正在准备…" : "还没有开始朗读") : tts.currentText)
-                            .font(.title3)
-                            .lineSpacing(6)
-                            .foregroundStyle(tts.currentText.isEmpty ? .secondary : .primary)
-                        if tts.multiRoleEnabled, !tts.currentSegmentText.isEmpty {
-                            HStack(alignment: .top, spacing: 8) {
-                                Text(tts.currentRoleName)
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(palette.cardFill, in: Capsule())
-                                Text(tts.currentSegmentText)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        if !tts.nextText.isEmpty {
-                            Text(tts.nextText)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(palette.cardFill, in: RoundedRectangle(cornerRadius: 14))
-
-                    // 进度
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(tts.totalParagraphs > 0
-                                 ? "第 \(tts.readParagraphCount) 段 / 共 \(tts.totalParagraphs) 段"
-                                 : "本章")
-                            Spacer()
-                            if tts.speaking {
-                                Text(tts.paused ? "已暂停" : "朗读中")
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text("已停止")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .font(.caption)
-                        ProgressView(value: tts.totalParagraphs > 0
-                                     ? Double(tts.readParagraphCount) / Double(tts.totalParagraphs) : 0)
-                    }
-
-                    // 播放控制
-                    HStack(spacing: 24) {
-                        Spacer()
-                        Button { tts.previousParagraph() } label: {
-                            Image(systemName: "backward.end.fill")
-                                .font(.system(size: 22))
-                                .frame(width: 52, height: 52)
-                                .background(.thinMaterial, in: Circle())
-                        }
-                        .disabled(!tts.speaking)
-                        Button {
-                            if tts.paused { tts.resume() } else { tts.pause() }
-                        } label: {
-                            Image(systemName: tts.paused ? "play.fill" : "pause.fill")
-                                .font(.system(size: 28))
-                                .frame(width: 68, height: 68)
-                                .background(.thinMaterial, in: Circle())
-                        }
-                        .disabled(!tts.speaking)
-                        Button { tts.nextParagraph() } label: {
-                            Image(systemName: "forward.end.fill")
-                                .font(.system(size: 22))
-                                .frame(width: 52, height: 52)
-                                .background(.thinMaterial, in: Circle())
-                        }
-                        .disabled(!tts.speaking)
-                        Button { tts.stop() } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 22))
-                                .frame(width: 52, height: 52)
-                                .background(.thinMaterial, in: Circle())
-                        }
-                        .disabled(!tts.speaking)
-                        Spacer()
                     }
 
                     // 引擎与音色
@@ -292,6 +219,7 @@ struct TTSPlayerView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(16)
+                .readerCSSRegion(.tts, part: "body", extra: ["speaking": tts.speaking ? "1" : "0", "paused": tts.paused ? "1" : "0", "engine": tts.engineKind.rawValue])
             }
             .background(palette.base)
             .navigationTitle("听书")
@@ -304,6 +232,121 @@ struct TTSPlayerView: View {
         }
         .presentationDetents([.large])
         .onAppear { serviceStore.reload() }
+    }
+
+    private var listenLayoutContext: LayoutContext {
+        var context = LayoutContext(area: .listenControls)
+        context.params = [
+            "speaking": .bool(tts.speaking),
+            "paused": .bool(tts.paused),
+            "currentText": .string(tts.currentText),
+            "readParagraphs": .number(Double(tts.readParagraphCount)),
+            "totalParagraphs": .number(Double(tts.totalParagraphs)),
+        ]
+        return context
+    }
+
+    @ViewBuilder
+    private var listenParagraph: some View {
+                    // 当前段落
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !tts.previousText.isEmpty {
+                            Text(tts.previousText)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Text(tts.currentText.isEmpty ? (tts.speaking ? "正在准备…" : "还没有开始朗读") : tts.currentText)
+                            .font(.title3)
+                            .lineSpacing(6)
+                            .foregroundStyle(tts.currentText.isEmpty ? .secondary : .primary)
+                        if tts.multiRoleEnabled, !tts.currentSegmentText.isEmpty {
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(tts.currentRoleName)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(palette.cardFill, in: Capsule())
+                                Text(tts.currentSegmentText)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if !tts.nextText.isEmpty {
+                            Text(tts.nextText)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(palette.cardFill, in: RoundedRectangle(cornerRadius: 14))
+
+    }
+
+    @ViewBuilder
+    private var listenProgress: some View {
+                    // 进度
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(tts.totalParagraphs > 0
+                                 ? "第 \(tts.readParagraphCount) 段 / 共 \(tts.totalParagraphs) 段"
+                                 : "本章")
+                            Spacer()
+                            if tts.speaking {
+                                Text(tts.paused ? "已暂停" : "朗读中")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("已停止")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(.caption)
+                        ProgressView(value: tts.totalParagraphs > 0
+                                     ? Double(tts.readParagraphCount) / Double(tts.totalParagraphs) : 0)
+                    }
+
+    }
+
+    @ViewBuilder
+    private var listenControlsRow: some View {
+                    // 播放控制
+                    HStack(spacing: 24) {
+                        Spacer()
+                        Button { tts.previousParagraph() } label: {
+                            Image(systemName: "backward.end.fill")
+                                .font(.system(size: 22))
+                                .frame(width: 52, height: 52)
+                                .background(.thinMaterial, in: Circle())
+                        }
+                        .disabled(!tts.speaking)
+                        Button {
+                            if tts.paused { tts.resume() } else { tts.pause() }
+                        } label: {
+                            Image(systemName: tts.paused ? "play.fill" : "pause.fill")
+                                .font(.system(size: 28))
+                                .frame(width: 68, height: 68)
+                                .background(.thinMaterial, in: Circle())
+                        }
+                        .disabled(!tts.speaking)
+                        Button { tts.nextParagraph() } label: {
+                            Image(systemName: "forward.end.fill")
+                                .font(.system(size: 22))
+                                .frame(width: 52, height: 52)
+                                .background(.thinMaterial, in: Circle())
+                        }
+                        .disabled(!tts.speaking)
+                        Button { tts.stop() } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 22))
+                                .frame(width: 52, height: 52)
+                                .background(.thinMaterial, in: Circle())
+                        }
+                        .disabled(!tts.speaking)
+                        Spacer()
+                    }
+
     }
 
     /// 导入朗读源状态行：显示选中源，入口直达管理页（选中/导入/试听）。

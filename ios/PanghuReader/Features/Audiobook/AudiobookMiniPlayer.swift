@@ -7,6 +7,19 @@ struct AudiobookMiniPlayer: View {
     @ObservedObject private var player = AudiobookPlayer.shared
     @Environment(\.appPalette) private var palette
 
+    private var miniSubtitle: String {
+        if let progress = player.decryptProgress {
+            return progress.displayText
+        }
+        if let error = player.decryptError {
+            return error
+        }
+        if let cue = player.currentSubtitleText, !cue.isEmpty {
+            return cue
+        }
+        return player.currentEpisode?.title ?? ""
+    }
+
     var body: some View {
         if let book = player.currentBook {
             Button(action: onTap) {
@@ -24,16 +37,22 @@ struct AudiobookMiniPlayer: View {
                             Text(book.title)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
-                            Text(player.currentEpisode?.title ?? "")
+                            // 六期 副标题优先：解密阶段 > 解密失败 >
+                            // 当前字幕句 > 集标题。
+                            Text(miniSubtitle)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(player.decryptError != nil
+                                                 && player.decryptProgress == nil
+                                                 ? Color.red : Color.secondary)
                                 .lineLimit(1)
                         }
                         Spacer()
                         Button {
                             player.toggle()
                         } label: {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            Image(systemName: player.decryptProgress != nil
+                                  ? "xmark.circle.fill"
+                                  : (player.isPlaying ? "pause.fill" : "play.fill"))
                                 .font(.title3)
                                 .frame(width: 36, height: 36)
                         }

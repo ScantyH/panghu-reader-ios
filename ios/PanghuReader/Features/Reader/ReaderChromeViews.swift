@@ -292,6 +292,8 @@ struct ReaderHUDView: View {
             .foregroundStyle(color.opacity(0.55))
             .padding(.horizontal, 16)
             .allowsHitTesting(false)
+            // 六期 CSS-4 footer 区域（页眉页脚）消费，空 CSS 透传。
+            .readerCSSRegion(.footer, part: "body")
     }
 }
 
@@ -337,42 +339,30 @@ struct ReaderTopBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
+            // 六期 readerTop 区域：返回按钮在布局外（孤岛口径），
+            // 标题/书签/三点进插槽；无自定义文档时 fallback 原生不变。
             Button { if let readerOnClose { readerOnClose() } else { dismiss() } } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 20, weight: .semibold))
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle())
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(bookName).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(subtitle)
-                    .font(.caption)
-                    .opacity(0.6)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Button {
-                onBookmark()
-            } label: {
-                Image(systemName: "bookmark")
-                    .font(.system(size: 19, weight: .medium))
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            Button {
-                showMore = true
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .sheet(isPresented: $showMore) {
-                morePanel
-                    .readerPanelDetents(id: "more")
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(palette.sheetFill)
-                    .preferredColorScheme(palette.isDark ? .dark : .light)
+            LayoutAreaHost(
+                area: .readerTop,
+                slots: [
+                    LayoutSlot("title") { titleStack },
+                    LayoutSlot("bookmark") { bookmarkButton },
+                    LayoutSlot("more") { moreButton },
+                ],
+                context: topLayoutContext,
+                nightOverride: palette.isDark
+            ) {
+                HStack(spacing: 12) {
+                    titleStack
+                    Spacer()
+                    bookmarkButton
+                    moreButton
+                }
             }
         }
         .foregroundStyle(palette.text)
@@ -383,6 +373,54 @@ struct ReaderTopBar: View {
         .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
         .padding(.horizontal, 10)
         .padding(.top, 6)
+        // 六期 CSS-4 header 区域（阅读顶栏）消费，空 CSS 透传。
+        .readerCSSRegion(.header, part: "body")
+    }
+
+    private var topLayoutContext: LayoutContext {
+        var context = LayoutContext(area: .readerTop)
+        context.book = ["name": .string(bookName)]
+        context.chapter = ["title": .string(subtitle)]
+        return context
+    }
+
+    private var titleStack: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(bookName).font(.subheadline.weight(.semibold)).lineLimit(1)
+            Text(subtitle)
+                .font(.caption)
+                .opacity(0.6)
+                .lineLimit(1)
+        }
+    }
+
+    private var bookmarkButton: some View {
+        Button {
+            onBookmark()
+        } label: {
+            Image(systemName: "bookmark")
+                .font(.system(size: 19, weight: .medium))
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+    }
+
+    private var moreButton: some View {
+        Button {
+            showMore = true
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 20, weight: .medium))
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .sheet(isPresented: $showMore) {
+            morePanel
+                .readerPanelDetents(id: "more")
+                .presentationDragIndicator(.visible)
+                .presentationBackground(palette.sheetFill)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
     }
 
     /// 三点自绘面板：与外观/设置同一 scaffold 皮，分组卡片+图标行；
@@ -587,7 +625,50 @@ struct ReaderBottomBar: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
+        // 六期 readerBottom 区域：进度行/菜单行进插槽，菜单底栏与
+        // 三点形态不动；无自定义文档时 fallback 原生不变。
+        LayoutAreaHost(
+            area: .readerBottom,
+            slots: [
+                LayoutSlot("progress") { progressRow },
+                LayoutSlot("menu") { menuRow },
+            ],
+            context: bottomLayoutContext,
+            nightOverride: palette.isDark
+        ) {
+            VStack(spacing: 8) {
+                progressRow
+                menuRow
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .panghuGlass(cornerRadius: 26, tint: palette.glassTint)
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(palette.text.opacity(0.08)))
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 4)
+        // 六期 CSS-4 menu 区域（阅读底栏菜单）消费，空 CSS 透传；
+        // 菜单形态（底栏+三点）不动。
+        .readerCSSRegion(.menu, part: "body")
+    }
+
+    private var bottomLayoutContext: LayoutContext {
+        var context = LayoutContext(area: .readerBottom)
+        context.chapter = [
+            "index": .number(Double(index)),
+            "count": .number(Double(chapterCount)),
+        ]
+        context.params = [
+            "pageText": .string(pageText),
+            "progress": .number(progressValue),
+            "progressPercent": .string(progressPercentText),
+        ]
+        return context
+    }
+
+    private var progressRow: some View {
             HStack(spacing: 12) {
                 // 1.9.95（第 6 条）：滚动模式显示字符位置（13/1618），
                 // 卷页模式保持页码/总页数。
@@ -604,6 +685,9 @@ struct ReaderBottomBar: View {
                         .foregroundStyle(palette.footerText.opacity(0.6))
                 }
             }
+    }
+
+    private var menuRow: some View {
             HStack {
                 ForEach(Array(visibleBottomMenuItems.enumerated()), id: \.offset) { i, item in
                     if i > 0 { Spacer() }
@@ -613,15 +697,6 @@ struct ReaderBottomBar: View {
             .font(.system(size: 13, weight: .medium))
             .labelStyle(.vstack)
             .foregroundStyle(palette.text)
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
-        .panghuGlass(cornerRadius: 26, tint: palette.glassTint)
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(palette.text.opacity(0.08)))
-        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 4)
     }
 }
 

@@ -35,7 +35,29 @@ struct AudiobookListView: View {
                     NavigationLink {
                         AudiobookPlayerView(bookID: book.id)
                     } label: {
-                        AudiobookRow(book: book, isPlaying: player.currentBook?.id == book.id && player.isPlaying)
+                        // 六期 bookRow 区域（有声书行）：无自定义文档时
+                        // fallback 原生行不变。
+                        LayoutAreaHost(
+                            area: .bookRow,
+                            slots: [
+                                LayoutSlot("card") {
+                                    AudiobookRow(book: book, isPlaying: player.currentBook?.id == book.id && player.isPlaying)
+                                },
+                                LayoutSlot("title") {
+                                    Text(book.title).font(.headline).lineLimit(1)
+                                },
+                                LayoutSlot("author") {
+                                    Text(book.author.isEmpty ? "未知作者" : book.author)
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                },
+                                LayoutSlot("progress") {
+                                    ReadingProgressBar(value: book.progressFraction)
+                                },
+                            ],
+                            context: audioRowContext(book)
+                        ) {
+                            AudiobookRow(book: book, isPlaying: player.currentBook?.id == book.id && player.isPlaying)
+                        }
                     }
                 }
                 .onDelete { indexSet in
@@ -85,6 +107,16 @@ struct AudiobookListView: View {
             }
         }
     }
+    private func audioRowContext(_ book: Audiobook) -> LayoutContext {
+        var context = LayoutContext(area: .bookRow)
+        context.book = [
+            "name": .string(book.title),
+            "author": .string(book.author),
+            "coverUrl": .string(book.coverURL),
+            "episodeCount": .number(Double(book.episodes.count)),
+        ]
+        return context
+    }
 }
 
 private struct AudiobookRow: View {
@@ -123,6 +155,8 @@ private struct AudiobookRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                // 六期 列表行标记：加密/字幕/音色/评论配置。
+                bookMarkers(book)
                 HStack(spacing: 6) {
                     ReadingProgressBar(value: book.progressFraction)
                     Text(book.progressText)
@@ -133,5 +167,35 @@ private struct AudiobookRow: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func bookMarkers(_ book: Audiobook) -> some View {
+        let hasEncrypted = book.episodes.contains { $0.needsAudioDecrypt }
+        let hasSubtitles = book.episodes.contains { $0.hasSubtitleSource }
+        let hasVoices = !(book.audioVoices ?? []).isEmpty
+            || book.episodes.contains { !($0.audioVoices ?? []).isEmpty }
+        let hasComments = !(book.commentBookUrl ?? "").isEmpty
+            || book.episodes.contains { $0.commentContext != nil }
+        if hasEncrypted || hasSubtitles || hasVoices || hasComments {
+            HStack(spacing: 8) {
+                if hasEncrypted {
+                    Label("加密", systemImage: "lock.fill")
+                }
+                if hasSubtitles {
+                    Label("字幕", systemImage: "captions.bubble")
+                }
+                if hasVoices {
+                    Label(book.selectedVoiceName.map { "音色：\($0)" } ?? "音色",
+                          systemImage: "person.wave.2")
+                }
+                if hasComments {
+                    Label("评论", systemImage: "text.bubble")
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
     }
 }

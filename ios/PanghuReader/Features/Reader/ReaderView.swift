@@ -6882,6 +6882,16 @@ struct ChapterListView: View {
     }
 
     var body: some View {
+        // 六期布局容器 readerDirectory：有自定义文档时插槽放原生目录，
+        // 无文档回退原生逐字不变；解析失败回退不白屏。
+        LayoutAreaHost(
+            area: .readerDirectory,
+            slots: [LayoutSlot("directory") { nativeBody }],
+            nightOverride: palette.isDark
+        ) { nativeBody }
+    }
+
+    private var nativeBody: some View {
         // 1.9.144 A：目录进 scaffold 同皮——自绘标题栏（标题+accent
         // 胶囊完成）、sheetFill 实底撤玻璃、自绘搜索胶囊、进度区进
         // artFill 卡、行 palette 色、当前章卡片式高亮（不再通栏色块）。
@@ -7083,6 +7093,21 @@ struct ChapterListView: View {
     private func rowView(_ row: Row) -> some View {
         switch row {
         case .volume(let volume, let count, let collapsed, let containsCurrent):
+            LayoutAreaHost(
+                area: .readerVolume,
+                slots: [LayoutSlot("volume") { volumeRow(volume, count: count, collapsed: collapsed, containsCurrent: containsCurrent) }],
+                nightOverride: palette.isDark
+            ) { volumeRow(volume, count: count, collapsed: collapsed, containsCurrent: containsCurrent) }
+        case .chapter(let chapter):
+            LayoutAreaHost(
+                area: .readerChapter,
+                slots: [LayoutSlot("chapter") { chapterRow(chapter) }],
+                nightOverride: palette.isDark
+            ) { chapterRow(chapter) }
+        }
+    }
+
+    private func volumeRow(_ volume: Chapter, count: Int, collapsed: Bool, containsCurrent: Bool) -> some View {
             Button {
                 if collapsed {
                     collapsedVolumes.remove(volume.index)
@@ -7116,7 +7141,9 @@ struct ChapterListView: View {
             }
             .buttonStyle(.plain)
             .id("v-\(volume.index)")
-        case .chapter(let chapter):
+    }
+
+    private func chapterRow(_ chapter: Chapter) -> some View {
             Button {
                 select(chapter.index)
             } label: {
@@ -7143,7 +7170,6 @@ struct ChapterListView: View {
             }
             .buttonStyle(.plain)
             .id("c-\(chapter.index)")
-        }
     }
 
     private var jumpHeader: some View {

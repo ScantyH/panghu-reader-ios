@@ -36,6 +36,8 @@ struct LocalBackupPayload: Codable {
     /// 五期导入朗读源与选中项（老备份无此字段照样解，缺失时不动现有朗读源）。
     var ttsSources: [ImportedTTSSource]? = nil
     var ttsSelectedSourceID: String? = nil
+    /// 六期布局容器文档（日/夜两套+总开关的导出 JSON，老备份无此字段照样解）。
+    var layoutDocuments: Data? = nil
 }
 
 /// 听书配置快照（1.9.115）。密钥不进备份：MiMo 的 apiKey 备份时强制置空，
@@ -395,7 +397,8 @@ struct LocalBackupView: View {
                     ? nil : SourceModuleStore.shared.modules,
                 ttsSources: TTSSourceStore.shared.sources.isEmpty
                     ? nil : TTSSourceStore.shared.sources,
-                ttsSelectedSourceID: TTSSourceStore.shared.selectedID
+                ttsSelectedSourceID: TTSSourceStore.shared.selectedID,
+                layoutDocuments: LayoutContainerStore.shared.exportData()
             )
             let data = try JSONEncoder().encode(payload)
             try await LocalWebDAVClient.upload(
@@ -439,6 +442,10 @@ struct LocalBackupView: View {
             if let ttsSources = payload.ttsSources {
                 TTSSourceStore.shared.restore(
                     sources: ttsSources, selectedID: payload.ttsSelectedSourceID)
+            }
+            if let layout = payload.layoutDocuments {
+                // 布局文档损坏不拖垮整份恢复：失败保留现有布局。
+                _ = try? LayoutContainerStore.shared.restore(data: layout)
             }
             // 正用着的自定义主题若不在恢复后的表里，切回默认主题，别留一个指不到的 custom:<id>。
             // 放设置恢复之后：备份里的 reader.theme 若也指向缺失主题，这里一并兜底。

@@ -17,6 +17,9 @@ final class VideoPlayer: ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var lastError: String?
+    /// 六期 CENC 解密状态：进度（非 nil = 解密中）、失败原因（可重试）。
+    @Published private(set) var decryptProgress: MediaDecryptProgress?
+    @Published private(set) var decryptError: String?
     /// 定时剩余秒数（0 = 关）。
     @Published private(set) var sleepRemaining: TimeInterval = 0
 
@@ -52,6 +55,10 @@ final class VideoPlayer: ObservableObject {
     /// 预载的下一集：item 已开始加载 asset，播完直接换上，不用等。
     private var preloadedItem: AVPlayerItem?
     private var preloadedIndex: Int?
+    private var loadGeneration = 0
+    private var decryptTask: Task<Void, Never>?
+    private var pendingPosition: Double = 0
+    private var pendingAutoplay = true
 
     private init() {
         rate = UserDefaults.standard.object(forKey: "video.rate") as? Double ?? 1.0
@@ -107,6 +114,10 @@ final class VideoPlayer: ObservableObject {
     }
 
     func toggle() {
+        if decryptProgress != nil {
+            cancelDecrypt()
+            return
+        }
         if isPlaying {
             pause()
         } else if player.currentItem != nil {
@@ -128,6 +139,10 @@ final class VideoPlayer: ObservableObject {
     }
 
     func stop() {
+        loadGeneration += 1
+        decryptTask?.cancel()
+        decryptTask = nil
+        decryptProgress = nil
         sleepTask?.cancel()
         sleepTask = nil
         sleepTicker?.cancel()
@@ -211,24 +226,74 @@ final class VideoPlayer: ObservableObject {
 
     // MARK: - 内部
 
-    private func loadCurrentEpisode(position: Double) {
+    private func loadCurrentEpisode(position: Double, autoplay: Bool = true) {
         guard let series = currentSeries, let episode = currentEpisode else { return }
-        let url: URL?
+        loadGeneration += 1
+        let generation = loadGeneration
+        decryptTask?.cancel()
+        decryptTask = nil
+        decryptProgress = nil
+        decryptError = nil
+        pendingPosition = position
+        pendingAutoplay = autoplay
+        clearPreload()
+        // 本地文件优先（明文路径逐字保留）。
         if let local = VideoStore.shared.localFileURL(for: episode, in: series) {
-            url = local
-        } else if let remote = episode.remoteURL, let remoteURL = URL(string: remote) {
-            url = remoteURL
-        } else {
-            url = nil
+            startPlayback(url: local, episode: episode,
+                          position: position, autoplay: autoplay)
+            return
         }
-        guard let url else {
-            lastError = "这一集没有视频文件"
+        // CENC 解密链：内存注册表有密钥才走；只有落盘标记
+        // （重启后密钥不在本地）明确提示，不播加密流冒充明文。
+        if let descriptor = VideoStore.shared.videoDecoder(episodeID: episode.id) {
+            let media = descriptor.mediaURL ?? episode.remoteURL
+            guard let media, !media.isEmpty else {
+                decryptError = "该集需要书源提供解密密钥，当前不可用（缺少加密视频地址）"
+                isPlaying = false
+                return
+            }
+            if let cached = MediaDecrypt.cachedVideoURL(
+                sourceID: series.sourceID, episodeID: episode.id,
+                mediaURL: media) {
+                startPlayback(url: cached, episode: episode,
+                              position: position, autoplay: autoplay)
+                return
+            }
+            startDecrypt(series: series, episode: episode,
+                         descriptor: descriptor, media: media,
+                         position: position, autoplay: autoplay,
+                         generation: generation)
+            return
+        }
+        if episode.isEncrypted {
+            decryptError = "该集需要书源提供解密密钥，当前不可用（密钥只保存在内存，重启后需重新获取该集内容）"
             isPlaying = false
             return
         }
-        clearPreload()
+        if let remote = episode.remoteURL, let remoteURL = URL(string: remote) {
+            startPlayback(url: remoteURL, episode: episode,
+                          position: position, autoplay: autoplay,
+                          headers: VideoStore.shared.headers(episodeID: episode.id))
+            return
+        }
+        lastError = "这一集没有视频文件"
+        isPlaying = false
+    }
+
+    /// 真正把 URL 交给 AVPlayer（原 loadCurrentEpisode 的播放段）。
+    private func startPlayback(url: URL, episode: VideoEpisode,
+                               position: Double, autoplay: Bool,
+                               headers: [String: String]? = nil) {
         activateSession()
-        let item = AVPlayerItem(url: url)
+        let item: AVPlayerItem
+        if let headers, !headers.isEmpty, !url.isFileURL {
+            let asset = AVURLAsset(
+                url: url,
+                options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            item = AVPlayerItem(asset: asset)
+        } else {
+            item = AVPlayerItem(url: url)
+        }
         player.replaceCurrentItem(with: item)
         // 已知时长先顶上，等播起来再用实际时长校正。
         duration = episode.duration
@@ -241,11 +306,72 @@ final class VideoPlayer: ObservableObject {
                         toleranceBefore: .zero, toleranceAfter: .zero)
             currentTime = start
         }
-        player.rate = Float(rate)
-        isPlaying = true
-        MediaPlaybackCoordinator.postBegan(.video)
+        if autoplay {
+            player.rate = Float(rate)
+            isPlaying = true
+            MediaPlaybackCoordinator.postBegan(.video)
+        } else {
+            player.pause()
+            isPlaying = false
+        }
         updateNowPlaying()
         preloadNext()
+    }
+
+    // MARK: 六期 CENC 解密
+
+    private func startDecrypt(series: VideoSeries, episode: VideoEpisode,
+                              descriptor: VideoDecoderDescriptor, media: String,
+                              position: Double, autoplay: Bool, generation: Int) {
+        player.pause()
+        isPlaying = false
+        duration = episode.duration
+        currentTime = position
+        decryptProgress = MediaDecryptProgress(stage: "准备解密", fraction: nil)
+        updateNowPlaying()
+        decryptTask = Task { [weak self] in
+            do {
+                let cacheURL = try await MediaDecrypt.decryptVideo(
+                    descriptor: descriptor, mediaURLString: media,
+                    sourceID: series.sourceID, episodeID: episode.id
+                ) { progress in
+                    Task { @MainActor in
+                        guard let self, self.loadGeneration == generation,
+                              self.decryptProgress != nil else { return }
+                        self.decryptProgress = progress
+                    }
+                }
+                guard let self, self.loadGeneration == generation,
+                      !Task.isCancelled else { return }
+                self.decryptProgress = nil
+                self.decryptTask = nil
+                self.startPlayback(url: cacheURL, episode: episode,
+                                   position: position, autoplay: autoplay)
+            } catch MediaDecryptError.cancelled {
+                guard let self, self.loadGeneration == generation else { return }
+                self.decryptProgress = nil
+                self.decryptTask = nil
+                self.decryptError = "已取消解密，可重试"
+                self.isPlaying = false
+            } catch {
+                guard let self, self.loadGeneration == generation else { return }
+                self.decryptProgress = nil
+                self.decryptTask = nil
+                self.decryptError = error.localizedDescription
+                self.isPlaying = false
+            }
+        }
+    }
+
+    func cancelDecrypt() {
+        decryptTask?.cancel()
+    }
+
+    func retryDecrypt() {
+        guard let series = currentSeries,
+              series.episodes.indices.contains(currentEpisodeIndex) else { return }
+        decryptError = nil
+        loadCurrentEpisode(position: pendingPosition, autoplay: pendingAutoplay)
     }
 
     /// 预载下一集：提前建好 AVPlayerItem 并开始加载 asset，播完直接换上。
@@ -254,6 +380,11 @@ final class VideoPlayer: ObservableObject {
         let next = currentEpisodeIndex + 1
         guard series.episodes.indices.contains(next) else { return }
         let episode = series.episodes[next]
+        // 六期：加密集不预载（解密要整集下载+变换，播到时再走解密链）。
+        if episode.isEncrypted
+            || VideoStore.shared.videoDecoder(episodeID: episode.id) != nil {
+            return
+        }
         let url: URL?
         if let local = VideoStore.shared.localFileURL(for: episode, in: series) {
             url = local

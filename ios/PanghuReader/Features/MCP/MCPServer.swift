@@ -343,22 +343,31 @@ final class MCPServer: ObservableObject {
             let result = await callTool(name: name, arguments: arguments)
             return Self.httpResponse(status: 200, reason: "OK", body: Self.rpcResultData(id: id, result: result))
         case "resources/list":
+            let docs: [(String, String)] = [
+                ("mcp", "胖虎阅读 MCP 调试指南"),
+                ("css", "胖虎阅读 CSS 指南"),
+                ("source", "胖虎阅读书源指南"),
+                ("modules", "胖虎阅读书源模块指南"),
+                ("workflow", "胖虎阅读 AI 调试工作流"),
+            ]
             return Self.httpResponse(status: 200, reason: "OK", body: Self.rpcResultData(id: id, result: [
-                "resources": [[
-                    "uri": "panghu://docs/mcp",
-                    "name": "胖虎阅读 MCP 调试指南",
-                    "mimeType": "text/markdown",
-                ]],
+                "resources": docs.map { doc in
+                    ["uri": "panghu://docs/\(doc.0)",
+                     "name": doc.1,
+                     "mimeType": "text/markdown"]
+                },
             ]))
         case "resources/read":
-            guard let uri = params["uri"] as? String, uri == "panghu://docs/mcp" else {
-                return Self.httpResponse(status: 200, reason: "OK", body: Self.rpcErrorData(id: id, code: -32602, message: "未知的资源 URI，只提供 panghu://docs/mcp"))
+            guard let uri = params["uri"] as? String,
+                  uri.hasPrefix("panghu://docs/"),
+                  let text = MCPTools.guideTexts[String(uri.dropFirst("panghu://docs/".count))] else {
+                return Self.httpResponse(status: 200, reason: "OK", body: Self.rpcErrorData(id: id, code: -32602, message: "未知的资源 URI，只提供 panghu://docs/{mcp,css,source,modules,workflow}"))
             }
             return Self.httpResponse(status: 200, reason: "OK", body: Self.rpcResultData(id: id, result: [
                 "contents": [[
                     "uri": uri,
                     "mimeType": "text/markdown",
-                    "text": MCPTools.guideText,
+                    "text": text,
                 ]],
             ]))
         default:

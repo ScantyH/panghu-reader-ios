@@ -140,11 +140,50 @@ struct DpPanelView: View {
 
     private var nativePanel: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                header
-                if !quote.isEmpty {
-                    QuoteOriginalCard(text: quote, theme: theme, palette: resolvedPalette)
+            // 六期 comment 区域：无自定义文档时 fallback 原生逐字不变；
+            // 网页兜底面板（webPanel）不在布局内，照常走原路。
+            LayoutAreaHost(
+                area: .comment,
+                slots: [
+                    LayoutSlot("header") { header },
+                    LayoutSlot.when(!quote.isEmpty, "quote") {
+                        QuoteOriginalCard(text: quote, theme: theme, palette: resolvedPalette)
+                    },
+                    LayoutSlot("list") { commentList },
+                ],
+                context: commentLayoutContext,
+                nightOverride: resolvedPalette.isDark
+            ) {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    header
+                    if !quote.isEmpty {
+                        QuoteOriginalCard(text: quote, theme: theme, palette: resolvedPalette)
+                    }
+                    commentList
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(16)
+            .readerCSSRegion(.comment, part: "body", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "count": String(total), "tab": tab, "paragraph": String(marker.paragraph)])
+        }
+        .background(resolvedPalette.sheetFill)
+    }
+
+    private var commentLayoutContext: LayoutContext {
+        var context = LayoutContext(area: .comment)
+        context.book = LayoutContext.bookObject(book)
+        context.chapter = ["index": .number(Double(index))]
+        context.params = [
+            "quote": .string(quote),
+            "total": .number(Double(total)),
+            "tab": .string(tab),
+        ]
+        return context
+    }
+
+    @ViewBuilder
+    private var commentList: some View {
+        LazyVStack(alignment: .leading, spacing: 14) {
                 if loading, comments.isEmpty {
                     Text("正在加载评论…")
                         .font(.footnote)
@@ -173,6 +212,7 @@ struct DpPanelView: View {
                             ? { Task { await toggleReplies(comment) } }
                             : nil
                     )
+                    .readerCSSRegion(.comment, part: "card", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "user": comment.user, "likes": String(comment.agree), "replies": String(comment.replyCount), "author": comment.isAuthor ? "1" : "0"])
                     .onAppear {
                         if comment.id == comments.last?.id, hasMore, !loadingMore, !loading {
                             startLoad(reset: false)
@@ -196,11 +236,7 @@ struct DpPanelView: View {
                     }
                     .buttonStyle(.bordered)
                 }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(resolvedPalette.sheetFill)
     }
 
     private var header: some View {
@@ -325,6 +361,7 @@ struct DpPanelView: View {
                         replyMeta(reply)
                     }
                     .padding(.vertical, 4)
+                    .readerCSSRegion(.replies, part: "card", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
                 }
                 if state.hasMore {
                     Button {

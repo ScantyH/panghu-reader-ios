@@ -24,6 +24,13 @@ final class VideoStore: ObservableObject {
 
     private let downloader = MediaBackgroundDownloader.shared
     private var saveTask: Task<Void, Never>?
+    /// 六期 只进内存的注册表：CENC 解密描述（含 key，永不落盘/进日志）、
+    /// 明文 headers、内嵌评论。重启后注册表为空，集上只剩
+    /// needsVideoDecoder 标记，播放/下载明确提示需书源重新提供密钥。
+    private var videoDecodersByEpisode: [UUID: VideoDecoderDescriptor] = [:]
+    private var headersByEpisode: [UUID: [String: String]] = [:]
+    private var inlineCommentsByEpisode: [UUID: [DpComment]] = [:]
+    private var decryptDownloadTasks: [UUID: Task<Void, Never>] = [:]
 
     private var baseDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -142,6 +149,15 @@ final class VideoStore: ObservableObject {
     }
 
     func deleteSeries(id: UUID) {
+        if let item = item(id: id) {
+            for episode in item.episodes {
+                decryptDownloadTasks[episode.id]?.cancel()
+                decryptDownloadTasks.removeValue(forKey: episode.id)
+                videoDecodersByEpisode.removeValue(forKey: episode.id)
+                headersByEpisode.removeValue(forKey: episode.id)
+                inlineCommentsByEpisode.removeValue(forKey: episode.id)
+            }
+        }
         series.removeAll { $0.id == id }
         try? FileManager.default.removeItem(at: baseDir.appendingPathComponent(id.uuidString, isDirectory: true))
         save()
@@ -156,6 +172,10 @@ final class VideoStore: ObservableObject {
         let url = baseDir.appendingPathComponent(item.id.uuidString, isDirectory: true)
             .appendingPathComponent(name)
         try? FileManager.default.removeItem(at: url)
+        // 六期：解密缓存连带清（同地址换 key 时删下载即可重下）。
+        removeDecryptCache(
+            for: series[seriesIndex].episodes[episodeIndex],
+            in: series[seriesIndex])
         series[seriesIndex].episodes[episodeIndex].localFileName = nil
         save()
     }
@@ -165,14 +185,103 @@ final class VideoStore: ObservableObject {
     /// 下载一集（远程地址的集；本地已有的直接跳过）。
     /// 后台会话：已有续传数据就断点续传，没有就从头下。
     func download(episode: VideoEpisode, in item: VideoSeries) {
-        guard episode.localFileName == nil,
-              let remote = episode.remoteURL, !remote.isEmpty,
-              let url = URL(string: remote) else { return }
+        guard episode.localFileName == nil else { return }
         guard downloadProgress[episode.id] == nil else { return }
+        // 六期 CENC：内存注册表有密钥走解密链；只有落盘标记
+        // （重启后密钥不在本地）明确失败，不下加密文件冒充明文。
+        if let descriptor = videoDecodersByEpisode[episode.id] {
+            let media = descriptor.mediaURL ?? episode.remoteURL
+            guard let media, !media.isEmpty else {
+                downloadFailed[episode.id] =
+                    "该集需要书源提供解密密钥，当前不可用（缺少加密视频地址）"
+                return
+            }
+            startDecryptDownload(
+                episode: episode, in: item, descriptor: descriptor, media: media)
+            return
+        }
+        if episode.isEncrypted {
+            downloadFailed[episode.id] =
+                "该集需要书源提供解密密钥，当前不可用（密钥只保存在内存，重启后需重新获取该集内容）"
+            return
+        }
+        guard let remote = episode.remoteURL, !remote.isEmpty,
+              let url = URL(string: remote) else { return }
         downloadFailed.removeValue(forKey: episode.id)
         downloadNotes.removeValue(forKey: episode.id)
         downloadProgress[episode.id] = 0
         downloader.download(url: url, key: MediaDownloadKey(kind: .video, ownerID: item.id, episodeID: episode.id))
+    }
+
+    /// CENC 解密下载：进度/阶段走 downloadProgress/downloadNotes，
+    /// 成功把解密缓存拷进本剧目录成 localFileName。
+    private func startDecryptDownload(
+        episode: VideoEpisode, in item: VideoSeries,
+        descriptor: VideoDecoderDescriptor, media: String
+    ) {
+        downloadFailed.removeValue(forKey: episode.id)
+        downloadProgress[episode.id] = 0
+        downloadNotes[episode.id] = "准备解密"
+        let seriesID = item.id
+        let episodeID = episode.id
+        let sourceID = item.sourceID
+        decryptDownloadTasks[episodeID]?.cancel()
+        decryptDownloadTasks[episodeID] = Task { [weak self] in
+            do {
+                let cacheURL = try await MediaDecrypt.decryptVideo(
+                    descriptor: descriptor, mediaURLString: media,
+                    sourceID: sourceID, episodeID: episodeID
+                ) { progress in
+                    Task { @MainActor in
+                        guard let self,
+                              self.downloadProgress[episodeID] != nil else { return }
+                        self.downloadProgress[episodeID] = progress.fraction ?? 0
+                        self.downloadNotes[episodeID] = progress.displayText
+                    }
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.finishDecryptDownload(
+                    seriesID: seriesID, episodeID: episodeID, cacheURL: cacheURL)
+            } catch MediaDecryptError.cancelled {
+                guard let self else { return }
+                self.downloadProgress.removeValue(forKey: episodeID)
+                self.downloadNotes.removeValue(forKey: episodeID)
+            } catch {
+                guard let self else { return }
+                self.downloadProgress.removeValue(forKey: episodeID)
+                self.downloadNotes.removeValue(forKey: episodeID)
+                self.downloadFailed[episodeID] = error.localizedDescription
+            }
+            self?.decryptDownloadTasks.removeValue(forKey: episodeID)
+        }
+    }
+
+    private func finishDecryptDownload(seriesID: UUID, episodeID: UUID, cacheURL: URL) {
+        downloadProgress.removeValue(forKey: episodeID)
+        downloadNotes.removeValue(forKey: episodeID)
+        guard let seriesIndex = series.firstIndex(where: { $0.id == seriesID }),
+              let episodeIndex = series[seriesIndex].episodes
+                .firstIndex(where: { $0.id == episodeID }) else { return }
+        let seriesDir = baseDir.appendingPathComponent(seriesID.uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: seriesDir, withIntermediateDirectories: true)
+        let fileName = "\(episodeID.uuidString).mp4"
+        let dest = seriesDir.appendingPathComponent(fileName)
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try FileManager.default.copyItem(at: cacheURL, to: dest)
+        } catch {
+            downloadFailed[episodeID] = "解密视频保存失败：\(error.localizedDescription)"
+            return
+        }
+        series[seriesIndex].episodes[episodeIndex].localFileName = fileName
+        downloadFailed.removeValue(forKey: episodeID)
+        let item = series[seriesIndex]
+        Task {
+            let duration = await Self.mediaDuration(of: dest)
+            self.updateEpisodeDuration(
+                seriesID: item.id, episodeID: episodeID, duration: duration)
+        }
+        save()
     }
 
     /// 整本下载：逐集下载还没本地文件的集；本地文件本来就在设备上，不重复下。
@@ -192,6 +301,8 @@ final class VideoStore: ObservableObject {
 
     /// 取消下载：续传数据留着，下次点下载能接着下。
     func cancelDownload(episodeID: UUID) {
+        decryptDownloadTasks[episodeID]?.cancel()
+        decryptDownloadTasks.removeValue(forKey: episodeID)
         if let item = series.first(where: { $0.episodes.contains { $0.id == episodeID } }) {
             downloader.cancel(key: MediaDownloadKey(kind: .video, ownerID: item.id, episodeID: episodeID))
         }
@@ -368,6 +479,175 @@ final class VideoStore: ObservableObject {
             .appendingPathComponent(name)
         try? FileManager.default.removeItem(at: url)
         series[seriesIndex].episodes[episodeIndex].danmakuFileName = nil
+        save()
+    }
+}
+
+// MARK: - 六期 书源内容 / 解密注册表
+
+extension VideoStore {
+    /// 内存注册表读取：CENC 解密描述（含 key，只进内存）。
+    func videoDecoder(episodeID: UUID) -> VideoDecoderDescriptor? {
+        videoDecodersByEpisode[episodeID]
+    }
+
+    func headers(episodeID: UUID) -> [String: String]? {
+        headersByEpisode[episodeID]
+    }
+
+    func inlineComments(episodeID: UUID) -> [DpComment] {
+        inlineCommentsByEpisode[episodeID] ?? []
+    }
+
+    /// 删一集解密缓存（媒体地址已知时）。
+    func removeDecryptCache(for episode: VideoEpisode, in item: VideoSeries) {
+        let media = videoDecodersByEpisode[episode.id]?.mediaURL
+            ?? episode.remoteURL
+        guard let media, !media.isEmpty else { return }
+        MediaDecrypt.removeCacheFile(MediaDecrypt.videoCacheURL(
+            sourceID: item.sourceID, episodeID: episode.id, mediaURL: media))
+    }
+
+    /// 应用书源 content 到某集：解析 video/headers/subtitles/
+    /// audioVoices/voiceVariants/audioDecoder/videoDecoder/comments/
+    /// audioBook/readerButton。全部先解析、失败抛错不写半成品。
+    /// videoDecoder 只进内存注册表，落盘仅 needsVideoDecoder 标记；
+    /// audioVoices/voiceVariants/audioDecoder 在视频侧只校验格式
+    /// 不应用（音色/音频解密归有声侧）。
+    func applySourceContent(seriesID: UUID, episodeID: UUID, content: Any) throws {
+        guard let seriesIndex = series.firstIndex(where: { $0.id == seriesID }),
+              let episodeIndex = series[seriesIndex].episodes
+                .firstIndex(where: { $0.id == episodeID }) else {
+            throw MediaDecryptError.failed("要应用书源内容的集不存在")
+        }
+        let dict = try MediaSourceContent.dictionary(from: content)
+
+        var videoURL: String??
+        var parsedHeaders: [String: String]?
+        if let raw = dict["video"], !(raw is NSNull) {
+            if let text = raw as? String {
+                videoURL = text.isEmpty ? nil : text
+            } else if let videoDict = raw as? [String: Any] {
+                videoURL = MediaSourceContent.string(
+                    videoDict, ["url", "video", "src"])
+                parsedHeaders = MediaSourceContent.headers(videoDict["headers"])
+            } else {
+                throw MediaDecryptError.failed("video 不是地址字符串，无法应用书源内容")
+            }
+        } else if dict["video"] is NSNull {
+            videoURL = .some(nil)
+        }
+        if parsedHeaders == nil {
+            parsedHeaders = MediaSourceContent.headers(
+                dict["headers"] ?? dict["videoHeaders"])
+        }
+        var subtitles: [AudioSubtitleCue]??
+        if let raw = dict["subtitles"], !(raw is NSNull) {
+            subtitles = try MediaSourceContent.subtitles(raw)
+        } else if dict["subtitles"] is NSNull {
+            subtitles = .some(nil)
+        }
+        if let raw = dict["audioVoices"], !(raw is NSNull) {
+            _ = try MediaSourceContent.voices(raw)
+        }
+        if let raw = dict["voiceVariants"], !(raw is NSNull) {
+            _ = try MediaSourceContent.voiceVariants(raw)
+        }
+        if let raw = dict["audioDecoder"], !(raw is NSNull) {
+            _ = try AudioDecoderDescriptor.parse(raw)
+        }
+        var decoder: VideoDecoderDescriptor??
+        if let raw = dict["videoDecoder"], !(raw is NSNull) {
+            var parsed = try VideoDecoderDescriptor.parse(raw)
+            if parsed.headers == nil, let parsedHeaders {
+                parsed.headers = parsedHeaders
+            }
+            decoder = parsed
+        } else if dict["videoDecoder"] is NSNull {
+            decoder = .some(nil)
+        }
+        var commentContext: EpisodeCommentContext??
+        var inlineComments: [DpComment]?
+        if let raw = dict["commentContext"], !(raw is NSNull) {
+            commentContext = try MediaSourceContent.commentContext(raw)
+        } else if dict["commentContext"] is NSNull {
+            commentContext = .some(nil)
+        }
+        if let raw = dict["comments"], !(raw is NSNull) {
+            if raw is [Any] {
+                inlineComments = try MediaSourceContent.inlineComments(raw)
+            } else {
+                commentContext = try MediaSourceContent.commentContext(raw)
+            }
+        }
+        var audioBook: AudioBookLink??
+        if let raw = dict["audioBook"], !(raw is NSNull) {
+            audioBook = try MediaSourceContent.audioBookLink(raw)
+        } else if dict["audioBook"] is NSNull {
+            audioBook = .some(nil)
+        }
+        var readerButton: ReaderButtonConfig??
+        if let raw = dict["readerButton"], !(raw is NSNull) {
+            readerButton = try MediaSourceContent.readerButton(raw)
+        } else if dict["readerButton"] is NSNull {
+            readerButton = .some(nil)
+        }
+
+        if let videoURL {
+            series[seriesIndex].episodes[episodeIndex].remoteURL = videoURL
+        }
+        if let subtitles {
+            series[seriesIndex].episodes[episodeIndex].subtitles = subtitles
+        }
+        if let text = MediaSourceContent.string(
+            dict, ["subtitleText", "subtitle", "lrc"]) {
+            series[seriesIndex].episodes[episodeIndex].subtitleText = text
+        }
+        if let url = MediaSourceContent.string(
+            dict, ["subtitleURL", "subtitleUrl", "subtitlesUrl"]) {
+            series[seriesIndex].episodes[episodeIndex].subtitleURL = url
+        }
+        if let decoder {
+            if let descriptor = decoder {
+                videoDecodersByEpisode[episodeID] = descriptor
+                series[seriesIndex].episodes[episodeIndex]
+                    .needsVideoDecoder = true
+            } else {
+                videoDecodersByEpisode.removeValue(forKey: episodeID)
+                series[seriesIndex].episodes[episodeIndex]
+                    .needsVideoDecoder = nil
+            }
+        }
+        if let commentContext {
+            series[seriesIndex].episodes[episodeIndex].commentContext = commentContext
+        }
+        if let inlineComments {
+            inlineCommentsByEpisode[episodeID] = inlineComments
+        }
+        if let parsedHeaders {
+            headersByEpisode[episodeID] = parsedHeaders
+        }
+        if let chapterID = MediaSourceContent.string(
+            dict, ["sourceChapterID", "chapterId", "chapterID"]) {
+            series[seriesIndex].episodes[episodeIndex].sourceChapterID = chapterID
+        }
+        if let audioBook {
+            series[seriesIndex].audioBook = audioBook
+        }
+        if let readerButton {
+            series[seriesIndex].readerButton = readerButton
+        }
+        if let sourceID = MediaSourceContent.string(
+            dict, ["sourceId", "sourceID", "source"]) {
+            series[seriesIndex].sourceID = sourceID
+        }
+        if let commentBookUrl = MediaSourceContent.string(
+            dict, ["commentBookUrl", "commentBookURL"]) {
+            series[seriesIndex].commentBookUrl = commentBookUrl
+        }
+        if let commentOrigin = MediaSourceContent.string(dict, ["commentOrigin", "origin"]) {
+            series[seriesIndex].commentOrigin = commentOrigin
+        }
         save()
     }
 }

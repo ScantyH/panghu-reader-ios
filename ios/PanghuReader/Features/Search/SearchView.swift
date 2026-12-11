@@ -51,34 +51,28 @@ struct SearchView: View {
             GeometryReader { geo in
                 let gridWidth = max(280, geo.size.width - 40)
                 ScrollView {
-                if let error, hits.isEmpty {
-                    ErrorState(message: error) { runSearch() }
-                } else if hits.isEmpty {
-                    VStack(spacing: 0) {
-                        EmptyStateView(
-                            icon: searching ? "magnifyingglass" : "sparkle.magnifyingglass",
-                            title: searching ? "正在搜索…" : (searched ? "没有找到" : "搜索书籍"),
-                            message: searching ? "多个书源并发搜索，结果会陆续出现。" : "输入书名或作者，回车开始跨书源搜索。"
-                        )
-                        if !searching, !searchHistory.isEmpty,
-                           query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // 六期 search 区域：无自定义文档时 fallback 原生逐字不变。
+                LayoutAreaHost(
+                    area: .search,
+                    slots: [
+                        LayoutSlot.when(!hits.isEmpty, "results") {
+                            resultsGrid(gridWidth: gridWidth)
+                        },
+                        LayoutSlot.when(
+                            !searching && !searchHistory.isEmpty
+                                && query.trimmingCharacters(
+                                    in: .whitespacesAndNewlines).isEmpty,
+                            "history") {
                             searchHistorySection
-                        }
-                    }
-                } else {
-                    LazyVGrid(columns: searchGridColumns(for: gridWidth), alignment: .leading, spacing: 22) {
-                        ForEach(hits) { hit in
-                            NavigationLink(value: hit.asBook) {
-                                SearchCard(hit: hit, coverURL: coverURL(for: hit))
-                            }
-                            .buttonStyle(PressableCardStyle())
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    statusFooter
+                        },
+                        LayoutSlot("footer") { statusFooter },
+                    ],
+                    context: searchLayoutContext
+                ) {
+                    searchContent(gridWidth: gridWidth)
                 }
-            }
+                .readerCSSRegion(.explore, part: "body", extra: ["mode": "search", "query": query, "count": String(hits.count)])
+                }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("搜索")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名 / 作者")
@@ -120,6 +114,60 @@ struct SearchView: View {
             }
             }
         }
+    }
+
+    private var searchLayoutContext: LayoutContext {
+        var context = LayoutContext(area: .search)
+        context.params = [
+            "query": .string(query),
+            "count": .number(Double(hits.count)),
+            "searching": .bool(searching),
+        ]
+        return context
+    }
+
+    @ViewBuilder
+    private func searchContent(gridWidth: CGFloat) -> some View {
+                if let error, hits.isEmpty {
+                    ErrorState(message: error) { runSearch() }
+                } else if hits.isEmpty {
+                    VStack(spacing: 0) {
+                        EmptyStateView(
+                            icon: searching ? "magnifyingglass" : "sparkle.magnifyingglass",
+                            title: searching ? "正在搜索…" : (searched ? "没有找到" : "搜索书籍"),
+                            message: searching ? "多个书源并发搜索，结果会陆续出现。" : "输入书名或作者，回车开始跨书源搜索。"
+                        )
+                        if !searching, !searchHistory.isEmpty,
+                           query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            searchHistorySection
+                        }
+                    }
+                } else {
+                    LazyVGrid(columns: searchGridColumns(for: gridWidth), alignment: .leading, spacing: 22) {
+                        ForEach(hits) { hit in
+                            NavigationLink(value: hit.asBook) {
+                                SearchCard(hit: hit, coverURL: coverURL(for: hit))
+                            }
+                            .buttonStyle(PressableCardStyle())
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    statusFooter
+                }
+    }
+
+    private func resultsGrid(gridWidth: CGFloat) -> some View {
+        LazyVGrid(columns: searchGridColumns(for: gridWidth), alignment: .leading, spacing: 22) {
+            ForEach(hits) { hit in
+                NavigationLink(value: hit.asBook) {
+                    SearchCard(hit: hit, coverURL: coverURL(for: hit))
+                }
+                .buttonStyle(PressableCardStyle())
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
     }
 
     @ToolbarContentBuilder

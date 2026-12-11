@@ -84,6 +84,12 @@ struct MeView: View {
                     } label: {
                         Label("阅读设置", systemImage: "hand.tap")
                     }
+                    // 六期：HTML 布局容器（25 区域自定义布局编辑）。
+                    NavigationLink {
+                        LayoutEditorView()
+                    } label: {
+                        Label("布局容器", systemImage: "rectangle.3.group")
+                    }
                 }
                 .listRowBackground(palette.cardFill)
 

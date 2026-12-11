@@ -104,6 +104,8 @@ struct VideoPlayerView: View {
                 currentTime: player.currentTime,
                 settings: danmakuSettings
             )
+            // 六期 CENC 解密浮层：进度+取消 / 失败+重试。
+            decryptOverlay
             if showControls {
                 controlsOverlay(series: series)
             }
@@ -133,6 +135,47 @@ struct VideoPlayerView: View {
             }
             loadDanmaku()
             scheduleAutoHide()
+        }
+    }
+
+    @ViewBuilder
+    private var decryptOverlay: some View {
+        if let progress = player.decryptProgress {
+            VStack(spacing: 12) {
+                ProgressView()
+                    .tint(.white)
+                Text(progress.displayText)
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                if let fraction = progress.fraction {
+                    ProgressView(value: fraction)
+                        .tint(.white)
+                        .frame(width: 220)
+                }
+                Button("取消解密") { player.cancelDecrypt() }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+            }
+            .padding(20)
+            .background(.ultraThinMaterial,
+                        in: RoundedRectangle(cornerRadius: 16))
+        } else if let error = player.decryptError {
+            VStack(spacing: 12) {
+                Image(systemName: "lock.slash")
+                    .font(.title2)
+                    .foregroundStyle(.white)
+                Text(error)
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                Button("重试") { player.retryDecrypt() }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+            }
+            .padding(20)
+            .background(.ultraThinMaterial,
+                        in: RoundedRectangle(cornerRadius: 16))
+            .padding(.horizontal, 32)
         }
     }
 
@@ -322,11 +365,99 @@ struct VideoPlayerView: View {
 
     private func episodeSheet(series: VideoSeries) -> some View {
         NavigationStack {
+            // 六期 videoDirectory 区域：无自定义文档时 fallback
+            // 原生选集列表逐字不变。
+            LayoutAreaHost(
+                area: .videoDirectory,
+                slots: [
+                    LayoutSlot("list") { episodeList(series: series) },
+                ],
+                context: videoLayoutContext(series: series)
+            ) {
+                episodeList(series: series)
+            }
+            .navigationTitle("选集 · 共 \(series.episodes.count) 集")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showEpisodes = false }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        store.downloadAll(series: series)
+                    } label: {
+                        Label("缓存整本", systemImage: "arrow.down.circle")
+                    }
+                    .disabled(!series.episodes.contains {
+                        ($0.remoteURL != nil || $0.isEncrypted)
+                            && $0.localFileName == nil
+                    })
+                }
+            }
+        }
+    }
+
+    private func videoLayoutContext(series: VideoSeries) -> LayoutContext {
+        var context = LayoutContext(area: .videoDirectory)
+        context.book = [
+            "name": .string(series.title),
+            "author": .string(series.author),
+            "coverUrl": .string(series.coverURL),
+            "episodeCount": .number(Double(series.episodes.count)),
+            "progressIndex": .number(Double(series.currentEpisodeIndex)),
+        ]
+        return context
+    }
+
+    private func episodeList(series: VideoSeries) -> some View {
             List {
                 ForEach(Array(series.episodes.enumerated()), id: \.element.id) { index, episode in
                     let isCurrent = player.currentSeries?.id == series.id
                         && player.currentEpisodeIndex == index
                     let isPlaying = isCurrent && player.isPlaying
+                    // 六期 videoChapter 区域：无自定义文档时 fallback 原生行不变。
+                    LayoutAreaHost(
+                        area: .videoChapter,
+                        slots: [
+                            LayoutSlot("row") {
+                                episodeRow(series: series, episode: episode, index: index, isCurrent: isCurrent, isPlaying: isPlaying)
+                            },
+                            LayoutSlot("title") {
+                                Text(episode.title).font(.subheadline).lineLimit(1)
+                            },
+                            LayoutSlot("download") {
+                                downloadControl(for: episode, in: series)
+                            },
+                        ],
+                        context: videoChapterContext(series: series, episode: episode, index: index)
+                    ) {
+                        episodeRow(series: series, episode: episode, index: index, isCurrent: isCurrent, isPlaying: isPlaying)
+                    }
+                }
+            }
+    }
+
+    private func videoChapterContext(
+        series: VideoSeries, episode: VideoEpisode, index: Int
+    ) -> LayoutContext {
+        var context = LayoutContext(area: .videoChapter)
+        context.book = [
+            "name": .string(series.title),
+            "author": .string(series.author),
+        ]
+        context.chapter = [
+            "title": .string(episode.title),
+            "index": .number(Double(index)),
+            "duration": .number(episode.duration),
+            "played": .bool(episode.played),
+        ]
+        return context
+    }
+
+    private func episodeRow(
+        series: VideoSeries, episode: VideoEpisode, index: Int,
+        isCurrent: Bool, isPlaying: Bool
+    ) -> some View {
                     Button {
                         showEpisodes = false
                         if isCurrent {
@@ -360,12 +491,33 @@ struct VideoPlayerView: View {
                                     if episode.hasDanmaku {
                                         Text("有弹幕")
                                     }
+                                    // 六期 选集标记：加密/字幕。
+                                    if episode.isEncrypted {
+                                        Label("加密", systemImage: "lock.fill")
+                                    }
+                                    if !(episode.subtitles ?? []).isEmpty
+                                        || !(episode.subtitleText ?? "").isEmpty
+                                        || !(episode.subtitleURL ?? "").isEmpty {
+                                        Label("字幕", systemImage: "captions.bubble")
+                                    }
                                     if !episode.isLocal {
                                         Text("在线")
                                     }
                                 }
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                if let note = store.downloadNotes[episode.id],
+                                   store.downloadProgress[episode.id] != nil {
+                                    Text(note)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                } else if let error = store.downloadFailed[episode.id] {
+                                    Text(error)
+                                        .font(.caption2)
+                                        .foregroundStyle(.red)
+                                        .lineLimit(2)
+                                }
                             }
                             Spacer()
                             downloadControl(for: episode, in: series)
@@ -373,24 +525,6 @@ struct VideoPlayerView: View {
                         .padding(.vertical, 6)
                     }
                     .buttonStyle(.plain)
-                }
-            }
-            .navigationTitle("选集 · 共 \(series.episodes.count) 集")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showEpisodes = false }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        store.downloadAll(series: series)
-                    } label: {
-                        Label("缓存整本", systemImage: "arrow.down.circle")
-                    }
-                    .disabled(!series.episodes.contains { $0.remoteURL != nil && $0.localFileName == nil })
-                }
-            }
-        }
     }
 
     /// 选集行右侧的下载控制：下载中（进度圈，点一下取消）、失败（点一下重试）、
@@ -424,7 +558,7 @@ struct VideoPlayerView: View {
                     .foregroundStyle(.green)
             }
             .buttonStyle(.plain)
-        } else if episode.remoteURL != nil {
+        } else if episode.remoteURL != nil || episode.isEncrypted {
             Button {
                 store.download(episode: episode, in: series)
             } label: {

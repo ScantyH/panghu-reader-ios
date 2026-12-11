@@ -21,10 +21,23 @@ struct ExploreHomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    header
-                    ExploreFeedSection(loader: feed) {
-                        Task { await reloadFeed(forceRefresh: true) }
+                // 六期 explore 区域：无自定义文档时 fallback 原生逐字不变。
+                LayoutAreaHost(
+                    area: .explore,
+                    slots: [
+                        LayoutSlot("header") { header },
+                        LayoutSlot("feed") {
+                            ExploreFeedSection(loader: feed) {
+                                Task { await reloadFeed(forceRefresh: true) }
+                            }
+                        },
+                    ]
+                ) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        header
+                        ExploreFeedSection(loader: feed) {
+                            Task { await reloadFeed(forceRefresh: true) }
+                        }
                     }
                 }
                 // 1.9.106：发现页内容列 iPad 上放宽到 920（原来 640），
@@ -32,6 +45,7 @@ struct ExploreHomeView: View {
                 .frame(maxWidth: iPadLayout.isPad ? iPadLayout.maxExploreColumnWidth : 640)
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 28)
+                .readerCSSRegion(.explore, part: "body", extra: ["mode": "explore", "source": selectedSources])
             }
             .background(palette.base)
             .navigationBarHidden(true)

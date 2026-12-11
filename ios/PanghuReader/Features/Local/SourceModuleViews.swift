@@ -790,55 +790,19 @@ struct SourceModulePageView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let module, let page {
-                    if page.requiresBook, ref.book == nil {
-                        EmptyStateView(
-                            icon: "book.closed",
-                            title: "这个页面需要一本书",
-                            message: "从书籍详情页打开「\(page.title)」")
-                    } else if loading {
-                        ProgressView("加载中…")
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    } else if let error {
-                        VStack(spacing: 12) {
-                            Label(error, systemImage: "exclamationmark.triangle")
-                                .font(.footnote)
-                                .foregroundStyle(.orange)
-                            Button("重试") { reloadToken += 1 }
-                                .buttonStyle(.bordered)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 40)
-                    } else if sections.isEmpty {
-                        EmptyStateView(
-                            icon: "doc.text",
-                            title: "页面是空的",
-                            message: "模块「\(module.title)」没有返回板块")
-                    } else {
-                        ForEach(sections) { resolved in
-                            SourceModuleSectionCard(resolved: resolved, book: ref.book)
-                        }
-                    }
-                    let actions = module.actions.filter {
-                        !$0.requiresBook || ref.book != nil
-                    }
-                    if !actions.isEmpty {
-                        SourceModuleActionsBar(
-                            entries: actions.map { (module: module, action: $0) },
-                            book: ref.book
-                        ) { outcome in
-                            if let page = outcome.openedPage { openedPage = page }
-                            if let text = outcome.message { message = text }
-                            if outcome.refresh { reloadToken += 1 }
-                        }
-                    }
-                } else {
-                    EmptyStateView(
-                        icon: "puzzlepiece.extension",
-                        title: "模块页面不存在",
-                        message: "模块或页面可能已被停用或删除")
+            // 六期 modulePage 区域：板块/动作进插槽；无自定义文档
+            // 时 fallback 原生逐字不变。
+            LayoutAreaHost(
+                area: .modulePage,
+                slots: [
+                    LayoutSlot("sections") { modulePageContent },
+                    LayoutSlot("actions") { modulePageActions },
+                ],
+                context: modulePageLayoutContext
+            ) {
+                VStack(alignment: .leading, spacing: 16) {
+                    modulePageContent
+                    modulePageActions
                 }
             }
             .padding(20)
@@ -871,6 +835,84 @@ struct SourceModulePageView: View {
             Button("好") { message = nil }
         } message: {
             Text(message ?? "")
+        }
+    }
+
+
+    private var modulePageLayoutContext: LayoutContext {
+        var context = LayoutContext(area: .modulePage)
+        if let book = ref.book {
+            context.book = LayoutContext.bookObject(book)
+            context.source = [
+                "id": .string(book.sourceID),
+                "name": .string(book.sourceName),
+            ]
+        }
+        context.params = [
+            "moduleID": .string(ref.moduleID),
+            "pageID": .string(ref.pageID),
+            "moduleTitle": .string(module?.title ?? ""),
+            "pageTitle": .string(page?.title ?? ""),
+        ]
+        return context
+    }
+
+    @ViewBuilder
+    private var modulePageContent: some View {
+                if let module, let page {
+                    if page.requiresBook, ref.book == nil {
+                        EmptyStateView(
+                            icon: "book.closed",
+                            title: "这个页面需要一本书",
+                            message: "从书籍详情页打开「\(page.title)」")
+                    } else if loading {
+                        ProgressView("加载中…")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    } else if let error {
+                        VStack(spacing: 12) {
+                            Label(error, systemImage: "exclamationmark.triangle")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                            Button("重试") { reloadToken += 1 }
+                                .buttonStyle(.bordered)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
+                    } else if sections.isEmpty {
+                        EmptyStateView(
+                            icon: "doc.text",
+                            title: "页面是空的",
+                            message: "模块「\(module.title)」没有返回板块")
+                    } else {
+                        ForEach(sections) { resolved in
+                            SourceModuleSectionCard(resolved: resolved, book: ref.book)
+                        }
+                    }
+                } else {
+                    EmptyStateView(
+                        icon: "puzzlepiece.extension",
+                        title: "模块页面不存在",
+                        message: "模块或页面可能已被停用或删除")
+                }
+    }
+
+    @ViewBuilder
+    private var modulePageActions: some View {
+        if let module, let page {
+            let actions = module.actions.filter {
+                !$0.requiresBook || ref.book != nil
+            }
+            if !actions.isEmpty {
+                SourceModuleActionsBar(
+                    entries: actions.map { (module: module, action: $0) },
+                    book: ref.book
+                ) { outcome in
+                    if let page = outcome.openedPage { openedPage = page }
+                    if let text = outcome.message { message = text }
+                    if outcome.refresh { reloadToken += 1 }
+                }
+            }
         }
     }
 

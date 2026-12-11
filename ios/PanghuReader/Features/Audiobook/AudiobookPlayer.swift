@@ -17,6 +17,14 @@ final class AudiobookPlayer: ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var lastError: String?
+    /// 六期 解密状态：进度（非 nil = 解密中）、失败原因（可重试）。
+    @Published private(set) var decryptProgress: MediaDecryptProgress?
+    @Published private(set) var decryptError: String?
+    /// 六期 字幕：当前集字幕句、加载三态、当前句下标/文本（迷你播放器用）。
+    @Published private(set) var subtitleCues: [AudioSubtitleCue] = []
+    @Published private(set) var subtitleState: AudioSubtitleLoadState = .idle
+    @Published private(set) var currentCueIndex: Int?
+    @Published private(set) var currentSubtitleText: String?
     /// 定时剩余秒数（0 = 关）。
     @Published private(set) var sleepRemaining: TimeInterval = 0
 
@@ -46,6 +54,13 @@ final class AudiobookPlayer: ObservableObject {
     private var sleepTicker: Task<Void, Never>?
     private var lastSavedTime: Double = -10
     private var lastNowPlayingSecond = -1
+    /// 六期 解密/字幕任务代际：切集/切音色后旧任务结果作废。
+    private var loadGeneration = 0
+    private var decryptTask: Task<Void, Never>?
+    private var subtitleTask: Task<Void, Never>?
+    private var subtitleGeneration = 0
+    private var pendingPosition: Double = 0
+    private var pendingAutoplay = true
 
     private init() {
         rate = UserDefaults.standard.object(forKey: "audiobook.rate") as? Double ?? 1.0
@@ -101,6 +116,10 @@ final class AudiobookPlayer: ObservableObject {
     }
 
     func toggle() {
+        if decryptProgress != nil {
+            cancelDecrypt()
+            return
+        }
         if isPlaying {
             pause()
         } else if player.currentItem != nil {
@@ -122,6 +141,10 @@ final class AudiobookPlayer: ObservableObject {
     }
 
     func stop() {
+        loadGeneration += 1
+        decryptTask?.cancel()
+        decryptTask = nil
+        decryptProgress = nil
         sleepTask?.cancel()
         sleepTask = nil
         sleepTicker?.cancel()
@@ -165,6 +188,7 @@ final class AudiobookPlayer: ObservableObject {
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = target
+        updateCurrentCue()
         saveProgressNow()
         updateNowPlaying()
     }
@@ -204,23 +228,92 @@ final class AudiobookPlayer: ObservableObject {
 
     // MARK: - 内部
 
-    private func loadCurrentEpisode(position: Double) {
+    private func loadCurrentEpisode(position: Double, autoplay: Bool = true) {
         guard let book = currentBook, let episode = currentEpisode else { return }
-        let url: URL?
-        if let local = AudiobookStore.shared.localFileURL(for: episode, in: book) {
-            url = local
-        } else if let remote = episode.remoteURL, let remoteURL = URL(string: remote) {
-            url = remoteURL
-        } else {
-            url = nil
+        loadGeneration += 1
+        let generation = loadGeneration
+        decryptTask?.cancel()
+        decryptTask = nil
+        decryptProgress = nil
+        decryptError = nil
+        pendingPosition = position
+        pendingAutoplay = autoplay
+        // 字幕与音频并行加载（解密中也能先看字幕状态）。
+        loadSubtitles(book: book, episode: episode)
+        let variant = episode.voiceVariant(voiceID: book.selectedVoiceID)
+        // 本地文件优先（明文路径逐字保留）；但已下载文件属于别的
+        // 音色、且选中音色有变体时改走变体，不冒充。
+        let localVoiceMatches = AudiobookStore.shared
+            .downloadedVoiceID(episodeID: episode.id) == book.selectedVoiceID
+        if let local = AudiobookStore.shared.localFileURL(for: episode, in: book),
+           localVoiceMatches || variant?.hasAudio != true {
+            startPlayback(url: local, episode: episode,
+                          position: position, autoplay: autoplay)
+            return
         }
-        guard let url else {
-            lastError = "这一集没有音频文件"
+        // 选中音色的明文变体次之。
+        if let variant, variant.audioDecoder == nil,
+           let audio = variant.audioURL, !audio.isEmpty,
+           let url = URL(string: audio) {
+            startPlayback(url: url, episode: episode, position: position,
+                          autoplay: autoplay,
+                          headers: AudiobookStore.shared.headers(episodeID: episode.id))
+            return
+        }
+        // 解密链：变体模块 > 集级模块。选中音色无变体时不拿默认
+        // 音色冒充，明确报错（切音色时已提示，这里兜底）。
+        let descriptor = variant?.audioDecoder ?? episode.audioDecoder
+        if book.selectedVoiceID != nil, variant == nil,
+           !book.effectiveVoices(for: episode).isEmpty,
+           descriptor != nil || !(episode.remoteURL ?? "").isEmpty {
+            lastError = "书源只提供了音色列表，没有提供该音色的音频地址，本集无法播放"
             isPlaying = false
             return
         }
+        if let descriptor {
+            let media = variant?.audioURL ?? descriptor.mediaURL ?? episode.remoteURL
+            guard let media, !media.isEmpty else {
+                decryptError = "该集需要书源提供解密模块，当前不可用（缺少加密音频地址）"
+                isPlaying = false
+                return
+            }
+            if let cached = MediaDecrypt.cachedAudioURL(
+                sourceID: book.sourceID, episodeID: episode.id,
+                descriptor: descriptor, mediaURL: media) {
+                startPlayback(
+                    url: MediaDecrypt.playableURL(forCacheFile: cached),
+                    episode: episode, position: position, autoplay: autoplay)
+                return
+            }
+            startDecrypt(book: book, episode: episode, descriptor: descriptor,
+                         media: media, position: position, autoplay: autoplay,
+                         generation: generation)
+            return
+        }
+        if let remote = episode.remoteURL, let remoteURL = URL(string: remote) {
+            startPlayback(url: remoteURL, episode: episode,
+                          position: position, autoplay: autoplay,
+                          headers: AudiobookStore.shared.headers(episodeID: episode.id))
+            return
+        }
+        lastError = "这一集没有音频文件"
+        isPlaying = false
+    }
+
+    /// 真正把 URL 交给 AVPlayer（原 loadCurrentEpisode 的播放段）。
+    private func startPlayback(url: URL, episode: AudiobookEpisode,
+                               position: Double, autoplay: Bool,
+                               headers: [String: String]? = nil) {
         activateSession()
-        let item = AVPlayerItem(url: url)
+        let item: AVPlayerItem
+        if let headers, !headers.isEmpty, !url.isFileURL {
+            let asset = AVURLAsset(
+                url: url,
+                options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            item = AVPlayerItem(asset: asset)
+        } else {
+            item = AVPlayerItem(url: url)
+        }
         player.replaceCurrentItem(with: item)
         // 已知时长先顶上，等播起来再用实际时长校正。
         duration = episode.duration
@@ -233,16 +326,207 @@ final class AudiobookPlayer: ObservableObject {
                         toleranceBefore: .zero, toleranceAfter: .zero)
             currentTime = start
         }
-        player.rate = Float(rate)
-        isPlaying = true
-        MediaPlaybackCoordinator.postBegan(.audiobook)
+        updateCurrentCue()
+        if autoplay {
+            player.rate = Float(rate)
+            isPlaying = true
+            MediaPlaybackCoordinator.postBegan(.audiobook)
+        } else {
+            player.pause()
+            isPlaying = false
+        }
         updateNowPlaying()
+    }
+
+    // MARK: 六期 解密
+
+    private func startDecrypt(book: Audiobook, episode: AudiobookEpisode,
+                              descriptor: AudioDecoderDescriptor, media: String,
+                              position: Double, autoplay: Bool, generation: Int) {
+        player.pause()
+        isPlaying = false
+        duration = episode.duration
+        currentTime = position
+        decryptProgress = MediaDecryptProgress(stage: "准备解密", fraction: nil)
+        updateNowPlaying()
+        decryptTask = Task { [weak self] in
+            do {
+                let cacheURL = try await MediaDecrypt.decryptAudio(
+                    descriptor: descriptor, mediaURLString: media,
+                    sourceID: book.sourceID, episodeID: episode.id
+                ) { progress in
+                    Task { @MainActor in
+                        guard let self, self.loadGeneration == generation,
+                              self.decryptProgress != nil else { return }
+                        self.decryptProgress = progress
+                    }
+                }
+                guard let self, self.loadGeneration == generation,
+                      !Task.isCancelled else { return }
+                self.decryptProgress = nil
+                self.decryptTask = nil
+                self.startPlayback(
+                    url: MediaDecrypt.playableURL(forCacheFile: cacheURL),
+                    episode: episode, position: position, autoplay: autoplay)
+            } catch MediaDecryptError.cancelled {
+                guard let self, self.loadGeneration == generation else { return }
+                self.decryptProgress = nil
+                self.decryptTask = nil
+                self.decryptError = "已取消解密，可重试"
+                self.isPlaying = false
+            } catch {
+                guard let self, self.loadGeneration == generation else { return }
+                self.decryptProgress = nil
+                self.decryptTask = nil
+                self.decryptError = error.localizedDescription
+                self.isPlaying = false
+            }
+        }
+    }
+
+    /// 取消解密（播放页/迷你播放器按钮与 toggle 共用）。
+    func cancelDecrypt() {
+        decryptTask?.cancel()
+    }
+
+    /// 解密失败重试：同集同位置重新走解密链。
+    func retryDecrypt() {
+        guard let book = currentBook,
+              book.episodes.indices.contains(currentEpisodeIndex) else { return }
+        decryptError = nil
+        loadCurrentEpisode(position: pendingPosition, autoplay: pendingAutoplay)
+    }
+
+    // MARK: 六期 音色
+
+    /// 切换音色：每书记住；当前集有变体则重载并保留进度与播放态，
+    /// 字幕按新音色重载；只有列表没变体明确提示且不中断当前播放。
+    /// 返回提示文案（nil = 已切换并重载）。
+    @discardableResult
+    func selectVoice(voiceID: String?) -> String? {
+        guard var book = currentBook else { return nil }
+        AudiobookStore.shared.setSelectedVoice(bookID: book.id, voiceID: voiceID)
+        book.selectedVoiceID = voiceID
+        currentBook = book
+        guard let episode = currentEpisode else { return nil }
+        if let voiceID, episode.voiceVariant(voiceID: voiceID) == nil,
+           !book.effectiveVoices(for: episode).isEmpty {
+            // 字幕仍按新音色重载（侧车按音色隔离），音频保持当前。
+            loadSubtitles(book: book, episode: episode)
+            return "书源只提供了音色列表，没有提供该音色的音频地址，当前集继续用原音色播放"
+        }
+        let wasPlaying = decryptProgress != nil ? pendingAutoplay : isPlaying
+        let position = decryptProgress != nil ? pendingPosition : currentTime
+        loadCurrentEpisode(position: position, autoplay: wasPlaying)
+        return nil
+    }
+
+    // MARK: 六期 字幕
+
+    /// 重新加载字幕（播放页按钮）：同优先级重跑，URL 来源重新拉取。
+    func reloadSubtitles() {
+        guard let book = currentBook, let episode = currentEpisode else { return }
+        loadSubtitles(book: book, episode: episode)
+    }
+
+    /// 字幕来源优先级：内嵌（音色变体 > 集级）→ 离线侧车 →
+    /// subtitleURL 拉取（只进内存）。三态：加载中/已加载/无字幕或失败。
+    private func loadSubtitles(book: Audiobook, episode: AudiobookEpisode) {
+        subtitleGeneration += 1
+        let generation = subtitleGeneration
+        subtitleTask?.cancel()
+        subtitleCues = []
+        currentCueIndex = nil
+        currentSubtitleText = nil
+        let store = AudiobookStore.shared
+        let embedded = store.embeddedSubtitleCues(book: book, episode: episode)
+        if !embedded.isEmpty {
+            subtitleCues = embedded
+            subtitleState = .loaded(count: embedded.count, source: "内嵌字幕")
+            updateCurrentCue()
+            // 已下载集同存侧车，离线可用。
+            store.writeSubtitleSidecarIfNeeded(book: book, episode: episode)
+            return
+        }
+        if episode.isDownloaded,
+           let sidecar = store.loadSubtitleSidecar(book: book, episode: episode) {
+            subtitleCues = sidecar
+            subtitleState = .loaded(count: sidecar.count, source: "离线字幕")
+            updateCurrentCue()
+            return
+        }
+        let variant = episode.voiceVariant(voiceID: book.selectedVoiceID)
+        let subtitleURLString = variant?.subtitleURL ?? episode.subtitleURL
+        guard let subtitleURLString, !subtitleURLString.isEmpty,
+              let url = URL(string: subtitleURLString) else {
+            subtitleState = .empty("本集没有字幕数据")
+            return
+        }
+        subtitleState = .loading
+        let headers = store.headers(episodeID: episode.id)
+        subtitleTask = Task { [weak self] in
+            do {
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 30
+                if let headers {
+                    for (key, value) in headers {
+                        request.setValue(value, forHTTPHeaderField: key)
+                    }
+                }
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if let http = response as? HTTPURLResponse,
+                   !(200..<300).contains(http.statusCode) {
+                    throw MediaDecryptError.failed("字幕拉取失败（HTTP \(http.statusCode)）")
+                }
+                guard data.count <= 2 * 1024 * 1024 else {
+                    throw MediaDecryptError.failed("字幕文件超过 2MB，已拒绝")
+                }
+                let cues = Self.parseSubtitleData(data)
+                guard let self, self.subtitleGeneration == generation,
+                      !Task.isCancelled else { return }
+                if cues.isEmpty {
+                    self.subtitleState = .empty("字幕地址没有返回可解析的字幕")
+                } else {
+                    // subtitleURL 拉取只进内存，不写侧车。
+                    self.subtitleCues = cues
+                    self.subtitleState = .loaded(count: cues.count, source: "在线字幕")
+                    self.updateCurrentCue()
+                }
+            } catch {
+                guard let self, self.subtitleGeneration == generation,
+                      !Task.isCancelled else { return }
+                self.subtitleState = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private static func parseSubtitleData(_ data: Data) -> [AudioSubtitleCue] {
+        let text = String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .utf16)
+            ?? String(data: data, encoding: .isoLatin1)
+            ?? ""
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["),
+           let object = try? JSONSerialization.jsonObject(with: data) {
+            return AudioSubtitleParser.parseArray(object)
+        }
+        return AudioSubtitleParser.parseText(text)
+    }
+
+    private func updateCurrentCue() {
+        let index = AudioSubtitleParser.currentIndex(
+            cues: subtitleCues, time: currentTime)
+        if index != currentCueIndex {
+            currentCueIndex = index
+            currentSubtitleText = index.map { subtitleCues[$0].text }
+        }
     }
 
     private func tick(time: CMTime) {
         guard player.currentItem != nil else { return }
         let seconds = CMTimeGetSeconds(time)
         if seconds.isFinite { currentTime = seconds }
+        updateCurrentCue()
         if let itemDuration = player.currentItem?.duration {
             let d = CMTimeGetSeconds(itemDuration)
             if d.isFinite && d > 0 {
@@ -364,6 +648,25 @@ final class AudiobookPlayer: ObservableObject {
             }
             Task { @MainActor in self?.seek(to: event.positionTime) }
             return .success
+        }
+    }
+}
+
+/// 字幕加载三态（播放页提示）：加载中 / 已加载 / 无字幕 / 失败。
+enum AudioSubtitleLoadState: Equatable {
+    case idle
+    case loading
+    case loaded(count: Int, source: String)
+    case empty(String)
+    case failed(String)
+
+    var displayText: String {
+        switch self {
+        case .idle: return ""
+        case .loading: return "正在加载字幕…"
+        case .loaded(let count, let source): return "\(source) · 共 \(count) 句"
+        case .empty(let message): return message
+        case .failed(let message): return "字幕加载失败：\(message)"
         }
     }
 }

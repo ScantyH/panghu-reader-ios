@@ -176,10 +176,14 @@ struct BookshelfView: View {
             .sheet(isPresented: $showGroupManager, onDismiss: { Task { await load() } }) {
                 groupManager
             }
+            .sheet(item: $mcpNavigator.requestedPage) { request in
+                MCPPageDestinationView(page: request.page)
+            }
             .sheet(isPresented: $showAudiobookPlayer) {
                 if let book = audiobookStore.continueListeningBook {
                     NavigationStack {
                         AudiobookPlayerView(bookID: book.id)
+                            .readerCSSRegion(.audio, part: "body", extra: ["title": book.title])
                     }
                 }
             }
@@ -187,6 +191,7 @@ struct BookshelfView: View {
                 if let item = videoStore.continueWatchingSeries {
                     NavigationStack {
                         VideoPlayerView(seriesID: item.id)
+                            .readerCSSRegion(.player, part: "body", extra: ["title": item.title])
                     }
                 }
             }
@@ -230,7 +235,60 @@ struct BookshelfView: View {
         GeometryReader { geo in
             let contentWidth = max(280, geo.size.width - 40)
             ScrollView {
+            // 六期 shelf 区域：无自定义文档时 fallback 原生逐字不变。
+            LayoutAreaHost(
+                area: .shelf,
+                slots: [
+                    LayoutSlot("header") { shelfHeader },
+                    LayoutSlot("continue") { continueCards },
+                    LayoutSlot("groups") { groupChips },
+                    LayoutSlot("books") {
+                        shelfBooksHost(contentWidth: contentWidth)
+                    },
+                ],
+                context: shelfLayoutContext
+            ) {
             LazyVStack(alignment: .leading, spacing: 20) {
+                shelfHeader
+                shelfBanners
+                shelfSearchField
+                continueCards
+                groupChips
+                shelfBooksHost(contentWidth: contentWidth)
+            }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 28)
+            .readerCSSRegion(.shelf, part: "body", extra: ["layout": viewMode == 1 ? "list" : (viewMode == 2 ? "compact" : "grid"), "count": String(books.count), "group": String(activeGroup), "shelfProgressStyle": shelfProgressStyle])
+        }
+        }
+    }
+
+    // MARK: - 六期布局容器插槽区块（原 shelf 内联区块原样抽出）
+
+    private var shelfLayoutContext: LayoutContext {
+        var context = LayoutContext(area: .shelf)
+        context.params = [
+            "count": .number(Double(books.count)),
+            "group": .number(Double(activeGroup)),
+            "viewMode": .number(Double(viewMode)),
+        ]
+        return context
+    }
+
+    private func audioMiniContext(_ book: Audiobook) -> LayoutContext {
+        var context = LayoutContext(area: .audioMini)
+        context.book = [
+            "name": .string(book.title),
+            "author": .string(book.author),
+            "coverUrl": .string(book.coverURL),
+            "episodeCount": .number(Double(book.episodes.count)),
+            "progressIndex": .number(Double(book.currentEpisodeIndex)),
+        ]
+        return context
+    }
+
+    private var shelfHeader: some View {
                 HStack(alignment: .center) {
                     Text("书架")
                         .font(.system(size: 34, weight: .bold))
@@ -238,6 +296,11 @@ struct BookshelfView: View {
                     viewModeBar
                 }
                 .padding(.top, 2)
+                .readerCSSRegion(.shelf, part: "header", extra: ["count": String(books.count)], baseFontSize: 34)
+    }
+
+    private var shelfBanners: some View {
+        VStack(alignment: .leading, spacing: 20) {
                 if session.localMode, let libraryError = library.loadError {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -285,6 +348,11 @@ struct BookshelfView: View {
                     .padding(10)
                     .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+        }
+    }
+
+    @ViewBuilder
+    private var shelfSearchField: some View {
                 if showShelfSearch {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -301,6 +369,10 @@ struct BookshelfView: View {
                     .padding(10)
                     .background(palette.cardFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
+    }
+
+    private var continueCards: some View {
+        VStack(alignment: .leading, spacing: 20) {
                 if let continueBook, !showShelfSearch {
                     centeredColumn {
                         ContinueReadingCard(
@@ -317,8 +389,21 @@ struct BookshelfView: View {
                 }
                 if let audiobook = audiobookStore.continueListeningBook, !showShelfSearch {
                     centeredColumn {
-                        ContinueListeningCard(book: audiobook) {
-                            showAudiobookPlayer = true
+                        // 六期 audioMini 区域：无自定义文档时 fallback 原生卡不变。
+                        LayoutAreaHost(
+                            area: .audioMini,
+                            slots: [
+                                LayoutSlot("card") {
+                                    ContinueListeningCard(book: audiobook) {
+                                        showAudiobookPlayer = true
+                                    }
+                                },
+                            ],
+                            context: audioMiniContext(audiobook)
+                        ) {
+                            ContinueListeningCard(book: audiobook) {
+                                showAudiobookPlayer = true
+                            }
                         }
                     }
                 }
@@ -329,7 +414,24 @@ struct BookshelfView: View {
                         }
                     }
                 }
-                groupChips
+        }
+    }
+
+    /// 六期 shelfBooks 区域：书架书籍区（空态/搜索态/列表/网格/加载更多）。
+    private func shelfBooksHost(contentWidth: CGFloat) -> some View {
+        LayoutAreaHost(
+            area: .shelfBooks,
+            slots: [
+                LayoutSlot("list") { shelfBooksNative(contentWidth: contentWidth) },
+            ],
+            context: shelfLayoutContext
+        ) {
+            shelfBooksNative(contentWidth: contentWidth)
+        }
+    }
+
+    @ViewBuilder
+    private func shelfBooksNative(contentWidth: CGFloat) -> some View {
                 if books.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "books.vertical")
@@ -391,11 +493,6 @@ struct BookshelfView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                 }
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 28)
-        }
-        }
     }
 
     private var viewModeBar: some View {
@@ -406,6 +503,7 @@ struct BookshelfView: View {
         }
         .padding(4)
         .panghuGlass(cornerRadius: 16)
+        .readerCSSRegion(.shelf, part: "menu", extra: ["layout": viewMode == 1 ? "list" : (viewMode == 2 ? "compact" : "grid")])
     }
 
     private func viewModeButton(_ mode: Int, icon: String, title: String) -> some View {
@@ -445,6 +543,7 @@ struct BookshelfView: View {
                 withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(value, anchor: .leading) }
             }
         }
+        .readerCSSRegion(.shelf, part: "capsule", extra: ["group": String(activeGroup), "count": String(groups.count)])
     }
 
     private func chip(_ title: String, _ id: Int) -> some View {
@@ -526,27 +625,55 @@ struct BookshelfView: View {
         }
     }
 
-    @ViewBuilder
     private func destination(for book: Book) -> some View {
-        if session.localMode, let local = localLookup[book.bookUrl] ?? ShelfBridge.localBook(for: book.bookUrl) {
-            LocalBookDetailView(book: local)
-        } else if session.localMode, let source = sourceLookup[book.bookUrl] ?? ShelfBridge.sourceBook(for: book.bookUrl) {
-            LocalSourceBookDetailView(book: source)
-        } else {
-            BookDetailView(book: book)
+        Group {
+            if session.localMode, let local = localLookup[book.bookUrl] ?? ShelfBridge.localBook(for: book.bookUrl) {
+                LocalBookDetailView(book: local)
+            } else if session.localMode, let source = sourceLookup[book.bookUrl] ?? ShelfBridge.sourceBook(for: book.bookUrl) {
+                LocalSourceBookDetailView(book: source)
+            } else {
+                BookDetailView(book: book)
+            }
         }
+        .readerCSSRegion(.detail, part: "body", extra: ["book": book.name, "author": book.author])
     }
 
     // MARK: - 单个书籍（正常进详情 / 选择模式多选）
 
     @ViewBuilder
     private func bookItem(_ book: Book, asRow: Bool) -> some View {
-        let content = Group {
+        let nativeContent = Group {
             if asRow {
                 BookRow(book: book, coverURL: coverURL(for: book), progressStyle: shelfProgressStyle, cssSheet: shelfSheet, cssDark: colorScheme == .dark)
             } else {
                 BookCard(book: book, coverURL: coverURL(for: book), progressStyle: shelfProgressStyle, cssSheet: shelfSheet, cssDark: colorScheme == .dark)
             }
+        }
+        // 六期 bookRow 区域：无自定义文档时 fallback 原生卡/行不变；
+        // 选择模式与长按菜单仍在布局外（包裹在 content 外层）。
+        let content = LayoutAreaHost(
+            area: .bookRow,
+            slots: [
+                LayoutSlot("card") { nativeContent },
+                LayoutSlot("cover") {
+                    CoverImage(url: coverURL(for: book), name: book.name)
+                        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                },
+                LayoutSlot("title") {
+                    Text(book.name).font(.footnote.weight(.semibold)).lineLimit(2)
+                },
+                LayoutSlot("author") {
+                    Text(book.author).font(.caption2)
+                        .foregroundStyle(.secondary).lineLimit(1)
+                },
+                LayoutSlot.when(book.totalChapterNum > 0, "progress") {
+                    ReadingProgressBar(value: book.progressFraction)
+                },
+            ],
+            context: bookRowContext(book)
+        ) {
+            nativeContent
         }
 
         if selecting {
@@ -609,6 +736,12 @@ struct BookshelfView: View {
         }
     }
 
+    private func bookRowContext(_ book: Book) -> LayoutContext {
+        var context = LayoutContext(area: .bookRow)
+        context.book = LayoutContext.bookObject(book)
+        return context
+    }
+
     private var selectionBar: some View {
         HStack(spacing: 16) {
             Text("已选 \(selected.count)")
@@ -636,6 +769,7 @@ struct BookshelfView: View {
         .panghuGlass(cornerRadius: 26)
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
+        .readerCSSRegion(.shelf, part: "footer", extra: ["selected": String(selected.count)])
     }
 
     private func toggleSelection(_ book: Book) {

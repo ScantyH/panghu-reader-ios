@@ -27,13 +27,29 @@ struct BookDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                header
-                actions
-                meta
-                if !detail.intro.isEmpty { intro }
-                if let error {
-                    Text(error).font(.footnote).foregroundStyle(.red)
+            // 六期 detail 区域：无自定义文档时 fallback 原生逐字不变。
+            LayoutAreaHost(
+                area: .detail,
+                slots: [
+                    LayoutSlot("header") { header },
+                    LayoutSlot("actions") { detailActionsHost },
+                    LayoutSlot("meta") { meta },
+                    LayoutSlot.when(!detail.intro.isEmpty, "summary") {
+                        detailSummaryHost
+                    },
+                    LayoutSlot("directory") { detailDirectoryHost },
+                ],
+                context: detailLayoutContext
+            ) {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    detailActionsHost
+                    meta
+                    if !detail.intro.isEmpty { detailSummaryHost }
+                    detailDirectoryHost
+                    if let error {
+                        Text(error).font(.footnote).foregroundStyle(.red)
+                    }
                 }
             }
             .padding(20)
@@ -103,6 +119,55 @@ struct BookDetailView: View {
             Text(infoMessage ?? "")
         }
         .task { await load() }
+    }
+
+    // MARK: - 六期布局容器
+
+    private var detailLayoutContext: LayoutContext {
+        var context = LayoutContext(area: .detail)
+        context.book = LayoutContext.bookObject(detail)
+        context.source = [
+            "id": .string(detail.origin),
+            "name": .string(detail.originName),
+        ]
+        return context
+    }
+
+    /// detailActions 区域包裹操作区（开始阅读/加入书架/分组）。
+    private var detailActionsHost: some View {
+        LayoutAreaHost(
+            area: .detailActions,
+            slots: [LayoutSlot("actions") { actions }],
+            context: detailLayoutContext
+        ) {
+            actions
+        }
+    }
+
+    /// detailSummary 区域包裹简介卡。
+    private var detailSummaryHost: some View {
+        LayoutAreaHost(
+            area: .detailSummary,
+            slots: [LayoutSlot("summary") { intro }],
+            context: detailLayoutContext
+        ) {
+            intro
+        }
+    }
+
+    /// detailDirectory 区域：后端详情页原生没有目录列表（目录在
+    /// 阅读器/本地详情页），fallback 为空——无自定义文档时页面
+    /// 逐字不变；用户写了 detailDirectory 文档（可用数据提供器
+    /// 拉章节）则在此处渲染。detailChapter/directoryVolume 是
+    /// 行级区域，本页无目录行可包裹，未消费（见汇报）。
+    private var detailDirectoryHost: some View {
+        LayoutAreaHost(
+            area: .detailDirectory,
+            slots: [LayoutSlot.empty("list")],
+            context: detailLayoutContext
+        ) {
+            EmptyView()
+        }
     }
 
     private func exportBook(_ format: String) async {

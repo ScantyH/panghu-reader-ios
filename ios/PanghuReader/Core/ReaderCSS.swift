@@ -15,6 +15,10 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable {
     // 五期非阅读区域：编辑器可选，书架/详情已消费基础颜色/背景，
     // 其余区域先解析打包待各页消费（空 CSS 行为不变）。
     case shelf, detail, explore, menu, header, footer, comment
+    // 六期 CSS-4 收尾：楼中楼 / 播放卡片 / 有声书页 / 听书页。
+    // dayCSS/nightCSS 字典键不变（rawValue），主题包与编辑器
+    // allCases 自动含新区域；旧包缺键 = 空 CSS，行为不变。
+    case replies, player, audio, tts
     var id: String { rawValue }
     var displayName: String {
         switch self {
@@ -29,6 +33,10 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable {
         case .header: return "顶栏"
         case .footer: return "底栏"
         case .comment: return "评论"
+        case .replies: return "楼中楼"
+        case .player: return "播放卡片"
+        case .audio: return "有声书页"
+        case .tts: return "听书页"
         }
     }
     var sample: String {
@@ -54,7 +62,27 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable {
         case .footer:
             return "/* 底栏：底色与文字色 */\nbody { background: #FFF8EC; color: #8A6D3B; }"
         case .comment:
-            return "/* 评论：标签与正文色 */\n.label { color: #fff; background: #E07B39; border-radius: 6px; }"
+            return "/* 评论：标签与正文色 */\n.label { color: #fff; background: #E07B39; border-radius: 6px; }\n@dark { .label { background: #8A4B1F; } }"
+        case .replies:
+            return "/* 楼中楼：回复卡底色与正文色 */\n.card { background: #FFF8EC; border-radius: 10px; padding: 8px; }\n.text { color: #5A4632; }\n@dark { .card { background: #1C1C22; } .text { color: #D9A55B; } }"
+        case .player:
+            return "/* 播放卡片：玻璃底与标题色 */\n.card { background: glass; -cay-glass-tint: #FFF3DC; border-radius: capsule; }\n.title { color: #8A6D3B; }\n@dark { .card { -cay-glass-tint: #2A2A33; } .title { color: #D9A55B; } }"
+        case .audio:
+            return "/* 有声书页：页背景与标题色，背景图可用 url(asset:名称) */\nbody { background: #FFF8EC; color: #5A4632; }\n.title { color: #8A6D3B; }\n@dark { body { background: #141419; color: #D6D3D8; } .title { color: #D9A55B; } }"
+        case .tts:
+            return "/* 听书页：页背景与正文色 */\nbody { background: #FFF8EC; color: #5A4632; }\n@dark { body { background: #141419; color: #D6D3D8; } }"
+        }
+    }
+    /// 阅读区（读 reader.theme）：正文/标题/热评/本章说/评论/
+    /// 楼中楼/菜单/顶底栏/听书页；其余为应用区（读 app.theme）。
+    /// 指定主题该区域为空时回退另一边（见 ReaderCSSRegionResolver）。
+    var isReadingRegion: Bool {
+        switch self {
+        case .content, .title, .hot, .chapter, .comment, .replies,
+             .menu, .header, .footer, .tts:
+            return true
+        case .shelf, .detail, .explore, .player, .audio:
+            return false
         }
     }
 }
@@ -419,6 +447,10 @@ struct ReaderCSSSheet: Equatable {
         "border-left-style", "border-right-style", "border-radius",
         "size", "order", "-cay-bubble-text", "-cay-bubble-number-color",
         "-cay-bubble-image",
+        // 六期 CSS-4 长尾：形状/玻璃变体与 tint/背景不透明度/胶囊。
+        "-cay-shape", "-cay-glass-variant", "-cay-glass-tint",
+        "-cay-background-opacity", "background-glass", "capsule",
+        "background-opacity", "-cay-capsule",
     ])
 
     var geometryFingerprint: String { fingerprint(geometry: true) }
@@ -1918,13 +1950,18 @@ struct ReaderCSSResolved: Equatable {
     var header: ReaderCSSSheet = ReaderCSSSheet()
     var footer: ReaderCSSSheet = ReaderCSSSheet()
     var comment: ReaderCSSSheet = ReaderCSSSheet()
+    var replies: ReaderCSSSheet = ReaderCSSSheet()
+    var player: ReaderCSSSheet = ReaderCSSSheet()
+    var audio: ReaderCSSSheet = ReaderCSSSheet()
+    var tts: ReaderCSSSheet = ReaderCSSSheet()
     var geometryFingerprint: String = ""
     var colorFingerprint: String = ""
     var isEmpty: Bool {
         content.isEmpty && title.isEmpty && hot.isEmpty && chapter.isEmpty
             && shelf.isEmpty && detail.isEmpty && explore.isEmpty
             && menu.isEmpty && header.isEmpty && footer.isEmpty
-            && comment.isEmpty
+            && comment.isEmpty && replies.isEmpty && player.isEmpty
+            && audio.isEmpty && tts.isEmpty
     }
     func sheet(for region: ReaderCSSRegion) -> ReaderCSSSheet {
         switch region {
@@ -1939,6 +1976,10 @@ struct ReaderCSSResolved: Equatable {
         case .header: return header
         case .footer: return footer
         case .comment: return comment
+        case .replies: return replies
+        case .player: return player
+        case .audio: return audio
+        case .tts: return tts
         }
     }
     static let empty = ReaderCSSResolved(
