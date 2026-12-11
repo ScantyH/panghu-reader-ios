@@ -239,7 +239,8 @@ struct ReaderCSSEditorView: View {
     }
 
     @ViewBuilder private var packSection: some View {
-    Section("主题包") {
+    Section {
+        // 主题包
         if let exportURL {
             ShareLink(item: exportURL) {
                 Label("导出主题包", systemImage: "square.and.arrow.up")
@@ -261,6 +262,8 @@ struct ReaderCSSEditorView: View {
         Button("恢复默认（清空全部 CSS）", role: .destructive) {
             confirmRestore = true
         }
+    } header: {
+        Text("主题包")
     } footer: {
         Text("胖虎主题包含含六色/成品底座、日夜 CSS、引用素材与字体、自定义背景原图；导入孤岛 .cay 只映射文档明示的阅读区 CSS 子集，布局/Dock 等未覆盖字段会提示忽略，不保证完整互通。")
     }
