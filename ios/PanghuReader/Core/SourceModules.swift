@@ -186,10 +186,11 @@ struct SourceModuleMedia: Codable, Hashable {
             return
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        url = try container.decodeIfPresent(String.self, forKey: .url) ?? ""
-        type = try container.decodeIfPresent(String.self, forKey: .type) ?? ""
-        poster = try container.decodeIfPresent(String.self, forKey: .poster) ?? ""
-        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.init(
+            url: try container.decodeIfPresent(String.self, forKey: .url) ?? "",
+            type: try container.decodeIfPresent(String.self, forKey: .type) ?? "",
+            poster: try container.decodeIfPresent(String.self, forKey: .poster) ?? "",
+            title: try container.decodeIfPresent(String.self, forKey: .title) ?? "")
     }
 
     func encode(to encoder: Encoder) throws {
@@ -302,13 +303,15 @@ struct SourceModuleRow: Codable, Hashable {
             }
             return ""
         }
-        title = pick(["title", "label", "name", "key"])
-        value = pick(["value", "text", "subtitle", "desc"])
-        url = pick(["url", "link"])
+        var pageRef: SourceModulePageRef? = nil
         if let pageValue = raw["page"],
            let data = try? JSONEncoder().encode(pageValue) {
-            page = try? JSONDecoder().decode(SourceModulePageRef.self, from: data)
+            pageRef = try? JSONDecoder().decode(SourceModulePageRef.self, from: data)
         }
+        self.init(title: pick(["title", "label", "name", "key"]),
+                  value: pick(["value", "text", "subtitle", "desc"]),
+                  url: pick(["url", "link"]),
+                  page: pageRef)
     }
 
     func encode(to encoder: Encoder) throws {
