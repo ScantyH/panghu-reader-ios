@@ -340,6 +340,79 @@ struct Top3DiscussionState {
     }
 }
 
+/// 三期 作者说（孤岛 authorNote）：独立卡展示，text 非空才出现，
+/// 无数据不占位、不造假；作者说评论在其全文下方分页展示。
+/// UI 走胖虎皮（玻璃卡 + accent 标签），与本章说卡同皮。
+@MainActor
+struct AuthorNoteSection: View {
+    let note: AuthorNote
+    var comments: [DpComment] = []
+    let theme: ReaderTheme
+    var palette: ReaderPalette? = nil
+    var mediaURL: ((String) -> URL?)? = nil
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0
+        )
+    }
+
+    var body: some View {
+        if !note.isEmpty {
+            PanghuGlassContainer {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) {
+                        Text("作者说")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(resolvedPalette.accent)
+                        if !note.user.isEmpty {
+                            Text(note.user)
+                                .font(.caption)
+                                .foregroundStyle(resolvedPalette.secondaryText)
+                        }
+                        Spacer()
+                        if !note.timeText.isEmpty {
+                            Text(note.timeText)
+                                .font(.caption2)
+                                .foregroundStyle(resolvedPalette.secondaryText)
+                        }
+                    }
+                    Text(note.text)
+                        .font(.system(size: 15))
+                        .foregroundStyle(resolvedPalette.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ForEach(Array(note.images.enumerated()), id: \.offset) { _, src in
+                        if let url = mediaURL?(src) {
+                            AsyncImage(url: url) { image in
+                                image.resizable().scaledToFit()
+                            } placeholder: {
+                                Color.clear.frame(height: 1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                    if !comments.isEmpty {
+                        Divider()
+                        ForEach(comments, id: \.id) { comment in
+                            DpCommentCard(
+                                comment: comment, theme: theme,
+                                palette: resolvedPalette,
+                                mediaURL: { mediaURL?($0) }
+                            )
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .panghuGlass(cornerRadius: 16, tint: resolvedPalette.glassTint)
+            }
+        }
+    }
+}
+
 /// 章末「本章说」：直接铺玻璃气泡卡片，点某一条进入该段的全部段评。
 @MainActor
 struct ChapterCommentsSection: View {
@@ -589,6 +662,9 @@ struct AllChapterCommentsSheet: View {
     let theme: ReaderTheme
     var palette: ReaderPalette? = nil
     var chapterTitle: String = ""
+    /// 三期 作者说 + 作者说评论（四组预留结果；后端接口未到前为空）。
+    var authorNote: AuthorNote? = nil
+    var authorNoteComments: [DpComment] = []
 
     @Environment(\.dismiss) private var dismiss
 
@@ -609,6 +685,11 @@ struct AllChapterCommentsSheet: View {
     @State private var failedParagraphs: [Int] = []
     @State private var loadTask: Task<Void, Never>?
     @State private var loadGeneration = 0
+    /// 三期 本章说独立分页源：provider.chapterCommentsPage 有数据时
+    /// 走独立分页（page 翻页），nil 时回退逐段 discussions 拆分。
+    @State private var independentPage = 0
+    @State private var independentHasMore = false
+    @State private var usingIndependentSource = false
 
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
@@ -619,7 +700,10 @@ struct AllChapterCommentsSheet: View {
     private var activeMarkers: [DpMarker] {
         frozenMarkers.isEmpty ? DpMarker.normalized(markers) : frozenMarkers
     }
-    private var hasMore: Bool { segmentHasMore.values.contains(true) }
+    private var hasMore: Bool {
+        usingIndependentSource ? independentHasMore
+            : segmentHasMore.values.contains(true)
+    }
 
     private static func sortEntries(_ list: [Entry]) -> [Entry] {
         list.sorted {
@@ -683,6 +767,13 @@ struct AllChapterCommentsSheet: View {
     private var nativeList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
+                if let authorNote, !authorNote.isEmpty {
+                    AuthorNoteSection(
+                        note: authorNote, comments: authorNoteComments,
+                        theme: theme, palette: resolvedPalette,
+                        mediaURL: { provider.mediaURL($0) }
+                    )
+                }
                 Text("共 \(total) 条 · 已显示 \(entries.count) 条")
                     .font(.caption2)
                     .foregroundStyle(resolvedPalette.secondaryText)
@@ -699,7 +790,7 @@ struct AllChapterCommentsSheet: View {
                 }
                 ForEach(entries) { entry in
                     VStack(alignment: .leading, spacing: 4) {
-                        if entry.marker.paragraph < 0 {
+                        if entry.marker.paragraph < 0, !usingIndependentSource {
                             Text("章节标题")
                                 .font(.caption2)
                                 .foregroundStyle(resolvedPalette.secondaryText)
@@ -770,9 +861,35 @@ struct AllChapterCommentsSheet: View {
             fetchedRawCount = [:]
             segmentHasMore = [:]
             failedParagraphs = []
+            independentPage = 0
+            independentHasMore = false
+            usingIndependentSource = false
             total = snapshotMarkers.reduce(0) { $0 + $1.count }
         } else {
             loadingMore = true
+        }
+        // 三期 独立分页源优先：后端 getChapterComments 到位后自动切换，
+        // 未到位（nil）回退下面逐段拆分，行为与改版前一致。
+        if !retryFailed {
+            let nextPage = reset ? 1 : independentPage + 1
+            if reset || usingIndependentSource,
+               let page = await provider.chapterCommentsPage(index: chapter, page: nextPage),
+               isCurrent() {
+                usingIndependentSource = true
+                independentPage = nextPage
+                independentHasMore = page.hasMore
+                if page.total > 0 { total = page.total }
+                let titleMarker = DpMarker(paragraph: -1, count: page.total)
+                var merged = reset ? [] : entries
+                var seen = Set(merged.map(\.id))
+                for comment in page.comments {
+                    let entry = Entry(marker: titleMarker, comment: comment)
+                    if seen.insert(entry.id).inserted { merged.append(entry) }
+                }
+                entries = Self.sortEntries(merged)
+                return
+            }
+            if usingIndependentSource { return }
         }
         defer {
             if isCurrent() {
@@ -891,6 +1008,9 @@ struct ChapterDiscussSheet: View {
     var incomplete: Bool = false
     var discussionsComplete: Bool = false
     var onRetry: (() -> Void)? = nil
+    /// 三期 作者说（四组预留结果；为空不占位）。
+    var authorNote: AuthorNote? = nil
+    var authorNoteComments: [DpComment] = []
 
     @State private var panelMarker: DpMarker?
     @State private var panelQuote = ""
@@ -906,7 +1026,15 @@ struct ChapterDiscussSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if cards.isEmpty, markers.isEmpty {
+                    if let authorNote, !authorNote.isEmpty {
+                        AuthorNoteSection(
+                            note: authorNote, comments: authorNoteComments,
+                            theme: theme, palette: resolvedPalette,
+                            mediaURL: { provider.mediaURL($0) }
+                        )
+                    }
+                    if cards.isEmpty, markers.isEmpty,
+                       authorNote?.isEmpty ?? true {
                         EmptyStateView(
                             icon: "text.bubble",
                             title: "本章还没有讨论",

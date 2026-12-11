@@ -208,6 +208,8 @@ struct ReaderView: View {
     @State private var sectionTasks: [Int: Task<Void, Never>] = [:]
     @State private var sectionGeneration = 0
     @State private var sectionOffsetsBox = SectionOffsetsBox()
+    /// 三期 分页真页流邻章排版包缓存盒（指纹命中复用，不逐帧重排邻章）。
+    @State private var flowLayoutBox = FlowLayoutBox()
     /// prepend 锚点补偿：插入上一章前记下当前锚点段的屏内位置，
     /// 布局更新后按位移补偿 scrollPosition，视口不跳。
     @State private var pendingPrependAnchor: ChapterAnchor?
@@ -992,7 +994,7 @@ struct ReaderView: View {
         // 关开关清窗口回退旧换章，开开关以当前章为中心重新接章。
         .onChange(of: seamlessReading) { _ in resetSeamlessSections() }
         .onChange(of: keepReadSections) { _ in
-            if seamlessActive {
+            if seamlessReading {
                 sections = ReaderSectionStore.evict(
                     sections, current: index, keepRead: keepReadSections)
                 ensureNeighborSections()
@@ -1031,6 +1033,9 @@ struct ReaderView: View {
             theme: theme,
             discussionsCompleteChapter: discussionsCompleteChapter,
             discussionsFailedParagraphs: discussionsFailedParagraphs,
+            authorNote: chapterInteractionChapter == index ? chapterInteractionResult.authorNote : nil,
+            authorNoteComments: chapterInteractionChapter == index
+                ? (chapterInteractionResult.authorNoteComments?.comments ?? []) : [],
             dpFocus: dpFocus,
             dpPanelQuote: dpPanelQuote,
             topParagraph: topParagraph,
@@ -1058,7 +1063,7 @@ struct ReaderView: View {
             let generation = tts.generation
             // 二期：无缝流里下一章已驻留就直接晋升续读，不重载整章；
             // 未驻留/未就绪回退 loadChapter 旧路径。
-            if seamlessActive,
+            if seamlessReading,
                let next = sections.first(where: { $0.chapterIndex == fromIndex + 1 }),
                next.state == .ready {
                 promoteSection(chapter: fromIndex + 1, paragraph: 0)
@@ -1651,6 +1656,11 @@ struct ReaderView: View {
         )
         let text = body.text
         let layout = CurlPaginator.layout(text: text, size: size, config: config, paragraphMap: body.paragraphMap, textHash: body.textHash)
+        // 三期 真页流邻章包（关 seamless 时为空，旧边界换章）。
+        let flowNeighbors = flowNeighborChapters(size: size)
+        let flowRevision = flowNeighbors
+            .map { "\($0.chapterIndex):\($0.pages.count)" }
+            .joined(separator: ",")
         // displayPages 恒等于 layout.pages：页数只由排版快照与排版参数决定，
         // 评论到达后快照防抖写回、指纹变了才重排一次。
         let displayPages = layout.pages
@@ -1662,7 +1672,7 @@ struct ReaderView: View {
                 CurlPagerView(
                     layout: layout,
                     pages: displayPages,
-                    chapterKey: "\(book.bookUrl)#\(index)",
+                    chapterKey: "\(book.bookUrl)#\(index)#\(flowRevision)",
                     canGoPrevious: index > 0,
                     canGoNext: index + 1 < chapters.count,
                     turnMode: turnMode,
@@ -1764,7 +1774,39 @@ struct ReaderView: View {
                         }
                     },
                     contentRevision: dpLayoutFingerprint,
-                    revealedBubbles: revealedCommentParagraphs
+                    revealedBubbles: revealedCommentParagraphs,
+                    chapterIndex: pagedSeamlessActive ? index : -1,
+                    flowNeighbors: flowNeighbors,
+                    flowRevision: flowRevision,
+                    onFlowPageChanged: { chapter, localPage, start, paragraph, pageCount in
+                        promotePagedChapter(chapter: chapter, localPage: localPage,
+                                            paragraph: paragraph, pageCount: pageCount,
+                                            pageStart: start)
+                    },
+                    onFlowDpTap: { chapter, _, paragraph in
+                        // 邻章气泡：先晋升该章再开面板，不串章（与滚动流同口径）。
+                        guard let section = sections.first(where: { $0.chapterIndex == chapter }),
+                              let marker = section.sortedMarkers.first(where: { $0.paragraph == paragraph })
+                        else { return }
+                        let page = flowNeighbors.first(where: { $0.chapterIndex == chapter })?
+                            .pages.lastIndex(where: { $0.paragraph <= paragraph }) ?? 0
+                        promotePagedChapter(chapter: chapter, localPage: page, paragraph: paragraph)
+                        openDpPanel(marker)
+                    },
+                    onFlowCardTap: { chapter, paragraph in
+                        guard let section = sections.first(where: { $0.chapterIndex == chapter }),
+                              let marker = section.sortedMarkers.first(where: { $0.paragraph == paragraph })
+                        else { return }
+                        let page = flowNeighbors.first(where: { $0.chapterIndex == chapter })?
+                            .pages.lastIndex(where: { $0.paragraph <= paragraph }) ?? 0
+                        promotePagedChapter(chapter: chapter, localPage: page, paragraph: paragraph)
+                        openDpPanel(marker)
+                    },
+                    onFlowTop3Tap: { chapter in
+                        let page = max(0, (flowNeighbors.first(where: { $0.chapterIndex == chapter })?.pages.count ?? 1) - 1)
+                        promotePagedChapter(chapter: chapter, localPage: page, paragraph: 0)
+                        showAllCommentsSheet = true
+                    }
                 )
                 .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(wantsLastPage)-\(curlReflowRevision)-\(dpLayoutFingerprint)-\(styleRevision)") {
                     // task id 显式加入 styleRevision（TH-M1）：外观/设置改动触发重排时，
@@ -2070,6 +2112,17 @@ struct ReaderView: View {
                             }
                         }
                     }
+                    if chapterInteractionChapter == index,
+                       let authorNote = chapterInteractionResult.authorNote,
+                       !authorNote.isEmpty {
+                        AuthorNoteSection(
+                            note: authorNote,
+                            comments: chapterInteractionResult.authorNoteComments?.comments ?? [],
+                            theme: theme, palette: palette,
+                            mediaURL: { provider?.mediaURL($0) }
+                        )
+                        .padding(.top, 10)
+                    }
                     if !sortedMarkers.isEmpty {
                         ChapterCommentsSection(
                             discussions: discussions,
@@ -2210,11 +2263,21 @@ struct ReaderView: View {
 
     // MARK: - 二期 无缝接章·滚动
 
-    /// 无缝流生效条件：开关开 + 滚动模式。分页模式三期再做真页流，
-    /// 本期分页行为不变（预排产物快换章）。
+    /// 无缝滚动流生效条件：开关开 + 滚动模式（二期）。
     private var seamlessActive: Bool {
         seamlessReading && turnMode == "scroll"
     }
+
+    /// 三期 分页真页流生效条件：开关开 + 分页类模式（curl/slide/
+    /// cover/fold/vertical/ripple/fade/none 全覆盖）；关 seamless
+    /// 回退旧边界挂起换章。
+    private var pagedSeamlessActive: Bool {
+        seamlessReading && turnMode != "scroll"
+    }
+
+    /// 邻章材料驻留条件（三期泛化）：滚动流与分页页流共用同一份
+    /// sections 材料（正文+段评+热评+本章说种子），模式切换不重拉。
+    private var seamlessMaterialActive: Bool { seamlessReading }
 
     /// 当前章 live 态拼成的 section（渲染覆盖快照，评论回填实时可见）。
     private var liveSection: ReaderSection {
@@ -2249,7 +2312,7 @@ struct ReaderView: View {
         sectionOffsetsBox.values = [:]
         pendingPrependAnchor = nil
         pendingPrependOffset = nil
-        guard seamlessActive, !paragraphs.isEmpty else {
+        guard seamlessMaterialActive, !paragraphs.isEmpty else {
             sections = []
             return
         }
@@ -2260,7 +2323,8 @@ struct ReaderView: View {
     /// 卸载上方 section 前钉住锚点，布局后由 handleSectionOffsets
     /// 同量补偿 scrollPosition，视口不跳（与 prepend 共用机制）。
     private func armScrollCompensation() {
-        guard pendingPrependAnchor == nil else { return }
+        // 分页页流没有滚动补偿概念，晋升/淘汰不钉锚点。
+        guard seamlessActive, pendingPrependAnchor == nil else { return }
         let anchor = ChapterAnchor(chapter: index, paragraph: topParagraph)
         pendingPrependAnchor = anchor
         pendingPrependOffset = sectionOffsetsBox.values[anchor]
@@ -2269,7 +2333,7 @@ struct ReaderView: View {
 
     /// 补齐相邻章：下一章恒预接；上一章仅 keepRead 开时预接。
     private func ensureNeighborSections() {
-        guard seamlessActive else { return }
+        guard seamlessMaterialActive else { return }
         if index + 1 < chapters.count {
             loadSectionIfNeeded(chapter: index + 1)
         }
@@ -2283,13 +2347,13 @@ struct ReaderView: View {
     }
 
     private func loadSectionIfNeeded(chapter: Int, force: Bool = false) {
-        guard seamlessActive, chapters.indices.contains(chapter), chapter != index else { return }
+        guard seamlessMaterialActive, chapters.indices.contains(chapter), chapter != index else { return }
         if let existing = sections.first(where: { $0.chapterIndex == chapter }) {
             if existing.state == .ready, !force { return }
             if existing.state == .loading, sectionTasks[chapter] != nil, !force { return }
         }
         let title = chapters[chapter].title
-        let isPrepend = (sections.first?.chapterIndex ?? chapter) > chapter
+        let isPrepend = seamlessActive && (sections.first?.chapterIndex ?? chapter) > chapter
         if isPrepend {
             // prepend 前钉住当前锚点段屏内位置，布局后补偿防跳动。
             let anchor = ChapterAnchor(chapter: index, paragraph: topParagraph)
@@ -2310,7 +2374,7 @@ struct ReaderView: View {
         sectionTasks[chapter] = Task {
             let section = await fetchSectionMaterial(chapter: chapter, title: title)
             guard !Task.isCancelled, generation == sectionGeneration,
-                  bookUrl == book.bookUrl, seamlessActive else { return }
+                  bookUrl == book.bookUrl, seamlessMaterialActive else { return }
             sectionTasks[chapter] = nil
             // 装配期间用户已滚进该章并晋升：live 态为准，不覆盖。
             guard chapter != index else { return }
@@ -2453,6 +2517,109 @@ struct ReaderView: View {
         loadDpCardImages()
         startPreload(after: chapter)
         scheduleSave()
+    }
+
+    // MARK: - 三期 分页真页流
+
+    /// 邻章排版包：材料取二期 sections（已就绪才入流），排版走与
+    /// 当前章完全相同的 buildChapterLayoutBody + CurlPaginator 路径，
+    /// 命中预排版产物零计算；指纹盒缓存避免 body 求值逐帧重排邻章。
+    /// 上一章仅 keepRead 开时入流（与滚动保留已读口径一致），
+    /// 下一章恒入流；未就绪的邻章不传，边界回退旧挂起换章。
+    private func flowNeighborChapters(size: CGSize) -> [CurlFlowChapter] {
+        guard pagedSeamlessActive else { return [] }
+        var result: [CurlFlowChapter] = []
+        for chapter in [index - 1, index + 1] {
+            if chapter == index - 1, !keepReadSections { continue }
+            guard chapters.indices.contains(chapter),
+                  let section = sections.first(where: { $0.chapterIndex == chapter }),
+                  section.state == .ready, !section.paragraphs.isEmpty else { continue }
+            if let bundle = flowChapterBundle(section: section, size: size) {
+                result.append(bundle)
+            }
+        }
+        return result
+    }
+
+    private func flowChapterBundle(section: ReaderSection, size: CGSize) -> CurlFlowChapter? {
+        let fingerprint = [
+            book.bookUrl, String(section.chapterIndex), section.title,
+            String(section.paragraphs.count), String(section.markers.count),
+            String(section.cards.count), String(section.discussions.count),
+            section.discussionsComplete ? "1" : "0",
+            section.failedParagraphs.map(String.init).joined(separator: ","),
+            String(Int(size.width * 100)), String(Int(size.height * 100)),
+            String(styleRevision), dpLayoutFingerprint,
+        ].joined(separator: "|")
+        if let cached = flowLayoutBox.bundles[section.chapterIndex],
+           cached.fingerprint == fingerprint {
+            return cached.bundle
+        }
+        let baseConfig = curlLayoutConfig(title: section.title)
+        let body = buildChapterLayoutBody(
+            paragraphs: section.paragraphs,
+            title: section.title,
+            markers: section.markers,
+            cards: section.cards,
+            discussions: section.discussions,
+            top3State: Top3DiscussionState(
+                complete: section.discussionsComplete,
+                failedParagraphs: section.failedParagraphs
+            ),
+            sourceImages: [:],
+            cardWidth: max(140, size.width),
+            chapter: section.chapterIndex
+        )
+        let config = configWithCards(
+            baseConfig,
+            cardImages: body.cardImages, cardWidth: body.cardWidth,
+            cardIdentities: body.cardIdentities, cardsPending: body.cardsPending,
+            top3Paragraph: section.paragraphs.count
+        )
+        let layout = CurlPaginator.layout(
+            text: body.text, size: size, config: config,
+            paragraphMap: body.paragraphMap,
+            textHash: CurlLayoutDiskCache.sha256Hex(body.text)
+        )
+        guard !layout.pages.isEmpty else { return nil }
+        let bundle = CurlFlowChapter(
+            chapterIndex: section.chapterIndex,
+            layout: layout,
+            pages: layout.pages,
+            revealedBubbles: Set(section.markers.map(\.paragraph))
+                .union([section.paragraphs.count])
+        )
+        flowLayoutBox.bundles[section.chapterIndex] = (fingerprint, bundle)
+        // 只留当前章 ±1 的包，窗口滑动后旧包释放（产物在盘上）。
+        flowLayoutBox.bundles = flowLayoutBox.bundles.filter {
+            abs($0.key - index) <= 1
+        }
+        return bundle
+    }
+
+    /// 页流落点在邻章：晋升为当前章（与二期滚动晋升同口径——
+    /// live 态换材料、评论单路回填、预加载补位、进度复合锚点结算），
+    /// 再按落点页结算页码/标题/HUD。窗口随后静默重心到新当前章，
+    /// 画面停在同一页不动画、不闪。
+    private func promotePagedChapter(chapter: Int, localPage: Int, paragraph: Int, pageCount: Int = 0, pageStart: Int = 0) {
+        guard pagedSeamlessActive, chapter != index,
+              sections.contains(where: { $0.chapterIndex == chapter && $0.state == .ready })
+        else { return }
+        promoteSection(chapter: chapter, paragraph: paragraph)
+        guard index == chapter else { return }
+        curlPageIndex = localPage
+        chapterPage = localPage + 1
+        if pageCount > 0 { chapterPageCount = pageCount }
+        curlPageStartOffset = pageStart
+        titleScrolledOut = localPage > 0
+        titlePageSynced = true
+        displayedChapterTitle = chapterTitle
+        lastScrollAt = Date()
+        if chapterProgressFraction >= preloadThreshold {
+            ensureNextChapterPrefetched()
+        }
+        scheduleSave()
+        settleDisplayedTitle()
     }
 
     /// 无缝流偏移上报（节流合批）：prepend 补偿、顶段锚点结算、
@@ -6181,6 +6348,12 @@ private final class OffsetsBox {
 }
 
 /// curlLayoutBody 的结果缓存（PF-06）：只在指纹变化时重算。
+/// 三期 分页真页流邻章排版包缓存盒：按章号存指纹+包，窗口滑动
+/// 只留当前章 ±1；指纹含材料计数/尺寸/样式，材料变了才重排邻章。
+private final class FlowLayoutBox {
+    var bundles: [Int: (fingerprint: String, bundle: CurlFlowChapter)] = [:]
+}
+
 private final class LayoutBodyCacheBox {
     var key: String?
     var body: (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, textHash: String)?

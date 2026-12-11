@@ -38,6 +38,9 @@ struct ReaderSheetsModifier: ViewModifier {
     let theme: ReaderTheme
     let discussionsCompleteChapter: Int
     let discussionsFailedParagraphs: [Int]
+    /// 三期 作者说/作者说评论（四组预留结果，空不占位）。
+    var authorNote: AuthorNote? = nil
+    var authorNoteComments: [DpComment] = []
     let dpFocus: Int?
     let dpPanelQuote: String
     let topParagraph: Int
@@ -211,7 +214,9 @@ struct ReaderSheetsModifier: ViewModifier {
                     palette: palette,
                     incomplete: discussionsCompleteChapter != index && !discussionsFailedParagraphs.isEmpty,
                     discussionsComplete: discussionsCompleteChapter == index,
-                    onRetry: { onRetryDiscuss() }
+                    onRetry: { onRetryDiscuss() },
+                    authorNote: authorNote,
+                    authorNoteComments: authorNoteComments
                 )
                 .readerPanelDetents(id: "discuss")
                 .presentationDragIndicator(.visible)
@@ -247,7 +252,9 @@ struct ReaderSheetsModifier: ViewModifier {
                     markers: sortedMarkers,
                     theme: theme,
                     palette: palette,
-                    chapterTitle: chapterTitle
+                    chapterTitle: chapterTitle,
+                    authorNote: authorNote,
+                    authorNoteComments: authorNoteComments
                 )
                 .readerPanelDetents(id: "allComments")
                 .readerSheet(palette: palette)

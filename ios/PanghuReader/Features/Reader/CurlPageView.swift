@@ -679,10 +679,13 @@ enum CurlPaginator {
         // 分页逻辑语义不变，只是气泡/卡片几何进指纹；旧 v19 快照失效，
         // 预排队列按优先级补齐。只改色（followTheme/热度换色/模板颜色）
         // 不进此 key，走 recolor。
+        // v21：三期分页真页流——页流跨章拼接、作者说/本章说独立分页
+        // 展示，分页产物口径随大改版连升；旧 v20 快照失效，预排队列
+        // 按优先级后台补齐（当前章>相邻>窗口>其余缓存章）。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v20|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)|\(config.commentSizeKey)"
+        let key = "v21|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)|\(config.commentSizeKey)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09/阶段 D：背景与 palette 不在 key 里，命中时布局
             // 对象可能还带着旧背景/旧配色——原地换色（字色属性 +
@@ -1102,6 +1105,21 @@ enum CurlPaginator {
 }
 
 /// 仿真翻页：系统 UIPageViewController 的 pageCurl，手指拖动时纸张跟手卷起。
+/// 三期 分页真页流：邻章整章排版包（材料复用二期多章驻留 section +
+/// 预排版产物）。分页器把上一章页 + 当前章页 + 下一章页拼成一条
+/// 连续页流，章末页下一页即下章首页、章首上一页即上章末页，
+/// 九种翻页模式中分页类（curl/slide/cover/fold/vertical/ripple/
+/// fade/none）全部同路；邻章未就绪或关 seamless 时 neighbors 为空，
+/// 回退旧边界挂起换章。页视图仍是独立 CurlTextPageController，
+/// 不进 SwiftUI body 类型链，防栈溢出复发。
+struct CurlFlowChapter {
+    let chapterIndex: Int
+    let layout: CurlChapterLayout
+    let pages: [CurlPage]
+    /// 该章已揭示气泡段号：入流时整批置满，不重播淡入。
+    let revealedBubbles: Set<Int>
+}
+
 struct CurlPagerView: UIViewControllerRepresentable {
     let layout: CurlChapterLayout
     let pages: [CurlPage]
@@ -1136,6 +1154,19 @@ struct CurlPagerView: UIViewControllerRepresentable {
     /// 1.9.98：已揭示的行内气泡段号（外层 revealedCommentParagraphs）。
     /// Coordinator 据此做逐段淡入；布局换了整批直接置满，不重播。
     let revealedBubbles: Set<Int>
+    /// 三期 真页流：当前章号（-1 = 未启用页流，旧行为）。
+    var chapterIndex: Int = -1
+    /// 邻章页包（上一章/下一章，就绪才传；空 = 旧边界换章）。
+    var flowNeighbors: [CurlFlowChapter] = []
+    /// 邻章材料指纹：邻章到达/变化时触发页流重组（静默重心，不动画）。
+    var flowRevision: String = ""
+    /// 落点在邻章页时回调（章号, 章内页码, 页首偏移, 页首段号, 该章总页数）：
+    /// 外层晋升该章为当前章（进度/书签/TTS 口径与二期滚动晋升一致）。
+    var onFlowPageChanged: ((Int, Int, Int, Int, Int) -> Void)? = nil
+    /// 邻章页内气泡/卡片/Top-3 点按（带章号，外层先晋升再开面板）。
+    var onFlowDpTap: ((Int, Int, Int) -> Void)? = nil
+    var onFlowCardTap: ((Int, Int) -> Void)? = nil
+    var onFlowTop3Tap: ((Int) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1229,7 +1260,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 callback(size)
             }
         }
-        if context.coordinator.chapterKey != chapterKey || context.coordinator.pageCount != pages.count {
+        if context.coordinator.chapterKey != chapterKey
+            || context.coordinator.currentChapterPageCount != pages.count
+            || context.coordinator.flowRevision != flowRevision {
             context.coordinator.rebuild(pages: pages, current: currentIndex, chapterKey: chapterKey)
             return
         }
@@ -1246,19 +1279,33 @@ struct CurlPagerView: UIViewControllerRepresentable {
             return
         }
         let target = currentIndex < 0 ? max(0, pages.count - 1) : currentIndex
+        // sync 入参是当前章章内页码，Coordinator 内换算复合下标。
         // 1.9.98：行内气泡揭示——外层 revealedCommentParagraphs 变了就
         // 在这里跟进淡入；重建分支已在 rebuild 末尾跟进过一次，这里
         // 只处理无重建的常规路径（评论到达）。
         // 注意：不要把下面 sync(animated: false) 改成 true——sync 同时服务
         // 定位／重排恢复，那些场景一旦带动画每次重排都会无故卷一页。
         context.coordinator.applyRevealedBubbles(revealedBubbles, animated: true)
-        context.coordinator.sync(to: target, animated: false)
+        context.coordinator.sync(to: context.coordinator.compositeIndex(local: target), animated: false)
     }
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
         var parent: CurlPagerView
         weak var controller: UIPageViewController?
-        private var pageList: [CurlPage] = []
+        /// 页流条目：复合坐标（章号 + 章内页码），current/queuedTarget
+        /// 都是复合下标；currentIndex Binding 仍是当前章章内页码。
+        private struct FlowEntry {
+            let chapter: Int
+            let layout: CurlChapterLayout
+            let page: CurlPage
+            let localIndex: Int
+        }
+        private var flowList: [FlowEntry] = []
+        private var pageList: [CurlPage] { flowList.map(\.page) }
+        /// 当前章在页流中的起始复合下标（上一章页数）。
+        private var flowOffset = 0
+        var currentChapterPageCount = 0
+        var flowRevision = ""
         private var pageControllers: [Int: UIViewController] = [:]
         private var current = 0
         var turning = false
@@ -1311,10 +1358,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
                   let started = turnStartedAt,
                   Date().timeIntervalSince(started) > 3 else { return }
             finishTurn()
-            let target = parent.currentIndex < 0
-                ? max(0, pageList.count - 1)
-                : min(max(0, parent.currentIndex), max(0, pageList.count - 1))
-            sync(to: target, animated: false)
+            let local = parent.currentIndex < 0
+                ? max(0, currentChapterPageCount - 1)
+                : min(max(0, parent.currentIndex), max(0, currentChapterPageCount - 1))
+            sync(to: flowOffset + local, animated: false)
         }
         var chapterKey = ""
         var isWaitingForBoundary: Bool { pendingBoundary != nil }
@@ -1330,7 +1377,27 @@ struct CurlPagerView: UIViewControllerRepresentable {
         var lastRevealedBubbles: Set<Int> = []
         var lastBubbleLayout: ObjectIdentifier?
 
-        var pageCount: Int { pageList.count }
+        var pageCount: Int { flowList.count }
+
+        /// 复合下标 → 章内页码（当前章口径）；落点在邻章时返回邻章章内页码。
+        private func localIndex(ofComposite composite: Int) -> Int {
+            flowList.indices.contains(composite) ? flowList[composite].localIndex : 0
+        }
+
+        /// 落点结算统一入口：当前章页走 onPageChanged，邻章页走
+        /// onFlowPageChanged（外层晋升），Binding 写章内页码。
+        private func reportLanding(composite: Int) {
+            guard flowList.indices.contains(composite) else { return }
+            let entry = flowList[composite]
+            parent.currentIndex = entry.localIndex
+            if parent.chapterIndex >= 0, entry.chapter != parent.chapterIndex,
+               let onFlow = parent.onFlowPageChanged {
+                onFlow(entry.chapter, entry.localIndex, entry.page.start, entry.page.paragraph,
+                       flowList.filter { $0.chapter == entry.chapter }.count)
+            } else {
+                parent.onPageChanged(entry.localIndex, entry.page.start)
+            }
+        }
 
         init(_ parent: CurlPagerView) {
             self.parent = parent
@@ -1352,14 +1419,51 @@ struct CurlPagerView: UIViewControllerRepresentable {
             self.layoutIdentity = ObjectIdentifier(parent.layout)
             self.layoutPageStarts = pages.map(\.start)
             self.contentRevision = parent.contentRevision
-            pageList = pages
+            self.flowRevision = parent.flowRevision
+            self.currentChapterPageCount = pages.count
+            // 三期 真页流组装：上一章页 + 当前章页 + 下一章页。
+            // 邻章只认 chapterIndex±1 且页非空，材料过期/串章的包不入流；
+            // 无邻章时 flowList = 当前章，与旧行为逐字一致。
+            var entries: [FlowEntry] = []
+            var offset = 0
+            if parent.chapterIndex >= 0 {
+                for neighbor in parent.flowNeighbors
+                where neighbor.chapterIndex == parent.chapterIndex - 1 && !neighbor.pages.isEmpty {
+                    entries += neighbor.pages.enumerated().map {
+                        FlowEntry(chapter: neighbor.chapterIndex, layout: neighbor.layout,
+                                  page: $0.element, localIndex: $0.offset)
+                    }
+                    offset = entries.count
+                    for paragraph in neighbor.revealedBubbles {
+                        neighbor.layout.setBubbleReveal(paragraph, progress: 1)
+                    }
+                }
+            }
+            entries += pages.enumerated().map {
+                FlowEntry(chapter: parent.chapterIndex, layout: parent.layout,
+                          page: $0.element, localIndex: $0.offset)
+            }
+            if parent.chapterIndex >= 0 {
+                for neighbor in parent.flowNeighbors
+                where neighbor.chapterIndex == parent.chapterIndex + 1 && !neighbor.pages.isEmpty {
+                    entries += neighbor.pages.enumerated().map {
+                        FlowEntry(chapter: neighbor.chapterIndex, layout: neighbor.layout,
+                                  page: $0.element, localIndex: $0.offset)
+                    }
+                    for paragraph in neighbor.revealedBubbles {
+                        neighbor.layout.setBubbleReveal(paragraph, progress: 1)
+                    }
+                }
+            }
+            flowList = entries
+            flowOffset = offset
             pageControllers.removeAll()
             guard let controller, !pages.isEmpty else { return }
 
             if let pending {
                 // 跨章时不在旧页上做假动画：等下一章真实页面准备好，
                 // 再用同一个系统分页控制器从旧页翻到真实的新页/上一章最后一页。
-                let target = pending > 0 ? 0 : pages.count - 1
+                let target = pending > 0 ? flowOffset : flowOffset + pages.count - 1
                 setTurning(true)
                 let targetVC = pageController(for: target)
                 animateTurn(to: targetVC, direction: pending > 0 ? .forward : .reverse) { [weak self] finished in
@@ -1372,10 +1476,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                         return
                     }
                     self.current = target
-                    self.parent.currentIndex = target
-                    if pages.indices.contains(target) {
-                        self.parent.onPageChanged(target, pages[target].start)
-                    }
+                    self.reportLanding(composite: target)
                     self.finishTurn()
                 }
                 // 1.9.98：新布局的气泡按已揭示状态直接置满（跨章翻页不重播淡入）。
@@ -1384,27 +1485,24 @@ struct CurlPagerView: UIViewControllerRepresentable {
             }
 
             // current < 0 表示“落到本章最后一页”（上一章回来时定位到末正文页）
-            let index = current < 0 ? pages.count - 1 : min(max(0, current), pages.count - 1)
+            let local = current < 0 ? pages.count - 1 : min(max(0, current), pages.count - 1)
+            let index = flowOffset + local
             self.current = index
             let vc = pageController(for: index)
             controller.setViewControllers([vc], direction: .forward, animated: false)
             if current < 0 {
-                let start = pages[index].start
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    self.parent.currentIndex = index
-                    self.parent.onPageChanged(index, start)
+                    self.reportLanding(composite: index)
                 }
-            } else if index != current {
+            } else if local != current {
                 // 1.9.94：页数收缩把显示页钳到了更早的页（10→9 页时第 10 页
                 // 被钳到第 9 页），不走 onPageChanged 的话 SwiftUI 侧页码、
                 // 标题、页首锚点都还钉在旧页上。异步补一次，与 current < 0
                 // 分支同款写法。
-                let start = pages[index].start
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    self.parent.currentIndex = index
-                    self.parent.onPageChanged(index, start)
+                    self.reportLanding(composite: index)
                 }
             }
             // 1.9.98：新布局的气泡按已揭示状态直接置满（外观/尺寸重排不重播淡入）。
@@ -1500,6 +1598,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
             }
         }
 
+        func compositeIndex(local: Int) -> Int { flowOffset + local }
+
         func sync(to index: Int, animated: Bool) {
             // 注意：这里不要清 queuedTarget——翻页动画还没结束时用户的点按
             // 已经排队在这里，updateUIViewController 的每次状态更新都会调 sync，
@@ -1521,8 +1621,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 let changed = self.current != target
                 self.current = target
                 if changed {
-                    self.parent.currentIndex = target
-                    self.parent.onPageChanged(target, self.pageList[target].start)
+                    self.reportLanding(composite: target)
                 }
                 self.finishTurn()
             }
@@ -1530,11 +1629,37 @@ struct CurlPagerView: UIViewControllerRepresentable {
 
         private func pageController(for index: Int) -> UIViewController {
             if let existing = pageControllers[index] { return existing }
-            let page = pageList[index]
-            let vc = CurlTextPageController(layout: parent.layout, page: page)
-            vc.onDpTap = parent.onDpTap
-            vc.onCardTap = parent.onCardTap
-            vc.onTop3Tap = parent.onTop3Tap
+            let entry = flowList[index]
+            let vc = CurlTextPageController(layout: entry.layout, page: entry.page)
+            vc.flowChapter = entry.chapter
+            if parent.chapterIndex >= 0, entry.chapter != parent.chapterIndex {
+                let chapter = entry.chapter
+                vc.onDpTap = { [weak self] count, paragraph in
+                    if let onFlow = self?.parent.onFlowDpTap {
+                        onFlow(chapter, count, paragraph)
+                    } else {
+                        self?.parent.onDpTap(count, paragraph)
+                    }
+                }
+                vc.onCardTap = { [weak self] paragraph in
+                    if let onFlow = self?.parent.onFlowCardTap {
+                        onFlow(chapter, paragraph)
+                    } else {
+                        self?.parent.onCardTap(paragraph)
+                    }
+                }
+                vc.onTop3Tap = { [weak self] in
+                    if let onFlow = self?.parent.onFlowTop3Tap {
+                        onFlow(chapter)
+                    } else {
+                        self?.parent.onTop3Tap()
+                    }
+                }
+            } else {
+                vc.onDpTap = parent.onDpTap
+                vc.onCardTap = parent.onCardTap
+                vc.onTop3Tap = parent.onTop3Tap
+            }
             vc.onTap = { [weak self] point in
                 guard let self else { return }
                 // 涟漪圆心就是点按位置；其余模式不用，留着无害。
@@ -1569,7 +1694,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
             // 重建清掉页控制器缓存后，当前可见页可能不在缓存里：
             // 按页首偏移兜底定位，否则滑动手势拿不到上一页/下一页，滑了没反应。
             if let textVC = viewController as? CurlTextPageController {
-                return pageList.firstIndex(where: { $0.start == textVC.page.start })
+                return flowList.firstIndex(where: {
+                    $0.chapter == textVC.flowChapter && $0.page.start == textVC.page.start
+                }) ?? flowList.firstIndex(where: { $0.page.start == textVC.page.start })
             }
             return nil
         }
@@ -1796,8 +1923,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                     return
                 }
                 self.current = target
-                self.parent.currentIndex = target
-                self.parent.onPageChanged(target, self.pageList[target].start)
+                self.reportLanding(composite: target)
                 let next = self.queuedTarget
                 self.queuedTarget = nil
                 self.finishTurn()
@@ -1845,8 +1971,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 return
             }
             current = index
-            parent.currentIndex = index
-            parent.onPageChanged(index, pageList[index].start)
+            reportLanding(composite: index)
             // 手势翻页完成：排队中的点按目标在这里消费（startGo 的完成回调只覆盖
             // 程序翻页，手势动画不走 startGo）；只消费一次，取完就清。
             let next = queuedTarget
@@ -1947,6 +2072,8 @@ private final class CurlTextPageView: UIView {
 
 private final class CurlTextPageController: UIViewController {
     let page: CurlPage
+    /// 三期 真页流：本页所属章号（-1 = 未启用页流）。
+    var flowChapter = -1
     private let layout: CurlChapterLayout
     private let pageView: CurlTextPageView
     var onTap: ((CGPoint) -> Void)?

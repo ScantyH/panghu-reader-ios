@@ -55,6 +55,16 @@ protocol ReaderDataProvider: AnyObject {
     /// 后端新接口未到前默认实现返回空，单项失败留空、不阻塞整章；
     /// 接口到位后在具体 provider 里实现，ReaderView 不再改。
     func chapterInteraction(index: Int) async -> ChapterInteractionResult
+    /// 三期 本章说独立分页（孤岛 chapter 操作）：page 从 1 起，
+    /// hasMore 判定顺序 hasMore→!isEnd→条数×page<total→非空
+    /// （ChapterCommentsPage.hasMore 已按此口径）。后端接口未到前
+    /// 默认返回 nil，UI 回退现有 discussions 拆分分页，不造假数据；
+    /// 接口到位后在具体 provider 实现（/reader3 只加不改，
+    /// 预留 POST getChapterComments / getAuthorNoteComments）。
+    func chapterCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage?
+    /// 三期 作者说评论独立分页（孤岛 authorNoteComments，起点
+    /// paragraphId=-10）：口径同上，默认 nil 回退四组预留结果。
+    func authorNoteCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage?
     func mediaURL(_ src: String) -> URL?
     func dpPageURL(panelURL: String, theme: String, background: String) -> URL?
 
@@ -82,6 +92,10 @@ extension ReaderDataProvider {
     func chapterInteraction(index: Int) async -> ChapterInteractionResult {
         .empty
     }
+
+    func chapterCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage? { nil }
+
+    func authorNoteCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage? { nil }
 
     /// 兼容既有调用点的默认不强制刷新；需要绕过 raw 面板缓存时显式传 true。
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
