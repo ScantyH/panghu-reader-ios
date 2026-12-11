@@ -68,6 +68,11 @@ enum LocalBackupExtras {
         "reader.theme", "app.theme", "app.appearance", "reader.textAlignment", "reader.turnMode",
         "reader.pageHUDAlign", "reader.percentHUDAlign", "reader.loadingStyle",
         "reader.fontName", "reader.convert", "reader.menu.progressMode",
+        // 菜单落位：点击区域/面板高度/气泡样式/热评模板（自定 JSON 随备份走）。
+        "reader.tap.leftAction", "reader.tap.centerAction", "reader.tap.rightAction",
+        "reader.panel.heightMode",
+        "reader.bubble.style", "reader.bubble.numberMode", "reader.bubble.heatMode",
+        "reader.hotTemplate.preset", "reader.hotTemplate.customJSON",
         "reader.screen.orientation", "shelf.progressStyle",
         "search.scope", "search.group", "search.source", "search.selectedSources",
         "local.search.selectedSources", "rss.activeGroup",
@@ -81,6 +86,7 @@ enum LocalBackupExtras {
     ]
     static let intKeys = [
         "reader.preloadCount", "reader.commentsWaitAll", "shelf.viewMode", "shelf.activeGroup",
+        "reader.bubble.heatThreshold",
         "search.concurrency", "local.search.concurrency",
     ]
     static let boolKeys = [
@@ -91,6 +97,10 @@ enum LocalBackupExtras {
         "reader.screen.showBrightness", "reader.screen.keepAwake",
         "reader.screen.hideStatusBar", "reader.screen.hideHomeIndicator",
         "reader.screen.followSystemBrightness",
+        // 菜单落位：上滑退出/左滑关评论/气泡跟随主题/目录正倒序。
+        // reader.panel.lastDetent.* 是 per-sheet 临时状态，不进备份。
+        "reader.gesture.swipeUpExit", "reader.panel.swipeLeftCloseComments",
+        "reader.bubble.followTheme", "reader.toc.reversed",
         "search.precise", "local.search.precise",
     ]
 

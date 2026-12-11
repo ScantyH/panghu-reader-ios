@@ -29,6 +29,9 @@ final class CurlChapterLayout {
     /// 排版时气泡取样底色用的背景身份（阶段 D：不进分页 key，
     /// 命中缓存时与新 config 比对，不同则原地换色不重排）。
     let backgroundKey: String
+    /// 菜单落位：气泡/热评模板的颜色指纹（只改色不改几何）。内存命中时
+    /// 与新 config 比对，不同则 recolor 原地换色，不重排。
+    let commentColorKey: String
     let pages: [CurlPage]
     let textLength: Int
     /// 第一页顶部给浮层大章节名留的高度；只有第一页正文的绘制/命中换算要多让出这一截。
@@ -137,7 +140,8 @@ final class CurlChapterLayout {
     /// textContainer/pages，只换绘制字段，不重新分页。storage 里的
     /// 字色与气泡/卡片位图颜色由 CurlPaginator.recolor 原地更新。
     func withBackground(image: UIImage?, dim: Double,
-                        palette: ReaderPalette?, backgroundKey: String) -> CurlChapterLayout {
+                        palette: ReaderPalette?, backgroundKey: String,
+                        commentColorKey: String? = nil) -> CurlChapterLayout {
         CurlChapterLayout(
             storage: storage,
             layoutManager: layoutManager,
@@ -148,6 +152,7 @@ final class CurlChapterLayout {
             backgroundDim: dim,
             palette: palette,
             backgroundKey: backgroundKey,
+            commentColorKey: commentColorKey ?? self.commentColorKey,
             pages: pages,
             firstPageTitleReserve: firstPageTitleReserve
         )
@@ -163,6 +168,7 @@ final class CurlChapterLayout {
         backgroundDim: Double,
         palette: ReaderPalette? = nil,
         backgroundKey: String = "",
+        commentColorKey: String = "",
         pages: [CurlPage],
         firstPageTitleReserve: CGFloat = 0
     ) {
@@ -175,6 +181,7 @@ final class CurlChapterLayout {
         self.backgroundDim = backgroundDim
         self.palette = palette
         self.backgroundKey = backgroundKey
+        self.commentColorKey = commentColorKey
         self.pages = pages
         self.textLength = storage.length
         self.firstPageTitleReserve = firstPageTitleReserve
@@ -282,6 +289,13 @@ struct CurlPageConfig {
     /// 否则图到了之后还可能命中这份无卡片分页。
     var cardsPending: Bool = false
     var inlineCardWidth: CGFloat = 0
+    /// 菜单落位：段评气泡样式与热评卡模板（外观面板配置）。
+    /// 尺寸字段进 commentSizeKey（排版失效键），颜色字段进
+    /// commentColorKey（recolor，不重排）。
+    var bubble: BubbleStyleConfig = BubbleStyleConfig()
+    var hotTemplate: HotCardTemplate = HotCardTemplate()
+    var commentSizeKey: String { bubble.sizeKey + ";" + hotTemplate.sizeKey }
+    var commentColorKey: String { bubble.colorKey + ";" + hotTemplate.fullKey }
     /// 固定行数分页：按行高把每页切成相同行数，保证每页首/末行在同一基线。
     var fixedLineCount: Bool = true
 
@@ -325,50 +339,72 @@ struct CurlPageConfig {
         accentColor.withAlphaComponent(0.55)
     }
 
-    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26) -> NSAttributedString? {
-        // 需求 4：>99 显示 99+（链接里仍用原始 count，点按取段号不受影响）。
-        let label = count > 99 ? "99+" : "\(count)"
+    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26, bubble: BubbleStyleConfig = BubbleStyleConfig(), palette: ReaderPalette? = nil, isDark: Bool = false) -> NSAttributedString? {
+        // 菜单落位：样式三选一（对话气泡/胶囊/纯数字）+ 数字模式 +
+        // 热度阈值换色/换样式。尺寸随样式与 label 变，调用方已把
+        // bubble.sizeKey 并入排版失效键；只改色时 recolor 按同尺寸重渲。
+        let label = bubble.label(count: count)
+        let style = bubble.effectiveStyle(count: count)
+        let colors = bubble.uiColors(
+            count: count, palette: palette, accent: color,
+            fill: fill, stroke: stroke, isDark: isDark)
         let height = max(14, min(26, maxHeight))
         let font = UIFont.systemFont(ofSize: min(12, height * 0.46), weight: .semibold)
         let textWidth = (label as NSString).size(withAttributes: [.font: font]).width
-        let width = max(34, textWidth + 20)
-        // 需求 4：尾巴占底部 tailHeight，总高不变（不改行高、不触发重排）；
-        // 胶囊体 = 总高 − 尾巴，文字/图标按胶囊体居中。
-        let tailHeight: CGFloat = 5
-        let bodyHeight = height - tailHeight
-        let cornerRadius = bodyHeight / 2
-        let tailTipX: CGFloat = min(16, width / 2)
-        let tailHalfWidth: CGFloat = 6
+        let width: CGFloat
+        switch style {
+        case "plain":
+            width = max(16, textWidth + 8)
+        case "capsule":
+            width = max(30, textWidth + 18)
+        default:
+            width = max(34, textWidth + 20)
+        }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
         let image = renderer.image { _ in
-            let path = UIBezierPath()
-            path.move(to: CGPoint(x: cornerRadius, y: 0))
-            path.addLine(to: CGPoint(x: width - cornerRadius, y: 0))
-            path.addArc(withCenter: CGPoint(x: width - cornerRadius, y: cornerRadius), radius: cornerRadius, startAngle: -.pi / 2, endAngle: 0, clockwise: true)
-            path.addLine(to: CGPoint(x: width, y: bodyHeight - cornerRadius))
-            path.addArc(withCenter: CGPoint(x: width - cornerRadius, y: bodyHeight - cornerRadius), radius: cornerRadius, startAngle: 0, endAngle: .pi / 2, clockwise: true)
-            path.addLine(to: CGPoint(x: tailTipX + tailHalfWidth, y: bodyHeight))
-            path.addLine(to: CGPoint(x: tailTipX, y: height))
-            path.addLine(to: CGPoint(x: tailTipX - tailHalfWidth, y: bodyHeight))
-            path.addLine(to: CGPoint(x: cornerRadius, y: bodyHeight))
-            path.addArc(withCenter: CGPoint(x: cornerRadius, y: bodyHeight - cornerRadius), radius: cornerRadius, startAngle: .pi / 2, endAngle: .pi, clockwise: true)
-            path.addLine(to: CGPoint(x: 0, y: cornerRadius))
-            path.addArc(withCenter: CGPoint(x: cornerRadius, y: cornerRadius), radius: cornerRadius, startAngle: .pi, endAngle: .pi * 1.5, clockwise: true)
-            path.close()
-            // 需求 2：近似玻璃——实色取样底 + 描边，不是真玻璃
-            //（位图经 NSTextAttachment 进 TextKit，没有 backdrop 可采样）。
-            fill.setFill()
-            path.fill()
-            stroke.setStroke()
-            path.lineWidth = 1
-            path.stroke()
+            if style != "plain" {
+                let path = UIBezierPath()
+                if style == "capsule" {
+                    let radius = height / 2
+                    path.append(UIBezierPath(
+                        roundedRect: CGRect(x: 0.5, y: 0.5, width: width - 1, height: height - 1),
+                        cornerRadius: radius))
+                } else {
+                    // 对话气泡：尾巴占底部 tailHeight，总高不变（不改行高）；
+                    // 胶囊体 = 总高 − 尾巴，文字按胶囊体居中（原口径）。
+                    let tailHeight: CGFloat = 5
+                    let bodyHeight = height - tailHeight
+                    let cornerRadius = bodyHeight / 2
+                    let tailTipX: CGFloat = min(16, width / 2)
+                    let tailHalfWidth: CGFloat = 6
+                    path.move(to: CGPoint(x: cornerRadius, y: 0))
+                    path.addLine(to: CGPoint(x: width - cornerRadius, y: 0))
+                    path.addArc(withCenter: CGPoint(x: width - cornerRadius, y: cornerRadius), radius: cornerRadius, startAngle: -.pi / 2, endAngle: 0, clockwise: true)
+                    path.addLine(to: CGPoint(x: width, y: bodyHeight - cornerRadius))
+                    path.addArc(withCenter: CGPoint(x: width - cornerRadius, y: bodyHeight - cornerRadius), radius: cornerRadius, startAngle: 0, endAngle: .pi / 2, clockwise: true)
+                    path.addLine(to: CGPoint(x: tailTipX + tailHalfWidth, y: bodyHeight))
+                    path.addLine(to: CGPoint(x: tailTipX, y: height))
+                    path.addLine(to: CGPoint(x: tailTipX - tailHalfWidth, y: bodyHeight))
+                    path.addLine(to: CGPoint(x: cornerRadius, y: bodyHeight))
+                    path.addArc(withCenter: CGPoint(x: cornerRadius, y: bodyHeight - cornerRadius), radius: cornerRadius, startAngle: .pi / 2, endAngle: .pi, clockwise: true)
+                    path.addLine(to: CGPoint(x: 0, y: cornerRadius))
+                    path.addArc(withCenter: CGPoint(x: cornerRadius, y: cornerRadius), radius: cornerRadius, startAngle: .pi, endAngle: .pi * 1.5, clockwise: true)
+                    path.close()
+                }
+                // 近似玻璃：实色取样底 + 描边（位图无 backdrop 可采样）。
+                colors.fill.setFill()
+                path.fill()
+                colors.stroke.setStroke()
+                path.lineWidth = 1
+                path.stroke()
+            }
+            let bodyHeight = style == "dialogue" ? height - 5 : height
             (label as NSString).draw(
                 at: CGPoint(x: (width - textWidth) / 2, y: (bodyHeight - font.lineHeight) / 2),
-                withAttributes: [.font: font, .foregroundColor: color]
+                withAttributes: [.font: font, .foregroundColor: colors.text]
             )
         }
-        // 1.9.98：气泡附件——揭示动画只改透明度图、不改 bounds，
-        // 淡入不触发布局；段号记在附件上，供揭示登记用。
+        // 气泡附件：揭示动画只改透明度图、不改 bounds，淡入不触发布局。
         let attachment = DpBubbleAttachment(paragraph: paragraph, baseImage: image)
         attachment.bounds = CGRect(x: 0, y: -(height - font.lineHeight) / 2, width: width, height: height)
         let attributed = NSMutableAttributedString(attachment: attachment)
@@ -481,7 +517,10 @@ struct CurlPageConfig {
                         color: accentColor,
                         fill: artFill,
                         stroke: artStroke,
-                        maxHeight: font.lineHeight
+                        maxHeight: font.lineHeight,
+                        bubble: bubble,
+                        palette: palette,
+                        isDark: palette?.isDark ?? theme.isDark
                     ) {
                         output.append(attachment)
                         plainMap.append(matchRange.location)
@@ -635,10 +674,15 @@ enum CurlPaginator {
         // v19：1.9.144 B 全缓存章预排版——产物包格式升级（页范围+
         // paragraphMap+bookUrl、卡位图落盘、300MB 字节 LRU），
         // 旧 v18 快照失效，后台队列按优先级全量补齐。
+        // v20：菜单落位——key 追加 commentSizeKey（气泡样式/数字模式/
+        // 热度换样式 + 热评模板尺寸字段，与 palette.signature 同级失效键）。
+        // 分页逻辑语义不变，只是气泡/卡片几何进指纹；旧 v19 快照失效，
+        // 预排队列按优先级补齐。只改色（followTheme/热度换色/模板颜色）
+        // 不进此 key，走 recolor。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v19|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
+        let key = "v20|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)|\(config.commentSizeKey)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09/阶段 D：背景与 palette 不在 key 里，命中时布局
             // 对象可能还带着旧背景/旧配色——原地换色（字色属性 +
@@ -648,7 +692,8 @@ enum CurlPaginator {
             let backgroundChanged = !Self.sameBackgroundImage(cached.backgroundImage, config.backgroundImage)
                 || cached.backgroundDim != config.backgroundDim
                 || cached.backgroundKey != config.backgroundKey
-            if paletteChanged || backgroundChanged {
+            if paletteChanged || backgroundChanged
+                || cached.commentColorKey != config.commentColorKey {
                 Self.recolor(cached, config: config)
                 // 无 palette 时气泡底色靠 backgroundKey 取样；取样色
                 // 还没算好时 recolor 烤的是主题兜底色，保留旧
@@ -658,7 +703,8 @@ enum CurlPaginator {
                 let updated = cached.withBackground(
                     image: config.backgroundImage, dim: config.backgroundDim,
                     palette: config.palette,
-                    backgroundKey: tintPending ? cached.backgroundKey : config.backgroundKey
+                    backgroundKey: tintPending ? cached.backgroundKey : config.backgroundKey,
+                    commentColorKey: config.commentColorKey
                 )
                 CurlLayoutCache.shared.set(key, updated)
                 return updated
@@ -736,7 +782,9 @@ enum CurlPaginator {
             guard let rendered = CurlPageConfig.dpAttachment(
                 count: count, paragraph: bubble.paragraph,
                 color: config.accentColor, fill: config.artFill,
-                stroke: config.artStroke, maxHeight: config.font.lineHeight
+                stroke: config.artStroke, maxHeight: config.font.lineHeight,
+                bubble: config.bubble, palette: config.palette,
+                isDark: config.palette?.isDark ?? config.theme.isDark
             ), let fresh = rendered.attribute(.attachment, at: 0, effectiveRange: nil) as? DpBubbleAttachment,
                // 固定行数模式字号吸附 0.5 磅，重渲高度可能差 <1pt；
                // bounds 不动、图按 bounds 绘制，容差内直接换。
@@ -811,6 +859,7 @@ enum CurlPaginator {
                 backgroundDim: config.backgroundDim,
                 palette: config.palette,
                 backgroundKey: config.backgroundKey,
+                commentColorKey: config.commentColorKey,
                 pages: cachedPages,
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
@@ -874,6 +923,7 @@ enum CurlPaginator {
             backgroundDim: config.backgroundDim,
             palette: config.palette,
             backgroundKey: config.backgroundKey,
+            commentColorKey: config.commentColorKey,
             pages: pages,
             firstPageTitleReserve: config.firstPageTitleReserve
         )
@@ -927,6 +977,7 @@ enum CurlPaginator {
                 backgroundDim: adjusted.backgroundDim,
                 palette: adjusted.palette,
                 backgroundKey: adjusted.backgroundKey,
+                commentColorKey: adjusted.commentColorKey,
                 pages: cachedPages,
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
@@ -1024,6 +1075,7 @@ enum CurlPaginator {
             backgroundDim: config.backgroundDim,
             palette: config.palette,
             backgroundKey: config.backgroundKey,
+            commentColorKey: config.commentColorKey,
             pages: pages,
             firstPageTitleReserve: config.firstPageTitleReserve
         )
@@ -1066,6 +1118,12 @@ struct CurlPagerView: UIViewControllerRepresentable {
     /// 等落点确认后（onPageChanged）再切到新章标题。
     /// 1.9.129：随浮层标题状态机一起恢复（1.9.96 标题进流时删掉）。
     let onBoundaryTurnStarted: () -> Void
+    /// 菜单落位：点击区域自定义（左/中/右动作 prev/next/menu/none，
+    /// 设置→操作）。默认左上一页/中菜单/右下一页，与改版前一致。
+    /// 气泡/卡片命中在子页 tap 里先行处理，不进这里。
+    var tapLeftAction: String = "prev"
+    var tapCenterAction: String = "menu"
+    var tapRightAction: String = "next"
     let onCenterTap: () -> Void
     let onDpTap: (Int, Int) -> Void
     let onCardTap: (Int) -> Void
@@ -1483,14 +1541,20 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 self.turnOrigin = point
                 let width = self.controller?.view.bounds.width ?? 1
                 let logical = self.queuedTarget ?? self.current
-                if point.x < width * 0.3 {
+                let action = point.x < width * 0.3 ? self.parent.tapLeftAction
+                    : (point.x > width * 0.7 ? self.parent.tapRightAction
+                       : self.parent.tapCenterAction)
+                switch action {
+                case "prev":
                     if logical > 0 { self.go(to: logical - 1) }
                     else { self.performBoundaryTurn(forward: false) }
-                } else if point.x > width * 0.7 {
+                case "next":
                     if logical + 1 < self.pageList.count { self.go(to: logical + 1) }
                     else { self.performBoundaryTurn(forward: true) }
-                } else {
+                case "menu":
                     self.parent.onCenterTap()
+                default:
+                    break // none：点按无动作
                 }
             }
             pageControllers[index] = vc

@@ -234,12 +234,14 @@ struct AddNoteView: View {
 private struct ArtCardBackground: View {
     let fill: Color
     let palette: ReaderPalette
+    /// 菜单落位：热评模板的圆角/边框（默认模板与改版前一致）。
+    var template: HotCardTemplate = HotCardTemplate()
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
+        RoundedRectangle(cornerRadius: template.cornerRadius, style: .continuous)
             .fill(fill)
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: template.cornerRadius, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [.white.opacity(0.10), .white.opacity(0)],
@@ -248,8 +250,9 @@ private struct ArtCardBackground: View {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(palette.accent.opacity(0.55), lineWidth: 1)
+                RoundedRectangle(cornerRadius: template.cornerRadius, style: .continuous)
+                    .strokeBorder(template.borderColor(palette: palette),
+                                  lineWidth: template.borderWidth)
             )
     }
 }
@@ -267,6 +270,7 @@ struct InlineDpCardStack: View {
     /// 不是真玻璃——ImageRenderer 离线渲染执行不了 backdrop 采样。
     var fill: Color? = nil
     var palette: ReaderPalette? = nil
+    var template: HotCardTemplate = HotCardTemplateStore.current()
 
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
@@ -294,7 +298,7 @@ struct InlineDpCardStack: View {
                 }
                 .padding(8)
                 .frame(width: width, alignment: .leading)
-                .background(ArtCardBackground(fill: fill ?? resolvedPalette.hotCardFill, palette: resolvedPalette))
+                .background(ArtCardBackground(fill: fill ?? template.backgroundColor(palette: resolvedPalette), palette: resolvedPalette, template: template))
             }
         }
         .frame(width: width, height: targetHeight, alignment: .leading)
@@ -349,9 +353,12 @@ struct ChapterCommentsSection: View {
     var tint: Color? = nil
     var palette: ReaderPalette? = nil
     var incomplete: Bool = false
+    var template: HotCardTemplate = HotCardTemplateStore.current()
     /// 本章讨论是否已拉完：items 为空时靠它区分加载中与真空态。
     var discussionsComplete: Bool = false
     var onRetry: (() -> Void)? = nil
+    /// 菜单落位：热评模板（圆角/边框/内边距/头像；用户名恒显不跟 showUser）。
+    var template: HotCardTemplate = HotCardTemplateStore.current()
 
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
@@ -449,9 +456,18 @@ struct ChapterCommentsSection: View {
                     }
                 }
             }
-            .padding(14)
+            // 内边距按模板缩放：默认模板 12/6 → 14/14，与改版前一致。
+            .padding(.horizontal, template.paddingH + 2)
+            .padding(.vertical, template.paddingV + 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .panghuGlass(cornerRadius: 18, tint: resolvedTint)
+            .panghuGlass(cornerRadius: template.cornerRadius,
+                         tint: template.backgroundHex.isEmpty ? resolvedTint
+                            : template.backgroundColor(palette: resolvedPalette))
+            .overlay(
+                RoundedRectangle(cornerRadius: template.cornerRadius, style: .continuous)
+                    .strokeBorder(template.borderColor(palette: resolvedPalette),
+                                  lineWidth: template.borderWidth)
+            )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -521,7 +537,9 @@ struct ChapterCommentsSection: View {
 
     private func chapterCommentRow(_ item: Item) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            avatar(for: item.comment)
+            if template.showAvatar {
+                avatar(for: item.comment)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     Text(item.comment.user)
@@ -938,8 +956,9 @@ struct ChapterDiscussSheet: View {
                 palette: resolvedPalette,
                 cards: cards
             )
-            .presentationDetents([.medium, .large])
+            .readerPanelDetents(id: "dpPanel")
             .readerSheet(palette: resolvedPalette)
+            .swipeLeftCloseComments { panelMarker = nil }
         }
     }
 
@@ -1085,6 +1104,7 @@ struct GodCommentCard: View {
     let theme: ReaderTheme
     var tint: Color? = nil
     var palette: ReaderPalette? = nil
+    var template: HotCardTemplate = HotCardTemplateStore.current()
     let provider: (any ReaderDataProvider)?
     let onTap: () -> Void
 
@@ -1098,25 +1118,43 @@ struct GodCommentCard: View {
     var body: some View {
         Button(action: onTap) {
             HStack(alignment: .center, spacing: 8) {
-                CommentAvatarView(comment: comment, theme: theme, provider: provider,
-                                  size: 24, palette: resolvedPalette)
-                Text("热评")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(resolvedPalette.accent)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+                if template.showAvatar {
+                    CommentAvatarView(comment: comment, theme: theme, provider: provider,
+                                      size: 24, palette: resolvedPalette)
+                }
+                if template.showLabel, !template.label.isEmpty {
+                    Text(template.label)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(resolvedPalette.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+                }
+                if template.showUser, !comment.user.isEmpty {
+                    Text(comment.user)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(resolvedPalette.secondaryText)
+                        .lineLimit(1)
+                }
                 Text(comment.displayText)
                     .font(.callout)
-                    .foregroundStyle(resolvedPalette.text)
+                    .foregroundStyle(template.textColor(palette: resolvedPalette))
                     .lineLimit(1)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, template.paddingH)
+            .padding(.vertical, template.paddingV)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .panghuGlass(cornerRadius: 18, tint: tint ?? resolvedPalette.glassTint)
+            .panghuGlass(cornerRadius: template.cornerRadius,
+                         tint: template.backgroundHex.isEmpty
+                            ? (tint ?? resolvedPalette.glassTint)
+                            : template.backgroundColor(palette: resolvedPalette))
+            .overlay(
+                RoundedRectangle(cornerRadius: template.cornerRadius, style: .continuous)
+                    .strokeBorder(template.borderColor(palette: resolvedPalette),
+                                  lineWidth: template.borderWidth)
+            )
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1133,6 +1171,7 @@ struct GodCommentArtCard: View {
     var fill: Color? = nil
     var palette: ReaderPalette? = nil
     var avatarImage: UIImage? = nil
+    var template: HotCardTemplate = HotCardTemplateStore.current()
 
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
@@ -1143,36 +1182,48 @@ struct GodCommentArtCard: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            if let avatarImage {
-                Image(uiImage: avatarImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 24, height: 24)
-                    .clipShape(Circle())
-            } else {
-                Image(systemName: "person.crop.circle.fill")
-                    .resizable()
-                    .frame(width: 24, height: 24)
-                    .foregroundStyle(resolvedPalette.text.opacity(0.3))
+            if template.showAvatar {
+                if let avatarImage {
+                    Image(uiImage: avatarImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 24, height: 24)
+                        .clipShape(Circle())
+                } else {
+                    Image(systemName: "person.crop.circle.fill")
+                        .resizable()
+                        .frame(width: 24, height: 24)
+                        .foregroundStyle(resolvedPalette.text.opacity(0.3))
+                }
             }
-            Text("热评")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(resolvedPalette.accent)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+            if template.showLabel, !template.label.isEmpty {
+                Text(template.label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(resolvedPalette.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+            }
+            if template.showUser, !comment.user.isEmpty {
+                Text(comment.user)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(resolvedPalette.secondaryText)
+                    .lineLimit(1)
+            }
             Text(comment.displayText)
                 .font(.callout)
-                .foregroundStyle(resolvedPalette.text)
+                .foregroundStyle(template.textColor(palette: resolvedPalette))
                 .lineLimit(1)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, template.paddingH)
+        .padding(.vertical, template.paddingV)
         .frame(width: width, alignment: .leading)
         .frame(width: width, height: targetHeight, alignment: .leading)
-        .background(ArtCardBackground(fill: fill ?? resolvedPalette.hotCardFill, palette: resolvedPalette))
+        .background(ArtCardBackground(
+            fill: fill ?? template.backgroundColor(palette: resolvedPalette),
+            palette: resolvedPalette, template: template))
     }
 }
 
@@ -1262,13 +1313,13 @@ struct Top3CommentsArtCard: View {
             } else {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     HStack(alignment: .top, spacing: 8) {
-                        if let avatarImage = row.avatarImage {
+                        if template.showAvatar, let avatarImage = row.avatarImage {
                             Image(uiImage: avatarImage)
                                 .resizable()
                                 .scaledToFill()
                                 .frame(width: 28, height: 28)
                                 .clipShape(Circle())
-                        } else {
+                        } else if template.showAvatar {
                             Image(systemName: "person.crop.circle.fill")
                                 .resizable()
                                 .frame(width: 28, height: 28)
@@ -1306,9 +1357,13 @@ struct Top3CommentsArtCard: View {
                 }
             }
         }
-        .padding(14)
+        // 内边距按模板缩放：默认模板 12/6 → 14/14，与改版前一致。
+        .padding(.horizontal, template.paddingH + 2)
+        .padding(.vertical, template.paddingV + 8)
         .frame(width: width, alignment: .leading)
         .frame(width: width, height: targetHeight, alignment: .leading)
-        .background(ArtCardBackground(fill: fill ?? resolvedPalette.hotCardFill, palette: resolvedPalette))
+        .background(ArtCardBackground(
+            fill: fill ?? template.backgroundColor(palette: resolvedPalette),
+            palette: resolvedPalette, template: template))
     }
 }

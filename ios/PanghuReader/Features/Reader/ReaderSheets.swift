@@ -95,7 +95,7 @@ struct ReaderSheetsModifier: ViewModifier {
                 showTOC = false
                 onSelectChapter(target)
             }
-            .presentationDetents([.medium, .large])
+            .readerPanelDetents(id: "toc")
             .presentationDragIndicator(.visible)
             // 1.9.135（面板统一）：sheet 层底色直接用 palette.sheetFill，
             // 上拉到大尺寸、导航栏区也不再露白；面板体内另有 sheetFill
@@ -122,7 +122,7 @@ struct ReaderSheetsModifier: ViewModifier {
                     onApplyScreenSettings()
                 }
             )
-            .presentationDetents([.medium, .large])
+            .readerPanelDetents(id: "settings")
             .presentationDragIndicator(.visible)
             // 1.9.135（面板统一）：sheet 层底色直接用 palette.sheetFill，
             // 上拉到大尺寸也不再露白；面板体内已有 sheetFill 实色打底 +
@@ -162,7 +162,7 @@ struct ReaderSheetsModifier: ViewModifier {
                     onApplyAppearance()
                 }
             )
-                .presentationDetents([.medium, .large])
+                .readerPanelDetents(id: "appearance")
                 .presentationDragIndicator(.visible)
                 // 1.9.135（面板统一）：sheet 层底色直接用 palette.sheetFill，
                 // 上拉到大尺寸也不再露白；面板体内已有 sheetFill 实色打底 +
@@ -175,7 +175,7 @@ struct ReaderSheetsModifier: ViewModifier {
                 showSearch = false
                 onSearchSelect(index)
             }
-            .presentationDetents([.medium, .large])
+            .readerPanelDetents(id: "search")
             .preferredColorScheme(palette.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSourceSwitch) {
@@ -187,7 +187,7 @@ struct ReaderSheetsModifier: ViewModifier {
                     onSelectSource(candidate)
                 }
             )
-            .presentationDetents([.medium, .large])
+            .readerPanelDetents(id: "sourceSwitch")
             .preferredColorScheme(palette.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showDiscussSheet) {
@@ -213,9 +213,10 @@ struct ReaderSheetsModifier: ViewModifier {
                     discussionsComplete: discussionsCompleteChapter == index,
                     onRetry: { onRetryDiscuss() }
                 )
-                .presentationDetents([.medium, .large])
+                .readerPanelDetents(id: "discuss")
                 .presentationDragIndicator(.visible)
                 .readerSheet(palette: palette)
+                .swipeLeftCloseComments { showDiscussSheet = false }
             }
         }
         .sheet(isPresented: $showDpSheet) {
@@ -231,8 +232,9 @@ struct ReaderSheetsModifier: ViewModifier {
                     provider: provider,
                     palette: palette
                 )
-                .presentationDetents([.medium, .large])
+                .readerPanelDetents(id: "dp")
                 .readerSheet(palette: palette)
+                .swipeLeftCloseComments { showDpSheet = false }
             }
         }
         .sheet(isPresented: $showAllCommentsSheet) {
@@ -247,8 +249,9 @@ struct ReaderSheetsModifier: ViewModifier {
                     palette: palette,
                     chapterTitle: chapterTitle
                 )
-                .presentationDetents([.medium, .large])
+                .readerPanelDetents(id: "allComments")
                 .readerSheet(palette: palette)
+                .swipeLeftCloseComments { showAllCommentsSheet = false }
             }
         }
         .sheet(item: $dpPanelTarget) { marker in
@@ -263,8 +266,9 @@ struct ReaderSheetsModifier: ViewModifier {
                     palette: palette,
                     cards: dpCards
                 )
-                .presentationDetents([.medium, .large])
+                .readerPanelDetents(id: "dpPanel")
                 .readerSheet(palette: palette)
+                .swipeLeftCloseComments { dpPanelTarget = nil }
             }
         }
         .sheet(isPresented: $showNotes) {
@@ -275,7 +279,7 @@ struct ReaderSheetsModifier: ViewModifier {
                     currentIndex: index,
                     currentQuote: paragraphs.indices.contains(topParagraph) ? paragraphs[topParagraph] : ""
                 )
-                .presentationDetents([.medium, .large])
+                .readerPanelDetents(id: "notes")
                 .preferredColorScheme(palette.isDark ? .dark : .light)
             }
         }
@@ -284,7 +288,7 @@ struct ReaderSheetsModifier: ViewModifier {
                 NavigationStack {
                     AddNoteView(provider: provider, book: book, chapterIndex: index, quote: quickQuote) {}
                 }
-                .presentationDetents([.medium, .large])
+                .readerPanelDetents(id: "quickNote")
                 .preferredColorScheme(palette.isDark ? .dark : .light)
             }
         }

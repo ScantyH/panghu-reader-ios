@@ -177,6 +177,16 @@ struct ReaderDisplayPanel: View {
         self.saveAction = saveAction
         _storedCustomBackground = AppStorage(wrappedValue: false, "reader.customBackground")
         _customBackground = State(initialValue: UserDefaults.standard.bool(forKey: "reader.customBackground"))
+        // 菜单落位：段评气泡/热评模板同样走草稿，点保存才写盘。
+        let bubble = BubbleStyleConfig.current()
+        _bubbleStyle = State(initialValue: bubble.style)
+        _bubbleNumberMode = State(initialValue: bubble.numberMode)
+        _bubbleHeatMode = State(initialValue: bubble.heatMode)
+        _bubbleHeatThreshold = State(initialValue: bubble.heatThreshold)
+        _bubbleFollowTheme = State(initialValue: bubble.followTheme)
+        _hotPreset = State(initialValue:
+            UserDefaults.standard.string(forKey: "reader.hotTemplate.preset") ?? "default")
+        _hotTemplate = State(initialValue: HotCardTemplateStore.current())
     }
 
     /// 保存：草稿一次性写回调用方（AppStorage），再调 onApply()；
@@ -208,6 +218,18 @@ struct ReaderDisplayPanel: View {
         sourceLoadingSize = loadingSize
         sourceLoadingSpeed = loadingSpeed
         storedCustomBackground = customBackground
+        // 菜单落位：气泡/模板草稿写盘（与 ReaderView 同 key）。
+        let defaults = UserDefaults.standard
+        defaults.set(bubbleStyle, forKey: "reader.bubble.style")
+        defaults.set(bubbleNumberMode, forKey: "reader.bubble.numberMode")
+        defaults.set(bubbleHeatMode, forKey: "reader.bubble.heatMode")
+        defaults.set(bubbleHeatThreshold, forKey: "reader.bubble.heatThreshold")
+        defaults.set(bubbleFollowTheme, forKey: "reader.bubble.followTheme")
+        defaults.set(hotPreset, forKey: "reader.hotTemplate.preset")
+        if hotPreset == "custom" {
+            defaults.set(HotCardTemplateStore.customJSON(for: hotTemplate),
+                         forKey: "reader.hotTemplate.customJSON")
+        }
         onApply()
     }
 
@@ -226,6 +248,17 @@ struct ReaderDisplayPanel: View {
     @State private var themeImportError: String?
     @State private var themeToDelete: CustomReaderTheme?
     /// 1.9.97：用户导入的字体（第 16 条），打开面板时读一遍目录。
+    // 菜单落位：段评气泡/热评模板草稿（保存才写盘，见 save()）。
+    @State private var bubbleStyle: String
+    @State private var bubbleNumberMode: String
+    @State private var bubbleHeatMode: String
+    @State private var bubbleHeatThreshold: Int
+    @State private var bubbleFollowTheme: Bool
+    @State private var hotPreset: String
+    @State private var hotTemplate: HotCardTemplate
+    @State private var showHotTemplateImport = false
+    @State private var hotTemplateImportError: String?
+    @State private var hotTemplateExportURL: URL?
     @State private var customFonts: [CustomFontStore.FontInfo] = []
     @State private var showFontPicker = false
     @State private var fontImportError: String?
@@ -337,6 +370,14 @@ struct ReaderDisplayPanel: View {
                 ReaderSheetSection(title: "简繁", palette: palette) { convertPicker }
                 ReaderSheetSection(title: "阅读状态显示", palette: palette) { hudControls }
             }
+            ReaderSheetSection(
+                title: "段评气泡", palette: palette,
+                footer: "样式/数字模式改变气泡尺寸，保存后当前章与已缓存章按新尺寸重排；只改颜色（跟随主题/热度换色）不重排，原地换色。"
+            ) { bubbleControls }
+            ReaderSheetSection(
+                title: "热评卡", palette: palette,
+                footer: "模板参数改变卡片尺寸，保存后按新尺寸重排；只改颜色不重排。导入/导出为胖虎自定 JSON，与孤岛模板不互通。"
+            ) { hotTemplateControls }
             ReaderSheetSection(title: "加载动画", palette: palette) { loadingControls }
             ReaderSheetSection(title: "翻页动画", palette: palette) { turnPicker }
             ReaderSheetSection(title: "正文边距", palette: palette) { marginControls }
@@ -1100,7 +1141,282 @@ struct ReaderDisplayPanel: View {
         }
         .buttonStyle(.plain)
     }
+
+    // MARK: - 菜单落位：段评气泡 / 热评卡
+
+    private var draftBubbleConfig: BubbleStyleConfig {
+        BubbleStyleConfig(
+            style: bubbleStyle, numberMode: bubbleNumberMode,
+            heatMode: bubbleHeatMode, heatThreshold: bubbleHeatThreshold,
+            followTheme: bubbleFollowTheme)
+    }
+
+    private var bubbleControls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Text("预览")
+                    .foregroundStyle(palette.secondaryText)
+                DpBubbleLabel(count: 8, palette: palette, config: draftBubbleConfig)
+                DpBubbleLabel(count: 88, palette: palette, config: draftBubbleConfig)
+                DpBubbleLabel(count: 8888, palette: palette, config: draftBubbleConfig)
+                Spacer()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("样式")
+                Picker("样式", selection: $bubbleStyle) {
+                    ForEach(BubbleStyleConfig.styleOptions, id: \.id) { option in
+                        Text(option.title).tag(option.id)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("数字显示")
+                Picker("数字显示", selection: $bubbleNumberMode) {
+                    ForEach(BubbleStyleConfig.numberModeOptions, id: \.id) { option in
+                        Text(option.title).tag(option.id)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("热度阈值")
+                Picker("热度阈值", selection: $bubbleHeatMode) {
+                    ForEach(BubbleStyleConfig.heatModeOptions, id: \.id) { option in
+                        Text(option.title).tag(option.id)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                if bubbleHeatMode != "off" {
+                    Stepper("达到 \(bubbleHeatThreshold) 条时\(bubbleHeatMode == "color" ? "换色" : "换样式")",
+                            value: $bubbleHeatThreshold, in: 10...500, step: 10)
+                }
+            }
+            Toggle("颜色跟随主题", isOn: $bubbleFollowTheme)
+        }
+        .font(.subheadline)
+    }
+
+    /// 改任一模板参数即转为自定模板（预设值物化进草稿再改）。
+    private func hotTemplateBinding<Value>(
+        _ keyPath: WritableKeyPath<HotCardTemplate, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { hotTemplate[keyPath: keyPath] },
+            set: { newValue in
+                hotTemplate[keyPath: keyPath] = newValue
+                hotPreset = "custom"
+                if hotTemplate.name == "默认" || HotCardTemplateStore.presets.contains(where: { $0.template.name == hotTemplate.name }) {
+                    hotTemplate.name = "自定"
+                }
+            }
+        )
+    }
+
+    private func hotColorBinding(
+        _ keyPath: WritableKeyPath<HotCardTemplate, String>, fallback: Color
+    ) -> Binding<Color> {
+        Binding(
+            get: { Color(hex: hotTemplate[keyPath: keyPath]) ?? fallback },
+            set: { newValue in
+                hotTemplate[keyPath: keyPath] = newValue.hexString
+                hotPreset = "custom"
+            }
+        )
+    }
+
+    private var hotTemplateControls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // 预览：按草稿模板画一张热评卡样子
+            HStack(alignment: .center, spacing: 8) {
+                if hotTemplate.showAvatar {
+                    Image(systemName: "person.crop.circle.fill")
+                        .resizable()
+                        .frame(width: 24, height: 24)
+                        .foregroundStyle(palette.text.opacity(0.3))
+                }
+                if hotTemplate.showLabel, !hotTemplate.label.isEmpty {
+                    Text(hotTemplate.label)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(palette.accent.opacity(0.16), in: Capsule())
+                }
+                if hotTemplate.showUser {
+                    Text("书友")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                Text("这一段写得真好，伏笔回收了。")
+                    .font(.callout)
+                    .foregroundStyle(hotTemplate.textColor(palette: palette))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, hotTemplate.paddingH)
+            .padding(.vertical, hotTemplate.paddingV)
+            .background(
+                hotTemplate.backgroundColor(palette: palette),
+                in: RoundedRectangle(cornerRadius: hotTemplate.cornerRadius, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: hotTemplate.cornerRadius, style: .continuous)
+                    .strokeBorder(hotTemplate.borderColor(palette: palette),
+                                  lineWidth: hotTemplate.borderWidth)
+            )
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("模板")
+                Picker("模板", selection: Binding(
+                    get: { hotPreset },
+                    set: { newValue in
+                        hotPreset = newValue
+                        if let preset = HotCardTemplateStore.presets.first(where: { $0.id == newValue }) {
+                            hotTemplate = preset.template
+                        }
+                    }
+                )) {
+                    ForEach(HotCardTemplateStore.presets, id: \.id) { preset in
+                        Text(preset.template.name).tag(preset.id)
+                    }
+                    Text("自定").tag("custom")
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
+            HStack {
+                Text("标签文字")
+                Spacer()
+                TextField("热评", text: hotTemplateBinding(\.label))
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 90)
+                    .disabled(!hotTemplate.showLabel)
+            }
+            Toggle("显示头像", isOn: hotTemplateBinding(\.showAvatar))
+            Toggle("显示标签", isOn: hotTemplateBinding(\.showLabel))
+            Toggle("显示用户名", isOn: hotTemplateBinding(\.showUser))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("圆角 \(Int(hotTemplate.cornerRadius))")
+                Slider(value: hotTemplateBinding(\.cornerRadius), in: 0...32, step: 1)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("边框 \(String(format: "%.1f", hotTemplate.borderWidth))")
+                Slider(value: hotTemplateBinding(\.borderWidth), in: 0...4, step: 0.5)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("左右内边距 \(Int(hotTemplate.paddingH))")
+                Slider(value: hotTemplateBinding(\.paddingH), in: 4...28, step: 1)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("上下内边距 \(Int(hotTemplate.paddingV))")
+                Slider(value: hotTemplateBinding(\.paddingV), in: 2...24, step: 1)
+            }
+
+            Toggle("背景跟随主题", isOn: Binding(
+                get: { hotTemplate.backgroundHex.isEmpty },
+                set: { follow in
+                    hotTemplate.backgroundHex = follow ? "" : palette.hotCardFill.hexString
+                    hotPreset = "custom"
+                }
+            ))
+            if !hotTemplate.backgroundHex.isEmpty {
+                ColorPicker("背景颜色",
+                            selection: hotColorBinding(\.backgroundHex, fallback: palette.hotCardFill),
+                            supportsOpacity: false)
+            }
+            Toggle("文字跟随主题", isOn: Binding(
+                get: { hotTemplate.textHex.isEmpty },
+                set: { follow in
+                    hotTemplate.textHex = follow ? "" : palette.text.hexString
+                    hotPreset = "custom"
+                }
+            ))
+            if !hotTemplate.textHex.isEmpty {
+                ColorPicker("文字颜色",
+                            selection: hotColorBinding(\.textHex, fallback: palette.text),
+                            supportsOpacity: false)
+            }
+            Toggle("边框跟随主题", isOn: Binding(
+                get: { hotTemplate.borderHex.isEmpty },
+                set: { follow in
+                    hotTemplate.borderHex = follow ? "" : palette.accent.hexString
+                    hotPreset = "custom"
+                }
+            ))
+            if !hotTemplate.borderHex.isEmpty {
+                ColorPicker("边框颜色",
+                            selection: hotColorBinding(\.borderHex, fallback: palette.accent),
+                            supportsOpacity: false)
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    showHotTemplateImport = true
+                } label: {
+                    Label("导入模板", systemImage: "square.and.arrow.down")
+                }
+                if let hotTemplateExportURL {
+                    ShareLink(item: hotTemplateExportURL) {
+                        Label("导出模板", systemImage: "square.and.arrow.up")
+                    }
+                }
+                Spacer()
+            }
+            .font(.subheadline)
+        }
+        .font(.subheadline)
+        .task(id: hotTemplate) {
+            // 草稿每次改动重出一份导出文件，分享出去的永远是当前值。
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("panghu-hot-template.json")
+            if let data = hotTemplate.exportData(),
+               (try? data.write(to: url, options: .atomic)) != nil {
+                hotTemplateExportURL = url
+            } else {
+                hotTemplateExportURL = nil
+            }
+        }
+        .fileImporter(isPresented: $showHotTemplateImport,
+                      allowedContentTypes: [.json],
+                      allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let accessGranted = url.startAccessingSecurityScopedResource()
+                defer { if accessGranted { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url) else {
+                    hotTemplateImportError = "文件读不出来"
+                    return
+                }
+                switch HotCardTemplate.importData(data) {
+                case .success(let template):
+                    hotTemplate = template
+                    hotPreset = "custom"
+                case .failure(let error):
+                    hotTemplateImportError = error.localizedDescription
+                }
+            case .failure:
+                break // 用户取消，不提示。
+            }
+        }
+        .alert("导入模板失败", isPresented: Binding(
+            get: { hotTemplateImportError != nil },
+            set: { if !$0 { hotTemplateImportError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(hotTemplateImportError ?? "")
+        }
+    }
+
 }
+
 
 /// 阅读页「设置」：屏幕行为等非阅读界面样式的内容。
 struct ReaderScreenPanel: View {
@@ -1137,6 +1453,15 @@ struct ReaderScreenPanel: View {
     /// 评论交付：默认关=正文先上屏、评论齐了只重排一次；
     /// 开=正文等评论组齐了再显示（失败留空、最多等 3 秒）。
     @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = false
+    /// 菜单落位（操作）：与 ReaderView / ReaderSheets 同 key。
+    @AppStorage("reader.tap.leftAction") private var tapLeftAction = "prev"
+    @AppStorage("reader.tap.centerAction") private var tapCenterAction = "menu"
+    @AppStorage("reader.tap.rightAction") private var tapRightAction = "next"
+    @AppStorage("reader.gesture.swipeUpExit") private var swipeUpExit = false
+    @AppStorage("reader.panel.heightMode") private var panelHeightMode = "medium"
+    @AppStorage("reader.panel.swipeLeftCloseComments") private var swipeLeftCloseComments = false
+    /// 独立页（我的→阅读设置）传 false，标题走导航栏。
+    var showsHeader = true
 
     var body: some View {
         // 阶段 B：弃系统 Form（白卡 + 黑开关，与外观两套皮），改与
@@ -1147,6 +1472,7 @@ struct ReaderScreenPanel: View {
         ReaderSheetScaffold(
             title: "设置",
             palette: palette,
+            showsHeader: showsHeader,
             actionTitle: "完成",
             action: { onApply(); dismiss() }
         ) {
@@ -1230,6 +1556,32 @@ struct ReaderScreenPanel: View {
                     .font(.subheadline)
             }
 
+
+            ReaderSheetSection(
+                title: "操作",
+                palette: palette,
+                footer: "点击区域仍分左/中/右三区（30/40/30），点中段评气泡永远先开段评。上滑退出仅在分页模式生效（滚动浏览与上下翻页时上滑是翻页/浏览，不退出），退出走封面缩回动画。面板高度决定目录/外观/设置/评论等面板打开时落在哪档；左滑关评论面板只作用于段评/热评/本章说。"
+            ) {
+                VStack(alignment: .leading, spacing: 14) {
+                    tapActionRow("点击左侧", selection: $tapLeftAction)
+                    tapActionRow("点击中间", selection: $tapCenterAction)
+                    tapActionRow("点击右侧", selection: $tapRightAction)
+                    Toggle("上滑退出阅读", isOn: $swipeUpExit)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("面板打开高度")
+                        Picker("面板打开高度", selection: $panelHeightMode) {
+                            Text("中").tag("medium")
+                            Text("大").tag("large")
+                            Text("记住上次").tag("remember")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                    }
+                    Toggle("左滑关闭评论面板", isOn: $swipeLeftCloseComments)
+                }
+                .font(.subheadline)
+            }
+
             ReaderSheetSection(
                 title: "底部菜单",
                 palette: palette,
@@ -1261,6 +1613,49 @@ struct ReaderScreenPanel: View {
                     .foregroundStyle(palette.secondaryText)
             }
         }
+    }
+
+    private func tapActionRow(_ title: String, selection: Binding<String>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Picker(title, selection: selection) {
+                Text("上一页").tag("prev")
+                Text("下一页").tag("next")
+                Text("菜单").tag("menu")
+                Text("无").tag("none")
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+        }
+    }
+}
+
+/// 阅读设置独立页（菜单落位）：复用 ReaderScreenPanel 同一份 AppStorage，
+/// 供「我的」页设置搜索直达（点击区域/上滑退出/面板高度等）。
+struct ReaderSettingsPage: View {
+    @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderOrientation.system.rawValue
+    @AppStorage("reader.screen.keepAwake") private var keepScreenAwake = false
+    @AppStorage("reader.screen.hideHomeIndicator") private var hideHomeIndicator = false
+    @AppStorage("reader.screen.hideStatusBar") private var hideStatusBar = false
+    @AppStorage("reader.screen.showBrightness") private var showBrightnessControl = true
+    @AppStorage("reader.screen.followSystemBrightness") private var followSystemBrightness = true
+    @AppStorage("reader.screen.brightness") private var readerBrightness = 0.65
+
+    var body: some View {
+        ReaderScreenPanel(
+            screenOrientation: $screenOrientation,
+            keepScreenAwake: $keepScreenAwake,
+            hideHomeIndicator: $hideHomeIndicator,
+            hideStatusBar: $hideStatusBar,
+            showBrightnessControl: $showBrightnessControl,
+            followSystemBrightness: $followSystemBrightness,
+            brightness: $readerBrightness,
+            onApply: {},
+            showsHeader: false
+        )
+        .navigationTitle("阅读设置")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -76,6 +76,8 @@ struct ReaderView: View {
 
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
+    /// 菜单落位：上滑退出走封面缩回同路径（readerOnClose），无注入时 dismiss。
+    @Environment(\.readerOnClose) private var readerOnClose
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -306,6 +308,9 @@ struct ReaderView: View {
     /// 单独记、单独比，避免“只换背景”被当成排版变化触发无谓重排，
     /// 也避免只换背景时被当成“没变化”漏记快照。
     @State private var appearanceBackgroundSnapshot: String?
+    /// 菜单落位：外观面板打开时的评论颜色指纹快照，只改色时靠它触发
+    /// recolor（styleRevision 换 identity、布局缓存命中原地换色），不重排。
+    @State private var appearanceColorSnapshot: String?
     /// 外观面板打开时所在的段落，滚动模式改完外观后按它恢复位置。
     @State private var appearanceScrollAnchor = 0
     /// 滚动模式 ScrollView 的精确滚动位置（内容坐标），随滚动实时更新（TH-M8）。
@@ -356,6 +361,39 @@ struct ReaderView: View {
     @AppStorage("reader.menu.settings") private var menuShowSettings = true
     @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = true
     @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
+    /// 菜单落位（设置→操作）：点击区域左/中/右动作 prev/next/menu/none，
+    /// 默认与改版前一致（左上一页/中菜单/右下一页）；上滑退出默认关。
+    @AppStorage("reader.tap.leftAction") private var tapLeftAction = "prev"
+    @AppStorage("reader.tap.centerAction") private var tapCenterAction = "menu"
+    @AppStorage("reader.tap.rightAction") private var tapRightAction = "next"
+    @AppStorage("reader.gesture.swipeUpExit") private var swipeUpExit = false
+    /// 菜单落位（外观→段评气泡/热评卡）：与 ReaderCommentStyle 同 key。
+    @AppStorage("reader.bubble.style") private var bubbleStyle = "dialogue"
+    @AppStorage("reader.bubble.numberMode") private var bubbleNumberMode = "capped"
+    @AppStorage("reader.bubble.heatMode") private var bubbleHeatMode = "off"
+    @AppStorage("reader.bubble.heatThreshold") private var bubbleHeatThreshold = 50
+    @AppStorage("reader.bubble.followTheme") private var bubbleFollowTheme = true
+    @AppStorage("reader.hotTemplate.preset") private var hotTemplatePreset = "default"
+    @AppStorage("reader.hotTemplate.customJSON") private var hotTemplateCustomJSON = ""
+
+    private var bubbleConfig: BubbleStyleConfig {
+        BubbleStyleConfig(
+            style: bubbleStyle, numberMode: bubbleNumberMode,
+            heatMode: bubbleHeatMode, heatThreshold: bubbleHeatThreshold,
+            followTheme: bubbleFollowTheme)
+    }
+    private var hotTemplate: HotCardTemplate {
+        HotCardTemplateStore.effective(
+            presetID: hotTemplatePreset, customJSON: hotTemplateCustomJSON)
+    }
+    /// 评论外观尺寸指纹（气泡+模板尺寸字段）：进排版失效键。
+    private var commentSizeKey: String {
+        bubbleConfig.sizeKey + ";" + hotTemplate.sizeKey
+    }
+    /// 评论外观颜色指纹：只改色走 recolor，不重排。
+    private var commentColorKey: String {
+        bubbleConfig.colorKey + ";" + hotTemplate.fullKey
+    }
     @State private var showingCache = false
     /// 1.9.129：恢复 1.9.95 的浮层标题状态机（1.9.96 标题进流时删掉）。
     /// 滚动模式标题是否已滚出顶部（卷页模式不用它，看 chapterPage）。
@@ -524,7 +562,7 @@ struct ReaderView: View {
     /// 段评气泡数字：>99 显示 99+（需求 4，三处气泡共用；链接里的原始
     /// count 与 marker.count 本身不变，只改显示）。
     static func dpCountText(_ count: Int) -> String {
-        count > 99 ? "99+" : "\(count)"
+        BubbleStyleConfig.current().label(count: count)
     }
     private var chapterTitle: String {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
@@ -838,6 +876,7 @@ struct ReaderView: View {
             if presented {
                 appearanceKeySnapshot = appearanceLayoutKey
                 appearanceBackgroundSnapshot = readerBackgroundKey
+                appearanceColorSnapshot = commentColorKey
                 appearanceScrollAnchor = topParagraph
                 appearanceScrollPoint = scrollPosition.point
             }
@@ -1070,7 +1109,7 @@ struct ReaderView: View {
         // 再加 2pt 给字体 descender，避免最后一行被裁或跟 HUD 重叠。
         let hudBottomReserve: CGFloat = (showPageHUD || showPercentHUD) ? 20 : 0
         let bottomInset = max(CGFloat(bottomPadding), windowSafeAreaInsets.bottom) + hudBottomReserve + 2
-        return CurlPageConfig(
+        var config = CurlPageConfig(
             fontSize: fontSize,
             lineHeight: lineHeight,
             paragraphSpacing: paragraphSpacing,
@@ -1090,6 +1129,9 @@ struct ReaderView: View {
             backgroundKey: readerBackgroundKey,
             palette: palette
         )
+        config.bubble = bubbleConfig
+        config.hotTemplate = hotTemplate
+        return config
     }
 
     /// 与 curlPager 完全相同的分页尺寸：用分页控制器实际量到的页高，
@@ -1199,6 +1241,9 @@ struct ReaderView: View {
         parts.append(String(paragraphSpacing))
         parts.append(String(letterSpacing))
         parts.append("\(UIScreen.main.scale)")
+        // 菜单落位：气泡/热评模板尺寸指纹进排版指纹（与 palette.signature
+        // 同级失效键）；只改色不进这里，走 recolor。
+        parts.append(commentSizeKey)
         return ReaderArtIdentity.hash(parts)
     }
 
@@ -1265,7 +1310,7 @@ struct ReaderView: View {
         ].joined(separator: ";"))
     }
 
-    private var cardArtFill: Color { palette.hotCardFill }
+    private var cardArtFill: Color { hotTemplate.backgroundColor(palette: palette) }
 
     /// 单次 ImageRenderer + canvas pad 到行高整数倍，不再双渲染。
     /// （1.9.91 删掉的位图卡片 helper，1.9.96 恢复——卡片进流要把卡片
@@ -1322,6 +1367,9 @@ struct ReaderView: View {
         parts.append(String(lineHeight))
         parts.append(fontName)
         parts.append("\(UIScreen.main.scale)")
+        // 菜单落位：热评模板全量指纹（含颜色）进卡片位图 identity，
+        // 改模板参数必重渲位图；尺寸字段另进 cardIdentities/layout key。
+        parts.append(hotTemplate.fullKey)
         // artv6：ArtCard 背景改成“底色 + 顶部高光渐变 + accent 描边”
         //（原 artv5 是纯底色 + text 描边），旧位图必须失效重渲。
         return "artv6|" + ReaderArtIdentity.hash(parts)
@@ -1354,7 +1402,8 @@ struct ReaderView: View {
         )
         return renderArtImage(key: key, content: InlineDpCardStack(
             cards: normalized, images: images, theme: theme,
-            width: width, fill: cardArtFill, palette: palette
+            width: width, fill: cardArtFill, palette: palette,
+            template: hotTemplate
         ))
     }
 
@@ -1366,7 +1415,8 @@ struct ReaderView: View {
         return renderArtImage(key: key, content: GodCommentArtCard(
             comment: comment, theme: theme, width: width,
             fill: cardArtFill, palette: palette,
-            avatarImage: cachedAvatarImage(for: comment)
+            avatarImage: cachedAvatarImage(for: comment),
+            template: hotTemplate
         ))
     }
 
@@ -1399,7 +1449,7 @@ struct ReaderView: View {
         return renderArtImage(key: key, content: Top3CommentsArtCard(
             total: total, rows: rows, emptyState: state.emptyState,
             theme: theme, width: width, fill: cardArtFill, palette: palette,
-            incomplete: state.incomplete
+            incomplete: state.incomplete, template: hotTemplate
         ))
     }
 
@@ -1481,6 +1531,7 @@ struct ReaderView: View {
                 cardIdentities[offset] = "god:" + ReaderArtIdentity.hash([
                     ReaderArtIdentity.comment(hot, avatarToken: avatarToken(for: hot)),
                     palette.signature,
+                    hotTemplate.sizeKey,
                 ])
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             } else if !paragraphCards.isEmpty,
@@ -1488,7 +1539,7 @@ struct ReaderView: View {
                 cardImages[offset] = image
                 cardIdentities[offset] = "dp:" + ReaderArtIdentity.hash(
                     paragraphCards.map { ReaderArtIdentity.card($0, imageToken: cardImageToken($0, images: sourceImages)) }
-                        + [palette.signature]
+                        + [palette.signature, hotTemplate.sizeKey]
                 )
                 appendText("\n\u{0003}CARD\(offset)\u{0003}", paragraph: offset)
             } else if !paragraphCards.isEmpty
@@ -1510,6 +1561,7 @@ struct ReaderView: View {
                 book.bookUrl, String(chapter), top3Signature(discussions: discussions),
                 palette.signature,
                 top3State.keyPart,
+                hotTemplate.sizeKey,
             ])
             appendText("\n\u{0003}CARD\(top3Paragraph)\u{0003}", paragraph: top3Paragraph)
             // Top-3 未定稿（加载中/部分失败）时，这次排的是临时空态版，别写入磁盘缓存。
@@ -1618,6 +1670,9 @@ struct ReaderView: View {
                     onBoundaryTurnStarted: {
                         beginBoundaryTitleTransition()
                     },
+                    tapLeftAction: tapLeftAction,
+                    tapCenterAction: tapCenterAction,
+                    tapRightAction: tapRightAction,
                     onCenterTap: {
                         if Date().timeIntervalSince(lastDPTap) < 0.45 { return }
                         withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() }
@@ -1688,6 +1743,15 @@ struct ReaderView: View {
                     DragGesture(minimumDistance: 40).onEnded { value in
                         let dx = value.translation.width
                         let dy = value.translation.height
+                        // 菜单落位：上滑退出（默认关）。仲裁：仅分页模式且
+                        // 非上下翻页（vertical 上滑是翻页）；滚动模式上滑是
+                        // 浏览正文，不触发。须明显纵向快速上滑才退出。
+                        if swipeUpExit, turnMode != "vertical",
+                           dy < -90, abs(dy) > abs(dx) * 1.8,
+                           value.predictedEndTranslation.height < -160 {
+                            exitReaderBySwipeUp()
+                            return
+                        }
                         guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
                         // 整页本章说已删除：全部页都是正文页，滑动翻章只在这里处理。
                         guard displayPages.indices.contains(curlPageIndex) else { return }
@@ -1856,14 +1920,8 @@ struct ReaderView: View {
                                     dpPanelQuote = chapterTitle
                                     dpPanelTarget = titleMarker
                                 } label: {
-                                    Text(Self.dpCountText(titleMarker.count))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.accent)
-                                        .padding(.horizontal, 10)
-                                        .padding(.top, 5)
-                                        .padding(.bottom, 11)
-                                        .panghuGlass(shape: DpBubbleShape(), tint: palette.bubbleTint)
-                                        .overlay(DpBubbleShape().strokeBorder(palette.accent.opacity(0.55)))
+                                    DpBubbleLabel(count: titleMarker.count, palette: palette,
+                                                  config: bubbleConfig)
                                         .opacity(isCommentRevealed(-1) ? 1 : 0)
                                         .scaleEffect(isCommentRevealed(-1) ? 1 : 0.6)
                                         .animation(.easeOut(duration: 0.25), value: isCommentRevealed(-1))
@@ -1893,20 +1951,11 @@ struct ReaderView: View {
                                     dpPanelQuote = paragraph
                                     dpPanelTarget = marker
                                 } label: {
-                                    Text(Self.dpCountText(marker.count))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.accent)
-                                        .padding(.horizontal, 10)
-                                        .padding(.top, 5)
-                                    // 需求 4：尾巴占 DpBubbleShape 底部 6pt，下 padding
-                                    // 补 6pt，文字居中在胶囊体内；描边与文字同走
-                                    // theme.text 管线（淡紫下即深紫灰系），不写死紫色。
-                                    .padding(.bottom, 11)
-                                    .panghuGlass(shape: DpBubbleShape(), tint: palette.bubbleTint)
-                                    .overlay(DpBubbleShape().strokeBorder(palette.accent.opacity(0.55)))
-                                    .opacity(isCommentRevealed(offset) ? 1 : 0)
-                                    .scaleEffect(isCommentRevealed(offset) ? 1 : 0.6)
-                                    .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
+                                    DpBubbleLabel(count: marker.count, palette: palette,
+                                                  config: bubbleConfig)
+                                        .opacity(isCommentRevealed(offset) ? 1 : 0)
+                                        .scaleEffect(isCommentRevealed(offset) ? 1 : 0.6)
+                                        .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
                                 }
                                 .buttonStyle(.plain)
                                 .background(
@@ -1934,7 +1983,7 @@ struct ReaderView: View {
                             if shouldShowHot(paragraph: offset, cards: visibleCards(for: offset, from: cardMap[offset] ?? []), hot: discussionMap[offset]?.hot),
                                let discussion = discussionMap[offset],
                                let hot = discussion.hot {
-                                GodCommentCard(comment: hot, theme: theme, tint: glassTint, palette: palette, provider: provider) {
+                                GodCommentCard(comment: hot, theme: theme, tint: glassTint, palette: palette, template: hotTemplate, provider: provider) {
                                     openDpPanel(discussion.marker)
                                 }
                                 .padding(.top, 2)
@@ -1986,7 +2035,8 @@ struct ReaderView: View {
                             incomplete: discussionsCompleteChapter != index
                                 && !discussionsFailedParagraphs.isEmpty,
                             discussionsComplete: discussionsCompleteChapter == index,
-                            onRetry: { fetchChapterComments(sortedMarkers, force: true) }
+                            onRetry: { fetchChapterComments(sortedMarkers, force: true) },
+                            template: hotTemplate
                         )
                         // 1.9.133 13b：本章说锚点，回翻落章末后评论后到时补滚到这里。
                         .id("chapter-end")
@@ -2466,34 +2516,53 @@ struct ReaderView: View {
     private func handleTap(at point: CGPoint) {
         // 气泡、热评卡片、「下一章」都是正文里的按钮，和 ScrollView 的同步手势
         // 谁先响应并不确定。延后一小会儿再判断：按钮动作会先设置 lastDPTap，
-        // 命中就直接放弃翻页/呼出菜单。
+        // 命中就直接放弃翻页/呼出菜单（气泡命中优先，菜单落位后保留）。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             guard Date().timeIntervalSince(lastDPTap) >= 0.6 else { return }
             // 坐标兜底：气泡可能出现在任何位置，命中气泡只开段评。
             for rect in dpBubbleFrames.values where rect.insetBy(dx: -10, dy: -10).contains(point) {
                 return
             }
-            let x = point.x
-            // 1.9.106：分区按真实视口宽算，分屏时窗口比屏幕窄，旧代码按
-            // 屏幕宽算会把右侧分区推出窗口外。
+            // 菜单落位：左/中/右动作可配（设置→操作），分区仍 30/40/30，
+            // 按真实视口宽算（分屏时窗口比屏幕窄）。
             let width = readerViewportWidth
-            if x < width * 0.3 {
-                if pageMode {
-                    pageBackward()
-                } else if index > 0 {
-                    // 1.9.133 13b：点左侧回翻与手势回翻一致，落上一章最后一页。
-                    Task { await loadChapter(index - 1, startAtEnd: true) }
-                }
-            } else if x > width * 0.7 {
-                if pageMode {
-                    pageForward()
-                } else if index + 1 < chapters.count {
-                    Task { await loadChapter(index + 1) }
-                }
-            } else {
-                showChrome.toggle()
-            }
+            let action = point.x < width * 0.3 ? tapLeftAction
+                : (point.x > width * 0.7 ? tapRightAction : tapCenterAction)
+            performTapAction(action)
         }
+    }
+
+    /// 点击区域动作（滚动模式）：prev/next 在分页模式翻页、滚动模式换章
+    ///（回翻落上一章最后一页，与手势回翻一致）；menu 呼出/收起控制条；
+    /// none 无动作。卷页模式的同名动作在 CurlPagerView Coordinator 里执行。
+    private func performTapAction(_ action: String) {
+        switch action {
+        case "prev":
+            if pageMode {
+                pageBackward()
+            } else if index > 0 {
+                Task { await loadChapter(index - 1, startAtEnd: true) }
+            }
+        case "next":
+            if pageMode {
+                pageForward()
+            } else if index + 1 < chapters.count {
+                Task { await loadChapter(index + 1) }
+            }
+        case "menu":
+            showChrome.toggle()
+        default:
+            break
+        }
+    }
+
+    /// 上滑退出（菜单落位，默认关）：走 readerOnClose 封面缩回同路径；
+    /// 有面板打开/跨章加载中不退，避免退出与 sheet/边界翻页打架。
+    private func exitReaderBySwipeUp() {
+        guard !showTOC, !showSettings, !showAppearance, !showDpSheet,
+              !showDiscussSheet, !showAllCommentsSheet, dpPanelTarget == nil,
+              boundaryLoadTarget == nil else { return }
+        if let readerOnClose { readerOnClose() } else { dismiss() }
     }
 
     /// 按页翻动：把视口下方最近的段落顶到顶部，约等于翻一页。
@@ -2960,7 +3029,9 @@ struct ReaderView: View {
         let strings = [textAlignment, themeRaw, turnMode, fontName, convertMode,
                        chapterHUDAlign, pageHUDAlign, percentHUDAlign]
             .joined(separator: "|")
-        return "\(numbers)|\(strings)|\(showChapterHUD)|\(showPageHUD)|\(showPercentHUD)"
+        // 菜单落位：气泡/模板尺寸指纹是排版几何，进 layout key；
+        // 颜色指纹单独走 appearanceColorSnapshot，只改色不重排。
+        return "\(numbers)|\(strings)|\(showChapterHUD)|\(showPageHUD)|\(showPercentHUD)|\(commentSizeKey)"
     }
 
     /// 外观改动生效的唯一入口：面板内点「完成」先走 onApply、下滑关闭只走 onDismiss，
@@ -2974,10 +3045,21 @@ struct ReaderView: View {
         let key = appearanceLayoutKey
         let backgroundKey = readerBackgroundKey
         let layoutChanged = key != appearanceKeySnapshot
-        guard layoutChanged || backgroundKey != appearanceBackgroundSnapshot else { return }
+        let colorChanged = commentColorKey != appearanceColorSnapshot
+        guard layoutChanged || colorChanged
+                || backgroundKey != appearanceBackgroundSnapshot else { return }
         appearanceKeySnapshot = key
         appearanceBackgroundSnapshot = backgroundKey
-        guard layoutChanged else { return }
+        appearanceColorSnapshot = commentColorKey
+        guard layoutChanged else {
+            // 只改色（气泡跟随主题/热度换色/模板颜色）：换分页器 identity
+            // 让布局缓存命中后 recolor 原地换色，几何与页码不动；
+            // 滚动模式靠 @AppStorage 重绘即可。
+            if colorChanged, turnMode != "scroll" {
+                styleRevision += 1
+            }
+            return
+        }
         // 1.9.144 B：几何参数变→排版产物失效，全部缓存章按优先级
         // 后台追赶重排（当前章>相邻>窗口>其余），不全量立即重排。
         startPreLayoutQueue()
@@ -5798,6 +5880,10 @@ struct ChapterListView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var jump: Double = 0
+    /// 菜单落位：正倒序（持久化；只改显示序，选章仍传原始 index）。
+    @AppStorage("reader.toc.reversed") private var reversed = false
+    /// 已折叠的分卷（卷行 chapter.index 集合），默认全展开。
+    @State private var collapsedVolumes: Set<Int> = []
     /// PF-34：目录搜索索引。filteredChapters 是按 query 缓存的结果，
     /// 只在 query/章节变化时重算，不再每次 body 求值全量过滤；
     /// titleCharIndex 是标题字符倒排索引（每章标题的不同字符 →
@@ -5807,16 +5893,56 @@ struct ChapterListView: View {
     @State private var titleCharIndex: [Character: [Chapter]] = [:]
 
     private var filtered: [Chapter] { filteredChapters ?? chapters }
+    private var hasVolumes: Bool { chapters.contains(where: \.isVolume) }
 
+    /// 章 → 所属卷名（卷行之后、下一卷之前的章归该卷；卷前章为 nil）。
+    private var volumeTitleByIndex: [Int: String] {
+        var result: [Int: String] = [:]
+        var currentVolume: String?
+        for chapter in chapters {
+            if chapter.isVolume {
+                currentVolume = chapter.title
+                result[chapter.index] = chapter.title
+            } else if let currentVolume {
+                result[chapter.index] = currentVolume
+            }
+        }
+        return result
+    }
+
+    /// 搜索：标题命中 / 所属卷名命中（整卷章都出）/ 章序命中
+    ///（纯数字或「第N章」按原始序号 index+1 匹配）。卷名与章序命中
+    /// 不在标题倒排索引里，单独扫卷行与数字解析后并入。
     private func filterChapters(_ query: String, index: [Character: [Chapter]]) -> [Chapter] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty else { return chapters }
+        var matched = Set<Int>()
         var candidates: [Chapter]?
         for ch in Set(key) {
-            guard let bucket = index[ch] else { return [] }
+            guard let bucket = index[ch] else { candidates = []; break }
             if candidates == nil || bucket.count < candidates!.count { candidates = bucket }
         }
-        return (candidates ?? chapters).filter { $0.title.lowercased().contains(key) }
+        for chapter in (candidates ?? chapters)
+        where chapter.title.lowercased().contains(key) {
+            matched.insert(chapter.index)
+        }
+        // 卷名搜索：卷名命中则该卷全部章（含卷行）都出。
+        let volumeTitles = volumeTitleByIndex
+        for chapter in chapters where chapter.isVolume
+            && chapter.title.lowercased().contains(key) {
+            for member in chapters where volumeTitles[member.index] == chapter.title {
+                matched.insert(member.index)
+            }
+        }
+        // 章序搜索：提取数字（「128」「第128章」），按原始序号匹配。
+        let digits = key.filter(\.isNumber)
+        if !digits.isEmpty, digits.count == key.count || key.hasPrefix("第"),
+           let number = Int(digits), number >= 1 {
+            if let chapter = chapters.first(where: { $0.index + 1 == number }) {
+                matched.insert(chapter.index)
+            }
+        }
+        return chapters.filter { matched.contains($0.index) }
     }
 
     private var targetIndex: Int {
@@ -5824,10 +5950,57 @@ struct ChapterListView: View {
         return min(chapters.count - 1, max(0, Int((jump * Double(chapters.count - 1)).rounded())))
     }
 
+    /// 显示行：分卷头（含卷内章数/折叠态）或章节行。倒序时卷序与
+    /// 卷内章序都反过来，行内 chapter.index 始终是原始序号。
+    private enum Row: Identifiable {
+        case volume(Chapter, count: Int, collapsed: Bool, containsCurrent: Bool)
+        case chapter(Chapter)
+        var id: String {
+            switch self {
+            case .volume(let chapter, _, _, _): return "v-\(chapter.index)"
+            case .chapter(let chapter): return "c-\(chapter.index)"
+            }
+        }
+    }
+
+    private var rows: [Row] {
+        // 先按原始序分组：(卷行?, [章])；卷前章归无卷组。
+        var groups: [(volume: Chapter?, chapters: [Chapter])] = []
+        for chapter in filtered {
+            if chapter.isVolume {
+                groups.append((chapter, []))
+            } else if groups.isEmpty {
+                groups.append((nil, [chapter]))
+            } else {
+                groups[groups.count - 1].chapters.append(chapter)
+            }
+        }
+        // 搜索时只剩章行、无卷行：直接平铺，不硬造卷头。
+        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        var result: [Row] = []
+        let orderedGroups = reversed ? Array(groups.reversed()) : groups
+        for group in orderedGroups {
+            let orderedChapters = reversed ? Array(group.chapters.reversed()) : group.chapters
+            if let volume = group.volume {
+                let collapsed = !searching && collapsedVolumes.contains(volume.index)
+                result.append(.volume(
+                    volume, count: group.chapters.count, collapsed: collapsed,
+                    containsCurrent: group.chapters.contains(where: { $0.index == current })))
+                if !collapsed {
+                    result += orderedChapters.map(Row.chapter)
+                }
+            } else {
+                result += orderedChapters.map(Row.chapter)
+            }
+        }
+        return result
+    }
+
     var body: some View {
         // 1.9.144 A：目录进 scaffold 同皮——自绘标题栏（标题+accent
         // 胶囊完成）、sheetFill 实底撤玻璃、自绘搜索胶囊、进度区进
         // artFill 卡、行 palette 色、当前章卡片式高亮（不再通栏色块）。
+        // 菜单落位：工具栏加正倒序/分卷展开收起/当前章定位，皮不变。
         VStack(spacing: 14) {
             ZStack {
                 Text("目录 · \(chapters.count) 章")
@@ -5848,69 +6021,95 @@ struct ChapterListView: View {
             }
             .padding(.top, 18)
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(palette.secondaryText)
-                TextField("搜索章节", text: $query)
-                    .foregroundStyle(palette.text)
-                    .autocorrectionDisabled()
-                if !query.isEmpty {
-                    Button { query = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(palette.secondaryText)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(palette.secondaryText)
+                    TextField("搜索章节 / 卷名 / 章序", text: $query)
+                        .foregroundStyle(palette.text)
+                        .autocorrectionDisabled()
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(palette.artFill, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(
+                        palette.text.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 1
+                    )
+                }
+                toolbarButton(
+                    icon: reversed ? "arrow.up.arrow.down.circle.fill" : "arrow.up.arrow.down.circle",
+                    label: reversed ? "倒序" : "正序"
+                ) { reversed.toggle() }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(palette.artFill, in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(
-                    palette.text.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 1
-                )
+            if hasVolumes {
+                HStack(spacing: 8) {
+                    toolbarButton(icon: "rectangle.expand.vertical", label: "全部展开") {
+                        collapsedVolumes = []
+                    }
+                    toolbarButton(icon: "rectangle.compress.vertical", label: "全部收起") {
+                        collapsedVolumes = Set(chapters.filter(\.isVolume).map(\.index))
+                    }
+                    Spacer()
+                    Text(reversed ? "倒序显示，选章仍按原序号" : "正序显示")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                }
             }
             jumpHeader
             ScrollViewReader { proxy in
-                List(filtered) { chapter in
-                    Button {
-                        select(chapter.index)
-                    } label: {
-                        HStack {
-                            Text(chapter.title)
-                                .font(.subheadline)
-                                .foregroundStyle(palette.text)
-                                .lineLimit(1)
-                            Spacer()
-                            if chapter.index == current {
-                                Image(systemName: "checkmark")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.accent)
-                            }
+                Group {
+                    if chapters.isEmpty {
+                        emptyState(
+                            icon: "list.bullet.rectangle",
+                            title: "目录为空",
+                            message: "下拉刷新目录，或稍后再试。")
+                    } else if filtered.isEmpty {
+                        emptyState(
+                            icon: "text.magnifyingglass",
+                            title: "没有匹配的章节",
+                            message: "换个关键词，或按卷名/章序搜（如 128）。",
+                            actionTitle: "清除搜索") { query = "" }
+                    } else {
+                        List(rows) { row in
+                            rowView(row)
+                                .listRowBackground(Color.clear)
+                                .listRowSeparatorTint(palette.text.opacity(0.08))
+                                .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(
-                            chapter.index == current
-                                ? palette.accent.opacity(0.14) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        )
-                        .contentShape(Rectangle())
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .refreshable {
+                            if let onRefresh { await onRefresh() }
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparatorTint(palette.text.opacity(0.08))
-                    .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
-                    .id(chapter.index)
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .refreshable {
-                    if let onRefresh { await onRefresh() }
                 }
                 .onAppear {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        proxy.scrollTo(current, anchor: .center)
+                    locateCurrent(proxy: proxy)
+                }
+                .onChange(of: reversed) { _, _ in
+                    locateCurrent(proxy: proxy)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    Button {
+                        locateCurrent(proxy: proxy)
+                    } label: {
+                        Label("定位当前章", systemImage: "scope")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.onAccent)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(palette.accent, in: Capsule())
                     }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                    .padding(.bottom, 8)
                 }
             }
             .task(id: chapters) {
@@ -5936,6 +6135,129 @@ struct ChapterListView: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .onAppear {
             jump = chapters.count > 1 ? Double(current) / Double(chapters.count - 1) : 0
+        }
+    }
+
+    /// 当前章定位：先展开它所在的分卷（折叠时行不存在滚不到），再滚动。
+    private func locateCurrent(proxy: ScrollViewProxy) {
+        var volumeIndex: Int?
+        for chapter in chapters {
+            if chapter.isVolume { volumeIndex = chapter.index }
+            if chapter.index == current { break }
+        }
+        if let volumeIndex {
+            collapsedVolumes.remove(volumeIndex)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            proxy.scrollTo("c-\(current)", anchor: .center)
+        }
+    }
+
+    private func toolbarButton(icon: String, label: String,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(label, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.text)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(palette.artFill, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(
+                        palette.text.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 1)
+                }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func emptyState(icon: String, title: String, message: String,
+                            actionTitle: String? = nil,
+                            action: (() -> Void)? = nil) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.largeTitle)
+                .foregroundStyle(palette.secondaryText)
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(palette.text)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(palette.secondaryText)
+                .multilineTextAlignment(.center)
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: Row) -> some View {
+        switch row {
+        case .volume(let volume, let count, let collapsed, let containsCurrent):
+            Button {
+                if collapsed {
+                    collapsedVolumes.remove(volume.index)
+                } else {
+                    collapsedVolumes.insert(volume.index)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                    Text(volume.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.text)
+                        .lineLimit(1)
+                    Spacer()
+                    if containsCurrent {
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+                    Text("\(count) 章")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(palette.artFill,
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .id("v-\(volume.index)")
+        case .chapter(let chapter):
+            Button {
+                select(chapter.index)
+            } label: {
+                HStack {
+                    Text(chapter.title)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.text)
+                        .lineLimit(1)
+                    Spacer()
+                    if chapter.index == current {
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    chapter.index == current
+                        ? palette.accent.opacity(0.14) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .id("c-\(chapter.index)")
         }
     }
 

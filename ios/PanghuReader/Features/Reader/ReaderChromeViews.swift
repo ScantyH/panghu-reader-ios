@@ -236,7 +236,7 @@ struct ReaderChapterTitleRow: View {
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "text.bubble")
-                        Text(titleMarker.count > 99 ? "99+" : "\(titleMarker.count)") // 与 ReaderView.dpCountText 同口径
+                        Text(BubbleStyleConfig.current().label(count: titleMarker.count)) // 数字模式与段落气泡同口径
                     }
                     .font(.caption2)
                     .foregroundStyle(palette.text.opacity(0.65))
@@ -352,7 +352,7 @@ struct ReaderTopBar: View {
             }
             .sheet(isPresented: $showMore) {
                 morePanel
-                    .presentationDetents([.medium, .large])
+                    .readerPanelDetents(id: "more")
                     .presentationDragIndicator(.visible)
                     .presentationBackground(palette.sheetFill)
                     .preferredColorScheme(palette.isDark ? .dark : .light)

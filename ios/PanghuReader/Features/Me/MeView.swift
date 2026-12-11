@@ -6,6 +6,14 @@ struct MeView: View {
     @EnvironmentObject private var session: Session
     @State private var info: UserInfo?
     @State private var showSwitchServer = false
+    /// 菜单落位：设置拼音搜索（标题/全拼/首字母，见 SettingsSearchRegistry）。
+    @State private var settingsQuery = ""
+    private var isSearchingSettings: Bool {
+        !settingsQuery.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+    private var settingsResults: [SettingsSearchItem] {
+        SettingsSearchRegistry.search(settingsQuery, localMode: session.localMode)
+    }
     @ObservedObject private var avatars = UserAvatarStore.shared
     // 1.9.111：下载管理入口右端显示进行中的任务数。
     @ObservedObject private var audioStore = AudiobookStore.shared
@@ -22,6 +30,9 @@ struct MeView: View {
     var body: some View {
         NavigationStack {
             List {
+                if isSearchingSettings {
+                    settingsSearchSection
+                } else {
                 Section {
                     NavigationLink {
                         AccountView()
@@ -65,6 +76,13 @@ struct MeView: View {
                         ReaderAppearancePage()
                     } label: {
                         Label("阅读外观", systemImage: "textformat")
+                    }
+                    // 菜单落位：阅读设置独立页（点击区域/上滑退出/面板高度等），
+                    // 与阅读器内设置面板同一份 AppStorage。
+                    NavigationLink {
+                        ReaderSettingsPage()
+                    } label: {
+                        Label("阅读设置", systemImage: "hand.tap")
                     }
                 }
                 .listRowBackground(palette.cardFill)
@@ -174,13 +192,54 @@ struct MeView: View {
                     }
                 }
                 .listRowBackground(palette.cardFill)
+                }
             }
+            .searchable(text: $settingsQuery,
+                        placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "搜索设置（支持拼音）")
             .appThemedList(palette: palette)
             .navigationTitle("我的")
             .task { await load() }
             .sheet(isPresented: $showSwitchServer) {
                 ServerSwitchView()
             }
+        }
+    }
+
+    /// 设置搜索结果：命中直达目标页；无结果给空态与清除入口。
+    @ViewBuilder
+    private var settingsSearchSection: some View {
+        if settingsResults.isEmpty {
+            Section {
+                VStack(spacing: 10) {
+                    Image(systemName: "text.magnifyingglass")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("没有找到设置项")
+                        .font(.headline)
+                    Text("试试中文、全拼或首字母，如「气泡」「qipao」「qp」。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("清除搜索") { settingsQuery = "" }
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+            }
+            .listRowBackground(palette.cardFill)
+        } else {
+            Section("设置") {
+                ForEach(settingsResults) { item in
+                    NavigationLink {
+                        SettingsSearchDestinationView(
+                            item: item, localMode: session.localMode)
+                    } label: {
+                        Label(item.title, systemImage: item.icon)
+                    }
+                }
+            }
+            .listRowBackground(palette.cardFill)
         }
     }
 
