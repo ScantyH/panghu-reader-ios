@@ -232,7 +232,7 @@ struct AudioVoice: Identifiable, Codable, Hashable {
         func string(_ keys: [CodingKeys]) -> String? {
             for key in keys {
                 if let value = try? container.decodeIfPresent(String.self, forKey: key),
-                   let value, !value.isEmpty {
+                   !value.isEmpty {
                     return value
                 }
             }
@@ -284,7 +284,7 @@ struct AudioVoiceVariant: Codable, Hashable {
         func string(_ keys: [CodingKeys]) -> String? {
             for key in keys {
                 if let value = try? container.decodeIfPresent(String.self, forKey: key),
-                   let value, !value.isEmpty {
+                   !value.isEmpty {
                     return value
                 }
             }
