@@ -196,50 +196,25 @@ struct ReaderChapterTitleRow: View {
         .padding(.leading, leftPadding)
     }
 
+    /// 小章节名（第 2 页起）：只显章节名，不挂标题段（-1）气泡——
+    /// 气泡只在第 1 页 bigTitle 旁（滚动模式在流内标题占位处）。
+    /// 1.9.94 大标题取消时气泡曾移到小标题旁，1.9.129 大标题恢复后
+    /// 未撤，导致卷页每页小标题旁恒显气泡，本次删除。
+    /// DPBubbleFrameKey 的 -1 上报随之只在第 1 页有：消费方
+    /// （ReaderView）defaultValue 为空字典、只遍历 values 做命中
+    /// 兜底，不强制取 [-1]，缺失无崩溃依赖。
+    /// isScrollMode 参数保留（调用方 API 不变），本行不再使用。
     private var smallTitle: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(titleText)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .foregroundStyle(palette.text.opacity(0.62))
-                // 左侧的 +18（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
-                .shadow(color: themeBackgroundColor.opacity(0.6), radius: 2)
-                .allowsHitTesting(false)
-            // 1.9.94：大标题取消后，标题段（-1）气泡入口原样移到小标题旁
-            // （卷页模式；滚动模式流内标题占位已有该气泡，不重复）。
-            // 样式、DPBubbleFrameKey 上报、lastDPTap 手势与原 bigChapterTitle
-            // 里的一致，入口不丢。
-            if !isScrollMode, let titleMarker {
-                Button {
-                    onOpenDpPanel(titleMarker)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "text.bubble")
-                        Text(titleMarker.count > 99 ? "99+" : "\(titleMarker.count)") // 与 ReaderView.dpCountText 同口径
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(palette.text.opacity(0.65))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(palette.text.opacity(0.08), in: Capsule())
-                    // 需求 4：与段落气泡同走 theme.text 管线，补一道描边。
-                    .overlay(Capsule().strokeBorder(palette.text.opacity(0.35)))
-                }
-                .buttonStyle(.plain)
-                .background(
-                    GeometryReader { geometry in
-                        Color.clear.preference(
-                            key: DPBubbleFrameKey.self,
-                            value: [-1: geometry.frame(in: .named("reader"))]
-                        )
-                    }
-                )
-                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in onLastDpTap() })
-            }
-        }
-        .padding(.trailing, 10)
+        Text(titleText)
+            .font(.caption.weight(.medium))
+            .lineLimit(1)
+            .foregroundStyle(palette.text.opacity(0.62))
+            // 左侧的 +18（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+            .shadow(color: themeBackgroundColor.opacity(0.6), radius: 2)
+            .allowsHitTesting(false)
+            .padding(.trailing, 10)
     }
 
     /// 大章节名：与 chapterHUD 完全相同的定位（外层 frame 对齐 + safeAreaPadding(.top, 2)

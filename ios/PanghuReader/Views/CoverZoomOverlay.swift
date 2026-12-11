@@ -13,8 +13,13 @@ import UIKit
 /// 放大的同一帧、被动画层盖住预热；删掉 NavigationStack 后没有
 /// 左缘滑回，禁左滑退出天然成立。
 /// 参数（主人拍板默认）：放大 0.45s 贝塞尔 (0.32,0.72,0,1) 无回弹，
-/// 淡化 0.25s 与放大末段重叠、直接交叉淡化不全屏停留，fill 裁切
-/// 铺满；封面缓存图只有 420px，动画中异步换高清原图（上限 1400px）。
+/// 淡化 0.25s 与放大末段重叠、直接交叉淡化不全屏停留；封面缓存图
+/// 只有 420px，动画中异步换高清原图（上限 1400px）。
+/// 3:4 等比（反馈 5 修）：容器不再拉到 window.bounds（9:19.5 长条
+/// 会让 aspectFill 越放大越裁左右），目标矩形宽=屏宽、高=宽×4/3
+/// 居中（横屏改按屏高约束），全程只等比缩放+平移不裁切；矩形外
+/// backdrop 用封面模糊放大图+主题色罩同步淡入填满，淡出露阅读页
+/// 时 backdrop 与封面一起淡。打开/关闭/反打共用 expandedCoverRect。
 
 /// 阅读器关闭动作注入：BookOpeningView 提供（走封面缩小动画），
 /// 返回箭头/关闭按钮调它；没注入时（非 BookOpeningView 路径）回落
@@ -87,6 +92,8 @@ final class CoverZoomOverlay {
 
     private var overlayWindow: UIWindow?
     private var backdropView: UIView?
+    /// backdrop 里的封面模糊放大图（高清换图时同步换，避免糊图色块对不上）。
+    private var backdropImageView: UIImageView?
     private var coverContainer: UIView?
     private var coverView: UIImageView?
     private var hiResView: UIImageView?
@@ -108,7 +115,7 @@ final class CoverZoomOverlay {
             return
         }
         if phase == .closing {
-            // 关闭动画中途再点封面：反打回全屏淡出（阅读页若已 dismiss 需重呈）。
+            // 关闭动画中途再点封面：反打回 3:4 目标矩形淡出（阅读页若已 dismiss 需重呈）。
             reverseToOpen(request: request, present: present)
             return
         }
@@ -137,9 +144,8 @@ final class CoverZoomOverlay {
             zoomed = false
             phase = .opening
             if let window = makeOverlayWindow() {
-                let backdrop = UIView(frame: window.bounds)
-                backdrop.backgroundColor = request.backdropColor
-                backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                let backdrop = makeBackdrop(frame: window.bounds,
+                                            color: request.backdropColor, image: nil)
                 window.addSubview(backdrop)
                 backdropView = backdrop
             }
@@ -162,14 +168,17 @@ final class CoverZoomOverlay {
         zoomed = true
         phase = .opening
         let bounds = window.bounds
-        let backdrop = UIView(frame: bounds)
-        backdrop.backgroundColor = request.backdropColor
+        let backdrop = makeBackdrop(frame: bounds,
+                                    color: request.backdropColor, image: image)
         backdrop.alpha = 0
-        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         window.addSubview(backdrop)
         backdropView = backdrop
 
-        let container = makeCoverContainer(image: image, frame: source, cornerRadius: request.cornerRadius)
+        // 源 frame 先归一化为 3:4（多数入口本就是 3:4，无跳变），
+        // 全程容器比例恒定，只等比缩放+平移。
+        let container = makeCoverContainer(image: image,
+                                           frame: normalizedCoverRect(source),
+                                           cornerRadius: request.cornerRadius)
         window.addSubview(container)
         coverContainer = container
 
@@ -182,19 +191,27 @@ final class CoverZoomOverlay {
         let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.32, y: 0.72),
                                              controlPoint2: CGPoint(x: 0, y: 1))
         let expand = UIViewPropertyAnimator(duration: 0.45, timingParameters: timing)
+        let expanded = expandedCoverRect(in: bounds)
         expand.addAnimations { [weak self] in
             guard let self else { return }
-            self.backdropView?.alpha = 1
-            self.coverContainer?.frame = bounds
+            self.coverContainer?.frame = expanded
             self.coverContainer?.layer.shadowOpacity = 0
             self.coverView?.layer.cornerRadius = 0
             self.hiResView?.layer.cornerRadius = 0
         }
+        // backdrop 淡入单独一条 animator、0.35s 内结束：与后面的
+        // 淡出 animator 不重叠动画同一 alpha，避免双 animator 抢属性跳变。
+        let backdropIn = UIViewPropertyAnimator(duration: 0.35, curve: .easeOut)
+        backdropIn.addAnimations { [weak self] in
+            self?.backdropView?.alpha = 1
+        }
         // 淡化与放大末段重叠：0.35s 起跑、0.25s 淡完，总约 0.6s，
-        // 不全屏停留，避免「停一下」的顿挫。
+        // 不停留，避免「停一下」的顿挫。backdrop 是模糊封面图而非
+        // 阅读页底色，必须与封面一起淡，否则拆除瞬间跳变。
         let fade = UIViewPropertyAnimator(duration: 0.25, curve: .easeInOut)
         fade.addAnimations { [weak self] in
             self?.coverContainer?.alpha = 0
+            self?.backdropView?.alpha = 0
         }
         fade.addCompletion { [weak self] position in
             guard let self, self.generation == gen, self.phase == .opening,
@@ -202,15 +219,16 @@ final class CoverZoomOverlay {
             self.teardownOverlay()
             self.phase = .open
         }
-        animators = [expand, fade]
+        animators = [expand, backdropIn, fade]
         expand.startAnimation()
+        backdropIn.startAnimation()
         fade.startAnimation(afterDelay: 0.35)
         armWatchdog(gen: gen)
     }
 
     // MARK: - 关闭
 
-    /// 返回箭头/关闭按钮调用：封面全屏淡入盖住阅读页 → dismiss →
+    /// 返回箭头/关闭按钮调用：封面在 3:4 目标矩形淡入盖住阅读页 → dismiss →
     /// 缩小回注册表里的当前封面位置。dismiss 闭包只改呈现状态。
     func close(dismiss: @escaping () -> Void) {
         switch phase {
@@ -233,10 +251,10 @@ final class CoverZoomOverlay {
             // 降级淡出：背景色淡入盖住 → dismiss → 淡出露入口页。
             let window = overlayWindow ?? makeOverlayWindow()
             if backdropView == nil, let window {
-                let backdrop = UIView(frame: window.bounds)
-                backdrop.backgroundColor = request?.backdropColor ?? .systemBackground
+                let backdrop = makeBackdrop(frame: window.bounds,
+                                            color: request?.backdropColor ?? .systemBackground,
+                                            image: nil)
                 backdrop.alpha = 0
-                backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 window.addSubview(backdrop)
                 backdropView = backdrop
             }
@@ -264,7 +282,7 @@ final class CoverZoomOverlay {
         }
 
         // 封面放大路径：动画层不在（open 态已拆除）就重建，
-        // 封面全屏透明起步；opening 中途反打则从当前帧接续。
+        // 封面在 3:4 目标矩形透明起步；opening 中途反打则从当前帧接续。
         let window = overlayWindow ?? makeOverlayWindow()
         guard let window else {
             dismiss()
@@ -272,17 +290,18 @@ final class CoverZoomOverlay {
             return
         }
         let bounds = window.bounds
+        let expanded = expandedCoverRect(in: bounds)
         if backdropView == nil {
-            let backdrop = UIView(frame: bounds)
-            backdrop.backgroundColor = request.backdropColor
+            let backdrop = makeBackdrop(frame: bounds,
+                                        color: request.backdropColor,
+                                        image: coverImage ?? resolvedImage(for: request))
             backdrop.alpha = 0
-            backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             window.addSubview(backdrop)
             backdropView = backdrop
         }
         if coverContainer == nil {
             let container = makeCoverContainer(image: coverImage ?? resolvedImage(for: request),
-                                               frame: bounds, cornerRadius: 0)
+                                               frame: expanded, cornerRadius: 0)
             container.alpha = 0
             container.layer.shadowOpacity = 0
             window.addSubview(container)
@@ -292,12 +311,12 @@ final class CoverZoomOverlay {
         window.isHidden = false
 
         // 第一段：封面淡入到不透明（阅读页在底下被盖住）。
-        // opening 中途反打时封面可能已半透明/未全屏，一并拉回全屏。
+        // opening 中途反打时封面可能已半透明/未到位，一并拉回 3:4 目标矩形。
         let coverIn = UIViewPropertyAnimator(duration: wasOpening ? 0.18 : 0.22, curve: .easeInOut)
         coverIn.addAnimations { [weak self] in
             guard let self else { return }
             self.backdropView?.alpha = 1
-            self.coverContainer?.frame = bounds
+            self.coverContainer?.frame = expanded
             self.coverContainer?.alpha = 1
             self.coverContainer?.layer.shadowOpacity = 0
             self.coverView?.layer.cornerRadius = 0
@@ -305,7 +324,7 @@ final class CoverZoomOverlay {
         }
         coverIn.addCompletion { [weak self] _ in
             guard let self, self.generation == gen, self.phase == .closing else { return }
-            // 封面已全屏不透明，此时 dismiss 用户看不见 cover 消失。
+            // 封面+backdrop 已不透明，此时 dismiss 用户看不见 cover 消失。
             dismiss()
             self.readerPresented = false
             // 等一帧让入口页布局/方向恢复、注册表 frame 更新后再定回位目标。
@@ -329,10 +348,12 @@ final class CoverZoomOverlay {
         let target: CGRect
         let targetRadius: CGFloat
         if let entry, entry.frame.intersects(bounds), entry.frame.width > 10 {
-            target = entry.frame
+            // 原位非 3:4（如书签行推算矩形）先归一化再动画，
+            // 落点与原位同中心、内切，微调不超数 pt。
+            target = normalizedCoverRect(entry.frame)
             targetRadius = entry.cornerRadius
         } else if let source = validSourceFrame(request.sourceFrame) {
-            target = source
+            target = normalizedCoverRect(source)
             targetRadius = request.cornerRadius
         } else {
             // 查不到/不在屏：缩小到屏幕中心 120×160 同时淡出，不硬飞错位。
@@ -359,7 +380,7 @@ final class CoverZoomOverlay {
         shrink.startAnimation()
     }
 
-    /// 关闭中途再点封面：从当前帧反打回全屏再淡出露阅读页。
+    /// 关闭中途再点封面：从当前帧反打回 3:4 目标矩形再淡出露阅读页。
     private func reverseToOpen(request newRequest: CoverZoomRequest, present: @escaping () -> Void) {
         generation += 1
         let gen = generation
@@ -387,21 +408,38 @@ final class CoverZoomOverlay {
             return
         }
         let bounds = window.bounds
+        if backdropView == nil {
+            let backdrop = makeBackdrop(frame: bounds,
+                                        color: newRequest.backdropColor,
+                                        image: coverImage ?? resolvedImage(for: newRequest))
+            backdrop.alpha = 0
+            window.insertSubview(backdrop, at: 0)
+            backdropView = backdrop
+        } else if let image = newRequest.image {
+            // 反打换了书时 backdrop 模糊图跟上（封面容器沿用当前帧，不跳图）。
+            backdropImageView?.image = image
+        }
+        let expanded = expandedCoverRect(in: bounds)
         let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.32, y: 0.72),
                                              controlPoint2: CGPoint(x: 0, y: 1))
         let expand = UIViewPropertyAnimator(duration: 0.4, timingParameters: timing)
         expand.addAnimations { [weak self] in
             guard let self else { return }
-            self.backdropView?.alpha = 1
-            self.coverContainer?.frame = bounds
-            self.coverContainer?.alpha = 1
+            self.coverContainer?.frame = expanded
             self.coverContainer?.layer.shadowOpacity = 0
             self.coverView?.layer.cornerRadius = 0
             self.hiResView?.layer.cornerRadius = 0
         }
+        // alpha 拉回单独一条、0.3s 内结束，与 0.3s 起跑的淡出不抢同一属性。
+        let alphaIn = UIViewPropertyAnimator(duration: 0.3, curve: .easeOut)
+        alphaIn.addAnimations { [weak self] in
+            self?.backdropView?.alpha = 1
+            self?.coverContainer?.alpha = 1
+        }
         let fade = UIViewPropertyAnimator(duration: 0.25, curve: .easeInOut)
         fade.addAnimations { [weak self] in
             self?.coverContainer?.alpha = 0
+            self?.backdropView?.alpha = 0
         }
         fade.addCompletion { [weak self] position in
             guard let self, self.generation == gen, self.phase == .opening,
@@ -409,8 +447,9 @@ final class CoverZoomOverlay {
             self.teardownOverlay()
             self.phase = .open
         }
-        animators = [expand, fade]
+        animators = [expand, alphaIn, fade]
         expand.startAnimation()
+        alphaIn.startAnimation()
         fade.startAnimation(afterDelay: 0.3)
         armWatchdog(gen: gen)
     }
@@ -441,6 +480,7 @@ final class CoverZoomOverlay {
         overlayWindow?.isHidden = true
         overlayWindow = nil
         backdropView = nil
+        backdropImageView = nil
         coverContainer = nil
         coverView = nil
         hiResView = nil
@@ -499,8 +539,68 @@ final class CoverZoomOverlay {
         return window
     }
 
+    /// 3:4 目标矩形（打开/关闭/反打共用）：宽=屏宽、高=宽×4/3，
+    /// 水平垂直居中；横屏/矮屏时改按屏高约束（高=屏高、宽=高×3/4），
+    /// 保证矩形不溢出屏幕。容器全程恒 3:4，aspectFill 零裁切
+    /// （源图本身非 3:4 时按 3:4 中心裁一次，与书架封面口径一致）。
+    private func expandedCoverRect(in bounds: CGRect) -> CGRect {
+        let width = min(bounds.width, bounds.height * 3 / 4)
+        let height = width * 4 / 3
+        return CGRect(x: bounds.midX - width / 2,
+                      y: bounds.midY - height / 2,
+                      width: width, height: height)
+    }
+
+    /// 任意 frame 归一化为同中心 3:4 内切矩形（不溢出原 frame）：
+    /// 源/落点非 3:4 时先归一化，动画全程等比缩放+平移。
+    private func normalizedCoverRect(_ frame: CGRect) -> CGRect {
+        let width = min(frame.width, frame.height * 3 / 4)
+        let height = width * 4 / 3
+        return CGRect(x: frame.midX - width / 2,
+                      y: frame.midY - height / 2,
+                      width: width, height: height)
+    }
+
+    /// backdrop：主题底色 + 封面模糊放大图（aspectFill 铺满）+
+    /// 主题色罩，填满 3:4 矩形外区域，避免上下黑边突兀；
+    /// image=nil 时纯主题底色（降级淡入淡出路径）。
+    /// 模糊用 UIVisualEffectView 实时毛玻璃，不同步算 CIFilter。
+    private func makeBackdrop(frame: CGRect, color: UIColor, image: UIImage?) -> UIView {
+        let backdrop = UIView(frame: frame)
+        backdrop.backgroundColor = color
+        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // 毛玻璃明暗跟主题底色走，不跟系统外观（夜间主题+浅色系统时不发白）。
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        if color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) {
+            let luminance = 0.299 * red + 0.587 * green + 0.114 * blue
+            backdrop.overrideUserInterfaceStyle = luminance < 0.5 ? .dark : .light
+        }
+        backdropImageView = nil
+        guard let image else { return backdrop }
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        imageView.frame = backdrop.bounds
+        imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdrop.addSubview(imageView)
+        backdropImageView = imageView
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .regular))
+        blur.frame = backdrop.bounds
+        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        blur.isUserInteractionEnabled = false
+        backdrop.addSubview(blur)
+        // 主题色罩压住模糊图饱和度，与阅读页底色衔接。
+        let tint = UIView(frame: backdrop.bounds)
+        tint.backgroundColor = color.withAlphaComponent(0.45)
+        tint.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        tint.isUserInteractionEnabled = false
+        backdrop.addSubview(tint)
+        return backdrop
+    }
+
     /// 封面容器：外层带阴影，内层 UIImageView 裁圆角（阴影与裁切分开，
-    /// 否则 clipsToBounds 会把阴影裁掉）。fill 裁切与入口 scaledToFill 一致。
+    /// 否则 clipsToBounds 会把阴影裁掉）。容器恒 3:4，fill 与入口
+    /// scaledToFill 口径一致且动画中不增裁切。
     private func makeCoverContainer(image: UIImage, frame: CGRect, cornerRadius: CGFloat) -> UIView {
         let container = UIView(frame: frame)
         container.backgroundColor = .clear
@@ -552,7 +652,7 @@ final class CoverZoomOverlay {
         }
     }
 
-    /// 高清换图：缓存图最大边 420px 全屏必糊，动画中异步取原图
+    /// 高清换图：缓存图最大边 420px 放大到屏宽必糊，动画中异步取原图
     /// （上限 1400px，独立内存缓存），取到且封面还显示着就交叉淡化换上；
     /// 淡出后才到的不换，宁可糊一瞬不闪图。离线/发现入口本就是原图，
     /// 入口传 coverURL=nil 即跳过。
@@ -575,6 +675,7 @@ final class CoverZoomOverlay {
                 return
             }
             self.coverImage = hiRes
+            self.backdropImageView?.image = hiRes
             let imageView = UIImageView(image: hiRes)
             imageView.contentMode = .scaleAspectFill
             imageView.clipsToBounds = true

@@ -1174,9 +1174,8 @@ struct ReaderView: View {
         parts.append(chapterTitle)
         parts.append(String(Int((size.width * 100).rounded())))
         parts.append(String(Int((size.height * 100).rounded())))
-        parts.append(theme.rawValue)
-        parts.append(palette.signature)
-        parts.append(readerBackgroundKey)
+        // 1.9.143 D：排版指纹只含几何——主题/调色板/背景是绘制色，
+        // 不进指纹，换背景不重排（卡片位图色仍由 artKey 管）。
         parts.append(String(fontSize))
         parts.append(String(lineHeight))
         parts.append(fontName)
@@ -3219,7 +3218,7 @@ struct ReaderView: View {
             cacheFallback: cacheFallback, noticeMessage: noticeMessage
         )
         if presented {
-            refreshChapterExtrasSilently(chapter: next, provider: provider, bookUrl: book.bookUrl)
+            // 1.9.143 A：进章单路回填（applyContent→refreshParagraphComments），删静默刷新第二路。
             loadDpCardImages()
         }
         return presented
@@ -3506,7 +3505,7 @@ struct ReaderView: View {
                     cacheFallback: false
                 )
                 if presented {
-                    refreshChapterExtrasSilently(chapter: next, provider: provider, bookUrl: book.bookUrl)
+                    // 1.9.143 A：进章单路回填（applyContent→refreshParagraphComments），删静默刷新第二路。
                     loadDpCardImages()
                     refreshChapterTextSilentlyIfStale(chapter: next, provider: provider, bookUrl: book.bookUrl)
                 }
@@ -3617,6 +3616,8 @@ struct ReaderView: View {
         discussionsGeneration += 1
         paragraphCommentsTask?.cancel()
         paragraphCommentsGeneration += 1
+        // 1.9.143 C：live 态先用盘上快照种子（下方 takeLayoutExtrasSnapshot
+        // 后回填），不再清零等回填——已缓存章气泡/卡/Top-3 与正文同帧出现。
         dpMarkers = []
         dpCards = []
         discussions = []
@@ -3651,6 +3652,17 @@ struct ReaderView: View {
         // refreshPageStats / curlLayoutBody 用的评论材料只来自这份快照，
         // live 态已清掉，排版不读 live 态。快照只在开章时刷新一次。
         layoutExtrasSnapshot = takeLayoutExtrasSnapshot(chapter: index)
+        // 1.9.143 C：快照种子 live 态（只增不减的起点），回填只补缺不覆盖。
+        if !layoutExtrasSnapshot.markers.isEmpty { dpMarkers = layoutExtrasSnapshot.markers }
+        if !layoutExtrasSnapshot.cards.isEmpty { dpCards = layoutExtrasSnapshot.cards }
+        if !layoutExtrasSnapshot.discussions.isEmpty {
+            discussions = layoutExtrasSnapshot.discussions
+            discussionsMarkerFingerprint = ReaderCache.markerFingerprint(layoutExtrasSnapshot.markers)
+            discussionsLoadedChapter = index
+            discussionsFailedParagraphs = layoutExtrasSnapshot.top3State.failedParagraphs
+            if layoutExtrasSnapshot.top3State.complete { discussionsCompleteChapter = index }
+            dpCardImages = layoutExtrasSnapshot.cardImages
+        }
         // 1.9.91：统计用的正文是纯正文，不含气泡/卡片——先清旧章段评再算
         // 页码统计，仍是必要的（页码按纯正文定死，旧章段评不参与）。
         refreshPageStats()
@@ -3798,18 +3810,6 @@ struct ReaderView: View {
         )
     }
 
-    /// 正文之外的一份内嵌材料：段评标记/卡片、每段热评、卡片图。
-    /// 一次性写回状态，只排一次版。
-    private struct AssembledChapterExtras {
-        var markers: [DpMarker] = []
-        var cards: [DpCard] = []
-        var discussions: [ParagraphDiscussion] = []
-        var complete: Bool = true
-        var failedParagraphs: [Int] = []
-        var cardImages: [String: UIImage] = [:]
-        var failedCardNamespaces: Set<String> = []
-    }
-
     /// 开章排版快照（见 layoutExtrasSnapshot）：只在 applyContent 开章时
     /// 从盘上缓存同步拼出，本章内只读不写。buildChapterLayoutBody 与
     /// plainOffset 只用这一份，不用 live 态——评论到达不改排版。
@@ -3919,57 +3919,8 @@ struct ReaderView: View {
         curlReflowRevision += 1
     }
 
-    private func buildChapterExtras(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) async -> AssembledChapterExtras {
-        // 热评要等标记、卡片图要等卡片：先等标记，再并行拉热评和卡片图。
-        let dp = await fetchDPData(chapter: chapter, provider: provider, bookUrl: bookUrl)
-        async let hot = fetchHotData(markers: dp.markers, chapter: chapter, provider: provider, bookUrl: bookUrl)
-        async let images = fetchCardImages(cards: dp.cards, provider: provider)
-        let hotResult = await hot
-        let imageResult = await images
-        return AssembledChapterExtras(
-            markers: dp.markers,
-            cards: dp.cards,
-            discussions: hotResult.discussions,
-            complete: hotResult.complete,
-            failedParagraphs: hotResult.failedParagraphs,
-            cardImages: imageResult.images,
-            failedCardNamespaces: imageResult.failed
-        )
-    }
-
-    /// 超时兜底：只用本地缓存拼一份，不发网络，先开读。
-    /// 秒开后的后台静默刷新：重新拉一份最新材料，只有标记指纹、热评
-    /// 条数、失败段或卡片图真变了才一次写回；没变就不碰状态、不重排。
-    /// 用户已翻走、或已有更新的开章请求，就直接丢弃。
-    private func refreshChapterExtrasSilently(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) {
-        let generation = loadGeneration
-        Task {
-            let fresh = await buildChapterExtras(chapter: chapter, provider: provider, bookUrl: bookUrl)
-            guard !Task.isCancelled else { return }
-            guard generation == loadGeneration,
-                  book.bookUrl == bookUrl,
-                  index == chapter, loadedIndex == chapter else { return }
-            let newFingerprint = ReaderCache.markerFingerprint(fresh.markers)
-            guard newFingerprint != discussionsMarkerFingerprint
-                    || fresh.discussions.count != discussions.count
-                    || fresh.failedParagraphs != discussionsFailedParagraphs
-                    || Set(fresh.cardImages.keys) != Set(dpCardImages.keys) else { return }
-            dpMarkers = fresh.markers
-            dpCards = fresh.cards
-            discussions = fresh.discussions
-            discussionsLoadedChapter = chapter
-            discussionsCompleteChapter = chapter
-            discussionsFetchedChapter = chapter
-            discussionsFailedParagraphs = fresh.failedParagraphs
-            discussionsMarkerFingerprint = newFingerprint
-            dpCardImages = fresh.cardImages
-            failedDpCardNamespaces = fresh.failedCardNamespaces
-            prefetchHotAvatars()
-            revealNewCommentsAnimated()
-            scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
-            scrollToChapterEndIfArrived()
-        }
-    }
+    // 1.9.143 A：buildChapterExtras/refreshChapterExtrasSilently 已删——进章只走
+    // refreshParagraphComments 一条回填路，消除双路竞态互盖。
 
     /// 后台静默刷新正文（1.9.89）：盘上正文超过 staleAfter（7 天）才拉一次，
     /// 只写盘、不碰正在读的正文，下次打开用新文；拉不到或返回密钥占位时
@@ -4023,6 +3974,11 @@ struct ReaderView: View {
                 return (markers, cards)
             }
             guard !Task.isCancelled else { return (markers, cards) }
+            // 1.9.143 A：空永不覆盖非空——已有非空缓存时空结果直接丢弃，
+            // 返回缓存、不写盘（预加载快相同样适用，防毒化）。
+            if let cached, !cached.isEmpty {
+                return (DpMarker.normalized(cached.markers), provider.kind == .server ? DpCard.normalized(cached.cards) : [])
+            }
             if skipEmptyRetry {
                 if result.cacheSavedAt == nil {
                     ReaderCache.saveDP(bookUrl: bookUrl, index: chapter, markers: [], cards: [], identity: identity)
@@ -4041,6 +3997,9 @@ struct ReaderView: View {
                     }
                     return (retryMarkers, retryCards)
                 }
+            }
+            if let cached, !cached.isEmpty {
+                return (DpMarker.normalized(cached.markers), provider.kind == .server ? DpCard.normalized(cached.cards) : [])
             }
             if result.cacheSavedAt == nil {
                 ReaderCache.saveDP(bookUrl: bookUrl, index: chapter, markers: [], cards: [], identity: identity)
@@ -4071,12 +4030,15 @@ struct ReaderView: View {
             ? markers
             : markers.filter { retryParagraphs.contains($0.paragraph) }
         let result = await fetchHotFirstsBatch(markers: targets, chapter: chapter, provider: provider, priority: priority)
-        let merged: [ParagraphDiscussion]
-        if retryParagraphs.isEmpty {
-            merged = result.discussions
-        } else {
-            let kept = (cached?.discussions ?? []).filter { !retryParagraphs.contains($0.marker.paragraph) }
-            merged = ParagraphDiscussion.normalized(kept + result.discussions)
+        // 1.9.143 A：合并只增不减——指纹变了（有人新发段评）也不整章作废，
+        // 旧讨论按段保留、新结果同段优先；空结果永不覆盖非空缓存。
+        let freshParagraphs = Set(result.discussions.map { $0.marker.paragraph })
+        let kept = (cached?.discussions ?? []).filter {
+            !retryParagraphs.contains($0.marker.paragraph) && !freshParagraphs.contains($0.marker.paragraph)
+        }
+        let merged = ParagraphDiscussion.normalized(kept + result.discussions)
+        if merged.isEmpty, let cached, !cached.discussions.isEmpty {
+            return (cached.discussions, cached.complete, cached.failedParagraphs)
         }
         ReaderCache.saveDiscussions(
             bookUrl: bookUrl, index: chapter, discussions: merged,
@@ -4867,11 +4829,13 @@ struct ReaderView: View {
         // 下面 guard preloadTask == nil 的“已在跑就复用”）。
         preloadTargets = targets
         guard preloadTask == nil else { return }
-        preloadTask = Task {
+        preloadTask = Task(priority: .utility) {
+            // 1.9.143 C：预加载纯后台低优先级，不与翻页抢帧。
             // 快相材料由本任务持有，慢相直接用，不重拉正文。
             var fastMaterials: [Int: (text: String, markers: [DpMarker], cards: [DpCard])] = [:]
             var fastDone: Set<Int> = []
             var slowDone: Set<Int> = []
+            var fastAttempts: [Int: Int] = [:]
             while !Task.isCancelled {
                 let window = preloadTargets
                 if window.isEmpty { break }
@@ -4887,8 +4851,14 @@ struct ReaderView: View {
                         convert: convert
                     ) {
                         fastMaterials[target] = materials
+                        fastDone.insert(target)
+                    } else {
+                        // 1.9.143 C：失败不标 done 弃置——窗口内重试至多 2 次，
+                        // 窗口变化后新管线还会再补。
+                        fastAttempts[target, default: 0] += 1
+                        if fastAttempts[target, default: 0] >= 2 { fastDone.insert(target) }
                     }
-                    fastDone.insert(target)
+                    await Task.yield()
                     continue
                 }
                 if let target = window.first(where: { !slowDone.contains($0) }) {
@@ -5597,8 +5567,15 @@ struct ChapterListView: View {
                                 }
                             }
                         }
-                        .listRowBackground(Color.clear)
+                        .listRowBackground(chapter.index == current ? palette.accent.opacity(0.14) : Color.clear)
                         .id(chapter.index)
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .contentMargins(.top, 8, for: .scrollContent)
+                    .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 12) }
+                    .refreshable {
+                        if let onRefresh { await onRefresh() }
                     }
                     .onAppear {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -5606,19 +5583,8 @@ struct ChapterListView: View {
                         }
                     }
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .refreshable {
-                    if let onRefresh { await onRefresh() }
-                }
                 .toolbarBackground(.hidden, for: .navigationBar)
-                // 1.9.135（面板统一，与外观/设置面板同款 B 方案）：
-                // sheetFill 实色打底 + 无 tint 玻璃在上，面板底跟当前阅读
-                // 背景走，不再被无 tint 玻璃漂白偏冷；.background 越后越靠
-                // 里层（sheetFill 在最底），顺序别反。
-                .background { PanghuGlassBackground() }
-                .background(palette.sheetFill)
-                .searchable(text: $query, prompt: "搜索章节")
+                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节")
                 .task(id: chapters) {
                     var index: [Character: [Chapter]] = [:]
                     for chapter in chapters {
@@ -5636,6 +5602,10 @@ struct ChapterListView: View {
                     filteredChapters = filterChapters(query, index: titleCharIndex)
                 }
             }
+            // 1.9.143 B：背景盖整个 VStack，头部与列表同底不再两段色。
+            .background { PanghuGlassBackground() }
+            .background(palette.sheetFill)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .navigationTitle("目录 · \(chapters.count) 章")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -5661,8 +5631,10 @@ struct ChapterListView: View {
                     select(targetIndex)
                 }
             }
+            .tint(palette.accent)
         }
-        .padding(.horizontal, 16)
+        // 1.9.143 B：滑杆水平 inset 24，iOS 26 大拇指不再被左缘切。
+        .padding(.horizontal, 24)
         .padding(.vertical, 8)
     }
 }

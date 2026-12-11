@@ -177,26 +177,25 @@ enum ReaderCache {
     /// 书源修订章节内容、纠错、重排后标题不变也可能换正文，没有 TTL 会永久读旧文。
     static let staleAfter: TimeInterval = 7 * 24 * 3600
 
-    /// PF-18/PF-19：段评缓存 TTL。空结果 5 分钟——1.9.91 从 1 小时缩短：
-    /// 拉取失败/超时后写下的空结果会毒化缓存，1 小时内重进本章都被新鲜
-    /// 空缓存挡住、气泡一直不出；5 分钟后重进即重拉，找回段评。
-    /// 后端段评异步生成也不怕漏：章内 30 秒延迟重试会再拉一次（见
-    /// refreshParagraphComments 的 forceRefresh），重进本章最多 5 分钟
-    /// 拉一次，不会高频打后端。非空结果 30 秒（1.9.135 孤岛口径，原 24 小时），
-    /// 过期后后台静默刷新、先显示旧缓存。
-    /// 1.9.135：评论缓存改孤岛口径——声明式默认 30 秒（cay.http 默认
-    /// 0–300 秒，默认 300 秒见 panelTTL/rawPanelTTL）。过期即 SWR：
-    /// 先显示旧缓存、再后台刷新（调用方按 isFresh() 判断，见
-    /// fetchDPData/fetchHotData/localPanelComments），不靠长 TTL 认旧缓存。
+    /// 阶段 A（2026-12-11）：段评/热评展示永不过期。1.9.135 借孤岛
+    /// cay.http 的 30 秒是书源 JS 层 HTTP 缓存新鲜期，不是阅读器评论
+    /// 展示 TTL——读一章必过期、翻回已读章每章重拉，正是「缓存了还慢」
+    /// 的主因。现口径：非空条目 isFresh() 恒 true（见下），TTL 只保留
+    /// 作后台静默刷新的限频参考（限频由调用方管，缓存层不再判过期）。
+    /// dpTTL/discussionsTTL 与正文 staleAfter 齐平 7 天，仅供调用方
+    /// 计算「多久没刷过」；展示是否可用一律看 isFresh()。
+    /// 空结果 TTL 300 秒保留，但只对「从未有过非空」的章生效：
+    /// saveDP/saveDiscussions 空永不覆盖非空（见合并规则），已有非空
+    /// 时空写入直接丢弃，空条目不会再毒化好缓存。
     static let dpEmptyTTL: TimeInterval = 300
     /// 1.9.95：评论拉取失败后的延迟重试间隔（模板口径 30 秒）——
     /// 段评空结果重试与热评/本章说失败重试共用，每章 + 每份指纹最多一次。
-    /// TTL 本身已改 30 秒：SWR 靠“过期先显示旧缓存、再后台刷新”实现。
     static let commentFailureRetryDelay: TimeInterval = 30
-    static let dpTTL: TimeInterval = 30
-    /// PF-19：神评/讨论缓存 TTL 30 秒（1.9.135 孤岛口径），过期后后台
-    /// 静默刷新、先显示旧缓存。
-    static let discussionsTTL: TimeInterval = 30
+    /// 非空段评的后台刷新参考间隔（与正文 7 天齐平）；展示不过期，
+    /// isFresh() 对非空恒 true，不读这个值判过期。
+    static let dpTTL: TimeInterval = 7 * 24 * 3600
+    /// 非空热评/讨论的后台刷新参考间隔，同 dpTTL 口径。
+    static let discussionsTTL: TimeInterval = 7 * 24 * 3600
     /// 面板展示缓存与本地 raw 首屏缓存的 TTL；过期后刷新，失败时可用旧值兜底。
     /// 1.9.135：按 cay.http 口径 0–300 秒，默认 300 秒。
     static let panelTTL: TimeInterval = 300
@@ -212,13 +211,19 @@ enum ReaderCache {
         let savedAt: TimeInterval
         let identity: String
         var isEmpty: Bool { markers.isEmpty && cards.isEmpty }
+        /// 阶段 A：非空展示永不过期，恒 true（后台刷新限频由调用方管，
+        /// 不靠这里判过期重拉）；空条目仍按 dpEmptyTTL 300 秒，过期后
+        /// 调用方重拉——空条目只可能来自从未有过非空的章（空不覆盖非空）。
         func isFresh(now: Date = Date()) -> Bool {
-            savedAt > 0 && now.timeIntervalSince1970 - savedAt < (isEmpty ? ReaderCache.dpEmptyTTL : ReaderCache.dpTTL)
+            if !isEmpty { return true }
+            return savedAt > 0 && now.timeIntervalSince1970 - savedAt < ReaderCache.dpEmptyTTL
         }
     }
 
     /// 热评/讨论缓存条目。complete=false 表示有段失败/html-only/不支持，
-    /// 只能作部分结果展示，不能冒充新鲜精确 Top-3，也不能按 30 秒新鲜缓存。
+    /// 只能作部分结果展示，不能冒充精确 Top-3；阶段 A 后完整非空条目
+    /// 展示永不过期，部分结果仍 isFresh=false，促使调用方后台补齐
+    /// （补齐结果与旧包只增不减合并，不会把已展示的卡弄消失）。
     struct DiscussionsCacheEntry {
         let discussions: [ParagraphDiscussion]
         let savedAt: TimeInterval
@@ -226,9 +231,10 @@ enum ReaderCache {
         let markerFingerprint: String
         let complete: Bool
         let failedParagraphs: [Int]
+        /// 阶段 A：完整且非空恒 true（展示永不过期）；空或部分结果
+        /// 为 false，调用方后台补拉，补拉失败/返回空不覆盖本条目。
         func isFresh(now: Date = Date()) -> Bool {
-            complete && savedAt > 0
-                && now.timeIntervalSince1970 - savedAt < ReaderCache.discussionsTTL
+            complete && !discussions.isEmpty
         }
     }
 
@@ -261,6 +267,291 @@ enum ReaderCache {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
+    // MARK: - 阶段 C：章级数据包 ChapterPack
+    //
+    // 一章一份包：正文 + markers + cards + discussions 同包落盘
+    // Application Support/PanghuReader/ChapterPacks（系统不自动清，
+    // 不像 Library/Caches 存储紧张时整目录被删），内存 LRU 保最近
+    // 12 章。读路径：内存盒 → 包（LRU/磁盘）→ 旧 Caches 文件；
+    // 旧文件命中时顺手写包迁移，读不到回退 nil 由调用方重拉，不崩。
+    // 写路径双写：旧 Caches 文件照旧写（chapterCounts/AppCache 记账/
+    // evictOldest 口径不变），包同步更新并报字节增量给 AppCache；
+    // 代价是正文/评论在盘上存两份，换旧路径零破坏。包文件计入
+    // files()/readerBytes()，超限时 evictOldest 可逐出最旧包文件
+    // （LRU 里还有副本，下次写该章时重新落盘）。
+    // 包按 (bookUrl, index) 一份：正文带 convert、评论带 identity，
+    // 读时校验变体匹配，不匹配回退旧文件（旧文件按变体分文件存）；
+    // 切源清评论只剥包内评论字段，正文保留。
+
+    /// DpCard 只有 Decodable，包内用这份 Codable 镜像存卡片引用
+    /// （卡片原图仍走 cardimg- 磁盘缓存，不进包）。
+    struct ChapterPackCard: Codable {
+        var paragraph: Int
+        var src: String
+        var alt: String
+    }
+
+    /// 章级数据包（internal，供调用方整包读上屏；字段可选 = 该部分
+    /// 还没拉到/已被清，与「拉到了但是空」靠 *SavedAt 是否为 nil 区分）。
+    struct ChapterPack: Codable {
+        var version: Int = 1
+        var bookUrl: String
+        var index: Int
+        /// 正文部分（convert 为简繁变体，空 = 原文）。
+        var title: String?
+        var text: String?
+        var convert: String = ""
+        var chapterSavedAt: TimeInterval?
+        /// 评论部分（identity 为来源身份，切源后旧评论不命中）。
+        var identity: String?
+        var markers: [DpMarker]?
+        var cards: [ChapterPackCard]?
+        var dpSavedAt: TimeInterval?
+        var discussions: [ParagraphDiscussion]?
+        var discussionsSavedAt: TimeInterval?
+        var markerFingerprint: String?
+        /// discussions 本身是否完整（无失败段）。
+        var discussionsComplete: Bool = false
+        var failedParagraphs: [Int] = []
+        /// 整包完整度：正文 + 段评 + 完整热评都齐。
+        var complete: Bool = false
+        /// 包最后一次更新时间。
+        var savedAt: TimeInterval = 0
+
+        var dpCards: [DpCard] {
+            (cards ?? []).map { DpCard(paragraph: $0.paragraph, src: $0.src, alt: $0.alt) }
+        }
+        var hasContent: Bool {
+            (text?.isEmpty == false) || dpSavedAt != nil || discussionsSavedAt != nil
+        }
+        mutating func refreshComplete() {
+            complete = (text?.isEmpty == false) && dpSavedAt != nil
+                && discussionsSavedAt != nil && discussionsComplete
+        }
+    }
+
+    private static var packRoot: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent("PanghuReader/ChapterPacks", isDirectory: true)
+    }
+
+    private static func packKey(bookUrl: String, index: Int) -> String {
+        "pack|\(bookUrl)|\(index)"
+    }
+
+    private static func packFile(bookUrl: String, index: Int) -> URL {
+        packRoot.appendingPathComponent(hash(["chapterPack-v1", bookUrl, String(index)]) + ".json")
+    }
+
+    /// 包内存 LRU（约 12 章）：锁保护，存值类型副本，调用方拿到的是
+    /// 快照，改包必须经 update 在锁内完成，避免并发读改写互相覆盖。
+    private final class PackStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private var packs: [String: ChapterPack] = [:]
+        private var order: [String] = []
+        private let capacity = 12
+
+        func get(_ key: String) -> ChapterPack? {
+            lock.lock(); defer { lock.unlock() }
+            guard let pack = packs[key] else { return nil }
+            order.removeAll { $0 == key }
+            order.append(key)
+            return pack
+        }
+
+        func set(_ key: String, _ pack: ChapterPack) {
+            lock.lock(); defer { lock.unlock() }
+            packs[key] = pack
+            order.removeAll { $0 == key }
+            order.append(key)
+            while order.count > capacity {
+                packs.removeValue(forKey: order.removeFirst())
+            }
+        }
+
+        /// 锁内读-改-写：transform 必须是纯字段修改，不得回调
+        /// ReaderCache（会重入锁/触发 IO）。返回改后的包快照；
+        /// transform 后包无内容时自动移出 LRU 并返回 nil（调用方删盘）。
+        func update(_ key: String, bookUrl: String, index: Int,
+                    _ transform: (inout ChapterPack) -> Void) -> ChapterPack? {
+            lock.lock()
+            var pack = packs[key] ?? ChapterPack(bookUrl: bookUrl, index: index)
+            transform(&pack)
+            pack.savedAt = Date().timeIntervalSince1970
+            pack.refreshComplete()
+            let result: ChapterPack?
+            if pack.hasContent {
+                packs[key] = pack
+                order.removeAll { $0 == key }
+                order.append(key)
+                while order.count > capacity {
+                    packs.removeValue(forKey: order.removeFirst())
+                }
+                result = pack
+            } else {
+                packs.removeValue(forKey: key)
+                order.removeAll { $0 == key }
+                result = nil
+            }
+            lock.unlock()
+            return result
+        }
+
+        func removeAll() {
+            lock.lock(); defer { lock.unlock() }
+            packs.removeAll()
+            order.removeAll()
+        }
+
+        /// 对满足条件的包逐个 transform（清评论等批量剥离）；
+        /// 返回每包改后快照（nil = 已空、需删盘）供调用方落盘。
+        func updateMatching(_ predicate: (ChapterPack) -> Bool,
+                            _ transform: (inout ChapterPack) -> Void) -> [(key: String, pack: ChapterPack?)] {
+            lock.lock()
+            var results: [(key: String, pack: ChapterPack?)] = []
+            for key in Array(packs.keys) {
+                guard var pack = packs[key], predicate(pack) else { continue }
+                transform(&pack)
+                pack.savedAt = Date().timeIntervalSince1970
+                pack.refreshComplete()
+                if pack.hasContent {
+                    packs[key] = pack
+                    results.append((key, pack))
+                } else {
+                    packs.removeValue(forKey: key)
+                    order.removeAll { $0 == key }
+                    results.append((key, nil))
+                }
+            }
+            lock.unlock()
+            return results
+        }
+    }
+    private static let packStore = PackStore()
+
+    /// 包快照异步落盘（ioQueue 串行，与旧文件写同队列保序）。
+    /// 捕获 "*" 代次：clear()/clear(bookUrl:) 的 bumpAll 使清理前
+    /// 排队的包写失效，不在删除后复活（代价是同批其它书的排队包写
+    /// 一并丢弃，旧文件仍在、下次读迁移补包）。
+    private static func persistPack(_ pack: ChapterPack) {
+        let generation = generationStore.current("*")
+        ioQueue.async {
+            guard generationStore.isCurrent(generation, scope: "*") else { return }
+            // 执行时 LRU 里已有更新版（如排队期间又 save/剥离过）就写
+            // 最新版，旧快照不盖新状态；LRU 已淘汰则写捕获的快照。
+            let latest = packStore.get(packKey(bookUrl: pack.bookUrl, index: pack.index))
+            let toWrite = latest.flatMap { $0.savedAt >= pack.savedAt ? $0 : nil } ?? pack
+            try? FileManager.default.createDirectory(at: packRoot, withIntermediateDirectories: true)
+            let target = packFile(bookUrl: toWrite.bookUrl, index: toWrite.index)
+            guard let data = try? JSONEncoder().encode(toWrite) else { return }
+            let oldSize = fileSize(at: target)
+            try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
+            AppCache.enforceLimitIfNeeded()
+        }
+    }
+
+    /// 包文件异步删除（ioQueue 保序：排在先前包写之后、后续包写之前）。
+    private static func deletePackFile(bookUrl: String, index: Int) {
+        ioQueue.async {
+            let target = packFile(bookUrl: bookUrl, index: index)
+            let size = fileSize(at: target)
+            try? FileManager.default.removeItem(at: target)
+            if size > 0 { AppCache.noteReaderBytesChanged(by: -size) }
+        }
+    }
+
+    /// 改包并落盘：transform 纯字段修改；包变空则删盘。
+    /// 改前先 loadChapterPack 把盘上包种进 LRU——否则重启后首写
+    /// （如只写段评）会用半包覆盖盘上整包、丢正文。迁移路径刚查过
+    /// 包未命中时传 seedFromDisk=false 省一次读盘。
+    private static func updatePack(bookUrl: String, index: Int, seedFromDisk: Bool = true,
+                                   _ transform: (inout ChapterPack) -> Void) {
+        if seedFromDisk { _ = loadChapterPack(bookUrl: bookUrl, index: index) }
+        if let pack = packStore.update(packKey(bookUrl: bookUrl, index: index),
+                                       bookUrl: bookUrl, index: index, transform) {
+            persistPack(pack)
+        } else {
+            deletePackFile(bookUrl: bookUrl, index: index)
+        }
+    }
+
+    /// 读包：LRU → 磁盘（解码失败/书章不符返回 nil，调用方回退旧文件）。
+    /// 磁盘命中回填 LRU。同步读盘与旧 load* 同口径（单文件小）。
+    static func loadChapterPack(bookUrl: String, index: Int) -> ChapterPack? {
+        let key = packKey(bookUrl: bookUrl, index: index)
+        if let pack = packStore.get(key) { return pack }
+        let target = packFile(bookUrl: bookUrl, index: index)
+        guard let data = try? Data(contentsOf: target),
+              let pack = try? JSONDecoder().decode(ChapterPack.self, from: data),
+              pack.version == 1, pack.bookUrl == bookUrl, pack.index == index else { return nil }
+        packStore.set(key, pack)
+        return pack
+    }
+
+    /// 剥掉包内段评字段（clearDP / identity 变更时用）。
+    private static func stripPackDP(_ pack: inout ChapterPack) {
+        pack.markers = nil
+        pack.cards = nil
+        pack.dpSavedAt = nil
+        if pack.discussionsSavedAt == nil { pack.identity = nil }
+    }
+
+    /// 剥掉包内热评字段（identity 变更时用）。
+    private static func stripPackDiscussions(_ pack: inout ChapterPack) {
+        pack.discussions = nil
+        pack.discussionsSavedAt = nil
+        pack.markerFingerprint = nil
+        pack.discussionsComplete = false
+        pack.failedParagraphs = []
+        if pack.dpSavedAt == nil { pack.identity = nil }
+    }
+
+    /// 剥掉包内全部评论字段（切源/清评论用）；正文保留。
+    private static func stripPackComments(_ pack: inout ChapterPack) {
+        stripPackDP(&pack)
+        stripPackDiscussions(&pack)
+        pack.identity = nil
+    }
+
+    // MARK: - 阶段 A 合并规则（只增不减）
+    //
+    // 网络/后台刷新返回空或明显变少时不许把已有非空缓存冲掉：
+    // markers 按段取并集、条数取大（同段取 count 大的一份，url 随之）；
+    // cards 按 (段,图) 并集；discussions 按段并集、评论按 ID 去重合并。
+    // 代价：评论真被删/条数真变少时气泡会留旧值，直到切源或手动清
+    // 缓存——这是「卡不消失」优先于「条数实时」的明确取舍。
+
+    private static func mergedMarkers(old: [DpMarker], new: [DpMarker]) -> [DpMarker] {
+        var byParagraph: [Int: DpMarker] = [:]
+        for marker in DpMarker.normalized(old) + DpMarker.normalized(new) {
+            if let existing = byParagraph[marker.paragraph] {
+                // 条数取大；并列时优先带 url 的（面板可打开）。
+                if marker.count > existing.count
+                    || (marker.count == existing.count && existing.url == nil && marker.url != nil) {
+                    byParagraph[marker.paragraph] = marker
+                }
+            } else {
+                byParagraph[marker.paragraph] = marker
+            }
+        }
+        return byParagraph.keys.sorted().compactMap { byParagraph[$0] }
+    }
+
+    private static func mergedDiscussions(old: [ParagraphDiscussion],
+                                          new: [ParagraphDiscussion]) -> [ParagraphDiscussion] {
+        let markers = mergedMarkers(old: old.map(\.marker), new: new.map(\.marker))
+        let markerByParagraph = Dictionary(uniqueKeysWithValues: markers.map { ($0.paragraph, $0) })
+        let relabeled = (old + new).map { discussion in
+            ParagraphDiscussion(
+                marker: markerByParagraph[max(-1, discussion.marker.paragraph)] ?? discussion.marker,
+                comments: discussion.comments
+            )
+        }
+        return ParagraphDiscussion.normalized(relabeled)
+    }
+
     /// PF-01：繁体等转换后文本单独的缓存 key，与简体原文严格隔离。
     /// convert 为空时 key 与原来完全一致，老缓存继续有效。
     private static func chapterParts(bookUrl: String, index: Int, convert: String) -> [String] {
@@ -273,6 +564,16 @@ enum ReaderCache {
         // 写穿内存：随后同章的读直接命中，不用等磁盘落盘。
         rememberKey(chapterKey(bookUrl: bookUrl, index: index, convert: convert), cost: text.utf8.count,
                     object: ChapterBox(title: title, text: text))
+        // 阶段 C：同步更新章包（空正文不覆盖包内已有正文）。
+        if !text.isEmpty {
+            let savedAt = Date().timeIntervalSince1970
+            updatePack(bookUrl: bookUrl, index: index) { pack in
+                pack.title = title
+                pack.text = text
+                pack.convert = convert
+                pack.chapterSavedAt = savedAt
+            }
+        }
         ioQueue.async {
             ensureFolder()
             let target = file(chapterParts(bookUrl: bookUrl, index: index, convert: convert))
@@ -368,6 +669,14 @@ enum ReaderCache {
         if let box = memoryCache.object(forKey: key as NSString) as? ChapterBox {
             return (box.title, box.text)
         }
+        // 阶段 C：先查章包（Application Support，系统不清）；convert
+        // 变体不符不命中，回退旧文件按变体找。
+        if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
+           pack.convert == convert, let text = pack.text, !text.isEmpty {
+            let title = pack.title ?? ""
+            rememberKey(key, cost: text.utf8.count, object: ChapterBox(title: title, text: text))
+            return (title, text)
+        }
         let target = file(chapterParts(bookUrl: bookUrl, index: index, convert: convert))
         guard let data = try? Data(contentsOf: target),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -377,12 +686,31 @@ enum ReaderCache {
         // 绝不为等新文而挡住开读。
         let title = object["title"] as? String ?? ""
         rememberKey(key, cost: text.utf8.count, object: ChapterBox(title: title, text: text))
+        // 旧格式兼容迁移：读到旧文件顺手写包，下次走包路径。
+        let savedAt = object["savedAt"] as? TimeInterval
+        updatePack(bookUrl: bookUrl, index: index, seedFromDisk: false) { pack in
+            // 包内已有更新的同变体正文时不回退（并发 saveChapter 刚写过）。
+            if pack.convert == convert, let existing = pack.text, !existing.isEmpty,
+               (pack.chapterSavedAt ?? 0) > (savedAt ?? 0) {
+                return
+            }
+            pack.title = title
+            pack.text = text
+            pack.convert = convert
+            pack.chapterSavedAt = savedAt ?? pack.chapterSavedAt
+        }
         return (title, text)
     }
 
     /// 章节缓存的写入时间（秒）：用于判断盘上正文是否过期、要不要后台静默刷新。
     /// 读不到时间戳时返回 nil（视为不旧，不触发刷新）。
     static func chapterCacheSavedAt(bookUrl: String, index: Int, convert: String = "") -> TimeInterval? {
+        // 阶段 C：包内正文时间优先（与 loadChapter 命中口径一致）。
+        if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
+           pack.convert == convert, pack.text?.isEmpty == false,
+           let savedAt = pack.chapterSavedAt {
+            return savedAt
+        }
         let target = file(chapterParts(bookUrl: bookUrl, index: index, convert: convert))
         guard let data = try? Data(contentsOf: target),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -393,13 +721,21 @@ enum ReaderCache {
         return nil
     }
 
-    /// PF-18：空结果也写缓存（带时间戳，见 dpEmptyTTL），下次进章命中
-    /// 新鲜空缓存时直接跳过网络；TTL 到期后由调用方静默刷新。
+    /// 段评落缓存。阶段 A 合并规则：空永不覆盖非空——已有非空缓存时
+    /// 空写入直接丢弃（不写盘、不更新内存、不动章包）；非空写入与旧
+    /// 按段取并集、条数取大（见 mergedMarkers），刷新返回变少也不丢卡。
+    /// 从未有过非空的章照旧写空条目（dpEmptyTTL 300 秒内跳过网络）。
     /// key/payload 带来源身份与算法版本，本地/后端/切源后互不串味。
     static func saveDP(bookUrl: String, index: Int, markers rawMarkers: [DpMarker],
                        cards rawCards: [DpCard], identity: String) {
-        let markers = DpMarker.normalized(rawMarkers)
-        let cards = DpCard.normalized(rawCards)
+        let newMarkers = DpMarker.normalized(rawMarkers)
+        let newCards = DpCard.normalized(rawCards)
+        let existing = loadDP(bookUrl: bookUrl, index: index, identity: identity)
+        if newMarkers.isEmpty && newCards.isEmpty, let existing, !existing.isEmpty {
+            return
+        }
+        let markers = existing.map { mergedMarkers(old: $0.markers, new: newMarkers) } ?? newMarkers
+        let cards = existing.map { DpCard.normalized($0.cards + newCards) } ?? newCards
         let savedAt = Date().timeIntervalSince1970
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)
@@ -407,6 +743,14 @@ enum ReaderCache {
         rememberKey(dpKey(bookUrl: bookUrl, index: index, identity: identity),
                     cost: markers.count * 64 + cards.count * 256,
                     object: DPBox(entry))
+        // 阶段 C：同步更新章包（identity 变了先剥旧 identity 的热评）。
+        updatePack(bookUrl: bookUrl, index: index) { pack in
+            if pack.identity != identity { stripPackDiscussions(&pack) }
+            pack.identity = identity
+            pack.markers = markers
+            pack.cards = cards.map { ChapterPackCard(paragraph: $0.paragraph, src: $0.src, alt: $0.alt) }
+            pack.dpSavedAt = savedAt
+        }
         ioQueue.async {
             guard generationStore.isCurrent(generation, scope: scope) else { return }
             ensureFolder()
@@ -433,6 +777,19 @@ enum ReaderCache {
            box.entry.identity == identity {
             return box.entry
         }
+        // 阶段 C：先查章包（identity 匹配且段评部分已写入才命中）。
+        if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
+           pack.identity == identity, let dpSavedAt = pack.dpSavedAt {
+            let entry = DPCacheEntry(
+                markers: DpMarker.normalized(pack.markers ?? []),
+                cards: DpCard.normalized(pack.dpCards),
+                savedAt: dpSavedAt,
+                identity: identity
+            )
+            rememberKey(key, cost: entry.markers.count * 64 + entry.cards.count * 256,
+                        object: DPBox(entry))
+            return entry
+        }
         let target = file([commentCacheVersion, identity, bookUrl, "dp", String(index)])
         guard let data = try? Data(contentsOf: target),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -452,12 +809,28 @@ enum ReaderCache {
         )
         rememberKey(key, cost: entry.markers.count * 64 + entry.cards.count * 256,
                     object: DPBox(entry))
+        // 旧格式兼容迁移：读到旧文件顺手写包（空条目也迁，保留
+        // dpEmptyTTL 语义）；包内已有同 identity 更新段评时不回退。
+        updatePack(bookUrl: bookUrl, index: index, seedFromDisk: false) { pack in
+            if pack.identity == identity, (pack.dpSavedAt ?? 0) > savedAt { return }
+            if pack.identity != identity { stripPackDiscussions(&pack) }
+            pack.identity = identity
+            pack.markers = entry.markers
+            pack.cards = entry.cards.map {
+                ChapterPackCard(paragraph: $0.paragraph, src: $0.src, alt: $0.alt)
+            }
+            pack.dpSavedAt = savedAt
+        }
         return entry
     }
 
     static func clearDP(bookUrl: String, index: Int, identity: String) {
         generationStore.bump(generationScope(bookUrl: bookUrl, identity: identity))
         forgetKey(dpKey(bookUrl: bookUrl, index: index, identity: identity))
+        // 阶段 C：同步剥包内段评（identity 不符的包不动）。
+        updatePack(bookUrl: bookUrl, index: index) { pack in
+            if pack.identity == identity { stripPackDP(&pack) }
+        }
         let target = file([commentCacheVersion, identity, bookUrl, "dp", String(index)])
         ioQueue.async {
             let size = fileSize(at: target)
@@ -479,6 +852,17 @@ enum ReaderCache {
             forgetKey(dpKey(bookUrl: bookUrl, index: index, identity: identity))
             forgetKey(discussionsKey(bookUrl: bookUrl, index: index, identity: identity))
             forgetKeys(withPrefix: "panel|\(commentCacheVersion)|\(identity)|\(bookUrl)|\(index)|")
+        }
+        // 阶段 C：同步剥章包——正文恒剥（与旧文件口径一致）；评论只在
+        // identity 给出且匹配时剥，包变空由 updatePack 删盘。
+        updatePack(bookUrl: bookUrl, index: index) { pack in
+            pack.title = nil
+            pack.text = nil
+            pack.convert = ""
+            pack.chapterSavedAt = nil
+            if !identity.isEmpty && pack.identity == identity {
+                stripPackComments(&pack)
+            }
         }
         let suffix = String(index)
         let chapterTarget = file([bookUrl, "chapter", suffix])
@@ -514,8 +898,51 @@ enum ReaderCache {
         forgetKeys(withPrefix: "comments|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
         forgetKeys(withPrefix: "panel|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
         forgetKeys(withPrefix: "raw|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
+        // 阶段 C：LRU 里该书该 identity 的包同步剥评论字段并落盘；
+        // 不在 LRU 的包文件由 io 队列扫盘剥（保序在先前包写之后）。
+        let stripped = packStore.updateMatching(
+            { $0.bookUrl == bookUrl && $0.identity == identity },
+            { stripPackComments(&$0) }
+        )
+        for (key, pack) in stripped {
+            if let pack {
+                persistPack(pack)
+            } else {
+                // key 形如 pack|<bookUrl>|<index>，index 在最后一段。
+                if let index = Int(key.split(separator: "|").last ?? "") {
+                    deletePackFile(bookUrl: bookUrl, index: index)
+                }
+            }
+        }
         ioQueue.async {
             removeCommentFiles(bookUrl: bookUrl, identity: identity, index: nil)
+            stripPackCommentFiles(bookUrl: bookUrl, identity: identity)
+        }
+    }
+
+    /// 扫盘剥掉该书该 identity 的包内评论（不在 LRU 的包）；
+    /// LRU 里已有该章包时以 LRU 为准（已同步剥过/或清理后新写），跳过。
+    /// 只在 ioQueue 上调用，与包写串行保序。字节增量逐文件报 AppCache。
+    private static func stripPackCommentFiles(bookUrl: String, identity: String) {
+        guard let names = try? FileManager.default.contentsOfDirectory(
+            at: packRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return }
+        for url in names where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  var pack = try? JSONDecoder().decode(ChapterPack.self, from: data),
+                  pack.bookUrl == bookUrl, pack.identity == identity,
+                  packStore.get(packKey(bookUrl: pack.bookUrl, index: pack.index)) == nil
+            else { continue }
+            stripPackComments(&pack)
+            pack.savedAt = Date().timeIntervalSince1970
+            pack.refreshComplete()
+            let oldSize = fileSize(at: url)
+            if pack.hasContent, let encoded = try? JSONEncoder().encode(pack) {
+                try? encoded.write(to: url, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: url)
+            }
+            noteFileSizeChanged(at: url, oldSize: oldSize)
         }
     }
 
@@ -558,29 +985,59 @@ enum ReaderCache {
     }
 
     /// 热评/本章说内容落本机缓存。partial 结果也保存以便先展示，
-    /// 但 complete=false 且 isFresh 恒为 false，下次进章必须重试补齐。
+    /// 但 complete=false 且 isFresh 为 false，下次进章后台补齐。
+    /// 阶段 A 合并规则：空永不覆盖非空（已有非空时空写入直接丢弃，
+    /// 不写盘不更新内存不动章包）；非空与旧按段并集、评论去重合并，
+    /// 批量失败/部分失败返回变少也不丢已展示的卡。complete 只在
+    /// 本次完整、或旧条目同指纹且完整时为 true。
     static func saveDiscussions(bookUrl: String, index: Int,
                                 discussions rawDiscussions: [ParagraphDiscussion],
                                 identity: String, markerFingerprint: String,
                                 complete: Bool, failedParagraphs: [Int] = []) {
-        let discussions = ParagraphDiscussion.normalized(rawDiscussions)
+        let newDiscussions = ParagraphDiscussion.normalized(rawDiscussions)
+        let existing = loadDiscussions(bookUrl: bookUrl, index: index, identity: identity)
+        if newDiscussions.isEmpty, let existing, !existing.discussions.isEmpty {
+            return
+        }
+        let discussions = existing.map {
+            mergedDiscussions(old: $0.discussions, new: newDiscussions)
+        } ?? newDiscussions
+        let mergedComplete = complete
+            || (existing?.complete == true && existing?.markerFingerprint == markerFingerprint)
+        let mergedFailed: [Int]
+        if mergedComplete {
+            mergedFailed = []
+        } else {
+            let covered = Set((existing?.discussions ?? []).map { $0.marker.paragraph })
+            mergedFailed = Array(Set(failedParagraphs).subtracting(covered)).sorted()
+        }
         let savedAt = Date().timeIntervalSince1970
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)
         let entry = DiscussionsCacheEntry(
             discussions: discussions, savedAt: savedAt, identity: identity,
-            markerFingerprint: markerFingerprint, complete: complete,
-            failedParagraphs: Array(Set(failedParagraphs)).sorted()
+            markerFingerprint: markerFingerprint, complete: mergedComplete,
+            failedParagraphs: mergedFailed
         )
         rememberKey(discussionsKey(bookUrl: bookUrl, index: index, identity: identity),
                     cost: discussions.count * 512, object: DiscussionsBox(entry))
+        // 阶段 C：同步更新章包（identity 变了先剥旧 identity 的段评）。
+        updatePack(bookUrl: bookUrl, index: index) { pack in
+            if pack.identity != identity { stripPackDP(&pack) }
+            pack.identity = identity
+            pack.discussions = discussions
+            pack.discussionsSavedAt = savedAt
+            pack.markerFingerprint = markerFingerprint
+            pack.discussionsComplete = mergedComplete
+            pack.failedParagraphs = mergedFailed
+        }
         ioQueue.async {
             guard generationStore.isCurrent(generation, scope: scope) else { return }
             ensureFolder()
             let payload = DiscussionsPayload(
                 bookUrl: bookUrl, discussions: discussions, savedAt: savedAt,
                 identity: identity, version: commentCacheVersion,
-                markerFingerprint: markerFingerprint, complete: complete,
+                markerFingerprint: markerFingerprint, complete: mergedComplete,
                 failedParagraphs: entry.failedParagraphs
             )
             guard let data = try? JSONEncoder().encode(payload) else { return }
@@ -597,6 +1054,22 @@ enum ReaderCache {
         if let box = memoryCache.object(forKey: key as NSString) as? DiscussionsBox,
            box.entry.identity == identity {
             return box.entry
+        }
+        // 阶段 C：先查章包（identity 匹配且热评部分已写入才命中）。
+        if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
+           pack.identity == identity, let discussionsSavedAt = pack.discussionsSavedAt,
+           let fingerprint = pack.markerFingerprint {
+            let entry = DiscussionsCacheEntry(
+                discussions: ParagraphDiscussion.normalized(pack.discussions ?? []),
+                savedAt: discussionsSavedAt,
+                identity: identity,
+                markerFingerprint: fingerprint,
+                complete: pack.discussionsComplete,
+                failedParagraphs: pack.failedParagraphs
+            )
+            rememberKey(key, cost: entry.discussions.count * 512,
+                        object: DiscussionsBox(entry))
+            return entry
         }
         let target = file([commentCacheVersion, identity, bookUrl, "comments", String(index)])
         guard let data = try? Data(contentsOf: target),
@@ -615,6 +1088,18 @@ enum ReaderCache {
         )
         rememberKey(key, cost: entry.discussions.count * 512,
                     object: DiscussionsBox(entry))
+        // 旧格式兼容迁移：读到旧文件顺手写包；包内已有同 identity
+        // 更新热评时不回退。
+        updatePack(bookUrl: bookUrl, index: index, seedFromDisk: false) { pack in
+            if pack.identity == identity, (pack.discussionsSavedAt ?? 0) > entry.savedAt { return }
+            if pack.identity != identity { stripPackDP(&pack) }
+            pack.identity = identity
+            pack.discussions = entry.discussions
+            pack.discussionsSavedAt = entry.savedAt
+            pack.markerFingerprint = entry.markerFingerprint
+            pack.discussionsComplete = entry.complete
+            pack.failedParagraphs = entry.failedParagraphs
+        }
         return entry
     }
 
@@ -845,23 +1330,26 @@ enum ReaderCache {
                   let list = try? JSONDecoder().decode([Chapter].self, from: data) else { return [] }
             return Set(list.map { $0.title })
         }()
-        guard let names = try? FileManager.default.contentsOfDirectory(
-            at: root,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else { return false }
-        for url in names {
-            // PF-19：卡片原图是 .png，不参与 JSON 缓存扫描。
-            guard url.pathExtension == "json" else { continue }
-            guard let data = try? Data(contentsOf: url),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            if let owner = object["bookUrl"] as? String, owner == bookUrl {
-                return true
-            }
-            if object["bookUrl"] == nil,
-               let title = object["title"] as? String,
-               tocTitles.contains(title) {
-                return true
+        // 阶段 C：旧 Caches 目录 + 章包目录都扫（包 JSON 带 bookUrl）。
+        for directory in [root, packRoot] {
+            guard let names = try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for url in names {
+                // PF-19：卡片原图是 .png，不参与 JSON 缓存扫描。
+                guard url.pathExtension == "json" else { continue }
+                guard let data = try? Data(contentsOf: url),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let owner = object["bookUrl"] as? String, owner == bookUrl {
+                    return true
+                }
+                if object["bookUrl"] == nil,
+                   let title = object["title"] as? String,
+                   tocTitles.contains(title) {
+                    return true
+                }
             }
         }
         return false
@@ -878,27 +1366,39 @@ enum ReaderCache {
             return Set(list.map { $0.title })
         }()
         forgetKeys(forBook: bookUrl)
+        // 阶段 C：该书章包 LRU 一并清（排队包写已被 bumpAll 代次失效）。
+        _ = packStore.updateMatching({ $0.bookUrl == bookUrl }, { pack in
+            pack.title = nil
+            pack.text = nil
+            stripPackComments(&pack)
+        })
         noteBookCountsCleared(bookUrl: bookUrl)
         clearTOC(bookUrl: bookUrl)
-        guard let names = try? FileManager.default.contentsOfDirectory(
-            at: root,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else { return false }
         // 旧版本缓存没有 bookUrl；用目录里的章节标题认领旧正文缓存。
+        // 阶段 C：章包目录同扫（包 JSON 带 bookUrl，按 owner 删）。
         var removedBytes = 0
-        for url in names {
-            // PF-19：卡片原图是 .png，不参与 JSON 缓存扫描。
-            guard url.pathExtension == "json" else { continue }
-            guard let data = try? Data(contentsOf: url),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            let owner = object["bookUrl"] as? String
-            let title = object["title"] as? String
-            if owner == bookUrl || (owner == nil && title != nil && tocTitles.contains(title!)) {
-                removedBytes += data.count
-                try? FileManager.default.removeItem(at: url)
+        var scannedAny = false
+        for directory in [root, packRoot] {
+            guard let names = try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            scannedAny = true
+            for url in names {
+                // PF-19：卡片原图是 .png，不参与 JSON 缓存扫描。
+                guard url.pathExtension == "json" else { continue }
+                guard let data = try? Data(contentsOf: url),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                let owner = object["bookUrl"] as? String
+                let title = object["title"] as? String
+                if owner == bookUrl || (owner == nil && title != nil && tocTitles.contains(title!)) {
+                    removedBytes += data.count
+                    try? FileManager.default.removeItem(at: url)
+                }
             }
         }
+        guard scannedAny else { return false }
         if removedBytes > 0 { AppCache.noteReaderBytesChanged(by: -Int64(removedBytes)) }
         return !containsCache(bookUrl: bookUrl)
     }
@@ -954,9 +1454,12 @@ enum ReaderCache {
     static func clear() {
         generationStore.bumpAll()
         forgetAllMemory()
+        // 阶段 C：章包 LRU + Application Support 包目录一并清。
+        packStore.removeAll()
         invalidateCountsIndex()
         AppCache.resetReaderBytesCache()
         try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: packRoot)
     }
 
     // MARK: - PF-15 chapterCounts 内存缓存 + 轻量索引
@@ -1044,11 +1547,12 @@ enum ReaderCache {
     }
 
     private static func scanChapterCounts() -> [String: Int] {
-        guard let names = try? FileManager.default.contentsOfDirectory(
+        // root 不存在（Caches 被系统清）时仍要扫章包兜底计数。
+        let names = (try? FileManager.default.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ) else { return [:] }
+        )) ?? []
         var counts: [String: Int] = [:]
         for url in names {
             // PF-19：卡片原图是 .png，不参与 JSON 缓存扫描。
@@ -1058,6 +1562,21 @@ enum ReaderCache {
                   let owner = object["bookUrl"] as? String,
                   object["text"] is String else { continue }
             counts[owner, default: 0] += 1
+        }
+        // 阶段 C：章包与旧文件双写同一章，取大不相加；Caches 被系统
+        // 清掉后旧文件为 0、包内正文章数兜底，计数不归零。
+        var packChapters: [String: Set<Int>] = [:]
+        let packNames = (try? FileManager.default.contentsOfDirectory(
+            at: packRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        )) ?? []
+        for url in packNames where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let pack = try? JSONDecoder().decode(ChapterPack.self, from: data),
+                  pack.text?.isEmpty == false else { continue }
+            packChapters[pack.bookUrl, default: []].insert(pack.index)
+        }
+        for (bookUrl, indices) in packChapters {
+            counts[bookUrl] = max(counts[bookUrl] ?? 0, indices.count)
         }
         return counts
     }
@@ -1069,11 +1588,15 @@ enum ReaderCache {
     }
 
     static func files() -> [FileInfo] {
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: root,
-            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
+        // 阶段 C：旧 Caches 目录 + 章包目录合并统计，包字节进
+        // readerBytes/AppCache 总量，超限 evictOldest 可逐出最旧包。
+        let urls = [root, packRoot].flatMap { directory in
+            (try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+        }
         return urls.compactMap { url in
             guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
                   let size = values.fileSize else { return nil }

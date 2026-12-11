@@ -276,77 +276,71 @@ struct ReaderDisplayPanel: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            // 1.9.133（第 12 条，B 方案）：sheetFill 实色打底，玻璃留在上面——
-            // 面板底 ≈ 当前草稿主题的 sheetFill（牛皮纸下是浅牛皮纸），不再被
-            // 无 tint 玻璃漂白灰黄；卡片再叠 glassTint（见 section）。
-            palette.sheetFill.ignoresSafeArea()
-            PanghuGlassBackground()
-
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 22) {
-                    if showsHeader { header }
-                    section("快速排版") { quickLayout }
-                    section("阅读背景") { backgroundPicker }
-                    // 1.9.100（第 15 条第一刀）：自定义主题单独放“我的主题”区，
-                    // 不进上面 19 套成品列表；只改阅读器，不改书架/我的页。
-                    // sheet / fileImporter / alert 挂在这一层：ZStack 上已有字体
-                    // 选择的 sheet 与 alert，同一层再挂一份会被顶掉。
-                    section("我的主题") { myThemesSection }
-                        .sheet(isPresented: Binding(
-                            get: { editingThemeID != nil },
-                            set: { if !$0 { editingThemeID = nil } }
-                        )) {
-                            if let editingThemeID {
-                                CustomThemeEditorView(themeID: editingThemeID, themeRaw: $themeRaw)
-                            }
-                        }
-                        .fileImporter(isPresented: $showThemeImport, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
-                            switch result {
-                            case .success(let urls):
-                                guard let url = urls.first else { return }
-                                let accessGranted = url.startAccessingSecurityScopedResource()
-                                defer { if accessGranted { url.stopAccessingSecurityScopedResource() } }
-                                guard let data = try? Data(contentsOf: url) else {
-                                    themeImportError = "文件读不出来"
-                                    return
-                                }
-                                switch customThemes.importData(data) {
-                                case .success(let theme):
-                                    // 导入后直接打开编辑器：看一眼名字和颜色，确认它进来了。
-                                    editingThemeID = theme.id
-                                case .failure(let error):
-                                    themeImportError = error.localizedDescription
-                                }
-                            case .failure:
-                                break // 用户取消，不提示。
-                            }
-                        }
-                        .alert("导入主题失败", isPresented: Binding(
-                            get: { themeImportError != nil },
-                            set: { if !$0 { themeImportError = nil } }
-                        )) {
-                            Button("好", role: .cancel) {}
-                        } message: {
-                            Text(themeImportError ?? "")
-                        }
-                    section("字体与文字") { textControls }
-                    if showsTypographyExtras {
-                        section("标题") { titleControls }
-                        section("简繁") { convertPicker }
-                        section("阅读状态显示") { hudControls }
+        // 阶段 B：与设置面板共用 ReaderSheetScaffold（sheetFill 实底、
+        // artFill 实色卡、accent 胶囊「保存」、Dynamic Type 上限）。
+        // 原整面玻璃底 + glassTint 玻璃卡三层同色叠加，卡片与底糊成
+        // 一片、背景缩略图被玻璃提亮漂白，一并撤掉。
+        ReaderSheetScaffold(
+            title: "外观",
+            palette: palette,
+            showsHeader: showsHeader,
+            actionTitle: "保存",
+            action: { save(); dismiss() }
+        ) {
+            ReaderSheetSection(title: "快速排版", palette: palette) { quickLayout }
+            ReaderSheetSection(title: "阅读背景", palette: palette) { backgroundPicker }
+            // 1.9.100（第 15 条第一刀）：自定义主题单独放“我的主题”区，
+            // 不进上面 19 套成品列表；只改阅读器，不改书架/我的页。
+            // sheet / fileImporter / alert 挂在这一层：面板根上已有字体
+            // 选择的 sheet 与 alert，同一层再挂一份会被顶掉。
+            ReaderSheetSection(title: "我的主题", palette: palette) { myThemesSection }
+                .sheet(isPresented: Binding(
+                    get: { editingThemeID != nil },
+                    set: { if !$0 { editingThemeID = nil } }
+                )) {
+                    if let editingThemeID {
+                        CustomThemeEditorView(themeID: editingThemeID, themeRaw: $themeRaw)
                     }
-                    section("加载动画") { loadingControls }
-                    section("翻页动画") { turnPicker }
-                    section("正文边距") { marginControls }
-                    section("一键预设") { presets }
                 }
-                .padding(.horizontal, 18)
-                // 独立页藏了自绘 header（showsHeader false），顶上补 18pt，
-                // 与原来 header 自带的 padding top 齐平，不贴导航栏。
-                .padding(.top, showsHeader ? 0 : 18)
-                .padding(.bottom, 34)
+                .fileImporter(isPresented: $showThemeImport, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+                    switch result {
+                    case .success(let urls):
+                        guard let url = urls.first else { return }
+                        let accessGranted = url.startAccessingSecurityScopedResource()
+                        defer { if accessGranted { url.stopAccessingSecurityScopedResource() } }
+                        guard let data = try? Data(contentsOf: url) else {
+                            themeImportError = "文件读不出来"
+                            return
+                        }
+                        switch customThemes.importData(data) {
+                        case .success(let theme):
+                            // 导入后直接打开编辑器：看一眼名字和颜色，确认它进来了。
+                            editingThemeID = theme.id
+                        case .failure(let error):
+                            themeImportError = error.localizedDescription
+                        }
+                    case .failure:
+                        break // 用户取消，不提示。
+                    }
+                }
+                .alert("导入主题失败", isPresented: Binding(
+                    get: { themeImportError != nil },
+                    set: { if !$0 { themeImportError = nil } }
+                )) {
+                    Button("好", role: .cancel) {}
+                } message: {
+                    Text(themeImportError ?? "")
+                }
+            ReaderSheetSection(title: "字体与文字", palette: palette) { textControls }
+            if showsTypographyExtras {
+                ReaderSheetSection(title: "标题", palette: palette) { titleControls }
+                ReaderSheetSection(title: "简繁", palette: palette) { convertPicker }
+                ReaderSheetSection(title: "阅读状态显示", palette: palette) { hudControls }
             }
+            ReaderSheetSection(title: "加载动画", palette: palette) { loadingControls }
+            ReaderSheetSection(title: "翻页动画", palette: palette) { turnPicker }
+            ReaderSheetSection(title: "正文边距", palette: palette) { marginControls }
+            ReaderSheetSection(title: "一键预设", palette: palette) { presets }
         }
         .onAppear {
             customFonts = CustomFontStore.customFonts()
@@ -396,36 +390,6 @@ struct ReaderDisplayPanel: View {
         }
     }
 
-    private var header: some View {
-        ZStack {
-            Text("外观")
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.primary)
-            HStack {
-                Spacer()
-                Button("保存") { save(); dismiss() }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 9)
-                    .background(Color.primary.opacity(0.08), in: Capsule())
-            }
-        }
-        .padding(.top, 18)
-    }
-
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 4)
-            content()
-                .padding(16)
-                .panghuGlass(cornerRadius: 26, tint: palette.glassTint)
-        }
-    }
-
     private var quickLayout: some View {
         VStack(spacing: 14) {
             HStack {
@@ -433,30 +397,32 @@ struct ReaderDisplayPanel: View {
                     Image(systemName: "textformat.size.smaller")
                         .font(.system(size: 19, weight: .medium))
                         .frame(width: 54, height: 54)
-                        .background(Color.primary.opacity(0.08), in: Circle())
+                        .background(palette.sheetFill, in: Circle())
+                        .overlay(Circle().strokeBorder(palette.text.opacity(0.08), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 Spacer()
                 VStack(spacing: 2) {
-                    Text("字号").font(.caption2).foregroundStyle(.secondary)
+                    Text("字号").font(.caption2).foregroundStyle(palette.secondaryText)
                     Text("\(Int(fontSize))").font(.system(size: 23, weight: .semibold)).monospacedDigit()
                 }
-                .foregroundStyle(.primary)
+                .foregroundStyle(palette.text)
                 Spacer()
                 Button { fontSize = min(40, fontSize + 1) } label: {
                     Image(systemName: "textformat.size.larger")
                         .font(.system(size: 19, weight: .medium))
                         .frame(width: 54, height: 54)
-                        .background(Color.primary.opacity(0.08), in: Circle())
+                        .background(palette.sheetFill, in: Circle())
+                        .overlay(Circle().strokeBorder(palette.text.opacity(0.08), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
             }
-            .foregroundStyle(.primary)
+            .foregroundStyle(palette.text)
 
-            Divider().overlay(Color.primary.opacity(0.08))
+            Divider().overlay(palette.text.opacity(0.08))
 
             HStack {
-                Text("行距").font(.subheadline).foregroundStyle(.secondary)
+                Text("行距").font(.subheadline).foregroundStyle(palette.secondaryText)
                 Spacer()
                 HStack(spacing: 6) {
                     quickPreset("紧凑", value: 1.5)
@@ -465,7 +431,7 @@ struct ReaderDisplayPanel: View {
                 }
             }
 
-            Divider().overlay(Color.primary.opacity(0.08))
+            Divider().overlay(palette.text.opacity(0.08))
 
             // 两端对齐在滚动与翻页模式下都生效（TH-M9，TH-H3 已修好渲染映射）：
             // 滚动模式用 UILabel 的 .justified，翻页模式走分页器的 alignment，
@@ -473,9 +439,9 @@ struct ReaderDisplayPanel: View {
             Toggle(isOn: justified) {
                 Text("两端对齐")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             }
-            .tint(Color(red: 0.32, green: 0.78, blue: 0.38))
+            // 开关 tint 走 scaffold 的 palette.accent，与设置面板一致。
         }
     }
 
@@ -484,21 +450,40 @@ struct ReaderDisplayPanel: View {
         return Button {
             withAnimation(.easeInOut(duration: 0.15)) { lineHeight = value }
         } label: {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(active ? Color.primary.opacity(0.18) : Color.primary.opacity(0.05), in: Capsule())
+            // 阶段 B：选中态一律 accent 描边 + 勾，不用灰度差。
+            HStack(spacing: 3) {
+                if active {
+                    Image(systemName: "checkmark")
+                        .font(.caption2.weight(.bold))
+                }
+                Text(title)
+                    .font(.caption.weight(.medium))
+            }
+            .foregroundStyle(active ? palette.accent : palette.text)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(active ? palette.accent.opacity(0.12) : palette.sheetFill, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(
+                    active ? palette.accent : palette.text.opacity(0.08),
+                    lineWidth: active ? 1.5 : 1
+                )
+            }
         }
         .buttonStyle(.plain)
     }
 
     private var backgroundPicker: some View {
         VStack(spacing: 12) {
+            // 阶段 B：缩略图 46×60、横向滚动出血到卡片边缘（负 padding
+            // 抵掉卡片 16 内边距，内容再补 16 对齐），第 6 张完整可见、
+            // 第 7 张露一截并在右缘渐隐，明确可滚，不再被卡片切半截。
+            // 缩略图本体不叠玻璃/opacity（原整面玻璃 + 玻璃卡把山水等
+            // 浅图提亮漂白），原图原色显示；选中态 accent 描边 + 勾徽标。
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     ForEach(backgrounds) { theme in
+                        let selected = themeRaw == theme.rawValue && !customBackground
                         Button {
                             withAnimation(.easeInOut(duration: 0.15)) {
                                 themeRaw = theme.rawValue
@@ -508,89 +493,159 @@ struct ReaderDisplayPanel: View {
                             ZStack(alignment: .topTrailing) {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .fill(theme.background)
-                                    // TH-L8：缩略图定宽 52×68，不再由布局推导；
+                                    // TH-L8：缩略图定宽，不再由布局推导；
                                     // 与正文同一拉伸策略：竖屏主题图拉伸满铺，
                                     // 山水与正文一样用 aspectFill 裁切（TH-H4/TH-H5 定策）。
-                                    .frame(width: 52, height: 68)
+                                    .frame(width: 46, height: 60)
                                     .overlay {
                                         if let imageName = theme.backgroundImage {
                                             if theme == .landscape {
                                                 Image(imageName)
                                                     .resizable()
                                                     .scaledToFill()
-                                                    .frame(width: 52, height: 68)
+                                                    .frame(width: 46, height: 60)
                                                     .clipped()
                                             } else {
                                                 Image(imageName)
                                                     .resizable()
-                                                    .frame(width: 52, height: 68)
+                                                    .frame(width: 46, height: 60)
                                             }
                                         }
                                     }
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.10)))
-                                if themeRaw == theme.rawValue {
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(
+                                                selected ? palette.accent : palette.text.opacity(0.14),
+                                                lineWidth: selected ? 2 : 1
+                                            )
+                                    }
+                                if selected {
                                     Image(systemName: "checkmark")
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(theme.text)
-                                        .padding(6)
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(palette.onAccent)
+                                        .frame(width: 18, height: 18)
+                                        .background(palette.accent, in: Circle())
+                                        .padding(4)
                                 }
                                 Text(theme.name)
                                     .font(.caption2)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.7)
                                     .foregroundStyle(theme.text)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                                    .padding(6)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(theme.background.opacity(0.78), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                                    .padding(4)
                             }
+                            .frame(width: 46, height: 60)
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.leading, 16)
+                // 尾部留 28：滚到底时右缘渐隐只盖留白，不糊最后一张。
+                .padding(.trailing, 28)
+                .padding(.vertical, 2)
+            }
+            .padding(.horizontal, -16)
+            .overlay(alignment: .trailing) {
+                // 右缘渐隐：提示还能横滚（渐隐到卡片 artFill，不遮挡点按）。
+                LinearGradient(
+                    colors: [palette.artFill.opacity(0), palette.artFill],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 28)
+                .allowsHitTesting(false)
             }
 
+            // 自定义格与上传/移除按钮同高同皮（sheetFill 底 + 描边），
+            // 同一视觉层级；无图时不再整格 opacity 变灰像禁用态，
+            // 只禁点按（allowsHitTesting），样子保持正常。
             HStack(spacing: 10) {
                 Button {
                     customBackground = true
                 } label: {
-                    ZStack(alignment: .bottomLeading) {
+                    ZStack(alignment: .topTrailing) {
                         if let image = customBackgrounds.image {
                             Image(uiImage: image)
                                 .resizable()
                                 .scaledToFill()
                                 .frame(width: 62, height: 46)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         } else {
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(Color.primary.opacity(0.06))
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.sheetFill)
                                 .frame(width: 62, height: 46)
-                                .overlay(Image(systemName: "photo").foregroundStyle(.secondary))
+                                .overlay {
+                                    Image(systemName: "photo")
+                                        .foregroundStyle(palette.secondaryText)
+                                }
+                        }
+                        if customBackground {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(palette.onAccent)
+                                .frame(width: 18, height: 18)
+                                .background(palette.accent, in: Circle())
+                                .padding(4)
                         }
                         Text("自定义")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.primary)
+                            .font(.caption2)
+                            .foregroundStyle(palette.text)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(palette.sheetFill.opacity(0.85), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                             .padding(4)
                     }
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(customBackground ? Color.primary : Color.clear, lineWidth: 2))
+                    .frame(width: 62, height: 46)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(
+                                customBackground ? palette.accent : palette.text.opacity(0.14),
+                                lineWidth: customBackground ? 2 : 1
+                            )
+                    }
                 }
                 .buttonStyle(.plain)
-                // 无图时禁用（TH-M4）：没上传过图点它会亮起选中态、实际仍显示主题背景，
+                // 无图时禁点按（TH-M4）：没上传过图点它会亮起选中态、实际仍显示主题背景，
                 // 且错误状态会持久化；上传请走旁边的「从相册上传」。
-                .disabled(customBackgrounds.image == nil)
-                .opacity(customBackgrounds.image == nil ? 0.55 : 1)
+                .allowsHitTesting(customBackgrounds.image != nil)
 
                 PhotosPicker(selection: $photoItem, matching: .images) {
                     Label("从相册上传", systemImage: "photo.badge.plus")
                         .font(.caption)
+                        .foregroundStyle(palette.text)
+                        .padding(.horizontal, 14)
+                        .frame(height: 46)
+                        .background(palette.sheetFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(palette.text.opacity(0.14), lineWidth: 1)
+                        }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
                 // customBackground 为真但无图，是修前误点占位留下的脏状态，也允许移除以清除。
                 if customBackgrounds.image != nil || customBackground {
-                    Button("移除", role: .destructive) {
+                    Button(role: .destructive) {
                         customBackgrounds.remove()
                         customBackground = false
+                    } label: {
+                        Text("移除")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 14)
+                            .frame(height: 46)
+                            .background(palette.sheetFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(palette.text.opacity(0.14), lineWidth: 1)
+                            }
                     }
-                    .font(.caption)
+                    .buttonStyle(.plain)
                 }
                 Spacer()
             }
@@ -625,7 +680,7 @@ struct ReaderDisplayPanel: View {
             if customThemes.themes.isEmpty {
                 Text("还没有自定义主题：从成品主题复制一套，就能逐项改颜色。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondaryText)
             } else {
                 ForEach(customThemes.themes) { theme in
                     customThemeRow(theme)
@@ -642,15 +697,23 @@ struct ReaderDisplayPanel: View {
                 } label: {
                     Label("从成品主题复制", systemImage: "plus.square.on.square")
                         .font(.subheadline)
+                        .foregroundStyle(palette.text)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(palette.sheetFill, in: Capsule())
+                        .overlay { Capsule().strokeBorder(palette.text.opacity(0.14), lineWidth: 1) }
                 }
-                .buttonStyle(.bordered)
                 Button {
                     showThemeImport = true
                 } label: {
                     Label("导入…", systemImage: "square.and.arrow.down")
                         .font(.subheadline)
+                        .foregroundStyle(palette.text)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(palette.sheetFill, in: Capsule())
+                        .overlay { Capsule().strokeBorder(palette.text.opacity(0.14), lineWidth: 1) }
                 }
-                .buttonStyle(.bordered)
             }
         }
         // 删除确认挂在这一层：与 section 层的导入失败 alert 不在同一 view，
@@ -678,7 +741,7 @@ struct ReaderDisplayPanel: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(theme.backgroundColor)
                     .frame(width: 34, height: 34)
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.text.opacity(0.14)))
                 Text("文")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(theme.textColor)
@@ -692,20 +755,36 @@ struct ReaderDisplayPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(theme.name)
                         .font(.subheadline)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(palette.text)
                     Text("来自「\(ReaderTheme(rawValue: theme.sourceTheme)?.name ?? "成品主题")」\(isActive ? " · 使用中" : "")")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondaryText)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
+            if isActive {
+                Image(systemName: "checkmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(palette.accent)
+            }
             Button("编辑") { editingThemeID = theme.id }
                 .font(.subheadline)
             Button(role: .destructive) { themeToDelete = theme } label: {
                 Image(systemName: "trash")
+                    .foregroundStyle(.red)
             }
             .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(palette.sheetFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    isActive ? palette.accent : palette.text.opacity(0.08),
+                    lineWidth: isActive ? 1.5 : 1
+                )
         }
     }
 
@@ -741,7 +820,7 @@ struct ReaderDisplayPanel: View {
                     .pickerStyle(.menu)
                 }
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
                 // 1.9.97：导入字体文件（第 16 条）——ttf / otf / ttc，
                 // 导进来立刻切到它；删掉正用的字体时换回宋体。
                 HStack {
@@ -750,7 +829,7 @@ struct ReaderDisplayPanel: View {
                     Button("选择文件…") { showFontPicker = true }
                         .font(.subheadline)
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondaryText)
                 ForEach(customFonts, id: \.name) { font in
                     HStack {
                         Text(font.display).font(.subheadline)
@@ -761,6 +840,7 @@ struct ReaderDisplayPanel: View {
                             customFonts = CustomFontStore.customFonts()
                         } label: {
                             Image(systemName: "trash")
+                                .foregroundStyle(.red)
                         }
                         .buttonStyle(.plain)
                     }
@@ -778,12 +858,12 @@ struct ReaderDisplayPanel: View {
                 set: { paragraphSpacing = $0 / 2 }
             ), range: 0...4, display: String(format: "%.1f", paragraphSpacing * 2))
             HStack {
-                Text("首行缩进").font(.subheadline).foregroundStyle(.secondary)
+                Text("首行缩进").font(.subheadline).foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text("\(Int(firstLineIndent)) 字").font(.caption).foregroundStyle(.secondary)
+                Text("\(Int(firstLineIndent)) 字").font(.caption).foregroundStyle(palette.secondaryText)
             }
             Slider(value: $firstLineIndent, in: 0...2, step: 1)
-                .tint(.primary)
+                .tint(palette.accent)
         }
     }
 
@@ -792,13 +872,13 @@ struct ReaderDisplayPanel: View {
             HStack {
                 Text("标题字号倍数")
                 Spacer()
-                Text(String(format: "%.2f×", titleScale)).foregroundStyle(.secondary)
+                Text(String(format: "%.2f×", titleScale)).foregroundStyle(palette.secondaryText)
             }
             .font(.subheadline)
             Slider(value: $titleScale, in: 1.0...1.8, step: 0.05)
-                .tint(.primary)
+                .tint(palette.accent)
 
-            Divider().overlay(Color.primary.opacity(0.08))
+            Divider().overlay(palette.text.opacity(0.08))
 
             // 1.9.129：章节名显示开关与位置（1.9.95 恢复）——第 1 页大标题、
             // 其他页小章节名；关掉则只剩返回箭头，位置三档与页码 HUD 一致。
@@ -867,12 +947,12 @@ struct ReaderDisplayPanel: View {
     private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, display: String) -> some View {
         VStack(spacing: 6) {
             HStack {
-                Text(title).font(.subheadline).foregroundStyle(.secondary)
+                Text(title).font(.subheadline).foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text(display).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text(display).font(.caption).foregroundStyle(palette.secondaryText).monospacedDigit()
             }
             Slider(value: value, in: range)
-                .tint(.primary)
+                .tint(palette.accent)
         }
     }
 
@@ -884,21 +964,42 @@ struct ReaderDisplayPanel: View {
                     Button {
                         withAnimation(.easeInOut(duration: 0.15)) { turnMode = mode.id }
                     } label: {
+                        // 阶段 B：选中态 accent 描边 + 勾，不用灰度差。
                         VStack(spacing: 6) {
                             Image(systemName: mode.icon).font(.system(size: 19, weight: .medium))
                             Text(mode.title).font(.system(size: 10))
                         }
-                        .foregroundStyle(turnMode == mode.id ? Color.primary : Color.secondary)
+                        .foregroundStyle(turnMode == mode.id ? palette.accent : palette.secondaryText)
                         .frame(maxWidth: .infinity)
                         .frame(height: 58)
-                        .background(turnMode == mode.id ? Color.primary.opacity(0.18) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+                        .background(
+                            turnMode == mode.id ? palette.accent.opacity(0.12) : palette.sheetFill,
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(
+                                    turnMode == mode.id ? palette.accent : palette.text.opacity(0.08),
+                                    lineWidth: turnMode == mode.id ? 1.5 : 1
+                                )
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            if turnMode == mode.id {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(palette.onAccent)
+                                    .frame(width: 16, height: 16)
+                                    .background(palette.accent, in: Circle())
+                                    .padding(5)
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                 }
             }
             Text(turnModeHint)
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(palette.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -979,6 +1080,7 @@ struct ReaderDisplayPanel: View {
                 dismiss()
             }
             .font(.subheadline)
+            .foregroundStyle(.red)
             .padding(.top, 4)
             .opacity(showsTypographyExtras ? 1 : 0)
             .disabled(!showsTypographyExtras)
@@ -993,7 +1095,7 @@ struct ReaderDisplayPanel: View {
                 Image(systemName: "chevron.right").font(.caption2)
             }
             .font(.subheadline)
-            .foregroundStyle(.primary)
+            .foregroundStyle(palette.text)
             .padding(.vertical, 4)
         }
         .buttonStyle(.plain)
@@ -1034,15 +1136,34 @@ struct ReaderScreenPanel: View {
     @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Picker("屏幕方向", selection: $screenOrientation) {
-                        ForEach(ReaderOrientation.allCases) { option in
-                            Text(option.title).tag(option.rawValue)
+        // 阶段 B：弃系统 Form（白卡 + 黑开关，与外观两套皮），改与
+        // 外观面板共用 ReaderSheetScaffold + ReaderSheetSection 卡片：
+        // sheetFill 底、artFill 卡、accent 胶囊「完成」、开关/滑杆/
+        // 分段控件 tint 统一 palette.accent、Dynamic Type 上限 xxxLarge。
+        // 所有绑定与 AppStorage key 不变，只换容器与行排版。
+        ReaderSheetScaffold(
+            title: "设置",
+            palette: palette,
+            actionTitle: "完成",
+            action: { onApply(); dismiss() }
+        ) {
+            ReaderSheetSection(
+                title: "屏幕",
+                palette: palette,
+                footer: "屏幕方向、小横条与状态栏只在本阅读界面生效；打开「显示亮度调节」后可在阅读时拖左侧亮度条。"
+            ) {
+                VStack(spacing: 14) {
+                    HStack {
+                        Text("屏幕方向")
+                        Spacer()
+                        Picker("屏幕方向", selection: $screenOrientation) {
+                            ForEach(ReaderOrientation.allCases) { option in
+                                Text(option.title).tag(option.rawValue)
+                            }
                         }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
                     }
-                    .pickerStyle(.menu)
 
                     Toggle("阅读时不自动锁屏", isOn: $keepScreenAwake)
                     Toggle("阅读时隐藏小横条", isOn: $hideHomeIndicator)
@@ -1057,15 +1178,14 @@ struct ReaderScreenPanel: View {
                             Slider(value: $brightness, in: 0.05...1)
                             Image(systemName: "sun.max.fill")
                         }
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondaryText)
                     }
-                } header: {
-                    Text("屏幕")
-                } footer: {
-                    Text("屏幕方向、小横条与状态栏只在本阅读界面生效；打开「显示亮度调节」后可在阅读时拖左侧亮度条。")
                 }
+                .font(.subheadline)
+            }
 
-                Section {
+            ReaderSheetSection(title: "预加载", palette: palette) {
+                VStack(alignment: .leading, spacing: 14) {
                     // TH-L13：预加载数在这里可直接调，与“我的—网络缓存”
                     // 用同一设置项（reader.preloadCount，0...50）。
                     DragStepperRow(title: "自动预加载后", value: preloadCount, valueSuffix: " 章") { steps in
@@ -1073,64 +1193,61 @@ struct ReaderScreenPanel: View {
                     }
                     Text(preloadCount == 0 ? "已关闭自动预加载" : "网络与本地小说都会向后预加载 \(preloadCount) 章，并额外预加载上一章")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondaryText)
                     // 1.9.114：预载触发阈值——读到本章该比例时触发预载
                     // 管线补位；只影响触发时机，不影响预载章数和顺序；
                     // 开章预载与「缓存后 20 章」不受阈值影响。
-                    Picker("读到本章多少时开始预载", selection: $preloadThreshold) {
-                        Text("50%").tag(0.5)
-                        Text("75%").tag(0.75)
-                        Text("90%").tag(0.9)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("读到本章多少时开始预载")
+                        Picker("读到本章多少时开始预载", selection: $preloadThreshold) {
+                            Text("50%").tag(0.5)
+                            Text("75%").tag(0.75)
+                            Text("90%").tag(0.9)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .disabled(preloadCount == 0)
                     }
-                    .pickerStyle(.segmented)
-                    .disabled(preloadCount == 0)
-                    LabeledContent("段评", value: "预加载标记与本章说")
-                } header: {
-                    Text("预加载")
+                    HStack {
+                        Text("段评")
+                        Spacer()
+                        Text("预加载标记与本章说")
+                            .foregroundStyle(palette.secondaryText)
+                    }
                 }
+                .font(.subheadline)
+            }
 
-                Section {
+            ReaderSheetSection(
+                title: "底部菜单",
+                palette: palette,
+                footer: "底栏按钮可单独隐藏；「外观」「设置」都隐藏后，可从顶栏 ··· 菜单里再打开。"
+            ) {
+                VStack(alignment: .leading, spacing: 14) {
                     Toggle("上一章", isOn: $menuShowPrevChapter)
                     Toggle("目录", isOn: $menuShowTOC)
                     Toggle("外观", isOn: $menuShowAppearance)
                     Toggle("设置", isOn: $menuShowSettings)
                     Toggle("下一章", isOn: $menuShowNextChapter)
-                    Picker("进度显示", selection: $menuProgressMode) {
-                        Text("全书").tag("book")
-                        Text("本章").tag("chapter")
-                        Text("隐藏").tag("hidden")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("进度显示")
+                        Picker("进度显示", selection: $menuProgressMode) {
+                            Text("全书").tag("book")
+                            Text("本章").tag("chapter")
+                            Text("隐藏").tag("hidden")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
                     }
-                    .pickerStyle(.segmented)
-                } header: {
-                    Text("底部菜单")
-                } footer: {
-                    Text("底栏按钮可单独隐藏；「外观」「设置」都隐藏后，可从顶栏 ··· 菜单里再打开。")
                 }
+                .font(.subheadline)
+            }
 
-                Section {
-                    Text("字号、行距、段距、字体、标题、背景、翻页动画、正文边距、简繁和 HUD 都在「外观」中调整。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+            ReaderSheetSection(palette: palette) {
+                Text("字号、行距、段距、字体、标题、背景、翻页动画、正文边距、简繁和 HUD 都在「外观」中调整。")
+                    .font(.footnote)
+                    .foregroundStyle(palette.secondaryText)
             }
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") {
-                        onApply()
-                        dismiss()
-                    }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .listRowBackground(Color.clear)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .background(Color.clear)
-            .background { PanghuGlassBackground() }
-            // 1.9.133（第 12 条）：与外观面板同款，sheetFill 实色打底、
-            // 玻璃在上（玻璃在前、实色在后，顺序别反）。
-            .background(palette.sheetFill)
         }
     }
 }

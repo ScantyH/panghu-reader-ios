@@ -26,6 +26,9 @@ final class CurlChapterLayout {
     let backgroundImage: UIImage?
     let backgroundDim: Double
     let palette: ReaderPalette?
+    /// 排版时气泡取样底色用的背景身份（阶段 D：不进分页 key，
+    /// 命中缓存时与新 config 比对，不同则原地换色不重排）。
+    let backgroundKey: String
     let pages: [CurlPage]
     let textLength: Int
     /// 第一页顶部给浮层大章节名留的高度；只有第一页正文的绘制/命中换算要多让出这一截。
@@ -129,9 +132,12 @@ final class CurlChapterLayout {
         return CGPoint(x: point.x - left, y: point.y - top)
     }
 
-    /// 背景只影响绘制、不影响分页（PF-09）：同一份排版换背景时，
-    /// 复用同一份 storage/layoutManager/textContainer/pages，只换背景字段，不重新分页。
-    func withBackground(image: UIImage?, dim: Double) -> CurlChapterLayout {
+    /// 背景/调色只影响绘制、不影响分页几何（PF-09/阶段 D）：同一份
+    /// 排版换背景或换 palette 时，复用同一份 storage/layoutManager/
+    /// textContainer/pages，只换绘制字段，不重新分页。storage 里的
+    /// 字色与气泡/卡片位图颜色由 CurlPaginator.recolor 原地更新。
+    func withBackground(image: UIImage?, dim: Double,
+                        palette: ReaderPalette?, backgroundKey: String) -> CurlChapterLayout {
         CurlChapterLayout(
             storage: storage,
             layoutManager: layoutManager,
@@ -141,6 +147,7 @@ final class CurlChapterLayout {
             backgroundImage: image,
             backgroundDim: dim,
             palette: palette,
+            backgroundKey: backgroundKey,
             pages: pages,
             firstPageTitleReserve: firstPageTitleReserve
         )
@@ -155,6 +162,7 @@ final class CurlChapterLayout {
         backgroundImage: UIImage?,
         backgroundDim: Double,
         palette: ReaderPalette? = nil,
+        backgroundKey: String = "",
         pages: [CurlPage],
         firstPageTitleReserve: CGFloat = 0
     ) {
@@ -166,6 +174,7 @@ final class CurlChapterLayout {
         self.backgroundImage = backgroundImage
         self.backgroundDim = backgroundDim
         self.palette = palette
+        self.backgroundKey = backgroundKey
         self.pages = pages
         self.textLength = storage.length
         self.firstPageTitleReserve = firstPageTitleReserve
@@ -187,7 +196,7 @@ final class CurlChapterLayout {
 /// 画出来什么都没有，不留“有字没气泡”的错位）。
 final class DpBubbleAttachment: NSTextAttachment {
     let paragraph: Int
-    let baseImage: UIImage
+    private(set) var baseImage: UIImage
     /// 揭示进度 0…1：0 全透明、1 全显。只影响绘制取图，不影响排版。
     var revealProgress: CGFloat = 0
     /// 按 0.05 步进缓存的淡入图：动画 5 步只渲 5 张，不每帧重渲。
@@ -201,6 +210,15 @@ final class DpBubbleAttachment: NSTextAttachment {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// 阶段 D 换色：换成新 palette/背景取样色重渲的同尺寸气泡图。
+    /// bounds 与 revealProgress 不动，排版几何不变、不重排；
+    /// 淡入缓存作废，下次取图按新图重渲淡入版本。
+    func replaceBaseImage(_ image: UIImage) {
+        baseImage = image
+        self.image = image
+        fadedCache.removeAll()
+    }
 
     override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?, characterIndex charIndex: Int) -> UIImage? {
         let progress = min(1, max(0, revealProgress))
@@ -538,7 +556,10 @@ final class CurlLayoutCache {
         storage[key] = layout
         order.removeAll { $0 == key }
         order.append(key)
-        while order.count > 8 {
+        // 阶段 D：上限 8→16，预加载窗口（当前 ± 后 5 章 + 统计变体）
+        // 不再互相挤出；每条是一章的 storage/layoutManager，16 章内存
+        // 仍在可接受范围（位图附件为主，系统内存警告时靠进程回收）。
+        while order.count > 16 {
             let old = order.removeFirst()
             storage.removeValue(forKey: old)
         }
@@ -550,7 +571,7 @@ enum CurlPaginator {
     /// - storeInMemoryCache：为 false 时只读共享内存缓存、不写入。
     ///   滚动统计（refreshPageStats）每次只取页首列表，不需要把这次的布局
     ///   常驻缓存：它与分页器、预热布局的 key 常因卡片到达时机不同而不同，
-    ///   写入会把预热好的后 5 章布局挤出 8 条上限（RC-L1）。
+    ///   写入会把预热好的后 5 章布局挤出 16 条上限（RC-L1）。
     @MainActor
     static func layout(
         text: String,
@@ -602,16 +623,40 @@ enum CurlPaginator {
         // 旧快照必须失效。
         // v17：标题移出正文流、恢复浮层标题预留（1.9.129）——排版文本
         // 去掉标题前缀，第一页容量恢复扣预留，旧快照必须失效。
+        // v18：阶段 D 排版与颜色解耦——key 去掉 backgroundKey 与
+        // palette.signature。两者只决定颜色（字色、气泡填充/描边、
+        // 卡片图配色），不影响断行/行高/页边界等几何；theme.rawValue
+        // 保留（主题还牵涉背景图/明暗等绘制口径，且与 palette 的
+        // 组合关系不在本阶段动）。注意 layout 结果确实含烤进颜色的
+        // 位图（气泡附件图、inlineCardImages 卡片图）与字色属性，
+        // 所以去 key 的前提是内存命中时 recolor 原地换色（见下）；
+        // 磁盘快照只存页范围不存位图，换色不影响磁盘命中。
+        // 换背景/换主题色不再整章重排，旧 v17 快照因 key 比对失效。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v17|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.backgroundKey)|\(config.palette?.signature ?? "")|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
+        let key = "v18|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) {
-            // PF-09：背景不在 key 里，命中时布局对象可能还带着旧背景——
-            // 只换背景字段、复用同一份 storage/layoutManager/pages，不重新分页。
-            if !Self.sameBackgroundImage(cached.backgroundImage, config.backgroundImage)
-                || cached.backgroundDim != config.backgroundDim {
-                let updated = cached.withBackground(image: config.backgroundImage, dim: config.backgroundDim)
+            // PF-09/阶段 D：背景与 palette 不在 key 里，命中时布局
+            // 对象可能还带着旧背景/旧配色——原地换色（字色属性 +
+            // 气泡/卡片位图，几何不变）并换绘制字段，复用同一份
+            // storage/layoutManager/pages，不重新分页。
+            let paletteChanged = cached.palette?.signature != config.palette?.signature
+            let backgroundChanged = !Self.sameBackgroundImage(cached.backgroundImage, config.backgroundImage)
+                || cached.backgroundDim != config.backgroundDim
+                || cached.backgroundKey != config.backgroundKey
+            if paletteChanged || backgroundChanged {
+                Self.recolor(cached, config: config)
+                // 无 palette 时气泡底色靠 backgroundKey 取样；取样色
+                // 还没算好时 recolor 烤的是主题兜底色，保留旧
+                // backgroundKey 让下次命中再换一次，不把兜底色定死。
+                let tintPending = config.palette == nil && !config.backgroundKey.isEmpty
+                    && GlassTintCache.averageColor(forKey: config.backgroundKey) == nil
+                let updated = cached.withBackground(
+                    image: config.backgroundImage, dim: config.backgroundDim,
+                    palette: config.palette,
+                    backgroundKey: tintPending ? cached.backgroundKey : config.backgroundKey
+                )
                 CurlLayoutCache.shared.set(key, updated)
                 return updated
             }
@@ -646,6 +691,61 @@ enum CurlPaginator {
         case (nil, nil): return true
         case let (x?, y?): return x === y
         default: return false
+        }
+    }
+
+    /// 阶段 D 原地换色：布局几何（storage 文本、附件 bounds、页范围）
+    /// 一律不动，只更新烤进颜色的三处——正文字色属性、气泡附件位图、
+    /// 卡片附件位图。气泡按 link 里的条数/段号用新配色重渲同尺寸图；
+    /// 卡片用 config.inlineCardImages 的新配色图替换（cardSignature
+    /// 在 key 里保证同尺寸，bounds 不变）。超高卡片被切片时附件数
+    /// 与单图生成数对不上，跳过替换保留旧配色（下次真正重排时更新），
+    /// 宁可颜色旧一档也不错位。字色属性编辑会让 TextKit 失效该范围
+    /// 的字形布局，绘制时按需重排字形，但分页/页边界不变。
+    @MainActor
+    private static func recolor(_ layout: CurlChapterLayout, config: CurlPageConfig) {
+        let storage = layout.storage
+        guard storage.length > 0 else { return }
+        // 先收集附件再改属性，避免枚举中途改 storage。
+        var bubbles: [(attachment: DpBubbleAttachment, count: Int)] = []
+        var cards: [(attachment: NSTextAttachment, paragraph: Int)] = []
+        storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length), options: []) { attrs, _, _ in
+            guard let attachment = attrs[.attachment] as? NSTextAttachment,
+                  let link = attrs[.link] as? String else { return }
+            if let bubble = attachment as? DpBubbleAttachment {
+                // link 形如 panghu-dp://<count>/<paragraph>
+                let parts = link.dropFirst("panghu-dp://".count).split(separator: "/")
+                if link.hasPrefix("panghu-dp://"), let first = parts.first, let count = Int(first) {
+                    bubbles.append((bubble, count))
+                }
+            } else if link == "panghu-top3://" {
+                if let paragraph = config.top3CardParagraph {
+                    cards.append((attachment, paragraph))
+                }
+            } else if link.hasPrefix("panghu-card://"),
+                      let paragraph = Int(link.dropFirst("panghu-card://".count)) {
+                cards.append((attachment, paragraph))
+            }
+        }
+        storage.addAttribute(.foregroundColor, value: config.textColor,
+                             range: NSRange(location: 0, length: storage.length))
+        for (bubble, count) in bubbles {
+            guard let rendered = CurlPageConfig.dpAttachment(
+                count: count, paragraph: bubble.paragraph,
+                color: config.accentColor, fill: config.artFill,
+                stroke: config.artStroke, maxHeight: config.font.lineHeight
+            ), let fresh = rendered.attribute(.attachment, at: 0, effectiveRange: nil) as? DpBubbleAttachment,
+               // 固定行数模式字号吸附 0.5 磅，重渲高度可能差 <1pt；
+               // bounds 不动、图按 bounds 绘制，容差内直接换。
+               abs(fresh.bounds.width - bubble.bounds.width) <= 2,
+               abs(fresh.bounds.height - bubble.bounds.height) <= 2 else { continue }
+            bubble.replaceBaseImage(fresh.baseImage)
+        }
+        // 同段多附件 = 超高卡片切片，跳过（见上注释）；单附件才换图。
+        let cardCounts = Dictionary(grouping: cards) { $0.paragraph }.mapValues(\.count)
+        for (attachment, paragraph) in cards where cardCounts[paragraph] == 1 {
+            guard let image = config.inlineCardImages[paragraph] else { continue }
+            attachment.image = image
         }
     }
 
@@ -707,6 +807,7 @@ enum CurlPaginator {
                 backgroundImage: config.backgroundImage,
                 backgroundDim: config.backgroundDim,
                 palette: config.palette,
+                backgroundKey: config.backgroundKey,
                 pages: cachedPages,
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
@@ -769,6 +870,7 @@ enum CurlPaginator {
             backgroundImage: config.backgroundImage,
             backgroundDim: config.backgroundDim,
             palette: config.palette,
+            backgroundKey: config.backgroundKey,
             pages: pages,
             firstPageTitleReserve: config.firstPageTitleReserve
         )
@@ -821,6 +923,7 @@ enum CurlPaginator {
                 backgroundImage: adjusted.backgroundImage,
                 backgroundDim: adjusted.backgroundDim,
                 palette: adjusted.palette,
+                backgroundKey: adjusted.backgroundKey,
                 pages: cachedPages,
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
@@ -917,6 +1020,7 @@ enum CurlPaginator {
             backgroundImage: config.backgroundImage,
             backgroundDim: config.backgroundDim,
             palette: config.palette,
+            backgroundKey: config.backgroundKey,
             pages: pages,
             firstPageTitleReserve: config.firstPageTitleReserve
         )
