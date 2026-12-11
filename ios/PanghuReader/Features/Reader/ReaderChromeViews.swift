@@ -313,6 +313,10 @@ struct ReaderTopBar: View {
     /// 1.9.142：关闭走封面缩小动画（BookOpeningView 注入），没注入回落 dismiss。
     @Environment(\.readerOnClose) private var readerOnClose
     @AppStorage("reader.convert") private var convertMode = ""
+    /// 1.9.144 A：三点改自绘面板（系统 Menu 原生皮与面板不是一套，
+    /// 线路子菜单还叠两层）；点三点弹 scaffold 同皮 sheet 分组。
+    @State private var showMore = false
+    @State private var linesExpanded = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -338,109 +342,20 @@ struct ReaderTopBar: View {
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
-            Menu {
-                Button {
-                    showSearch = true
-                } label: {
-                    Label("正文查找", systemImage: "magnifyingglass")
-                }
-                // 1.9.95（第 10 条）：底部菜单的「外观」「设置」可隐藏，
-                // 顶栏菜单里也放一份入口，两个按钮都藏了也能找回来。
-                Button {
-                    showAppearance = true
-                } label: {
-                    Label("外观", systemImage: "textformat.size")
-                }
-                Button {
-                    showSettings = true
-                } label: {
-                    Label("设置", systemImage: "gearshape")
-                }
-                if showDpEntry {
-                    Button {
-                        showDpSheet = true
-                    } label: {
-                        Label("段评", systemImage: "text.bubble")
-                    }
-                }
-                if showDiscussEntry {
-                    Button {
-                        showDiscussSheet = true
-                    } label: {
-                        Label("热评 / 本章说", systemImage: "text.bubble")
-                    }
-                }
-                Button {
-                    showNotes = true
-                } label: {
-                    Label("笔记", systemImage: "note.text")
-                }
-                Button {
-                    onStartTTS()
-                } label: {
-                    Label(ttsSpeaking ? "重新朗读本章" : "朗读本章", systemImage: "speaker.wave.2")
-                }
-                if ttsSpeaking {
-                    Button {
-                        showTTS = true
-                    } label: {
-                        Label("听书", systemImage: "slider.horizontal.3")
-                    }
-                }
-                if showCacheEntry {
-                    Button {
-                        onCache()
-                    } label: {
-                        Label("缓存后 20 章", systemImage: "arrow.down.circle")
-                    }
-                }
-                if supportsSourceLines {
-                    Button {
-                        onFindSources()
-                    } label: {
-                        Label("换源", systemImage: "arrow.left.arrow.right")
-                    }
-                }
-                Button {
-                    onToggleConvert()
-                } label: {
-                    Label(convertMode == "tw" ? "转回简体" : "繁体转换", systemImage: "character.book.closed")
-                }
-                if supportsSourceLines {
-                    Menu {
-                        if sourceLines.isEmpty {
-                            Button("检测书源线路") { onRefreshLinesManual() }
-                        } else {
-                            ForEach(sourceLines) { line in
-                                Button(lineTitle(line)) {
-                                    onSwitchLine(line)
-                                }
-                            }
-                            Divider()
-                            Button("重新检测延迟") { onRefreshLinesManual() }
-                        }
-                    } label: {
-                        Label(
-                            sourceLines.isEmpty
-                                ? "检测书源线路"
-                                : "线路检测 · \(sourceLines.count) 条",
-                            systemImage: "antenna.radiowaves.left.and.right"
-                        )
-                    }
-                }
-                if showWebEntry {
-                    Divider()
-                    Button {
-                        onOpenWeb()
-                    } label: {
-                        Label("在浏览器打开（换源等高级功能）", systemImage: "safari")
-                    }
-                }
+            Button {
+                showMore = true
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 20, weight: .medium))
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
+            }
+            .sheet(isPresented: $showMore) {
+                morePanel
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(palette.sheetFill)
+                    .preferredColorScheme(palette.isDark ? .dark : .light)
             }
         }
         .foregroundStyle(palette.text)
@@ -451,6 +366,125 @@ struct ReaderTopBar: View {
         .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
         .padding(.horizontal, 10)
         .padding(.top, 6)
+    }
+
+    /// 三点自绘面板：与外观/设置同一 scaffold 皮，分组卡片+图标行；
+    /// 线路检测面板内展开，不再叠第二层系统菜单。
+    private var morePanel: some View {
+        ReaderSheetScaffold(
+            title: "更多", palette: palette, actionTitle: "完成",
+            action: { showMore = false }
+        ) {
+            ReaderSheetSection(title: "阅读", palette: palette) {
+                VStack(spacing: 0) {
+                    moreRow("正文查找", "magnifyingglass") { dismissThen { showSearch = true } }
+                    moreRow("外观", "textformat.size") { dismissThen { showAppearance = true } }
+                    moreRow("设置", "gearshape") { dismissThen { showSettings = true } }
+                    if showDpEntry {
+                        moreRow("段评", "text.bubble") { dismissThen { showDpSheet = true } }
+                    }
+                    if showDiscussEntry {
+                        moreRow("热评 / 本章说", "text.bubble") { dismissThen { showDiscussSheet = true } }
+                    }
+                    moreRow("笔记", "note.text") { dismissThen { showNotes = true } }
+                }
+            }
+            ReaderSheetSection(title: "听书", palette: palette) {
+                VStack(spacing: 0) {
+                    moreRow(ttsSpeaking ? "重新朗读本章" : "朗读本章", "speaker.wave.2") {
+                        showMore = false
+                        onStartTTS()
+                    }
+                    if ttsSpeaking {
+                        moreRow("听书", "slider.horizontal.3") { dismissThen { showTTS = true } }
+                    }
+                }
+            }
+            ReaderSheetSection(title: "书源", palette: palette) {
+                VStack(spacing: 0) {
+                    if showCacheEntry {
+                        moreRow("缓存后 20 章", "arrow.down.circle") {
+                            showMore = false
+                            onCache()
+                        }
+                    }
+                    if supportsSourceLines {
+                        moreRow("换源", "arrow.left.arrow.right") {
+                            showMore = false
+                            onFindSources()
+                        }
+                    }
+                    moreRow(convertMode == "tw" ? "转回简体" : "繁体转换", "character.book.closed") {
+                        showMore = false
+                        onToggleConvert()
+                    }
+                    if supportsSourceLines {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) { linesExpanded.toggle() }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "antenna.radiowaves.left.and.right")
+                                    .foregroundStyle(palette.accent)
+                                    .frame(width: 24)
+                                Text(sourceLines.isEmpty ? "检测书源线路" : "线路检测 · \(sourceLines.count) 条")
+                                    .foregroundStyle(palette.text)
+                                Spacer()
+                                Image(systemName: linesExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .padding(.vertical, 11)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if linesExpanded {
+                            if sourceLines.isEmpty {
+                                moreRow("检测书源线路", "antenna.radiowaves.left.and.right") {
+                                    onRefreshLinesManual()
+                                }
+                            } else {
+                                ForEach(sourceLines) { line in
+                                    moreRow(lineTitle(line), "checkmark.circle") {
+                                        showMore = false
+                                        onSwitchLine(line)
+                                    }
+                                }
+                                moreRow("重新检测延迟", "arrow.clockwise") {
+                                    onRefreshLinesManual()
+                                }
+                            }
+                        }
+                    }
+                    if showWebEntry {
+                        moreRow("在浏览器打开（换源等高级功能）", "safari") {
+                            showMore = false
+                            onOpenWeb()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func moreRow(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .foregroundStyle(palette.accent)
+                    .frame(width: 24)
+                Text(title).foregroundStyle(palette.text)
+                Spacer()
+            }
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 先关本面板再开目标 sheet，避免 sheet 叠 sheet 被系统吞掉。
+    private func dismissThen(_ action: @escaping () -> Void) {
+        showMore = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: action)
     }
 }
 

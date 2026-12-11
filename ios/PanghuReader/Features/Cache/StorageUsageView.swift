@@ -37,6 +37,7 @@ struct StorageUsageView: View {
             Segment(id: "chapter", name: "正文缓存", bytes: usage.chapterBytes, color: chapterColor),
             Segment(id: "comment", name: "段评 / 本章说", bytes: usage.commentBytes, color: commentColor),
             Segment(id: "image", name: "封面 / 图片", bytes: usage.imageBytes, color: imageColor),
+            Segment(id: "layout", name: "排版缓存", bytes: usage.layoutBytes, color: Color(red: 0.55, green: 0.35, blue: 0.85)),
             Segment(id: "other", name: "目录 / 其它", bytes: usage.otherBytes, color: otherColor),
         ]
         if session.localMode, localBytes > 0 {

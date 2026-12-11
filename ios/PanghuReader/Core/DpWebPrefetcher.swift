@@ -155,7 +155,7 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     /// 超时按孤岛 HTTP 口径 20 秒；失败返回 nil，调用方回退 WKWebView。
     /// 注意：带 k 的地址只进这一次网络请求，绝不进 DpWebPrefetcher 的
     /// 请求表/负缓存（那两处以 URL 字符串作 key，k 会进内存 key）。
-    nonisolated static func fetchHTMLDirectly(url: URL, timeout: TimeInterval = 20) async -> String? {
+    nonisolated static func fetchHTMLDirectly(url: URL, timeout: TimeInterval = 8) // 1.9.144 C：直拉超时 20→8 秒封顶尾延迟 async -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty else { return nil }
         let origin = "\(scheme)://\(host)"

@@ -632,10 +632,13 @@ enum CurlPaginator {
         // 所以去 key 的前提是内存命中时 recolor 原地换色（见下）；
         // 磁盘快照只存页范围不存位图，换色不影响磁盘命中。
         // 换背景/换主题色不再整章重排，旧 v17 快照因 key 比对失效。
+        // v19：1.9.144 B 全缓存章预排版——产物包格式升级（页范围+
+        // paragraphMap+bookUrl、卡位图落盘、300MB 字节 LRU），
+        // 旧 v18 快照失效，后台队列按优先级全量补齐。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v18|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
+        let key = "v19|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09/阶段 D：背景与 palette 不在 key 里，命中时布局
             // 对象可能还带着旧背景/旧配色——原地换色（字色属性 +
@@ -679,7 +682,7 @@ enum CurlPaginator {
         // 卡片图还没加载完时不要把无卡片版写入磁盘：图到了会换新 key，
         // 但旧的无卡片版会一直占着磁盘，下次图又没加载完时又被命中。
         if !config.cardsPending {
-            CurlLayoutDiskCache.save(pages: result.pages, layoutKey: key)
+            CurlLayoutDiskCache.save(pages: result.pages, layoutKey: key, paragraphMap: paragraphMap)
         }
         return result
     }

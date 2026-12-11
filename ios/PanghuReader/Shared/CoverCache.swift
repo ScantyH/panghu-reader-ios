@@ -21,6 +21,31 @@ final class CoverCache {
     /// 1400px）。单张约 10MB，上限 60MB。
     private let hiResMemory = NSCache<NSURL, UIImage>()
     private var hiResInFlight: [String: Task<UIImage?, Never>] = [:]
+    /// 1.9.144 A：动画用图钉住表——最近打开过的约 4 本封面（缩略+
+    /// 高清）强引用驻留，不被 NSCache 内存压力逐出。多点几次开合
+    /// 阅读器制造内存压力时，动画取图不再落到灰字占位。
+    private var pinned: [(key: String, thumb: UIImage?, hiRes: UIImage?)] = []
+    private static let pinLimit = 4
+
+    /// 把一本书的封面图钉住（打开/关闭动画与 load 成功时调用）。
+    func pin(url: URL, thumb: UIImage? = nil, hiRes: UIImage? = nil) {
+        let key = Self.cacheKey(for: url)
+        if let i = pinned.firstIndex(where: { $0.key == key }) {
+            var entry = pinned.remove(at: i)
+            if let thumb { entry.thumb = thumb }
+            if let hiRes { entry.hiRes = hiRes }
+            pinned.append(entry)
+        } else {
+            pinned.append((key, thumb, hiRes))
+        }
+        while pinned.count > Self.pinLimit { pinned.removeFirst() }
+    }
+
+    func pinnedImage(for url: URL) -> UIImage? {
+        let key = Self.cacheKey(for: url)
+        guard let entry = pinned.first(where: { $0.key == key }) else { return nil }
+        return entry.hiRes ?? entry.thumb
+    }
 
     /// 内存上限 80MB；磁盘上限 200MB / 500 个文件。
     private static let memoryLimit = 80 * 1024 * 1024
@@ -67,8 +92,22 @@ final class CoverCache {
     // MARK: - 读
 
     /// 只查内存：同步、无 IO，CachedCoverImage 的快路径。
+    /// 1.9.144 A：钉住表优先，内存被逐出也不丢动画用图。
     func cached(_ url: URL) -> UIImage? {
-        memory.object(forKey: memoryKey(for: url))
+        pinnedImage(for: url) ?? memory.object(forKey: memoryKey(for: url))
+    }
+
+    /// 1.9.144 A：同步磁盘兜底——内存未命中时读盘上 420px 缩略图
+    /// （单文件 JPEG 解码约 5–20ms，动画第一帧可接受），命中即钉住。
+    /// 盘上有图永不占位；真无图才返回 nil 走占位+异步补图。
+    func cachedFromDisk(_ url: URL) -> UIImage? {
+        if let image = cached(url) { return image }
+        let file = diskURL(forKey: Self.cacheKey(for: url))
+        guard let data = try? Data(contentsOf: file),
+              let image = UIImage(data: data) else { return nil }
+        memory.setObject(image, forKey: memoryKey(for: url), cost: Self.cost(of: image))
+        pin(url: url, thumb: image)
+        return image
     }
 
     func load(_ url: URL) async -> UIImage? {
@@ -84,6 +123,7 @@ final class CoverCache {
         inFlight.removeValue(forKey: key)
         if let image {
             memory.setObject(image, forKey: memoryKey(for: url), cost: Self.cost(of: image))
+            pin(url: url, thumb: image)
         }
         return image
     }
@@ -103,6 +143,7 @@ final class CoverCache {
         hiResInFlight.removeValue(forKey: key)
         if let image {
             hiResMemory.setObject(image, forKey: memoryKey(for: url), cost: Self.cost(of: image))
+            pin(url: url, hiRes: image)
         }
         return image
     }
@@ -210,7 +251,8 @@ struct CachedCoverImage: View {
         }
         .task(id: url) {
             guard let url else { image = nil; return }
-            if let cached = CoverCache.shared.cached(url) { image = cached; return }
+            // 1.9.144 A：先同步查内存/磁盘，避免回书架瞬间灰字闪烁。
+            if let cached = CoverCache.shared.cachedFromDisk(url) { image = cached; return }
             image = await CoverCache.shared.load(url)
         }
     }

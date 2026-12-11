@@ -1,8 +1,16 @@
 import CryptoKit
 import Foundation
+import UIKit
 
-/// 分页边界落盘缓存。只存页范围，不存 NSLayoutManager；
-/// 重启后按正文重建排版对象，再套用这些页边界，不重新跑分页。
+/// 排版产物包落盘缓存（1.9.144 B，全缓存章预排版）。
+/// 旧版只存页范围且只留 80 条，千章缓存时绝大多数章排版被删、翻回
+/// 现算；现产物包 = 页范围 + 排版指纹（layoutKey 全量）+ paragraphMap
+/// + 归属 bookUrl，与 ChapterPack 同生命周期；卡片合成位图（神评/
+/// Top-3）另按 artKey 落盘 cards/ 子目录。容量按字节 LRU：排版产物
+/// 子限 300MB，超限先逐产物（可重算）后逐数据（ReaderCache.evictOldest
+/// 亦先逐本目录）。纳入 ReaderCache.files()/classifiedBytes() 统计，
+/// 存储页可见、可清；clear(bookUrl:) 按快照 bookUrl 连带删该书产物。
+/// 重启后按正文重建排版对象再套页边界，不重新跑分页。
 enum CurlLayoutDiskCache {
     private struct PageRecord: Codable {
         let kind: String
@@ -17,16 +25,38 @@ enum CurlLayoutDiskCache {
         let version: Int
         let layoutKey: String
         let pages: [PageRecord]
+        /// 1.9.144 B：归属书（清本书缓存连带删产物）；旧快照无此字段。
+        var bookUrl: String?
+        /// 1.9.144 B：paragraphMap 随产物包落盘。
+        var paragraphMap: [Int]?
+    }
+
+    /// 排版产物子限 300MB（主人拍板）：页范围可忽略，卡位图是大头。
+    static let byteLimit: Int64 = 300 * 1024 * 1024
+
+    /// 当前阅读/预排的书：save 时写入快照归属。ReaderView 进章与
+    /// 预排队列设置；单用户单阅读器，不串书（key 全量比对兜底）。
+    private static let ownerLock = NSLock()
+    private static var _ownerBookUrl: String?
+    static var ownerBookUrl: String? {
+        get { ownerLock.lock(); defer { ownerLock.unlock() }; return _ownerBookUrl }
+        set { ownerLock.lock(); _ownerBookUrl = newValue; ownerLock.unlock() }
     }
 
     private static let queue = DispatchQueue(label: "com.panghu.reader.layout-disk-cache", qos: .utility)
-    private static let lock = NSLock()
-    private static var directory: URL? = {
+    static var directory: URL? = {
         guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
         let dir = base.appendingPathComponent("PanghuReader/ReaderLayoutCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
+
+    private static var cardDirectory: URL? {
+        guard let directory else { return nil }
+        let dir = directory.appendingPathComponent("cards", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
 
     static func stableHash(_ value: String) -> String {
         var hash: UInt64 = 1469598103934665603
@@ -37,9 +67,8 @@ enum CurlLayoutDiskCache {
         return String(hash, radix: 16)
     }
 
-    /// 分页键里的正文哈希：64 位 FNV-1a 理论碰撞会取到另一章的分页，
-    /// 改用 SHA-256（RC-L3）。磁盘文件名仍用 FNV-1a，文件名碰撞时
-    /// 快照内的 layoutKey 全量比对可兜底。
+    /// 分页键里的正文哈希改用 SHA-256（RC-L3）。磁盘文件名仍用
+    /// FNV-1a，文件名碰撞时快照内的 layoutKey 全量比对可兜底。
     static func sha256Hex(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -49,8 +78,13 @@ enum CurlLayoutDiskCache {
         let file = directory.appendingPathComponent(stableHash(layoutKey) + ".json")
         guard let data = try? Data(contentsOf: file),
               let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
-              snapshot.version == 1,
+              snapshot.version == 2,
               snapshot.layoutKey == layoutKey else { return nil }
+        queue.async {
+            try? FileManager.default.setAttributes(
+                [.modificationDate: Date()], ofItemAtPath: file.path
+            )
+        }
         return snapshot.pages.map {
             CurlPage(
                 kind: .text,
@@ -62,10 +96,10 @@ enum CurlLayoutDiskCache {
         }
     }
 
-    static func save(pages: [CurlPage], layoutKey: String) {
+    static func save(pages: [CurlPage], layoutKey: String, paragraphMap: [Int] = []) {
         guard let directory else { return }
         let snapshot = Snapshot(
-            version: 1,
+            version: 2,
             layoutKey: layoutKey,
             pages: pages.map {
                 PageRecord(
@@ -76,29 +110,116 @@ enum CurlLayoutDiskCache {
                     start: $0.start,
                     paragraph: $0.paragraph
                 )
-            }
+            },
+            bookUrl: ownerBookUrl,
+            paragraphMap: paragraphMap.isEmpty ? nil : paragraphMap
         )
         let file = directory.appendingPathComponent(stableHash(layoutKey) + ".json")
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         queue.async {
             try? data.write(to: file, options: .atomic)
-            prune(directory: directory)
+            pruneToByteLimit()
         }
     }
 
-    private static func prune(directory: URL) {
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
-            options: .skipsHiddenFiles
-        ) else { return }
-        let sorted = files.sorted {
-            let l = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            let r = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return l > r
+    // MARK: - 卡片合成位图落盘（神评/Top-3，artKey 寻址）
+
+    private static func cardFile(forKey key: String) -> URL? {
+        cardDirectory?.appendingPathComponent(sha256Hex(key) + ".png")
+    }
+
+    /// 同步读卡位图（翻章/预排命中即用，不现渲 ImageRenderer）。
+    static func cardImage(forKey key: String) -> UIImage? {
+        guard let file = cardFile(forKey: key),
+              let data = try? Data(contentsOf: file),
+              let image = UIImage(data: data, scale: UIScreen.main.scale) else { return nil }
+        queue.async {
+            try? FileManager.default.setAttributes(
+                [.modificationDate: Date()], ofItemAtPath: file.path
+            )
         }
-        for old in sorted.dropFirst(80) {
-            try? FileManager.default.removeItem(at: old)
+        return image
+    }
+
+    static func saveCardImage(_ image: UIImage, forKey key: String) {
+        guard let file = cardFile(forKey: key),
+              let data = image.pngData() else { return }
+        queue.async {
+            try? data.write(to: file, options: .atomic)
+            pruneToByteLimit()
         }
+    }
+
+    // MARK: - 容量 / 统计 / 清理
+
+    /// 产物目录全部文件（页范围快照 + 卡位图），供 ReaderCache 统计。
+    static func allFiles() -> [(url: URL, size: Int64, modified: Date)] {
+        guard let directory else { return [] }
+        var result: [(URL, Int64, Date)] = []
+        for dir in [directory, cardDirectory].compactMap({ $0 }) {
+            let urls = (try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            for url in urls {
+                guard let values = try? url.resourceValues(
+                    forKeys: [.fileSizeKey, .contentModificationDateKey]
+                ), let size = values.fileSize else { continue }
+                result.append((url, Int64(size), values.contentModificationDate ?? .distantPast))
+            }
+        }
+        return result
+    }
+
+    static func totalBytes() -> Int64 {
+        allFiles().reduce(0) { $0 + $1.size }
+    }
+
+    /// 按字节 LRU 逐出到子限内（废弃旧 80 条 prune）。
+    private static func pruneToByteLimit() {
+        var files = allFiles().sorted { $0.modified < $1.modified }
+        var total = files.reduce(Int64(0)) { $0 + $1.size }
+        while total > byteLimit, let oldest = files.first {
+            files.removeFirst()
+            if (try? FileManager.default.removeItem(at: oldest.url)) != nil {
+                total -= oldest.size
+            }
+        }
+    }
+
+    /// 超限逐出指定字节（ReaderCache.evictOldest 先逐产物后逐数据）。
+    @discardableResult
+    static func evictOldest(bytes target: Int64) -> Int64 {
+        guard target > 0 else { return 0 }
+        var freed: Int64 = 0
+        for info in allFiles().sorted(by: { $0.modified < $1.modified }) {
+            guard freed < target else { break }
+            if (try? FileManager.default.removeItem(at: info.url)) != nil {
+                freed += info.size
+            }
+        }
+        return freed
+    }
+
+    /// 清某本书的排版产物（按快照 bookUrl 认领；卡位图按 artKey
+    /// 内容寻址跨章共享，不连带删，靠 LRU/全清回收）。
+    static func clear(bookUrl: String) {
+        guard let directory else { return }
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        )) ?? []
+        for url in urls where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
+                  snapshot.bookUrl == bookUrl else { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    static func clearAll() {
+        guard let directory else { return }
+        try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 }

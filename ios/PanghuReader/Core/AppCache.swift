@@ -11,9 +11,11 @@ enum AppCache {
         var commentBytes: Int64 = 0
         var imageBytes: Int64 = 0
         var otherBytes: Int64 = 0
+        /// 1.9.144 B：排版产物（页范围+卡位图，子限 300MB）。
+        var layoutBytes: Int64 = 0
 
         var totalBytes: Int64 {
-            chapterBytes + commentBytes + imageBytes + otherBytes
+            chapterBytes + commentBytes + imageBytes + otherBytes + layoutBytes
         }
     }
 
@@ -98,7 +100,8 @@ enum AppCache {
             chapterBytes: classified.chapter,
             commentBytes: classified.dp + classified.comments,
             imageBytes: max(0, Int64(URLCache.shared.currentDiskUsage)),
-            otherBytes: classified.toc + classified.other
+            otherBytes: classified.toc + classified.other,
+            layoutBytes: classified.layout
         )
     }
 

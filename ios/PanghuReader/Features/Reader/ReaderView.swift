@@ -158,6 +158,8 @@ struct ReaderView: View {
     @State private var endArrivalAt: Date?
     @State private var saveTask: Task<Void, Never>?
     @State private var preloadTask: Task<Void, Never>?
+    /// 1.9.144 B：全缓存章预排版队列任务（独立于预加载管线）。
+    @State private var preLayoutTask: Task<Void, Never>?
     /// PF-01：评论 lane（神评讨论/面板首页）任务句柄，等正文 lane 跑完再补；
     /// 切章时与正文 lane 一起取消。
     @State private var preloadCommentsTask: Task<Void, Never>?
@@ -196,6 +198,8 @@ struct ReaderView: View {
     /// 每章 + 每份 marker 指纹最多一次；换章时取消、标记重置，不串章。
     @State private var discussionsRetryTask: Task<Void, Never>?
     @State private var discussionsRetryDoneKey = ""
+    /// 1.9.144 C：失败重试退避档位（5/15/45 秒三档，不再只补一次）。
+    @State private var discussionsRetryAttempt = 0
     /// 滚动模式评论插入锚点（1.9.91 问题 3）：气泡/卡片在当前段上方插入时
     /// 会把正文往下顶；评论到达时记下顶段的屏内位置，布局更新后按位移量
     /// 补偿滚动，不顶走当前段。
@@ -885,6 +889,7 @@ struct ReaderView: View {
             stream.stop()
             pollTask?.cancel()
             preloadTask?.cancel()
+            preLayoutTask?.cancel() // 1.9.144 B：队列落盘，下次进书续排
             // PF-27：退出阅读器时把本次新增的后台任务句柄一并取消。
             preloadCommentsTask?.cancel()
             dpFetchTask?.cancel()
@@ -1256,6 +1261,14 @@ struct ReaderView: View {
     private func renderArtImage<V: View>(key: String, content: V) -> UIImage? {
         let nsKey = key as NSString
         if let cached = GodCommentImageCache.shared.object(forKey: nsKey) { return cached }
+        // 1.9.144 B：卡位图落盘命中直接用（杀进程/翻回已读章不重渲）；
+        // 换色后 artKey 变 miss 时内存旧图仍在上屏，后台补渲替换。
+        if let disk = CurlLayoutDiskCache.cardImage(forKey: key) {
+            GodCommentImageCache.shared.setObject(
+                disk, forKey: nsKey, cost: GodCommentImageCache.cost(of: disk)
+            )
+            return disk
+        }
         let renderer = ImageRenderer(content: content)
         renderer.scale = UIScreen.main.scale
         renderer.isOpaque = false
@@ -1283,6 +1296,7 @@ struct ReaderView: View {
         GodCommentImageCache.shared.setObject(
             result, forKey: nsKey, cost: GodCommentImageCache.cost(of: result)
         )
+        CurlLayoutDiskCache.saveCardImage(result, forKey: key)
         return result
     }
 
@@ -2952,6 +2966,9 @@ struct ReaderView: View {
         appearanceKeySnapshot = key
         appearanceBackgroundSnapshot = backgroundKey
         guard layoutChanged else { return }
+        // 1.9.144 B：几何参数变→排版产物失效，全部缓存章按优先级
+        // 后台追赶重排（当前章>相邻>窗口>其余），不全量立即重排。
+        startPreLayoutQueue()
         if turnMode == "scroll" {
             refreshPageStats()
             // 滚动模式没有分页器可重建：按打开面板时的精确滚动偏移恢复（TH-M8）。
@@ -4026,9 +4043,20 @@ struct ReaderView: View {
         }
         let cacheValid = cached?.markerFingerprint == fingerprint
         let retryParagraphs = cacheValid ? (cached?.failedParagraphs ?? []) : []
-        let targets = retryParagraphs.isEmpty
-            ? markers
-            : markers.filter { retryParagraphs.contains($0.paragraph) }
+        // 1.9.144 A：指纹变只补差集——已有 discussions 的段不重拉，
+        // 只拉新增段+失败段；缓存先上屏、后台批量刷新合并只增不减。
+        let cachedParagraphs = Set((cached?.discussions ?? []).map { $0.marker.paragraph })
+        let targets: [DpMarker]
+        if !retryParagraphs.isEmpty {
+            targets = markers.filter { retryParagraphs.contains($0.paragraph) }
+        } else if !cachedParagraphs.isEmpty {
+            targets = markers.filter { !cachedParagraphs.contains($0.paragraph) }
+        } else {
+            targets = markers
+        }
+        if targets.isEmpty, let cached, !cached.discussions.isEmpty {
+            return (cached.discussions, cached.complete, cached.failedParagraphs)
+        }
         let result = await fetchHotFirstsBatch(markers: targets, chapter: chapter, provider: provider, priority: priority)
         // 1.9.143 A：合并只增不减——指纹变了（有人新发段评）也不整章作废，
         // 旧讨论按段保留、新结果同段优先；空结果永不覆盖非空缓存。
@@ -4323,10 +4351,18 @@ struct ReaderView: View {
             // 或指纹变了就不补。
             if !result.complete {
                 let retryKey = "\(chapter)#\(fingerprint)"
-                if discussionsRetryDoneKey != retryKey, discussionsRetryTask == nil {
+                // 1.9.144 C：退避 5/15/45 秒三档补拉失败段（只补差集），
+                // 三档用完才停；指纹变/换章重置档位。
+                if discussionsRetryDoneKey != retryKey {
                     discussionsRetryDoneKey = retryKey
+                    discussionsRetryAttempt = 0
+                }
+                if discussionsRetryAttempt < 3, discussionsRetryTask == nil {
+                    let delays: [UInt64] = [5, 15, 45]
+                    let delay = delays[discussionsRetryAttempt]
+                    discussionsRetryAttempt += 1
                     discussionsRetryTask = Task {
-                        try? await Task.sleep(nanoseconds: UInt64(ReaderCache.commentFailureRetryDelay * 1_000_000_000))
+                        try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
                         discussionsRetryTask = nil
                         guard !Task.isCancelled, chapter == index,
                               discussionsMarkerFingerprint == fingerprint,
@@ -4804,6 +4840,78 @@ struct ReaderView: View {
         }
     }
 
+    /// 1.9.144 B：全缓存章预排版——本书全部有数据缓存的章入持久化
+    /// 队列，后台低优先级逐章取数据包材料预排（与进章同一材料口径，
+    /// key 对得上），产物落盘后翻章只读零计算。逐章 yield 让帧，
+    /// 不与翻页动画抢主线程；杀进程后队列落盘续排。
+    private func startPreLayoutQueue() {
+        guard provider != nil, !chapters.isEmpty else { return }
+        let bookUrl = book.bookUrl
+        let current = index
+        let window = fullAssemblyTargets(after: current)
+        let fingerprint = appearanceLayoutKey + "|\(Int(curlViewSize.width))x\(Int(curlViewSize.height))"
+        Task.detached(priority: .utility) {
+            let cached = ReaderCache.cachedChapterIndexes(bookUrl: bookUrl)
+            ReaderPreLayoutQueue.shared.enqueueAllCached(
+                bookUrl: bookUrl, cachedIndexes: cached,
+                current: current, window: window,
+                geometryFingerprint: fingerprint
+            )
+        }
+        guard preLayoutTask == nil else { return }
+        preLayoutTask = Task(priority: .utility) {
+            defer { preLayoutTask = nil }
+            var emptyWaits = 0
+            while !Task.isCancelled {
+                guard let job = ReaderPreLayoutQueue.shared.nextJob(bookUrl: bookUrl) else {
+                    // 入队在 detached 任务里扫盘，排空先到时等几轮再退。
+                    emptyWaits += 1
+                    if emptyWaits > 10 { break }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    continue
+                }
+                emptyWaits = 0
+                // 预加载窗口内的章由预加载管线慢相排，队列只补窗口外
+                // 的已读/离线/手动缓存章，避免两路重复排同一章。
+                if preloadTargets.contains(job.index), preloadTask != nil {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    continue
+                }
+                await preLayoutChapter(job.index, bookUrl: bookUrl)
+                ReaderPreLayoutQueue.shared.markDone(job)
+                await Task.yield()
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+    }
+
+    /// 预排单章：材料全走 ChapterPack（正文+markers+cards+discussions
+    /// 定稿版），卡图只读盘上已清洗图不下载；包缺正文直接跳过。
+    private func preLayoutChapter(_ target: Int, bookUrl: String) async {
+        guard let provider, book.bookUrl == bookUrl,
+              curlViewSize.width > 1, curlViewSize.height > 1,
+              let pack = ReaderCache.loadChapterPack(bookUrl: bookUrl, index: target),
+              let text = pack.text, !text.isEmpty else { return }
+        let title = pack.title
+            ?? (chapters.indices.contains(target) ? chapters[target].title : "")
+        let markers = DpMarker.normalized(pack.markers ?? [])
+        let cards = provider.kind == .server ? DpCard.normalized(pack.dpCards) : []
+        let discussions = ParagraphDiscussion.normalized(pack.discussions ?? [])
+        let stored = await fetchCardImagesFromStoreOnly(cards: cards, provider: provider)
+        guard !Task.isCancelled, book.bookUrl == bookUrl else { return }
+        CurlLayoutDiskCache.ownerBookUrl = bookUrl
+        prewarmLayout(
+            index: target, text: text, title: title,
+            markers: markers, cards: cards,
+            discussions: discussions,
+            discussionState: Top3DiscussionState(
+                complete: pack.discussionsComplete,
+                failedParagraphs: pack.failedParagraphs
+            ),
+            sourceImages: stored.images
+        )
+    }
+
     /// 1.9.113：恢复预加载管线（1.9.96 删定义时整条管线被删，调用点
     /// startPreload(after:) 成了孤儿调用，预加载根本不跑）。
     /// 1.9.135：两段管线——快相（正文+markers）先扫完整个窗口，慢相
@@ -4815,6 +4923,8 @@ struct ReaderView: View {
     /// 缓存口径、去重、TTL 与当前章一致，预热好的章进章时直接走秒开快路。
     private func startPreload(after chapter: Int, count: Int? = nil) {
         guard let provider, !chapters.isEmpty else { return }
+        CurlLayoutDiskCache.ownerBookUrl = book.bookUrl
+        startPreLayoutQueue()
         let targets = fullAssemblyTargets(after: chapter, count: count)
         guard !targets.isEmpty else { return }
         // 超出本轮预加载范围的暂存预热直接丢弃（PF-01），避免滚动模式下
@@ -5547,84 +5657,126 @@ struct ChapterListView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                jumpHeader
-                Divider()
-                ScrollViewReader { proxy in
-                    List(filtered) { chapter in
-                        Button {
-                            select(chapter.index)
-                        } label: {
-                            HStack {
-                                Text(chapter.title)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer()
-                                if chapter.index == current {
-                                    Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(.tint)
-                                }
+        // 1.9.144 A：目录进 scaffold 同皮——自绘标题栏（标题+accent
+        // 胶囊完成）、sheetFill 实底撤玻璃、自绘搜索胶囊、进度区进
+        // artFill 卡、行 palette 色、当前章卡片式高亮（不再通栏色块）。
+        VStack(spacing: 14) {
+            ZStack {
+                Text("目录 · \(chapters.count) 章")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(palette.text)
+                HStack {
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Text("完成")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.onAccent)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .background(palette.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 18)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(palette.secondaryText)
+                TextField("搜索章节", text: $query)
+                    .foregroundStyle(palette.text)
+                    .autocorrectionDisabled()
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(palette.artFill, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(
+                    palette.text.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 1
+                )
+            }
+            jumpHeader
+            ScrollViewReader { proxy in
+                List(filtered) { chapter in
+                    Button {
+                        select(chapter.index)
+                    } label: {
+                        HStack {
+                            Text(chapter.title)
+                                .font(.subheadline)
+                                .foregroundStyle(palette.text)
+                                .lineLimit(1)
+                            Spacer()
+                            if chapter.index == current {
+                                Image(systemName: "checkmark")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accent)
                             }
                         }
-                        .listRowBackground(chapter.index == current ? palette.accent.opacity(0.14) : Color.clear)
-                        .id(chapter.index)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            chapter.index == current
+                                ? palette.accent.opacity(0.14) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .contentMargins(.top, 8, for: .scrollContent)
-                    .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 12) }
-                    .refreshable {
-                        if let onRefresh { await onRefresh() }
-                    }
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            proxy.scrollTo(current, anchor: .center)
-                        }
-                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparatorTint(palette.text.opacity(0.08))
+                    .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
+                    .id(chapter.index)
                 }
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节")
-                .task(id: chapters) {
-                    var index: [Character: [Chapter]] = [:]
-                    for chapter in chapters {
-                        for ch in Set(chapter.title.lowercased()) {
-                            index[ch, default: []].append(chapter)
-                        }
-                    }
-                    titleCharIndex = index
-                    filteredChapters = filterChapters(query, index: index)
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .refreshable {
+                    if let onRefresh { await onRefresh() }
                 }
-                .task(id: query) {
-                    // 150ms 防抖：打字快时不每击键都重算。
-                    try? await Task.sleep(nanoseconds: 150_000_000)
-                    guard !Task.isCancelled else { return }
-                    filteredChapters = filterChapters(query, index: titleCharIndex)
+                .onAppear {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        proxy.scrollTo(current, anchor: .center)
+                    }
                 }
             }
-            // 1.9.143 B：背景盖整个 VStack，头部与列表同底不再两段色。
-            .background { PanghuGlassBackground() }
-            .background(palette.sheetFill)
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .navigationTitle("目录 · \(chapters.count) 章")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { dismiss() }
+            .task(id: chapters) {
+                var index: [Character: [Chapter]] = [:]
+                for chapter in chapters {
+                    for ch in Set(chapter.title.lowercased()) {
+                        index[ch, default: []].append(chapter)
+                    }
                 }
+                titleCharIndex = index
+                filteredChapters = filterChapters(query, index: index)
             }
-            .onAppear {
-                jump = chapters.count > 1 ? Double(current) / Double(chapters.count - 1) : 0
+            .task(id: query) {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled else { return }
+                filteredChapters = filterChapters(query, index: titleCharIndex)
             }
+        }
+        .padding(.horizontal, 18)
+        .background { palette.sheetFill.ignoresSafeArea() }
+        .foregroundStyle(palette.text)
+        .tint(palette.accent)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .onAppear {
+            jump = chapters.count > 1 ? Double(current) / Double(chapters.count - 1) : 0
         }
     }
 
     private var jumpHeader: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("阅读进度").font(.caption).foregroundStyle(.secondary)
+                Text("阅读进度").font(.caption).foregroundStyle(palette.secondaryText)
                 Spacer()
-                Text("第 \(targetIndex + 1) 章").font(.caption).foregroundStyle(.secondary)
+                Text("第 \(targetIndex + 1) 章").font(.caption).foregroundStyle(palette.secondaryText)
             }
             Slider(value: $jump, in: 0...1) { editing in
                 if !editing {
@@ -5633,9 +5785,15 @@ struct ChapterListView: View {
             }
             .tint(palette.accent)
         }
-        // 1.9.143 B：滑杆水平 inset 24，iOS 26 大拇指不再被左缘切。
-        .padding(.horizontal, 24)
-        .padding(.vertical, 8)
+        // 1.9.144 A：进度区进 artFill 卡；滑杆水平 inset 28，
+        // iOS 26 大拇指左缘不再被切（1.9.143 真机仍切，加大）。
+        .padding(.horizontal, 28)
+        .padding(.vertical, 12)
+        .background(palette.artFill, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(palette.text.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 1)
+        }
     }
 }
 
@@ -5659,6 +5817,8 @@ struct VerticalLabelStyle: LabelStyle {
 // 1.9.141：原 private，拆阅读器后 ReaderSheets/ReaderChromeViews 跨文件引用，放宽为 internal。
 struct ReaderSearchSheet: View {
     let paragraphs: [String]
+    /// 1.9.144 A：与目录/外观/设置同皮。
+    let palette: ReaderPalette
     let select: (Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -5700,18 +5860,21 @@ struct ReaderSearchSheet: View {
                                 Text(match.text)
                                     .font(.subheadline)
                                     .lineLimit(2)
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(palette.text)
                                 Text("第 \(match.index + 1) 段")
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(palette.secondaryText)
                             }
                         }
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             }
             .navigationTitle("正文查找")
             .navigationBarTitleDisplayMode(.inline)
+            .background { palette.sheetFill.ignoresSafeArea() }
+            .tint(palette.accent)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索本章内容")
             .task(id: paragraphs) {
                 lowercasedParagraphs = paragraphs.map { $0.lowercased() }
@@ -5735,6 +5898,8 @@ struct ReaderSearchSheet: View {
 struct SourceSwitchSheet: View {
     let candidates: [SwitchCandidate]
     let loading: Bool
+    /// 1.9.144 A：与目录/外观/设置同皮。
+    let palette: ReaderPalette
     let onSelect: (SwitchCandidate) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -5755,18 +5920,21 @@ struct SourceSwitchSheet: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(candidate.name)
                                     .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(palette.text)
                                 Text(candidate.originName)
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(palette.secondaryText)
                             }
                         }
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             }
             .navigationTitle("换源")
             .navigationBarTitleDisplayMode(.inline)
+            .background { palette.sheetFill.ignoresSafeArea() }
+            .tint(palette.accent)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }

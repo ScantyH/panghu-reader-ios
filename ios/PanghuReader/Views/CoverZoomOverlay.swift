@@ -85,6 +85,9 @@ final class CoverZoomOverlay {
     private var phase: Phase = .idle
     private var request: CoverZoomRequest?
     private var coverImage: UIImage?
+    /// 1.9.144 A：本次 coverImage 是否为灰字占位（真无图才占位，
+    /// 占位期间异步补图，图到交叉淡化换上；高清失败不降级占位）。
+    private var coverIsPlaceholder = false
     /// 本次打开是否走了封面放大（false = 降级淡入，关闭也淡出）。
     private var zoomed = false
     /// 阅读页是否已呈现（关闭反打时判断要不要重新呈现）。
@@ -622,13 +625,20 @@ final class CoverZoomOverlay {
         return container
     }
 
-    /// 同步取图：传入图 → 内存缓存 → 占位位图（灰底+书名，照
-    /// CachedCoverImage 占位样式），保证不管封面在哪都有图可放大。
+    /// 同步取图：传入图 → 钉住/内存 → 磁盘缩略图 → 占位位图。
+    /// 1.9.144 A：旧版只查内存，阅读器内存压力逐出缩略图后多点几次
+    /// 必落灰字占位（盘上明明有图）；现磁盘兜底+钉住，占位只在
+    /// 内存与磁盘都真无图时。
     private func resolvedImage(for request: CoverZoomRequest) -> UIImage {
-        if let image = request.image { return image }
-        if let url = request.coverURL, let cached = CoverCache.shared.cached(url) {
+        coverIsPlaceholder = false
+        if let image = request.image {
+            if let url = request.coverURL { CoverCache.shared.pin(url: url, thumb: image) }
+            return image
+        }
+        if let url = request.coverURL, let cached = CoverCache.shared.cachedFromDisk(url) {
             return cached
         }
+        coverIsPlaceholder = true
         return Self.placeholderImage(title: request.title)
     }
 
@@ -663,7 +673,18 @@ final class CoverZoomOverlay {
             return
         }
         Task { @MainActor [weak self] in
-            guard let hiRes = await CoverCache.shared.loadHiRes(url) else { return }
+            // 1.9.144 A：高清失败不降级——占位时退而异步补缩略图换上，
+            // 已有真图时保持原图（宁可糊一瞬不回灰字）。
+            guard let hiRes = await CoverCache.shared.loadHiRes(url) else {
+                guard let self, self.coverIsPlaceholder,
+                      let thumb = await CoverCache.shared.load(url),
+                      self.generation == gen else { return }
+                self.coverImage = thumb
+                self.coverIsPlaceholder = false
+                self.coverView?.image = thumb
+                self.backdropImageView?.image = thumb
+                return
+            }
             guard let self, self.generation == gen,
                   self.phase == .opening || self.phase == .closing,
                   let container = self.coverContainer,
@@ -675,6 +696,7 @@ final class CoverZoomOverlay {
                 return
             }
             self.coverImage = hiRes
+            self.coverIsPlaceholder = false
             self.backdropImageView?.image = hiRes
             let imageView = UIImageView(image: hiRes)
             imageView.contentMode = .scaleAspectFill

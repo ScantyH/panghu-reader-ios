@@ -171,7 +171,7 @@ struct ReaderSheetsModifier: ViewModifier {
                 .preferredColorScheme(palette.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showSearch) {
-            ReaderSearchSheet(paragraphs: paragraphs) { index in
+            ReaderSearchSheet(paragraphs: paragraphs, palette: palette) { index in
                 showSearch = false
                 onSearchSelect(index)
             }
@@ -182,6 +182,7 @@ struct ReaderSheetsModifier: ViewModifier {
             SourceSwitchSheet(
                 candidates: sourceCandidates,
                 loading: sourceLoading,
+                palette: palette,
                 onSelect: { candidate in
                     onSelectSource(candidate)
                 }

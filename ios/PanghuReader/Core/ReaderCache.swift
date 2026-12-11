@@ -199,7 +199,7 @@ enum ReaderCache {
     /// 面板展示缓存与本地 raw 首屏缓存的 TTL；过期后刷新，失败时可用旧值兜底。
     /// 1.9.135：按 cay.http 口径 0–300 秒，默认 300 秒。
     static let panelTTL: TimeInterval = 300
-    static let rawPanelTTL: TimeInterval = 300
+    static let rawPanelTTL: TimeInterval = 7 * 24 * 3600 // 1.9.144 C：面板 raw 缓存 300 秒→7 天与 discussions 齐平
     static let rawChapterTTL: TimeInterval = 7 * 24 * 3600
 
     /// PF-18/PF-19：段评缓存条目（含写入时间，供调用方判断新鲜度）。
@@ -479,6 +479,23 @@ enum ReaderCache {
 
     /// 读包：LRU → 磁盘（解码失败/书章不符返回 nil，调用方回退旧文件）。
     /// 磁盘命中回填 LRU。同步读盘与旧 load* 同口径（单文件小）。
+    /// 1.9.144 B：本书全部有数据缓存的章号（扫章包目录）——
+    /// 全缓存章预排版队列的枚举入口（已读/预加载/手动缓存/离线
+    /// 下载落包的章都在内；旧 Caches 章读时迁移入包后补排）。
+    static func cachedChapterIndexes(bookUrl: String) -> [Int] {
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: packRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        )) ?? []
+        var indexes: [Int] = []
+        for url in urls where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let pack = try? JSONDecoder().decode(ChapterPack.self, from: data),
+                  pack.bookUrl == bookUrl, pack.text?.isEmpty == false else { continue }
+            indexes.append(pack.index)
+        }
+        return indexes.sorted()
+    }
+
     static func loadChapterPack(bookUrl: String, index: Int) -> ChapterPack? {
         let key = packKey(bookUrl: bookUrl, index: index)
         if let pack = packStore.get(key) { return pack }
@@ -1398,6 +1415,7 @@ enum ReaderCache {
                 }
             }
         }
+        CurlLayoutDiskCache.clear(bookUrl: bookUrl) // 1.9.144 B
         guard scannedAny else { return false }
         if removedBytes > 0 { AppCache.noteReaderBytesChanged(by: -Int64(removedBytes)) }
         return !containsCache(bookUrl: bookUrl)
@@ -1460,6 +1478,7 @@ enum ReaderCache {
         AppCache.resetReaderBytesCache()
         try? FileManager.default.removeItem(at: root)
         try? FileManager.default.removeItem(at: packRoot)
+        CurlLayoutDiskCache.clearAll() // 1.9.144 B：排版产物一并清
     }
 
     // MARK: - PF-15 chapterCounts 内存缓存 + 轻量索引
@@ -1590,7 +1609,9 @@ enum ReaderCache {
     static func files() -> [FileInfo] {
         // 阶段 C：旧 Caches 目录 + 章包目录合并统计，包字节进
         // readerBytes/AppCache 总量，超限 evictOldest 可逐出最旧包。
-        let urls = [root, packRoot].flatMap { directory in
+        // 1.9.144 B：排版产物目录一并统计，存储页可见、可清。
+        let layoutURLs = CurlLayoutDiskCache.allFiles().map(\.url)
+        let urls = layoutURLs + [root, packRoot].flatMap { directory in
             (try? FileManager.default.contentsOfDirectory(
                 at: directory,
                 includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
@@ -1613,6 +1634,8 @@ enum ReaderCache {
     }
 
     struct ClassifiedBytes {
+        /// 1.9.144 B：排版产物（页范围+卡位图）单独分类展示。
+        var layout: Int64 = 0
         var chapter: Int64 = 0
         var dp: Int64 = 0
         var comments: Int64 = 0
@@ -1624,6 +1647,10 @@ enum ReaderCache {
     static func classifiedBytes() -> ClassifiedBytes {
         var result = ClassifiedBytes()
         for info in files() {
+            if info.url.path.contains("ReaderLayoutCache") {
+                result.layout += info.size
+                continue
+            }
             guard let data = try? Data(contentsOf: info.url),
                   let object = try? JSONSerialization.jsonObject(with: data) else {
                 result.other += info.size
@@ -1652,8 +1679,16 @@ enum ReaderCache {
     @discardableResult
     static func evictOldest(bytes target: Int64) -> Int64 {
         guard target > 0 else { return 0 }
-        let sorted = files().sorted { $0.modified < $1.modified }
-        var freed: Int64 = 0
+        // 1.9.144 B：先逐排版产物（可重算）后逐数据包/正文。
+        let layoutFreed = CurlLayoutDiskCache.evictOldest(bytes: target)
+        if layoutFreed >= target {
+            AppCache.noteReaderBytesChanged(by: -layoutFreed)
+            return layoutFreed
+        }
+        let sorted = files()
+            .filter { !$0.url.path.contains("ReaderLayoutCache") }
+            .sorted { $0.modified < $1.modified }
+        var freed: Int64 = layoutFreed
         for info in sorted {
             guard freed < target else { break }
             do {

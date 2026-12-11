@@ -311,13 +311,15 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         return components?.url ?? pageURL
     }
 
-    /// 1.9.129：不再走批量分支。直接抛错，触发 ReaderView
-    /// fetchHotFirstsBatch 里已有的回退逻辑（批量失败后走逐段 fetchHotFirsts）。
+    /// 1.9.144 A：恢复批量热评（主人拍板，推翻 1.9.129/130 不回退
+    /// 后端口径）——一次请求取整章各段热评首条，照孤岛 hot/chapter
+    /// 独立操作一次取回；结果仍只存 App 本地 ChapterPack，不与后端
+    /// 同步。批量失败（老后端无接口/网络错）由 ReaderView
+    /// fetchHotFirstsBatch 回退逐段本地直拉，本地书源路径保留为降级。
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult {
-        _ = index
-        _ = paragraphs
-        _ = limit
-        throw ReaderProviderError.unsupported
+        try await client.chapterHotComments(
+            book: book, index: index, paragraphs: paragraphs, limit: limit
+        )
     }
 
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
