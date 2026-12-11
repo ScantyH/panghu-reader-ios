@@ -426,6 +426,20 @@ struct ChapterCommentsSection: View {
     var tint: Color? = nil
     var palette: ReaderPalette? = nil
     var incomplete: Bool = false
+    var css: ReaderCSSResolved = .empty
+    var cssDark: Bool = false
+
+    private var cssContext: ReaderCSSContext {
+        ReaderCSSContext(count: total, dark: cssDark,
+                         width: Double(UIScreen.main.bounds.width),
+                         height: Double(UIScreen.main.bounds.height))
+    }
+    private func cssPart(_ part: String) -> ReaderCSSStyle {
+        css.chapter.resolve(part: part, context: cssContext, baseFontSize: 16)
+    }
+    private var cssOverall: ReaderCSSStyle {
+        css.chapter.resolve(part: nil, context: cssContext, baseFontSize: 16)
+    }
     /// 本章讨论是否已拉完：items 为空时靠它区分加载中与真空态。
     var discussionsComplete: Bool = false
     var onRetry: (() -> Void)? = nil
@@ -1232,6 +1246,24 @@ struct GodCommentCard: View {
     var tint: Color? = nil
     var palette: ReaderPalette? = nil
     var template: HotCardTemplate = HotCardTemplateStore.current()
+    var css: ReaderCSSResolved = .empty
+    var cssDark: Bool = false
+
+    private var cssContext: ReaderCSSContext {
+        ReaderCSSContext(text: comment.displayText, count: comment.agree,
+                         dark: cssDark,
+                         width: Double(UIScreen.main.bounds.width),
+                         height: Double(UIScreen.main.bounds.height),
+                         extra: ["user": comment.user,
+                                 "likes": String(comment.agree),
+                                 "author": comment.isAuthor ? "1" : "0"])
+    }
+    private var cssOverall: ReaderCSSStyle {
+        css.hot.resolve(part: nil, context: cssContext, baseFontSize: 16)
+    }
+    private func cssPart(_ part: String) -> ReaderCSSStyle {
+        css.hot.resolve(part: part, context: cssContext, baseFontSize: 16)
+    }
     let provider: (any ReaderDataProvider)?
     let onTap: () -> Void
 
@@ -1249,24 +1281,26 @@ struct GodCommentCard: View {
                     CommentAvatarView(comment: comment, theme: theme, provider: provider,
                                       size: 24, palette: resolvedPalette)
                 }
-                if template.showLabel, !template.label.isEmpty {
-                    Text(template.label)
+                if template.showLabel, !template.label.isEmpty, !cssPart("label").isHidden {
+                    Text(cssPart("label").contentText ?? template.label)
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(resolvedPalette.accent)
+                        .foregroundStyle(cssPart("label").swiftUIColor("color") ?? resolvedPalette.accent)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+                        .background(cssPart("label").swiftUIColor("background-color")
+                                    ?? resolvedPalette.accent.opacity(0.16), in: Capsule())
                 }
-                if template.showUser, !comment.user.isEmpty {
+                if (template.showUser || !cssPart("user").isEmpty), !comment.user.isEmpty,
+                   !cssPart("user").isHidden {
                     Text(comment.user)
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(resolvedPalette.secondaryText)
+                        .foregroundStyle(cssPart("user").swiftUIColor("color") ?? resolvedPalette.secondaryText)
                         .lineLimit(1)
                 }
                 Text(comment.displayText)
                     .font(.callout)
-                    .foregroundStyle(template.textColor(palette: resolvedPalette))
-                    .lineLimit(1)
+                    .foregroundStyle(cssOverall.swiftUIColor("color") ?? template.textColor(palette: resolvedPalette))
+                    .lineLimit(cssOverall.number("line-clamp").map { Int($0) } ?? 1)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1299,6 +1333,24 @@ struct GodCommentArtCard: View {
     var palette: ReaderPalette? = nil
     var avatarImage: UIImage? = nil
     var template: HotCardTemplate = HotCardTemplateStore.current()
+    var css: ReaderCSSResolved = .empty
+    var cssDark: Bool = false
+
+    private var cssContext: ReaderCSSContext {
+        ReaderCSSContext(text: comment.displayText, count: comment.agree,
+                         dark: cssDark,
+                         width: Double(UIScreen.main.bounds.width),
+                         height: Double(UIScreen.main.bounds.height),
+                         extra: ["user": comment.user,
+                                 "likes": String(comment.agree),
+                                 "author": comment.isAuthor ? "1" : "0"])
+    }
+    private var cssOverall: ReaderCSSStyle {
+        css.hot.resolve(part: nil, context: cssContext, baseFontSize: 16)
+    }
+    private func cssPart(_ part: String) -> ReaderCSSStyle {
+        css.hot.resolve(part: part, context: cssContext, baseFontSize: 16)
+    }
 
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
@@ -1371,7 +1423,21 @@ struct Top3CommentsArtCard: View {
     var fill: Color? = nil
     var palette: ReaderPalette? = nil
     var incomplete: Bool = false
+    var template: HotCardTemplate = HotCardTemplateStore.current()
+    var css: ReaderCSSResolved = .empty
+    var cssDark: Bool = false
 
+    private var cssContext: ReaderCSSContext {
+        ReaderCSSContext(count: total, dark: cssDark,
+                         width: Double(UIScreen.main.bounds.width),
+                         height: Double(UIScreen.main.bounds.height))
+    }
+    private func cssPart(_ part: String) -> ReaderCSSStyle {
+        css.chapter.resolve(part: part, context: cssContext, baseFontSize: 16)
+    }
+    private var cssOverall: ReaderCSSStyle {
+        css.chapter.resolve(part: nil, context: cssContext, baseFontSize: 16)
+    }
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
             base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
@@ -1382,12 +1448,16 @@ struct Top3CommentsArtCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
-                Text("本章说")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(resolvedPalette.accent)
-                Text("\(total)")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(resolvedPalette.secondaryText)
+                if !cssPart("header").isHidden {
+                    Text(cssPart("header").contentText ?? "本章说")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(cssPart("header").swiftUIColor("color") ?? resolvedPalette.accent)
+                }
+                if !cssPart("count").isHidden {
+                    Text("\(total)")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(cssPart("count").swiftUIColor("color") ?? resolvedPalette.secondaryText)
+                }
                 // 「部分段未加载」指示只在有 Top-3 行时挂标题行；
                 // rows 为空的部分失败由下面的空态正文显示，不重复挂两处。
                 if incomplete && !rows.isEmpty {
@@ -1397,7 +1467,7 @@ struct Top3CommentsArtCard: View {
                 }
                 Spacer()
                 HStack(spacing: 2) {
-                    Text("查看全部")
+                    Text(cssPart("more").contentText ?? "查看全部")
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                 }
                 .font(.caption2)
@@ -1468,8 +1538,11 @@ struct Top3CommentsArtCard: View {
                             }
                             Text(row.comment.displayText)
                                 .font(.footnote)
-                                .foregroundStyle(resolvedPalette.text.opacity(0.9))
-                                .lineLimit(4)
+                                .foregroundStyle(cssPart("text").swiftUIColor("color")
+                                                 ?? cssOverall.swiftUIColor("color")
+                                                 ?? resolvedPalette.text.opacity(0.9))
+                                .lineLimit(cssPart("text").number("line-clamp").map { Int($0) }
+                                           ?? cssOverall.number("line-clamp").map { Int($0) } ?? 4)
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }

@@ -11,6 +11,8 @@ struct JustifiedParagraphView: UIViewRepresentable {
     let letterSpacing: CGFloat
     let alignment: NSTextAlignment
     let color: UIColor
+    /// 四期 CSS 逐段样式（空 = 现有行为）。
+    var cssStyle: ReaderCSSStyle = ReaderCSSStyle()
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -28,6 +30,7 @@ struct JustifiedParagraphView: UIViewRepresentable {
             let letterSpacing: CGFloat
             let alignment: NSTextAlignment
             let color: UIColor
+            let cssStyle: ReaderCSSStyle
         }
         private var lastInputs: Inputs?
         private var lastAttributed: NSAttributedString?
@@ -39,7 +42,8 @@ struct JustifiedParagraphView: UIViewRepresentable {
             let inputs = Inputs(
                 text: view.text, fontName: view.fontName, fontSize: view.fontSize,
                 lineHeight: view.lineHeight, letterSpacing: view.letterSpacing,
-                alignment: view.alignment, color: view.color
+                alignment: view.alignment, color: view.color,
+                cssStyle: view.cssStyle
             )
             if inputs == lastInputs, let cached = lastAttributed { return (cached, false) }
             let built = view.attributedText
@@ -96,18 +100,89 @@ struct JustifiedParagraphView: UIViewRepresentable {
         paragraph.headIndent = 0
         paragraph.tailIndent = 0
 
-        let font = fontName.isEmpty
-            ? UIFont.systemFont(ofSize: fontSize)
-            : (UIFont(name: fontName, size: fontSize) ?? UIFont.systemFont(ofSize: fontSize))
-
-        return NSAttributedString(
-            string: text,
-            attributes: [
-                .font: font,
-                .foregroundColor: color,
-                .paragraphStyle: paragraph,
-                .kern: letterSpacing
-            ]
-        )
+        var size = fontSize
+        let viewport = UIScreen.main.bounds.size
+        if let v = cssStyle.length("font-size", baseFontSize: Double(fontSize), viewport: viewport) {
+            size = CGFloat(min(48, max(8, v)))
+        }
+        var font = fontName.isEmpty
+            ? UIFont.systemFont(ofSize: size)
+            : (UIFont(name: fontName, size: size) ?? UIFont.systemFont(ofSize: size))
+        if let family = cssStyle["font-family"] {
+            for candidate in family.split(separator: ",") {
+                let name = candidate.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                let mapped = name.lowercased() == "serif" ? "Songti SC"
+                    : (name.lowercased() == "monospace" ? "Menlo" : name)
+                if let custom = UIFont(name: mapped, size: size) {
+                    font = custom
+                    break
+                }
+            }
+        }
+        if let weight = cssStyle["font-weight"]?.lowercased(),
+           ["bold", "700", "semibold", "600", "heavy", "800", "900"].contains(weight),
+           let descriptor = font.fontDescriptor.withSymbolicTraits(.traitBold) {
+            font = UIFont(descriptor: descriptor, size: size)
+        }
+        if cssStyle["font-style"]?.lowercased() == "italic",
+           let descriptor = font.fontDescriptor.withSymbolicTraits(.traitItalic) {
+            font = UIFont(descriptor: descriptor, size: size)
+        }
+        var textColor = cssStyle.color("color") ?? color
+        if let opacity = cssStyle.number("opacity") {
+            textColor = textColor.withAlphaComponent(CGFloat(min(1, max(0, opacity))))
+        }
+        if cssStyle.isInvisible { textColor = .clear }
+        if let align = cssStyle["text-align"]?.lowercased() {
+            paragraph.alignment = align == "center" ? .center
+                : (align == "right" ? .right : (align == "justify" ? .justified : .left))
+        }
+        if let lh = cssStyle["line-height"] {
+            if let multiple = Double(lh) {
+                paragraph.lineSpacing = max(0, size * CGFloat(multiple - 1))
+            } else if let v = cssStyle.length("line-height", baseFontSize: Double(size), viewport: viewport) {
+                paragraph.lineSpacing = max(0, CGFloat(v) - font.lineHeight)
+            }
+        }
+        if let v = cssStyle.length("margin-bottom", baseFontSize: Double(size), viewport: viewport) {
+            paragraph.paragraphSpacing = max(0, CGFloat(v))
+        }
+        if let v = cssStyle.length("margin-left", baseFontSize: Double(size), viewport: viewport) {
+            paragraph.headIndent = max(0, CGFloat(v))
+            paragraph.firstLineHeadIndent += max(0, CGFloat(v))
+        }
+        if let v = cssStyle.length("margin-right", baseFontSize: Double(size), viewport: viewport) {
+            paragraph.tailIndent = -max(0, CGFloat(v))
+        }
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: textColor,
+            .paragraphStyle: paragraph,
+            .kern: cssStyle.length("letter-spacing", baseFontSize: Double(size), viewport: viewport)
+                .map { NSNumber(value: $0) } ?? NSNumber(value: Double(letterSpacing)),
+        ]
+        if let bg = cssStyle.color("text-background") ?? cssStyle.color("-cay-text-background")
+            ?? cssStyle.color("mark") {
+            attrs[.backgroundColor] = bg
+        }
+        if let decoration = cssStyle["text-decoration"]?.lowercased()
+            ?? cssStyle["text-decoration-line"]?.lowercased() {
+            if decoration.contains("underline") {
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if decoration.contains("line-through") {
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+        }
+        var displayText = text
+        if let transform = cssStyle["text-transform"]?.lowercased() {
+            switch transform {
+            case "uppercase": displayText = displayText.uppercased()
+            case "lowercase": displayText = displayText.lowercased()
+            case "capitalize": displayText = displayText.capitalized
+            default: break
+            }
+        }
+        return NSAttributedString(string: displayText, attributes: attrs)
     }
 }

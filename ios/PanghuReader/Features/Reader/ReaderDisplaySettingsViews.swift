@@ -230,6 +230,7 @@ struct ReaderDisplayPanel: View {
             defaults.set(HotCardTemplateStore.customJSON(for: hotTemplate),
                          forKey: "reader.hotTemplate.customJSON")
         }
+        themeOverlays.syncBinding(changedTo: themeRaw, isAppSide: false)
         onApply()
     }
 
@@ -261,6 +262,8 @@ struct ReaderDisplayPanel: View {
     @State private var hotTemplateExportURL: URL?
     @State private var customFonts: [CustomFontStore.FontInfo] = []
     @State private var showFontPicker = false
+    @State private var showCSSEditor = false
+    @ObservedObject private var themeOverlays = ReaderThemeOverlayStore.shared
     @State private var fontImportError: String?
 
     /// 系统自带字体候选（显示名，PostScript 名）：运行时按 UIFont 能否
@@ -364,6 +367,26 @@ struct ReaderDisplayPanel: View {
                 } message: {
                     Text(themeImportError ?? "")
                 }
+            ReaderSheetSection(title: "主题 CSS", palette: palette) {
+                Button {
+                    showCSSEditor = true
+                } label: {
+                    HStack {
+                        Label("CSS 叠加层（正文/标题/热评/本章说）", systemImage: "curlybraces")
+                        Spacer()
+                        Text(themeOverlays.overlay(for: themeRaw).isEmpty ? "未启用" : "已启用")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                Text("叠加在当前主题之上，清空恢复底座；改色不重排，改字号/行距等几何会自动后台重排缓存章。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .sheet(isPresented: $showCSSEditor) {
+                ReaderCSSEditorView(themeRaw: themeRaw)
+            }
             ReaderSheetSection(title: "字体与文字", palette: palette) { textControls }
             if showsTypographyExtras {
                 ReaderSheetSection(title: "标题", palette: palette) { titleControls }

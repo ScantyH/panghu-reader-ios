@@ -28,6 +28,8 @@ struct LocalBackupPayload: Codable {
     var settings: LocalSettingsSnapshot? = nil
     /// 搜索历史（最近 10 个关键词，后端与本地搜索共用同一份）。
     var searchHistory: [String]? = nil
+    /// 四期 CSS 叠加层（按 themeRaw 索引；老备份无此字段照样解）。
+    var themeOverlays: [String: ReaderThemeOverlay]? = nil
 }
 
 /// 听书配置快照（1.9.115）。密钥不进备份：MiMo 的 apiKey 备份时强制置空，
@@ -380,7 +382,9 @@ struct LocalBackupView: View {
                 customThemes: customThemes.themes.isEmpty ? nil : customThemes.themes,
                 tts: LocalBackupExtras.snapshotTTS(),
                 settings: LocalBackupExtras.snapshotSettings(),
-                searchHistory: LocalBackupExtras.snapshotSearchHistory()
+                searchHistory: LocalBackupExtras.snapshotSearchHistory(),
+                themeOverlays: ReaderThemeOverlayStore.shared.overlays.isEmpty
+                    ? nil : ReaderThemeOverlayStore.shared.overlays
             )
             let data = try JSONEncoder().encode(payload)
             try await LocalWebDAVClient.upload(
@@ -415,6 +419,9 @@ struct LocalBackupView: View {
             if let tts = payload.tts { LocalBackupExtras.restoreTTS(tts) }
             if let settings = payload.settings { LocalBackupExtras.restoreSettings(settings) }
             if let history = payload.searchHistory { LocalBackupExtras.restoreSearchHistory(history) }
+            if let overlays = payload.themeOverlays {
+                ReaderThemeOverlayStore.shared.restore(overlays: overlays)
+            }
             // 正用着的自定义主题若不在恢复后的表里，切回默认主题，别留一个指不到的 custom:<id>。
             // 放设置恢复之后：备份里的 reader.theme 若也指向缺失主题，这里一并兜底。
             if payload.customThemes != nil || payload.settings != nil {

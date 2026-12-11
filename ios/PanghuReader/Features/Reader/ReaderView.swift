@@ -116,6 +116,8 @@ struct ReaderView: View {
     /// 1.9.100（第 15 条第一刀）：自定义主题列表——改颜色直接进 palette，
     /// themeRaw 不变也照样重算（palette.signature 变了就重排）。
     @ObservedObject private var customThemes = CustomReaderThemeStore.shared
+    /// 四期 CSS 叠加层：改 CSS 立刻进 palette/config 指纹。
+    @ObservedObject private var themeOverlays = ReaderThemeOverlayStore.shared
     @AppStorage("reader.customBackground") private var customBackground = false
     @State private var sourceLines: [SourceLine] = []
     @State private var currentLineURL = ""
@@ -414,7 +416,7 @@ struct ReaderView: View {
     }
     /// 评论外观颜色指纹：只改色走 recolor，不重排。
     private var commentColorKey: String {
-        bubbleConfig.colorKey + ";" + hotTemplate.fullKey
+        bubbleConfig.colorKey + ";" + hotTemplate.fullKey + "|" + cssResolved.colorFingerprint
     }
     @State private var showingCache = false
     /// 1.9.129：恢复 1.9.95 的浮层标题状态机（1.9.96 标题进流时删掉）。
@@ -466,6 +468,35 @@ struct ReaderView: View {
     /// 且阅读器跟随开关开着。
     private var nightModeActive: Bool {
         (appearanceRaw == "dark" || (appearanceRaw == "system" && colorScheme == .dark)) && nightModeForReader
+    }
+
+    /// 四期 CSS 叠加层解析（日夜单独样式：夜间生效且 separateNight 时
+    /// 用夜间 CSS，否则日间 CSS + @dark 块）。CSS 出错回退底座。
+    private var cssResolved: ReaderCSSResolved {
+        themeOverlays.resolved(themeRaw: themeRaw, dark: nightModeActive || effectiveIsDark)
+    }
+    private var cssDark: Bool { nightModeActive || effectiveIsDark }
+    /// 标题 CSS 求值（整体 + .text 部分，.text 优先）。
+    private var titleCSSStyle: ReaderCSSStyle {
+        let context = ReaderCSSContext(
+            text: titleForDisplay,
+            count: sortedMarkers.first(where: { $0.paragraph == -1 })?.count ?? 0,
+            dark: cssDark,
+            width: Double(UIScreen.main.bounds.width),
+            height: Double(UIScreen.main.bounds.height),
+            pageMode: turnMode)
+        var merged = cssResolved.title.resolve(part: nil, context: context, baseFontSize: fontSize)
+        let textPart = cssResolved.title.resolve(part: "text", context: context, baseFontSize: fontSize)
+        for (key, value) in textPart.values { merged.values[key] = value }
+        return merged
+    }
+    /// 标题显示文本：CSS content 替换只改显示，不改目录/原始数据。
+    private var titleDisplayText: String {
+        if titleCSSStyle.isHidden { return "" }
+        if let content = titleCSSStyle.contentText {
+            return content.replacingOccurrences(of: "{{text}}", with: titleForDisplay)
+        }
+        return titleForDisplay
     }
     @AppStorage("reader.turnMode") private var turnMode = "curl"
     @AppStorage("reader.turnModeVersion") private var turnModeVersion = 0
@@ -778,7 +809,8 @@ struct ReaderView: View {
                     hasTitle: chapterTitleRowHasTitle,
                     bigVisible: bigChapterTitleVisible,
                     smallVisible: smallChapterTitleVisible,
-                    titleText: titleForDisplay,
+                    titleText: titleDisplayText,
+                    cssStyle: titleCSSStyle,
                     displayedTitleOpacity: displayedTitleOpacity,
                     palette: palette,
                     themeBackgroundColor: theme.background,
@@ -1184,6 +1216,9 @@ struct ReaderView: View {
         )
         config.bubble = bubbleConfig
         config.hotTemplate = hotTemplate
+        config.css = cssResolved
+        config.cssDark = cssDark
+        config.cssPageMode = turnMode
         return config
     }
 
@@ -1297,6 +1332,7 @@ struct ReaderView: View {
         // 菜单落位：气泡/热评模板尺寸指纹进排版指纹（与 palette.signature
         // 同级失效键）；只改色不进这里，走 recolor。
         parts.append(commentSizeKey)
+        parts.append(cssResolved.geometryFingerprint)
         return ReaderArtIdentity.hash(parts)
     }
 
@@ -1423,9 +1459,12 @@ struct ReaderView: View {
         // 菜单落位：热评模板全量指纹（含颜色）进卡片位图 identity，
         // 改模板参数必重渲位图；尺寸字段另进 cardIdentities/layout key。
         parts.append(hotTemplate.fullKey)
-        // artv6：ArtCard 背景改成“底色 + 顶部高光渐变 + accent 描边”
-        //（原 artv5 是纯底色 + text 描边），旧位图必须失效重渲。
-        return "artv6|" + ReaderArtIdentity.hash(parts)
+        // 四期 CSS：卡位图含颜色+几何指纹，改 CSS 必重渲不串色。
+        parts.append(cssResolved.colorFingerprint)
+        parts.append(cssResolved.geometryFingerprint)
+        // artv7：四期 CSS 指纹进 artKey（artv6 为 ArtCard 背景改版），
+        // 旧位图失效重渲，CSS 改色/改几何不串旧图。
+        return "artv7|" + ReaderArtIdentity.hash(parts)
     }
 
     private func avatarToken(for comment: DpComment) -> String {
@@ -1469,7 +1508,7 @@ struct ReaderView: View {
             comment: comment, theme: theme, width: width,
             fill: cardArtFill, palette: palette,
             avatarImage: cachedAvatarImage(for: comment),
-            template: hotTemplate
+            template: hotTemplate, css: cssResolved, cssDark: cssDark
         ))
     }
 
@@ -1502,7 +1541,8 @@ struct ReaderView: View {
         return renderArtImage(key: key, content: Top3CommentsArtCard(
             total: total, rows: rows, emptyState: state.emptyState,
             theme: theme, width: width, fill: cardArtFill, palette: palette,
-            incomplete: state.incomplete, template: hotTemplate
+            incomplete: state.incomplete, template: hotTemplate,
+            css: cssResolved, cssDark: cssDark
         ))
     }
 
@@ -2032,7 +2072,18 @@ struct ReaderView: View {
                                 lineHeight: CGFloat(lineHeight),
                                 letterSpacing: CGFloat(letterSpacing),
                                 alignment: textAlignment == "center" ? .center : (textAlignment == "justify" ? .justified : .left),
-                                color: UIColor(palette.text)
+                                color: UIColor(palette.text),
+                                cssStyle: cssResolved.content.resolve(
+                                    part: nil,
+                                    context: ReaderCSSContext(
+                                        text: paragraph,
+                                        count: markerMap[offset]?.count ?? 0,
+                                        index: offset, total: paragraphs.count,
+                                        dark: cssDark,
+                                        width: Double(UIScreen.main.bounds.width),
+                                        height: Double(UIScreen.main.bounds.height),
+                                        pageMode: turnMode),
+                                    baseFontSize: fontSize)
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
                             if let marker = markerMap[offset] {
@@ -2073,7 +2124,7 @@ struct ReaderView: View {
                             if shouldShowHot(paragraph: offset, cards: visibleCards(for: offset, from: cardMap[offset] ?? []), hot: discussionMap[offset]?.hot),
                                let discussion = discussionMap[offset],
                                let hot = discussion.hot {
-                                GodCommentCard(comment: hot, theme: theme, tint: glassTint, palette: palette, template: hotTemplate, provider: provider) {
+                                GodCommentCard(comment: hot, theme: theme, tint: glassTint, palette: palette, template: hotTemplate, css: cssResolved, cssDark: cssDark, provider: provider) {
                                     openDpPanel(discussion.marker)
                                 }
                                 .padding(.top, 2)
@@ -2137,6 +2188,7 @@ struct ReaderView: View {
                                 && !discussionsFailedParagraphs.isEmpty,
                             discussionsComplete: discussionsCompleteChapter == index,
                             onRetry: { fetchChapterComments(sortedMarkers, force: true) },
+                            css: cssResolved, cssDark: cssDark,
                             template: hotTemplate
                         )
                         // 1.9.133 13b：本章说锚点，回翻落章末后评论后到时补滚到这里。
@@ -2300,7 +2352,8 @@ struct ReaderView: View {
             letterSpacing: letterSpacing, textAlignment: textAlignment,
             firstLineIndent: firstLineIndent, paragraphSpacing: paragraphSpacing,
             titleScale: titleScale, theme: theme, palette: palette,
-            glassTint: glassTint, bubbleConfig: bubbleConfig, hotTemplate: hotTemplate
+            glassTint: glassTint, bubbleConfig: bubbleConfig, hotTemplate: hotTemplate,
+            css: cssResolved, cssDark: cssDark
         )
     }
 
@@ -3610,13 +3663,14 @@ struct ReaderView: View {
         // 常规派生立即恢复。palette.isDark 因此变 true，8 处
         // preferredColorScheme（都读 palette.isDark）跟着切深色。
         if nightModeActive {
-            return ReaderPalette.make(
+            // 独立夜间样式开时不整套切黑：底座仍夜间，CSS 夜间层覆盖颜色。
+            return applyingCSS(to: ReaderPalette.make(
                 base: ReaderTheme.dark.background,
                 text: ReaderTheme.dark.text,
                 isDark: true,
                 scrimOpacity: 0,
                 custom: nil
-            )
+            ))
         }
         let sample = GlassTintCache.sample(forKey: paletteSampleKey)
         let base = sample.map { Color($0.average) } ?? effectiveTintBaseColor
@@ -3629,13 +3683,48 @@ struct ReaderView: View {
         } else {
             text = effectiveText
         }
-        return ReaderPalette.make(
+        let made = ReaderPalette.make(
             base: base,
             text: text,
             isDark: isDark,
             scrimOpacity: sample?.scrimOpacity ?? 0,
             custom: customTheme
         )
+        return applyingCSS(to: made)
+    }
+
+    /// 四期 CSS 颜色覆盖 palette：正文 color/background、标题 color、
+    /// 热评 background、本章说 background、气泡 color。只改颜色类，
+    /// 几何类走 layoutKey；CSS 为空原样返回。
+    private func applyingCSS(to palette: ReaderPalette) -> ReaderPalette {
+        let css = cssResolved
+        if css.isEmpty { return palette }
+        let context = ReaderCSSContext(
+            text: chapterTitle, dark: cssDark,
+            width: Double(UIScreen.main.bounds.width),
+            height: Double(UIScreen.main.bounds.height),
+            pageMode: turnMode)
+        let content = css.content.resolve(part: nil, context: context, baseFontSize: fontSize)
+        let title = titleCSSStyle
+        let hot = css.hot.resolve(part: nil, context: context, baseFontSize: fontSize)
+        let chapter = css.chapter.resolve(part: nil, context: context, baseFontSize: fontSize)
+        let bubble = css.content.resolve(part: "bubble", context: context, baseFontSize: fontSize)
+        return ReaderPalette(
+            base: content.swiftUIColor("background-color") ?? palette.base,
+            text: content.swiftUIColor("color") ?? palette.text,
+            secondaryText: palette.secondaryText,
+            accent: palette.accent,
+            onAccent: palette.onAccent,
+            glassTint: palette.glassTint,
+            artFill: hot.swiftUIColor("background-color") ?? palette.artFill,
+            sheetFill: palette.sheetFill,
+            scrimOpacity: palette.scrimOpacity,
+            isDark: palette.isDark,
+            titleText: title.swiftUIColor("color") ?? palette.titleText,
+            hotCardFill: hot.swiftUIColor("background-color") ?? palette.hotCardFill,
+            bubbleFill: bubble.swiftUIColor("color") ?? palette.bubbleFill,
+            bubbleTint: palette.bubbleTint,
+            footerText: chapter.swiftUIColor("color") ?? palette.footerText)
     }
 
     private var readerBackgroundDim: Double {
@@ -3748,7 +3837,7 @@ struct ReaderView: View {
             .joined(separator: "|")
         // 菜单落位：气泡/模板尺寸指纹是排版几何，进 layout key；
         // 颜色指纹单独走 appearanceColorSnapshot，只改色不重排。
-        return "\(numbers)|\(strings)|\(showChapterHUD)|\(showPageHUD)|\(showPercentHUD)|\(commentSizeKey)"
+        return "\(numbers)|\(strings)|\(showChapterHUD)|\(showPageHUD)|\(showPercentHUD)|\(commentSizeKey)|\(cssResolved.geometryFingerprint)"
     }
 
     /// 外观改动生效的唯一入口：面板内点「完成」先走 onApply、下滑关闭只走 onDismiss，

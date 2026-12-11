@@ -21,6 +21,8 @@ struct AppThemePickerView: View {
     @State private var editingThemeID: String?
     @State private var themeToDelete: CustomReaderTheme?
     @State private var showThemeImport = false
+    @State private var showCSSEditor = false
+    @ObservedObject private var themeOverlays = ReaderThemeOverlayStore.shared
     @State private var themeImportError: String?
 
     private let themes = ReaderTheme.allCases
@@ -40,6 +42,7 @@ struct AppThemePickerView: View {
                             withAnimation(.easeInOut(duration: 0.15)) {
                                 themeRaw = theme.rawValue
                                 customBackground = false
+                                themeOverlays.syncBinding(changedTo: theme.rawValue, isAppSide: true)
                             }
                         } label: {
                             VStack(spacing: 6) {
@@ -161,6 +164,22 @@ struct AppThemePickerView: View {
             }
 
             Section {
+                Button {
+                    showCSSEditor = true
+                } label: {
+                    Label("主题 CSS（叠加层）", systemImage: "curlybraces")
+                }
+                Text(themeOverlays.overlay(for: themeRaw).isEmpty
+                     ? "当前主题没有 CSS，完全用底座主题；点进去给正文/标题/热评/本章说加样式。"
+                     : "当前主题已叠加 CSS（日夜/绑定在编辑器里调），清空即恢复底座。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("CSS 叠加")
+            }
+            .listRowBackground(palette.cardFill)
+
+            Section {
                 Text("主题只管书架、发现、我的、设置和播放页等 App 页面，不包括阅读器；深色主题会把 App 页面切到深色。自定义背景图只影响阅读器。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -170,6 +189,9 @@ struct AppThemePickerView: View {
         .appThemedList(palette: palette)
         .navigationTitle("外观主题")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showCSSEditor) {
+            ReaderCSSEditorView(themeRaw: themeRaw)
+        }
         .sheet(isPresented: Binding(
             get: { editingThemeID != nil },
             set: { if !$0 { editingThemeID = nil } }
@@ -225,6 +247,9 @@ struct AppThemePickerView: View {
                 withAnimation(.easeInOut(duration: 0.15)) {
                     themeRaw = CustomReaderThemeStore.themeRaw(for: theme.id)
                     customBackground = false
+                    themeOverlays.syncBinding(
+                        changedTo: CustomReaderThemeStore.themeRaw(for: theme.id),
+                        isAppSide: true)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
@@ -254,6 +279,7 @@ struct AppThemePickerView: View {
             themeRaw = ReaderTheme(rawValue: theme.sourceTheme)?.rawValue ?? ReaderTheme.lilac.rawValue
         }
         if editingThemeID == theme.id { editingThemeID = nil }
+        themeOverlays.deleteOverlay(for: CustomReaderThemeStore.themeRaw(for: theme.id))
         customThemes.delete(id: theme.id)
     }
 }

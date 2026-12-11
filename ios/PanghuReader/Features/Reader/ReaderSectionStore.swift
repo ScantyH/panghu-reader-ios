@@ -134,6 +134,8 @@ struct ReaderSectionStyle {
     var glassTint: Color
     var bubbleConfig: BubbleStyleConfig
     var hotTemplate: HotCardTemplate
+    var css: ReaderCSSResolved = .empty
+    var cssDark: Bool = false
 
     func indented(_ paragraph: String) -> String {
         let count = max(0, min(2, Int(firstLineIndent.rounded())))
@@ -272,6 +274,7 @@ struct ReaderSectionView: View {
                         incomplete: !section.discussionsComplete && !section.failedParagraphs.isEmpty,
                         discussionsComplete: section.discussionsComplete,
                         onRetry: { onRetryComments(section.chapterIndex) },
+                        css: style.css, cssDark: style.cssDark,
                         template: style.hotTemplate
                     )
                     .id(ChapterAnchor.endID(chapter: section.chapterIndex))
@@ -316,7 +319,16 @@ struct ReaderSectionParagraphRow: View {
                 letterSpacing: CGFloat(style.letterSpacing),
                 alignment: style.textAlignment == "center" ? .center
                     : (style.textAlignment == "justify" ? .justified : .left),
-                color: UIColor(style.palette.text)
+                color: UIColor(style.palette.text),
+                cssStyle: style.css.content.resolve(
+                    part: nil,
+                    context: ReaderCSSContext(
+                        text: paragraph, count: marker?.count ?? 0,
+                        index: anchor.paragraph, dark: style.cssDark,
+                        width: Double(UIScreen.main.bounds.width),
+                        height: Double(UIScreen.main.bounds.height),
+                        pageMode: "scroll"),
+                    baseFontSize: style.fontSize)
             )
             .frame(maxWidth: .infinity, alignment: .leading)
             if let marker {
@@ -344,6 +356,7 @@ struct ReaderSectionParagraphRow: View {
                let discussion, let hot = discussion.hot {
                 GodCommentCard(comment: hot, theme: style.theme, tint: style.glassTint,
                                palette: style.palette, template: style.hotTemplate,
+                               css: style.css, cssDark: style.cssDark,
                                provider: provider) {
                     onHot(anchor, discussion.marker)
                 }

@@ -144,6 +144,7 @@ struct ReaderChapterTitleRow: View {
     let isScrollMode: Bool
     let titleMarker: DpMarker?
     let titleFont: Font
+    var cssStyle: ReaderCSSStyle = ReaderCSSStyle()
     let onOpenDpPanel: (DpMarker) -> Void
     let onLastDpTap: () -> Void
 
@@ -208,7 +209,7 @@ struct ReaderChapterTitleRow: View {
         Text(titleText)
             .font(.caption.weight(.medium))
             .lineLimit(1)
-            .foregroundStyle(palette.text.opacity(0.62))
+            .foregroundStyle(cssStyle.swiftUIColor("color") ?? palette.text.opacity(0.62))
             // 左侧的 +18（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
             .padding(.vertical, 2)
             .contentShape(Rectangle())
@@ -222,12 +223,28 @@ struct ReaderChapterTitleRow: View {
     /// 左侧的 +18（返回箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加；
     /// 所以第一页大标题的左上角与后续页小章节名的左上角是同一个点。
     /// 标题文字本身不拦截手势（翻页/呼出控制条照常），只有段评气泡按钮可点。
+    private var cssTitleFont: Font {
+        if let size = cssStyle.length("font-size", baseFontSize: 19,
+                                      viewport: UIScreen.main.bounds.size) {
+            let weight: Font.Weight = cssStyle["font-weight"]?.lowercased() == "normal"
+                ? .regular : .bold
+            if let family = cssStyle["font-family"]?.split(separator: ",").first {
+                let name = family.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                let mapped = name.lowercased() == "serif" ? "Songti SC" : name
+                return .custom(mapped, size: size).weight(weight)
+            }
+            return .system(size: size, weight: weight)
+        }
+        return titleFont.weight(.bold)
+    }
+
     private var bigTitle: some View {
         HStack(alignment: .center, spacing: 10) {
             Text(titleText)
-                .font(titleFont.weight(.bold))
-                .lineLimit(1)
-                .foregroundStyle(palette.text)
+                .font(cssTitleFont)
+                .lineLimit(cssStyle.number("line-clamp").map { Int($0) } ?? 1)
+                .foregroundStyle(cssStyle.swiftUIColor("color") ?? palette.titleText)
+                .opacity(cssStyle.number("opacity") ?? 1)
                 .shadow(color: themeBackgroundColor.opacity(0.6), radius: 2)
                 .allowsHitTesting(false)
             if let titleMarker {

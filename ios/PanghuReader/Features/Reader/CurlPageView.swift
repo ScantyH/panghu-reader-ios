@@ -32,6 +32,8 @@ final class CurlChapterLayout {
     /// 菜单落位：气泡/热评模板的颜色指纹（只改色不改几何）。内存命中时
     /// 与新 config 比对，不同则 recolor 原地换色，不重排。
     let commentColorKey: String
+    /// 四期 CSS 颜色指纹：只改色时与新 config 比对，不同则 recolor。
+    let cssColorKey: String
     let pages: [CurlPage]
     let textLength: Int
     /// 第一页顶部给浮层大章节名留的高度；只有第一页正文的绘制/命中换算要多让出这一截。
@@ -141,7 +143,8 @@ final class CurlChapterLayout {
     /// 字色与气泡/卡片位图颜色由 CurlPaginator.recolor 原地更新。
     func withBackground(image: UIImage?, dim: Double,
                         palette: ReaderPalette?, backgroundKey: String,
-                        commentColorKey: String? = nil) -> CurlChapterLayout {
+                        commentColorKey: String? = nil,
+                        cssColorKey: String? = nil) -> CurlChapterLayout {
         CurlChapterLayout(
             storage: storage,
             layoutManager: layoutManager,
@@ -153,6 +156,7 @@ final class CurlChapterLayout {
             palette: palette,
             backgroundKey: backgroundKey,
             commentColorKey: commentColorKey ?? self.commentColorKey,
+            cssColorKey: cssColorKey ?? self.cssColorKey,
             pages: pages,
             firstPageTitleReserve: firstPageTitleReserve
         )
@@ -169,6 +173,7 @@ final class CurlChapterLayout {
         palette: ReaderPalette? = nil,
         backgroundKey: String = "",
         commentColorKey: String = "",
+        cssColorKey: String = "",
         pages: [CurlPage],
         firstPageTitleReserve: CGFloat = 0
     ) {
@@ -182,6 +187,7 @@ final class CurlChapterLayout {
         self.palette = palette
         self.backgroundKey = backgroundKey
         self.commentColorKey = commentColorKey
+        self.cssColorKey = cssColorKey
         self.pages = pages
         self.textLength = storage.length
         self.firstPageTitleReserve = firstPageTitleReserve
@@ -296,6 +302,13 @@ struct CurlPageConfig {
     var hotTemplate: HotCardTemplate = HotCardTemplate()
     var commentSizeKey: String { bubble.sizeKey + ";" + hotTemplate.sizeKey }
     var commentColorKey: String { bubble.colorKey + ";" + hotTemplate.fullKey }
+    /// 四期 CSS 叠加层（空 = 现有行为）。几何指纹进 layoutKey，
+    /// 颜色指纹走 recolor；逐段求值在 makeAttributed。
+    var css: ReaderCSSResolved = .empty
+    var cssDark: Bool = false
+    var cssPageMode: String = "curl"
+    /// body 下标 → 段号（分页器传入，CSS 逐段 ctx 用）。
+    var cssParagraphMap: [Int] = []
     /// 固定行数分页：按行高把每页切成相同行数，保证每页首/末行在同一基线。
     var fixedLineCount: Bool = true
 
@@ -339,17 +352,19 @@ struct CurlPageConfig {
         accentColor.withAlphaComponent(0.55)
     }
 
-    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26, bubble: BubbleStyleConfig = BubbleStyleConfig(), palette: ReaderPalette? = nil, isDark: Bool = false) -> NSAttributedString? {
+    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26, bubble: BubbleStyleConfig = BubbleStyleConfig(), palette: ReaderPalette? = nil, isDark: Bool = false, cssLabel: String? = nil, cssStyle: String? = nil, cssFill: UIColor? = nil, cssTextColor: UIColor? = nil, cssFontScale: Double = 1) -> NSAttributedString? {
         // 菜单落位：样式三选一（对话气泡/胶囊/纯数字）+ 数字模式 +
         // 热度阈值换色/换样式。尺寸随样式与 label 变，调用方已把
         // bubble.sizeKey 并入排版失效键；只改色时 recolor 按同尺寸重渲。
-        let label = bubble.label(count: count)
-        let style = bubble.effectiveStyle(count: count)
-        let colors = bubble.uiColors(
+        let label = cssLabel ?? bubble.label(count: count)
+        let style = cssStyle ?? bubble.effectiveStyle(count: count)
+        var colors = bubble.uiColors(
             count: count, palette: palette, accent: color,
             fill: fill, stroke: stroke, isDark: isDark)
-        let height = max(14, min(26, maxHeight))
-        let font = UIFont.systemFont(ofSize: min(12, height * 0.46), weight: .semibold)
+        if let cssFill { colors = (text: colors.text, fill: cssFill, stroke: colors.stroke) }
+        if let cssTextColor { colors = (text: cssTextColor, fill: colors.fill, stroke: colors.stroke) }
+        let height = max(14, min(26 * CGFloat(cssFontScale), maxHeight))
+        let font = UIFont.systemFont(ofSize: min(12 * CGFloat(cssFontScale), height * 0.46), weight: .semibold)
         let textWidth = (label as NSString).size(withAttributes: [.font: font]).width
         let width: CGFloat
         switch style {
@@ -491,9 +506,220 @@ struct CurlPageConfig {
         let output = NSMutableAttributedString()
         var plainMap: [Int] = []
 
+        // 四期 CSS-1：逐段求值。段号优先查分页器传入的 paragraphMap，
+        // 没有时按换行序推；段文本剥标记后喂 [text~=] 等条件，count
+        // 取该段气泡标记条数。CSS 为空时整段跳过，行为与旧版逐字一致。
+        let cssEnabled = !css.content.isEmpty
+        var cssCountByParagraph: [Int: Int] = [:]
+        var cssTextByParagraph: [Int: String] = [:]
+        if cssEnabled {
+            if let markerRegex = try? NSRegularExpression(pattern: "💬(-?\\d+)(?:/(-?\\d+))?") {
+                for match in markerRegex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+                where match.range(at: 2).location != NSNotFound {
+                    let count = Int(nsText.substring(with: match.range(at: 1))) ?? 0
+                    let para = Int(nsText.substring(with: match.range(at: 2))) ?? 0
+                    cssCountByParagraph[para] = count
+                }
+            }
+            let segments = text.components(separatedBy: "\n")
+            for (idx, segment) in segments.enumerated() {
+                let cleaned = segment
+                    .replacingOccurrences(of: "💬[0-9/-]+", with: "", options: .regularExpression)
+                    .replacingOccurrences(of: "\u{0003}CARD-?[0-9]+\u{0003}", with: "", options: .regularExpression)
+                cssTextByParagraph[idx] = cleaned
+            }
+        }
+        func paragraphIndex(at location: Int) -> Int {
+            if cssParagraphMap.indices.contains(location) {
+                return max(0, cssParagraphMap[location])
+            }
+            return nsText.substring(to: min(location, nsText.length))
+                .components(separatedBy: "\n").count - 1
+        }
+        var cssStyleCache: [Int: ReaderCSSStyle] = [:]
+        func cssStyle(forParagraph para: Int) -> ReaderCSSStyle {
+            if let cached = cssStyleCache[para] { return cached }
+            let context = ReaderCSSContext(
+                text: cssTextByParagraph[para] ?? "",
+                count: cssCountByParagraph[para] ?? 0,
+                index: para,
+                total: max(1, cssTextByParagraph.count),
+                dark: cssDark,
+                width: Double(UIScreen.main.bounds.width),
+                height: Double(UIScreen.main.bounds.height),
+                pageMode: cssPageMode)
+            let style = css.content.resolve(part: nil, context: context, baseFontSize: fontSize)
+            cssStyleCache[para] = style
+            return style
+        }
+        func cssBubbleStyle(forParagraph para: Int, count: Int) -> ReaderCSSStyle {
+            let context = ReaderCSSContext(
+                text: cssTextByParagraph[para] ?? "", count: count,
+                index: para, total: max(1, cssTextByParagraph.count),
+                dark: cssDark,
+                width: Double(UIScreen.main.bounds.width),
+                height: Double(UIScreen.main.bounds.height),
+                pageMode: cssPageMode)
+            return css.content.resolve(part: "bubble", context: context, baseFontSize: fontSize)
+        }
+        func attributes(forParagraph para: Int) -> [NSAttributedString.Key: Any] {
+            guard cssEnabled else { return baseAttributes }
+            let style = cssStyle(forParagraph: para)
+            if style.isEmpty { return baseAttributes }
+            var attrs = baseAttributes
+            let paraStyle = NSMutableParagraphStyle()
+            paraStyle.lineSpacing = paragraph.lineSpacing
+            paraStyle.paragraphSpacing = paragraph.paragraphSpacing
+            paraStyle.alignment = paragraph.alignment
+            paraStyle.firstLineHeadIndent = paragraph.firstLineHeadIndent
+            paraStyle.headIndent = paragraph.headIndent
+            paraStyle.tailIndent = paragraph.tailIndent
+            let viewport = UIScreen.main.bounds.size
+            var size = fontSize
+            if let v = style.length("font-size", baseFontSize: fontSize, viewport: viewport) {
+                size = min(48, max(8, v))
+            }
+            var uiFont = fontName.isEmpty
+                ? UIFont.systemFont(ofSize: size)
+                : (UIFont(name: fontName, size: size) ?? UIFont.systemFont(ofSize: size))
+            if let family = style["font-family"] {
+                for candidate in family.split(separator: ",") {
+                    let name = candidate.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                    let mapped: String?
+                    switch name.lowercased() {
+                    case "serif": mapped = "Songti SC"
+                    case "rounded": mapped = nil
+                    case "monospace": mapped = "Menlo"
+                    case "system-ui", "-apple-system", "sans-serif": mapped = nil
+                    default: mapped = name
+                    }
+                    if let mapped, let custom = UIFont(name: mapped, size: size) {
+                        uiFont = custom
+                        break
+                    }
+                    if mapped == nil {
+                        uiFont = name.lowercased() == "rounded"
+                            ? UIFont.systemFont(ofSize: size, weight: .regular)
+                            : UIFont.systemFont(ofSize: size)
+                        break
+                    }
+                }
+            }
+            if let weightRaw = style["font-weight"]?.lowercased() {
+                let weight: UIFont.Weight
+                switch weightRaw {
+                case "bold", "700": weight = .bold
+                case "semibold", "600": weight = .semibold
+                case "medium", "500": weight = .medium
+                case "light", "300": weight = .light
+                case "heavy", "800", "900": weight = .heavy
+                default: weight = .regular
+                }
+                if let descriptor = uiFont.fontDescriptor.withSymbolicTraits(
+                    weight == .bold || weight == .heavy || weight == .semibold ? .traitBold : []) {
+                    uiFont = UIFont(descriptor: descriptor, size: size)
+                }
+            }
+            if style["font-style"]?.lowercased() == "italic"
+                || style["font-style"]?.lowercased() == "oblique" {
+                if let descriptor = uiFont.fontDescriptor.withSymbolicTraits(.traitItalic) {
+                    uiFont = UIFont(descriptor: descriptor, size: size)
+                }
+            }
+            attrs[.font] = uiFont
+            if let color = style.color("color") {
+                attrs[.foregroundColor] = color
+            }
+            if let opacity = style.number("opacity") {
+                let base = (attrs[.foregroundColor] as? UIColor) ?? textColor
+                attrs[.foregroundColor] = base.withAlphaComponent(CGFloat(min(1, max(0, opacity))))
+            }
+            if let bg = style.color("text-background") ?? style.color("-cay-text-background")
+                ?? style.color("mark") {
+                attrs[.backgroundColor] = bg
+            }
+            if let spacing = style.length("letter-spacing", baseFontSize: size, viewport: viewport) {
+                attrs[.kern] = NSNumber(value: spacing)
+            } else if style["letter-spacing"]?.lowercased() == "normal" {
+                attrs[.kern] = NSNumber(value: 0)
+            }
+            if let lh = style["line-height"] {
+                if let multiple = Double(lh) {
+                    paraStyle.lineSpacing = max(0, size * (multiple - 1))
+                } else if let v = style.length("line-height", baseFontSize: size, viewport: viewport) {
+                    paraStyle.lineSpacing = max(0, v - uiFont.lineHeight)
+                }
+            }
+            if let indent = style.length("text-indent", baseFontSize: size, viewport: viewport) {
+                paraStyle.firstLineHeadIndent = max(0, indent)
+            }
+            if let align = style["text-align"]?.lowercased() {
+                paraStyle.alignment = align == "center" ? .center
+                    : (align == "right" ? .right
+                       : (align == "justify" ? .justified : .left))
+            }
+            if let v = style.length("margin-bottom", baseFontSize: size, viewport: viewport) {
+                paraStyle.paragraphSpacing = max(0, v)
+            }
+            if let v = style.length("margin-left", baseFontSize: size, viewport: viewport) {
+                paraStyle.headIndent = max(0, v)
+                paraStyle.firstLineHeadIndent += max(0, v)
+            }
+            if let v = style.length("margin-right", baseFontSize: size, viewport: viewport) {
+                paraStyle.tailIndent = -max(0, v)
+            }
+            if let decoration = style["text-decoration"]?.lowercased()
+                ?? style["text-decoration-line"]?.lowercased() {
+                if decoration.contains("underline") {
+                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                }
+                if decoration.contains("line-through") {
+                    attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                }
+            }
+            if let decoColor = style.color("text-decoration-color") {
+                attrs[.underlineColor] = decoColor
+                attrs[.strikethroughColor] = decoColor
+            }
+            if let stroke = style["-webkit-text-stroke"] ?? style["text-stroke"] {
+                let parts = stroke.split(separator: " ").map(String.init)
+                if let first = parts.first,
+                   let width = ReaderCSSValue.length(first, baseFontSize: size,
+                                                     percentBase: size, viewport: viewport) {
+                    attrs[.strokeWidth] = NSNumber(value: -width / size * 100)
+                }
+                for part in parts.dropFirst() {
+                    if let color = ReaderCSSValue.color(part) {
+                        attrs[.strokeColor] = color
+                    }
+                }
+            }
+            if style.isInvisible {
+                attrs[.foregroundColor] = UIColor.clear
+            }
+            attrs[.paragraphStyle] = paraStyle
+            attrs[NSAttributedString.Key("panghu.cssParagraph")] = NSNumber(value: para)
+            return attrs
+        }
+
         func appendPlain(_ range: NSRange) {
             guard range.length > 0 else { return }
-            output.append(NSAttributedString(string: nsText.substring(with: range), attributes: baseAttributes))
+            let para = paragraphIndex(at: range.location)
+            if cssEnabled && cssStyle(forParagraph: para).isHidden {
+                // display:none 整段去掉（几何类，已进 layoutKey）；
+                // plainMap 不为消失的字形留位，后段映射仍按 plainMap 值对齐。
+                return
+            }
+            var string = nsText.substring(with: range)
+            if cssEnabled, let transform = cssStyle(forParagraph: para)["text-transform"]?.lowercased() {
+                switch transform {
+                case "uppercase": string = string.uppercased()
+                case "lowercase": string = string.lowercased()
+                case "capitalize": string = string.capitalized
+                default: break
+                }
+            }
+            output.append(NSAttributedString(string: string, attributes: attributes(forParagraph: para)))
             for offset in 0..<range.length {
                 plainMap.append(range.location + offset)
             }
@@ -511,7 +737,53 @@ struct CurlPageConfig {
                     let paragraph = match.range(at: 2).location != NSNotFound
                         ? (Int(nsText.substring(with: match.range(at: 2))) ?? 0)
                         : 0
-                    if let attachment = Self.dpAttachment(
+                    // 四期 CSS 气泡：整体 -cay-bubble/-text 与 .bubble 部分，
+                    // .bubble 优先（CSS_GUIDE 明示）；none 隐藏气泡。
+                    var cssBubbleLabel: String?
+                    var cssBubbleStyleName: String?
+                    var cssBubbleFill: UIColor?
+                    var cssBubbleText: UIColor?
+                    var cssBubbleScale = 1.0
+                    var cssBubbleHidden = false
+                    if cssEnabled {
+                        let overall = cssStyle(forParagraph: paragraph)
+                        let bubblePart = cssBubbleStyle(forParagraph: paragraph, count: count)
+                        if bubblePart.isHidden { cssBubbleHidden = true }
+                        let bubbleValue = bubblePart["-cay-bubble"] ?? overall["-cay-bubble"]
+                        if let bubbleValue {
+                            let v = bubbleValue.trimmingCharacters(in: .whitespaces)
+                            if v.lowercased() == "none" {
+                                cssBubbleHidden = true
+                            } else if v.contains("对话气泡") {
+                                cssBubbleStyleName = "dialogue"
+                            } else if v.contains("胶囊") {
+                                cssBubbleStyleName = "capsule"
+                            } else if v.contains("纯数字") {
+                                cssBubbleStyleName = "plain"
+                            }
+                            // url(asset:/data:/https:) 图片气泡属素材渲染，
+                            // 本期按内置样式兜底不白屏（五期补图片气泡）。
+                        }
+                        if let textValue = bubblePart["-cay-bubble-text"] ?? overall["-cay-bubble-text"] {
+                            let v = textValue.trimmingCharacters(in: .whitespaces)
+                            if v.lowercased() == "none" {
+                                cssBubbleLabel = ""
+                            } else {
+                                cssBubbleLabel = v
+                                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                                    .replacingOccurrences(of: "{{count}}", with: String(count))
+                            }
+                        }
+                        cssBubbleFill = bubblePart.color("color")
+                        cssBubbleText = bubblePart.color("-cay-bubble-number-color")
+                        if let fs = bubblePart.length("font-size", baseFontSize: fontSize,
+                                                      viewport: UIScreen.main.bounds.size) {
+                            cssBubbleScale = min(2, max(0.5, fs / 12))
+                        }
+                    }
+                    if cssBubbleHidden {
+                        // 隐藏气泡：不拼附件，plainMap 不留位。
+                    } else if let attachment = Self.dpAttachment(
                         count: count,
                         paragraph: paragraph,
                         color: accentColor,
@@ -520,7 +792,12 @@ struct CurlPageConfig {
                         maxHeight: font.lineHeight,
                         bubble: bubble,
                         palette: palette,
-                        isDark: palette?.isDark ?? theme.isDark
+                        isDark: palette?.isDark ?? theme.isDark,
+                        cssLabel: cssBubbleLabel,
+                        cssStyle: cssBubbleStyleName,
+                        cssFill: cssBubbleFill,
+                        cssTextColor: cssBubbleText,
+                        cssFontScale: cssBubbleScale
                     ) {
                         output.append(attachment)
                         plainMap.append(matchRange.location)
@@ -682,10 +959,14 @@ enum CurlPaginator {
         // v21：三期分页真页流——页流跨章拼接、作者说/本章说独立分页
         // 展示，分页产物口径随大改版连升；旧 v20 快照失效，预排队列
         // 按优先级后台补齐（当前章>相邻>窗口>其余缓存章）。
+        // v22：四期 CSS-1 叠加层——几何类 CSS 指纹进 key（逐段字号/
+        // 行距/缩进/气泡尺寸等改断行），颜色类指纹不进 key 走 recolor
+        // （几何/颜色二分，方案 §1.4）；旧 v21 快照失效，预排队列
+        // 按优先级后台补齐。CSS 为空时指纹为空串，行为与 v21 一致。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v21|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)|\(config.commentSizeKey)"
+        let key = "v22|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)|\(config.commentSizeKey)|\(config.css.geometryFingerprint)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09/阶段 D：背景与 palette 不在 key 里，命中时布局
             // 对象可能还带着旧背景/旧配色——原地换色（字色属性 +
@@ -696,7 +977,8 @@ enum CurlPaginator {
                 || cached.backgroundDim != config.backgroundDim
                 || cached.backgroundKey != config.backgroundKey
             if paletteChanged || backgroundChanged
-                || cached.commentColorKey != config.commentColorKey {
+                || cached.commentColorKey != config.commentColorKey
+                || cached.cssColorKey != config.css.colorFingerprint {
                 Self.recolor(cached, config: config)
                 // 无 palette 时气泡底色靠 backgroundKey 取样；取样色
                 // 还没算好时 recolor 烤的是主题兜底色，保留旧
@@ -707,7 +989,8 @@ enum CurlPaginator {
                     image: config.backgroundImage, dim: config.backgroundDim,
                     palette: config.palette,
                     backgroundKey: tintPending ? cached.backgroundKey : config.backgroundKey,
-                    commentColorKey: config.commentColorKey
+                    commentColorKey: config.commentColorKey,
+                    cssColorKey: config.css.colorFingerprint
                 )
                 CurlLayoutCache.shared.set(key, updated)
                 return updated
@@ -717,6 +1000,7 @@ enum CurlPaginator {
         // 切片上限：单片必须连第一页（容量最小、要扣标题预留）都放得下，
         // 再留两行余量给段距与取整误差；超过就按此高度切片。
         var effectiveConfig = config
+        effectiveConfig.cssParagraphMap = paragraphMap
         if effectiveConfig.maxCardAttachmentHeight <= 0 {
             let rowHeight = max(1, config.font.lineHeight + max(0, config.fontSize * (config.lineHeight - 1)))
             effectiveConfig.maxCardAttachmentHeight = max(120, size.height - config.firstPageTitleReserve - 2 * rowHeight)
@@ -781,13 +1065,81 @@ enum CurlPaginator {
         }
         storage.addAttribute(.foregroundColor, value: config.textColor,
                              range: NSRange(location: 0, length: storage.length))
+        // 四期 CSS 颜色类 recolor：按段标记重算字色/底色，几何不动。
+        // 段文本取 storage 分段、count 取气泡 link，与 makeAttributed 同口径。
+        if !config.css.content.isEmpty {
+            var countByParagraph: [Int: Int] = [:]
+            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length), options: []) { attrs, _, _ in
+                if let link = attrs[.link] as? String, link.hasPrefix("panghu-dp://") {
+                    let parts = link.dropFirst("panghu-dp://".count).split(separator: "/")
+                    if parts.count == 2, let count = Int(parts[0]), let para = Int(parts[1]) {
+                        countByParagraph[para] = count
+                    }
+                }
+            }
+            let segments = storage.string.components(separatedBy: "\n")
+            var styleCache: [Int: ReaderCSSStyle] = [:]
+            var ranges: [(NSRange, Int)] = []
+            storage.enumerateAttribute(
+                NSAttributedString.Key("panghu.cssParagraph"),
+                in: NSRange(location: 0, length: storage.length), options: []
+            ) { value, range, _ in
+                if let number = value as? NSNumber {
+                    ranges.append((range, number.intValue))
+                }
+            }
+            for (range, para) in ranges {
+                let style: ReaderCSSStyle
+                if let cached = styleCache[para] {
+                    style = cached
+                } else {
+                    let context = ReaderCSSContext(
+                        text: segments.indices.contains(para) ? segments[para] : "",
+                        count: countByParagraph[para] ?? 0,
+                        index: para, total: max(1, segments.count),
+                        dark: config.cssDark,
+                        width: Double(UIScreen.main.bounds.width),
+                        height: Double(UIScreen.main.bounds.height),
+                        pageMode: config.cssPageMode)
+                    style = config.css.content.resolve(
+                        part: nil, context: context, baseFontSize: config.fontSize)
+                    styleCache[para] = style
+                }
+                if let color = style.color("color") {
+                    storage.addAttribute(.foregroundColor, value: color, range: range)
+                }
+                if let bg = style.color("text-background")
+                    ?? style.color("-cay-text-background") ?? style.color("mark") {
+                    storage.addAttribute(.backgroundColor, value: bg, range: range)
+                } else {
+                    storage.removeAttribute(.backgroundColor, range: range)
+                }
+                if style.isInvisible {
+                    storage.addAttribute(.foregroundColor, value: UIColor.clear, range: range)
+                }
+            }
+        }
         for (bubble, count) in bubbles {
+            var cssFill: UIColor?
+            var cssText: UIColor?
+            if !config.css.content.isEmpty {
+                let context = ReaderCSSContext(
+                    count: count, index: bubble.paragraph, dark: config.cssDark,
+                    width: Double(UIScreen.main.bounds.width),
+                    height: Double(UIScreen.main.bounds.height),
+                    pageMode: config.cssPageMode)
+                let part = config.css.content.resolve(
+                    part: "bubble", context: context, baseFontSize: config.fontSize)
+                cssFill = part.color("color")
+                cssText = part.color("-cay-bubble-number-color")
+            }
             guard let rendered = CurlPageConfig.dpAttachment(
                 count: count, paragraph: bubble.paragraph,
                 color: config.accentColor, fill: config.artFill,
                 stroke: config.artStroke, maxHeight: config.font.lineHeight,
                 bubble: config.bubble, palette: config.palette,
-                isDark: config.palette?.isDark ?? config.theme.isDark
+                isDark: config.palette?.isDark ?? config.theme.isDark,
+                cssFill: cssFill, cssTextColor: cssText
             ), let fresh = rendered.attribute(.attachment, at: 0, effectiveRange: nil) as? DpBubbleAttachment,
                // 固定行数模式字号吸附 0.5 磅，重渲高度可能差 <1pt；
                // bounds 不动、图按 bounds 绘制，容差内直接换。
@@ -863,6 +1215,7 @@ enum CurlPaginator {
                 palette: config.palette,
                 backgroundKey: config.backgroundKey,
                 commentColorKey: config.commentColorKey,
+                cssColorKey: config.css.colorFingerprint,
                 pages: cachedPages,
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
@@ -981,6 +1334,7 @@ enum CurlPaginator {
                 palette: adjusted.palette,
                 backgroundKey: adjusted.backgroundKey,
                 commentColorKey: adjusted.commentColorKey,
+                cssColorKey: adjusted.css.colorFingerprint,
                 pages: cachedPages,
                 firstPageTitleReserve: config.firstPageTitleReserve
             )
