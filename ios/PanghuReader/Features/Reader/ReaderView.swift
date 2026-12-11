@@ -561,7 +561,34 @@ struct ReaderView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            themeBackground
+            ReaderBackgroundView(
+                nightModeActive: nightModeActive,
+                customImage: customBackground ? customBackgrounds.image : nil,
+                palette: palette,
+                isKraftTheme: customTheme == nil && theme == .kraft,
+                isLandscapeTheme: theme == .landscape,
+                backgroundImageName: effectiveBackgroundImageName,
+                effectiveBackground: effectiveBackground,
+                backgroundID: "\(themeRaw)-\(customBackground)-\(customBackgrounds.stableKey)",
+                taskID: readerBackgroundKey,
+                onBackgroundTask: {
+                    // PF-35：背景出现/切换时即在后台解码 + 下采样进缓存，
+                    // 后续排版直接取位图；首帧仍用原图，不等解码。
+                    warmCurrentBackgroundBitmap()
+                    // 需求 2：玻璃 tint / 位图卡片取样色在后台算好进缓存，算好后
+                    // bump glassTintRevision 刷新一次；未算好前各处用 theme.background 兜底。
+                    if let image = readerBackgroundImage {
+                        GlassTintCache.warmSample(
+                            for: image, key: paletteSampleKey,
+                            fallback: UIColor(effectiveBackground),
+                            mode: backgroundSampleMode,
+                            viewportAspect: UIScreen.main.bounds.width / max(1, UIScreen.main.bounds.height)
+                        ) {
+                            glassTintRevision += 1
+                        }
+                    }
+                }
+            )
             Group {
                 if turnMode != "scroll" {
                     curlPager.id(styleRevision)
@@ -587,14 +614,41 @@ struct ReaderView: View {
                 .animation(.easeInOut(duration: 0.2), value: syncBanner)
 
             if showBrightnessControl, !followSystemBrightness {
-                brightnessStrip
+                ReaderBrightnessStrip(palette: palette)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .padding(.leading, 2)
                     .zIndex(1)
             }
 
             if showChrome {
-                topBar
+                ReaderTopBar(
+                    bookName: book.name,
+                    subtitle: chapters.isEmpty ? chapterTitle : "\(showingCache ? "离线 · " : "")\(chapterTitle) · \(index + 1)/\(chapters.count)",
+                    palette: palette,
+                    showDpEntry: provider?.hasNativeComments == true || !dpMarkers.isEmpty || !dpCards.isEmpty,
+                    showDiscussEntry: !dpMarkers.isEmpty || !dpCards.isEmpty,
+                    ttsSpeaking: tts.speaking,
+                    showCacheEntry: localFileBook == nil,
+                    supportsSourceLines: provider?.supportsSourceLines == true,
+                    sourceLines: sourceLines,
+                    showWebEntry: provider?.readerWebURL() != nil,
+                    showSearch: $showSearch,
+                    showAppearance: $showAppearance,
+                    showSettings: $showSettings,
+                    showDpSheet: $showDpSheet,
+                    showDiscussSheet: $showDiscussSheet,
+                    showNotes: $showNotes,
+                    showTTS: $showTTS,
+                    lineTitle: { lineTitle($0) },
+                    onBookmark: { Task { await addBookmark() } },
+                    onStartTTS: { startTTS() },
+                    onCache: { Task { await cacheNextChapters(count: 20) } },
+                    onFindSources: { Task { await findSources() } },
+                    onToggleConvert: { toggleConvert() },
+                    onRefreshLinesManual: { Task { await refreshSourceLines(manual: true) } },
+                    onSwitchLine: { line in Task { await switchLine(line) } },
+                    onOpenWeb: { openWebReader() }
+                )
                     .frame(maxWidth: .infinity, alignment: .top)
                     .safeAreaPadding(.top, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -604,7 +658,36 @@ struct ReaderView: View {
             if showChrome {
                 VStack {
                     Spacer()
-                    bottomBar
+                    ReaderBottomBar(
+                        pageText: turnMode == "scroll" ? scrollCharPositionText : "\(displayedPage)/\(max(1, chapterPageCount))",
+                        progressValue: menuProgressMode == "chapter" ? chapterProgressFraction : progressFraction,
+                        progressPercentText: progressPercentText,
+                        palette: palette,
+                        index: index,
+                        chapterCount: chapters.count,
+                        showTOC: $showTOC,
+                        showAppearance: $showAppearance,
+                        showSettings: $showSettings,
+                        onPrevChapter: {
+                            // 1.9.133 13b：底部菜单「上一章」也落上一章最后一页。
+                            // 1.9.135：点按即时反馈——同步置轻量态（loadingTarget + loading，
+                            // 旧章轻 dim 0.9），不等 loadChapter 的 Task 排到主线程；
+                            // 同步作废当次排版预热（prewarmGeneration +1），换章优先。
+                            prewarmGeneration += 1
+                            loadingTarget = index - 1
+                            loading = true
+                            Task { await loadChapter(index - 1, startAtEnd: true) }
+                        },
+                        onNextChapter: {
+                            // 1.9.135：点按即时反馈——同步置轻量态（loadingTarget + loading，
+                            // 旧章轻 dim 0.9），不等 loadChapter 的 Task 排到主线程；
+                            // 同步作废当次排版预热（prewarmGeneration +1），换章优先。
+                            prewarmGeneration += 1
+                            loadingTarget = index + 1
+                            loading = true
+                            Task { await loadChapter(index + 1) }
+                        }
+                    )
                 }
                 .safeAreaPadding(.bottom, 6)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -615,19 +698,32 @@ struct ReaderView: View {
                 // 1.9.129：左上角标题行恢复（1.9.95 的做法）——无框返回箭头 +
                 // 章节名（第 1 页大标题、其他页小标题，二选一，互斥）；
                 // 两种模式共用；菜单打开时整行隐藏，走 topBar。
-                chapterTitleRow
+                ReaderChapterTitleRow(
+                    hasTitle: chapterTitleRowHasTitle,
+                    bigVisible: bigChapterTitleVisible,
+                    smallVisible: smallChapterTitleVisible,
+                    titleText: titleForDisplay,
+                    displayedTitleOpacity: displayedTitleOpacity,
+                    palette: palette,
+                    themeBackgroundColor: theme.background,
+                    isScrollMode: turnMode == "scroll",
+                    titleMarker: sortedMarkers.first(where: { $0.paragraph == -1 }),
+                    titleFont: bodyFont(size: fontSize * titleScale),
+                    onOpenDpPanel: { openDpPanel($0) },
+                    onLastDpTap: { lastDPTap = Date() }
+                )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chapterTitleRowAlignment)
                     .safeAreaPadding(.top, 2)
                     .zIndex(3)
                 if showPageHUD {
-                    pageHUD
+                    ReaderHUDView(text: pageHUDText, color: palette.footerText)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(pageHUDAlign))
                         .safeAreaPadding(.bottom, 2)
                         .allowsHitTesting(false)
                         .zIndex(2)
                 }
                 if showPercentHUD {
-                    percentHUD
+                    ReaderHUDView(text: progressPercentText, color: palette.footerText)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(percentHUDAlign))
                         .safeAreaPadding(.bottom, 2)
                         .allowsHitTesting(false)
@@ -647,21 +743,15 @@ struct ReaderView: View {
             }
 
             if let turnSnapshot {
-                Image(uiImage: turnSnapshot)
-                    .resizable()
-                    .scaledToFill()
-                    // 1.9.106：快照就是按窗口截的，按视口尺寸放，分屏时不再超宽。
-                    .frame(width: readerViewportWidth, height: readerViewportSize.height > 1 ? readerViewportSize.height : UIScreen.main.bounds.height)
-                    .offset(x: turnOffset)
-                    .rotation3DEffect(
-                        .degrees(turnRotation),
-                        axis: (x: 0, y: 1, z: 0),
-                        anchor: turnForward ? .leading : .trailing,
-                        perspective: 0.8
-                    )
-                    .opacity(turnOpacity)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
+                ReaderTurnSnapshotView(
+                    image: turnSnapshot,
+                    width: readerViewportWidth,
+                    height: readerViewportSize.height > 1 ? readerViewportSize.height : UIScreen.main.bounds.height,
+                    offsetX: turnOffset,
+                    rotation: turnRotation,
+                    anchorLeading: turnForward,
+                    opacity: turnOpacity
+                )
             }
             if loading && paragraphs.isEmpty { ThreeDotPulse(tint: palette.text.opacity(0.5), size: loadingSize, speed: loadingSpeed, style: loadingStyle) }
             if let error, paragraphs.isEmpty {
@@ -816,25 +906,50 @@ struct ReaderView: View {
                 restoreScreenSettings()
             }
         }
-        .sheet(isPresented: $showTOC) {
-            ChapterListView(chapters: chapters, current: index, palette: palette, onRefresh: {
-                await refreshTOCUserInitiated()
-            }) { target in
-                showTOC = false
-                Task { await loadChapter(target) }
-            }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            // 1.9.135（面板统一）：sheet 层底色直接用 palette.sheetFill，
-            // 上拉到大尺寸、导航栏区也不再露白；面板体内另有 sheetFill
-            // 实色打底 + 玻璃在上（见 ChapterListView）。
-            .presentationBackground(palette.sheetFill)
-            .preferredColorScheme(palette.isDark ? .dark : .light)
-        }
-        .sheet(isPresented: $showTTS) {
-            TTSPlayerView(tts: tts)
-                .preferredColorScheme(palette.isDark ? .dark : .light)
-        }
+        // 1.9.141 拆阅读器阶段 1：12 个 sheet + alert 摘到 ReaderSheetsModifier
+        // （ReaderSheets.swift），body 只挂一层，不再逐层包进 body 类型。
+        .modifier(ReaderSheetsModifier(
+            showTOC: $showTOC,
+            showTTS: $showTTS,
+            showSettings: $showSettings,
+            showAppearance: $showAppearance,
+            showSearch: $showSearch,
+            showSourceSwitch: $showSourceSwitch,
+            showDiscussSheet: $showDiscussSheet,
+            showDpSheet: $showDpSheet,
+            showAllCommentsSheet: $showAllCommentsSheet,
+            dpPanelTarget: $dpPanelTarget,
+            showNotes: $showNotes,
+            showQuickNote: $showQuickNote,
+            notice: $notice,
+            chapters: chapters,
+            index: index,
+            palette: palette,
+            tts: tts,
+            paragraphs: paragraphs,
+            sourceCandidates: sourceCandidates,
+            sourceLoading: sourceLoading,
+            provider: provider,
+            book: book,
+            sortedMarkers: sortedMarkers,
+            chapterTitle: chapterTitle,
+            dpCards: dpCards,
+            discussions: discussions,
+            theme: theme,
+            discussionsCompleteChapter: discussionsCompleteChapter,
+            discussionsFailedParagraphs: discussionsFailedParagraphs,
+            dpFocus: dpFocus,
+            dpPanelQuote: dpPanelQuote,
+            topParagraph: topParagraph,
+            quickQuote: quickQuote,
+            onRefreshTOC: { await refreshTOCUserInitiated() },
+            onSelectChapter: { target in Task { await loadChapter(target) } },
+            onApplyScreenSettings: { applyScreenSettingsFromPanel() },
+            onApplyAppearance: { applyAppearanceIfChanged() },
+            onSearchSelect: { restoreTarget = $0 },
+            onSelectSource: { candidate in Task { await switchTo(candidate) } },
+            onRetryDiscuss: { fetchChapterComments(sortedMarkers, force: true) }
+        ))
         .onChange(of: tts.currentParagraphIndex) { _, target in
             // 跟读：读到哪段，阅读器就跟到哪段。scroll 模式走 onChange 里的
             // scrollTo，卷页模式走 restoreTarget 的 task 定位页码，两边同一口。
@@ -854,194 +969,6 @@ struct ReaderView: View {
                 startTTS()
             }
         }
-        .sheet(isPresented: $showSettings, onDismiss: {
-            applyScreenSettingsFromPanel()
-        }) {
-            ReaderScreenPanel(
-                screenOrientation: $screenOrientation,
-                keepScreenAwake: $keepScreenAwake,
-                hideHomeIndicator: $hideReaderHomeIndicator,
-                hideStatusBar: $hideReaderStatusBar,
-                showBrightnessControl: $showBrightnessControl,
-                followSystemBrightness: $followSystemBrightness,
-                brightness: $readerBrightness,
-                onApply: {
-                    applyScreenSettingsFromPanel()
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            // 1.9.135（面板统一）：sheet 层底色直接用 palette.sheetFill，
-            // 上拉到大尺寸也不再露白；面板体内已有 sheetFill 实色打底 +
-            // 玻璃在上（见 ReaderScreenPanel）。
-            .presentationBackground(palette.sheetFill)
-            .preferredColorScheme(palette.isDark ? .dark : .light)
-        }
-        .sheet(isPresented: $showAppearance, onDismiss: {
-            applyAppearanceIfChanged()
-        }) {
-            ReaderDisplayPanel(
-                fontSize: $fontSize,
-                lineHeight: $lineHeight,
-                paragraphSpacing: $paragraphSpacing,
-                letterSpacing: $letterSpacing,
-                firstLineIndent: $firstLineIndent,
-                textAlignment: $textAlignment,
-                themeRaw: $themeRaw,
-                turnMode: $turnMode,
-                leftPadding: $leftPadding,
-                rightPadding: $rightPadding,
-                topPadding: $topPadding,
-                bottomPadding: $bottomPadding,
-                titleScale: $titleScale,
-                fontName: $fontName,
-                convertMode: $convertMode,
-                showPageHUD: $showPageHUD,
-                pageHUDAlign: $pageHUDAlign,
-                showPercentHUD: $showPercentHUD,
-                percentHUDAlign: $percentHUDAlign,
-                showChapterHUD: $showChapterHUD,
-                chapterHUDAlign: $chapterHUDAlign,
-                loadingStyle: $loadingStyle,
-                loadingSize: $loadingSize,
-                loadingSpeed: $loadingSpeed,
-                onApply: {
-                    applyAppearanceIfChanged()
-                }
-            )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                // 1.9.135（面板统一）：sheet 层底色直接用 palette.sheetFill，
-                // 上拉到大尺寸也不再露白；面板体内已有 sheetFill 实色打底 +
-                // 玻璃在上（见 ReaderDisplayPanel）。
-                .presentationBackground(palette.sheetFill)
-                .preferredColorScheme(palette.isDark ? .dark : .light)
-        }
-        .sheet(isPresented: $showSearch) {
-            ReaderSearchSheet(paragraphs: paragraphs) { index in
-                showSearch = false
-                restoreTarget = index
-            }
-            .presentationDetents([.medium, .large])
-            .preferredColorScheme(palette.isDark ? .dark : .light)
-        }
-        .sheet(isPresented: $showSourceSwitch) {
-            SourceSwitchSheet(
-                candidates: sourceCandidates,
-                loading: sourceLoading,
-                onSelect: { candidate in
-                    Task { await switchTo(candidate) }
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .preferredColorScheme(palette.isDark ? .dark : .light)
-        }
-        .sheet(isPresented: $showDiscussSheet) {
-            if let provider {
-                ChapterDiscussSheet(
-                    book: book,
-                    index: index,
-                    markers: sortedMarkers,
-                    paragraphs: paragraphs,
-                    chapterTitle: chapterTitle,
-                    cards: dpCards,
-                    discussions: discussions,
-                    theme: theme,
-                    provider: provider,
-                    onShowAll: {
-                        showDiscussSheet = false
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            showAllCommentsSheet = true
-                        }
-                    },
-                    palette: palette,
-                    incomplete: discussionsCompleteChapter != index && !discussionsFailedParagraphs.isEmpty,
-                    discussionsComplete: discussionsCompleteChapter == index,
-                    onRetry: { fetchChapterComments(sortedMarkers, force: true) }
-                )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .readerSheet(palette: palette)
-            }
-        }
-        .sheet(isPresented: $showDpSheet) {
-            if let provider {
-                DpSheet(
-                    book: book,
-                    index: index,
-                    markers: sortedMarkers,
-                    paragraphs: paragraphs,
-                    chapterTitle: chapterTitle,
-                    focus: dpFocus,
-                    theme: theme,
-                    provider: provider,
-                    palette: palette
-                )
-                .presentationDetents([.medium, .large])
-                .readerSheet(palette: palette)
-            }
-        }
-        .sheet(isPresented: $showAllCommentsSheet) {
-            // 需求 3：本章说「查看全部」进全章扁平列表（AllChapterCommentsSheet），
-            // 不再是段落列表 DpSheet；菜单“段评”仍走 DpSheet。
-            if let provider {
-                AllChapterCommentsSheet(
-                    provider: provider,
-                    index: index,
-                    markers: sortedMarkers,
-                    theme: theme,
-                    palette: palette,
-                    chapterTitle: chapterTitle
-                )
-                .presentationDetents([.medium, .large])
-                .readerSheet(palette: palette)
-            }
-        }
-        .sheet(item: $dpPanelTarget) { marker in
-            if let provider {
-                DpPanelView(
-                    provider: provider,
-                    book: book,
-                    index: index,
-                    marker: marker,
-                    quote: dpPanelQuote,
-                    theme: theme,
-                    palette: palette,
-                    cards: dpCards
-                )
-                .presentationDetents([.medium, .large])
-                .readerSheet(palette: palette)
-            }
-        }
-        .sheet(isPresented: $showNotes) {
-            if let provider {
-                NotesSheet(
-                    provider: provider,
-                    book: book,
-                    currentIndex: index,
-                    currentQuote: paragraphs.indices.contains(topParagraph) ? paragraphs[topParagraph] : ""
-                )
-                .presentationDetents([.medium, .large])
-                .preferredColorScheme(palette.isDark ? .dark : .light)
-            }
-        }
-        .sheet(isPresented: $showQuickNote) {
-            if let provider {
-                NavigationStack {
-                    AddNoteView(provider: provider, book: book, chapterIndex: index, quote: quickQuote) {}
-                }
-                .presentationDetents([.medium, .large])
-                .preferredColorScheme(palette.isDark ? .dark : .light)
-            }
-        }
-        .alert("提示", isPresented: Binding(
-            get: { notice != nil },
-            set: { if !$0 { notice = nil } }
-        )) {
-            Button("好") { notice = nil }
-        } message: {
-            Text(notice ?? "")
-        }
     }
 
     @MainActor
@@ -1057,77 +984,6 @@ struct ReaderView: View {
             book = local.book
         } else if let client = session.client {
             provider = BackendReaderDataProvider(book: book, client: client)
-        }
-    }
-
-    @ViewBuilder
-    private var themeBackground: some View {
-        Group {
-        // 1.9.129：夜间模式跟随时整页纯黑底，不铺用户自定义背景图、
-        // 也不铺成品主题纹理图；开关一关，下面原有分支立即恢复。
-        if nightModeActive {
-            ReaderTheme.dark.background.ignoresSafeArea()
-        } else if customBackground, let image = customBackgrounds.image {
-            GeometryReader { geometry in
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .clipped()
-                    .overlay(Color.black.opacity(palette.scrimOpacity))
-            }
-            .ignoresSafeArea()
-        } else if customTheme == nil, theme == .kraft, let name = effectiveBackgroundImageName {
-            // 牛皮纸原图仅 375×667（@3x 下 125×222pt），拉伸满铺需放大 3 倍以上会发糊（TH-M7）：
-            // 改用纯色打底 + 原图原生尺寸平铺，不再拉伸；原图是均匀斑驳纸纹，平铺接缝不明显。
-            GeometryReader { geometry in
-                ZStack {
-                    effectiveBackground
-                    Image(name)
-                        .resizable(resizingMode: .tile)
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                }
-            }
-            .ignoresSafeArea()
-        } else if let name = effectiveBackgroundImageName {
-            // 背景图拉伸满铺：整图铺满全屏，不裁切、不留白（纹理图拉伸无感）。
-            // 横屏时 9:16 竖图横向拉伸约 285% 会严重变形，改 aspectFill 裁切；
-            // 山水图是风景照片（750×1334），竖屏拉伸约 22% 也看得出变形，同样裁切。
-            GeometryReader { geometry in
-                if theme == .landscape || geometry.size.width > geometry.size.height {
-                    Image(name)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .clipped()
-                } else {
-                    Image(name)
-                        .resizable()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                }
-            }
-            .ignoresSafeArea()
-        } else {
-            effectiveBackground.ignoresSafeArea()
-        }
-        }
-        .id("\(themeRaw)-\(customBackground)-\(customBackgrounds.stableKey)")
-        .task(id: readerBackgroundKey) {
-            // PF-35：背景出现/切换时即在后台解码 + 下采样进缓存，
-            // 后续排版直接取位图；首帧仍用原图，不等解码。
-            warmCurrentBackgroundBitmap()
-            // 需求 2：玻璃 tint / 位图卡片取样色在后台算好进缓存，算好后
-            // bump glassTintRevision 刷新一次；未算好前各处用 theme.background 兜底。
-            if let image = readerBackgroundImage {
-                GlassTintCache.warmSample(
-                    for: image, key: paletteSampleKey,
-                    fallback: UIColor(effectiveBackground),
-                    mode: backgroundSampleMode,
-                    viewportAspect: UIScreen.main.bounds.width / max(1, UIScreen.main.bounds.height)
-                ) {
-                    glassTintRevision += 1
-                }
-            }
         }
     }
 
@@ -1179,41 +1035,6 @@ struct ReaderView: View {
             UIScreen.main.brightness = original
         }
         systemBrightness = nil
-    }
-
-    /// 左侧竖直亮度条：打开「显示亮度调节」且不跟随系统亮度时出现。
-    private var brightnessStrip: some View {
-        let height: CGFloat = 168
-        return VStack(spacing: 0) {
-            ZStack(alignment: .bottom) {
-                Capsule()
-                    .fill(palette.text.opacity(0.10))
-                    .frame(width: 4, height: height)
-                Capsule()
-                    .fill(palette.text.opacity(0.45))
-                    .frame(width: 4, height: max(8, height * CGFloat(readerBrightness)))
-                Circle()
-                    .fill(palette.text.opacity(0.8))
-                    .frame(width: 13, height: 13)
-                    .offset(y: -max(8, height * CGFloat(readerBrightness)) + 6)
-            }
-            .frame(width: 30, height: height)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0).onChanged { value in
-                    let ratio = Double(1 - min(max(0, value.location.y / height), 1))
-                    readerBrightness = ratio
-                    UIScreen.main.brightness = CGFloat(min(1, max(0.01, ratio)))
-                }
-            )
-            Image(systemName: "sun.max.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(palette.text.opacity(0.5))
-                .padding(.top, 8)
-        }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 3)
-        .frame(width: 34)
     }
 
     // MARK: - 仿真卷页
@@ -2266,19 +2087,6 @@ struct ReaderView: View {
 
     // MARK: - 覆盖控制条
 
-    private var chrome: some View {
-        VStack {
-            if showChrome {
-                topBar.transition(.move(edge: .top).combined(with: .opacity))
-            }
-            Spacer()
-            if showChrome {
-                bottomBar.transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: showChrome)
-    }
-
     private var scrollHUDReservedBottom: CGFloat {
         guard turnMode == "scroll", showPercentHUD || showPageHUD, !showChrome else { return 0 }
         return 24
@@ -2366,152 +2174,6 @@ struct ReaderView: View {
         chapterTitleRowHasTitle ? hudAlignment(chapterHUDAlign) : .topLeading
     }
 
-    /// 左上角标题行：无框返回箭头 + 章节名（大标题/小章节名二选一）同一行。
-    /// - 箭头只保留 chevron 本体（无圆形底、无描边，参考起点读书）；视觉槽位 18 宽，
-    ///   13pt chevron 字形约 8pt 宽，居中后箭头与标题的视觉空档约 5pt，标题文字左边缘
-    ///   因此在 leftPadding + 18；点按热区仍是 22×30（视觉宽度与热区分离，见 overlay 箭头）。
-    /// - 箭头字号 13pt semibold，视觉高度与小章节名（caption）一致；大标题状态下不随大标题放大，
-    ///   仍与标题行居中对齐。箭头用 overlay 挂在标题左侧，不撑高容器，
-    ///   所以大小标题的顶部位置与此前各自浮层时不变，切换时左上角仍是同一点；
-    ///   箭头同时参与标题的两套动画（跨章淡入淡出、大小切换交叉淡化），与标题同步。
-    /// - 两种模式共用（滚动模式此前没有这个箭头，本版补齐）；菜单打开时整行隐藏，走 topBar。
-    /// - 1.9.129：大标题回来了（主人定稿：第 1 页大标题、其他页小标题），
-    ///   与箭头同高、放在箭头旁边。
-    private var chapterTitleRow: some View {
-        HStack(alignment: .center, spacing: 0) {
-            // 箭头占位：18 宽（视觉槽位）；无标题时撑到 30 高，让单独的箭头仍落在左上槽位里。
-            Color.clear
-                .frame(width: 18, height: chapterTitleRowHasTitle ? 1 : 30)
-                .allowsHitTesting(false)
-            if bigChapterTitleVisible {
-                bigChapterTitle
-                    // 问题 2-3：跨章卷页时标题先淡出、落点后再淡入；只作用在标题文字上，
-                    // 控制条动画（showChrome）也互不叠乘；返回箭头走同一套淡入淡出（见 overlay）。
-                    .opacity(displayedTitleOpacity)
-                    // 问题 2-2：大→小不再只换字体，旧标题淡出、新标题淡入（交叉淡化）。
-                    .id("title-big")
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
-            } else if showChapterHUD, smallChapterTitleVisible {
-                chapterHUD
-                    .opacity(displayedTitleOpacity)
-                    .id("title-small")
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: bigChapterTitleVisible)
-        .overlay(alignment: .leading) {
-            // 箭头与标题走同一套动画：跨章时随 displayedTitleOpacity 一起淡出淡入。
-            // 视觉槽位 18（chevron 居中，左右各留约 5pt），热区仍是 22×30：
-            // Image 先框 18 宽，再框 22 宽左对齐，视觉宽度与热区分离。
-            // 透明度只挂在 chevron 的 Image 上，不挂在 Button 上，22×30 热区全程可点。
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.text.opacity(0.8))
-                    .opacity(displayedTitleOpacity)
-                    .frame(width: 18, height: 30)
-                    .frame(width: 22, height: 30, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .id(bigChapterTitleVisible ? "arrow-big" : "arrow-small")
-            .transition(.opacity.combined(with: .scale(scale: 0.98)))
-        }
-        .padding(.leading, leftPadding)
-    }
-
-    private var chapterHUD: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(titleForDisplay)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .foregroundStyle(palette.text.opacity(0.62))
-                // 左侧的 +18（箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加。
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
-                .shadow(color: theme.background.opacity(0.6), radius: 2)
-                .allowsHitTesting(false)
-            // 1.9.94：大标题取消后，标题段（-1）气泡入口原样移到小标题旁
-            // （卷页模式；滚动模式流内标题占位已有该气泡，不重复）。
-            // 样式、DPBubbleFrameKey 上报、lastDPTap 手势与原 bigChapterTitle
-            // 里的一致，入口不丢。
-            if turnMode != "scroll",
-               let titleMarker = sortedMarkers.first(where: { $0.paragraph == -1 }) {
-                Button {
-                    openDpPanel(titleMarker)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "text.bubble")
-                        Text(Self.dpCountText(titleMarker.count))
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(palette.text.opacity(0.65))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(palette.text.opacity(0.08), in: Capsule())
-                    // 需求 4：与段落气泡同走 theme.text 管线，补一道描边。
-                    .overlay(Capsule().strokeBorder(palette.text.opacity(0.35)))
-                }
-                .buttonStyle(.plain)
-                .background(
-                    GeometryReader { geometry in
-                        Color.clear.preference(
-                            key: DPBubbleFrameKey.self,
-                            value: [-1: geometry.frame(in: .named("reader"))]
-                        )
-                    }
-                )
-                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
-            }
-        }
-        .padding(.trailing, 10)
-    }
-
-    /// 大章节名：与 chapterHUD 完全相同的定位（外层 frame 对齐 + safeAreaPadding(.top, 2)
-    /// 在 body 的浮层块里统一加，vertical 同样是 2），只是字体保持大版。
-    /// 左侧的 +18（返回箭头占位）已由 chapterTitleRow 统一提供，这里不再叠加；
-    /// 所以第一页大标题的左上角与后续页小章节名的左上角是同一个点。
-    /// 标题文字本身不拦截手势（翻页/呼出控制条照常），只有段评气泡按钮可点。
-    private var bigChapterTitle: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(titleForDisplay)
-                .font(bodyFont(size: fontSize * titleScale).weight(.bold))
-                .lineLimit(1)
-                .foregroundStyle(palette.text)
-                .shadow(color: theme.background.opacity(0.6), radius: 2)
-                .allowsHitTesting(false)
-            if let titleMarker = sortedMarkers.first(where: { $0.paragraph == -1 }) {
-                Button {
-                    openDpPanel(titleMarker)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "text.bubble")
-                        Text(Self.dpCountText(titleMarker.count))
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(palette.text.opacity(0.65))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(palette.text.opacity(0.08), in: Capsule())
-                    // 需求 4：与段落气泡同走 theme.text 管线，补一道描边。
-                    .overlay(Capsule().strokeBorder(palette.text.opacity(0.35)))
-                }
-                .buttonStyle(.plain)
-                .background(
-                    GeometryReader { geometry in
-                        Color.clear.preference(
-                            key: DPBubbleFrameKey.self,
-                            value: [-1: geometry.frame(in: .named("reader"))]
-                        )
-                    }
-                )
-                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in lastDPTap = Date() })
-            }
-        }
-        .padding(.trailing, 10)
-        .padding(.vertical, 2)
-    }
-
     /// 浮层标题的留白统一按它算，保证分页预留、滚动占位与实际绘制的标题同高。
     private var bigTitleLineHeight: CGFloat {
         let size = CGFloat(fontSize * titleScale)
@@ -2551,29 +2213,12 @@ struct ReaderView: View {
         }
     }
 
-    private var pageHUD: some View {
-        // 滚动模式没有“页”的概念：开关不再是摆设，显示段进度（TH-M10）。
-        Text(pageHUDText)
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(palette.footerText.opacity(0.55))
-            .padding(.horizontal, 16)
-            .allowsHitTesting(false)
-    }
-
     private var pageHUDText: String {
         if turnMode == "scroll" {
             guard !paragraphs.isEmpty else { return "第 1 段/共 1 段" }
             return "第 \(min(topParagraph + 1, paragraphs.count)) 段/共 \(paragraphs.count) 段"
         }
         return "\(displayedPage)/\(max(1, chapterPageCount))"
-    }
-
-    private var percentHUD: some View {
-        Text(progressPercentText)
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(palette.footerText.opacity(0.55))
-            .padding(.horizontal, 16)
-            .allowsHitTesting(false)
     }
 
     /// 1.9.95（第 6 条）：滚动模式字符位置——当前字符偏移/全章总字符，
@@ -2691,246 +2336,6 @@ struct ReaderView: View {
         pageStarts = layout.pages.map(\.start)
         chapterPageCount = max(1, layout.pages.count)
         chapterPage = min(chapterPage, chapterPageCount)
-    }
-
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 20, weight: .semibold))
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(book.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(chapters.isEmpty ? chapterTitle : "\(showingCache ? "离线 · " : "")\(chapterTitle) · \(index + 1)/\(chapters.count)")
-                    .font(.caption)
-                    .opacity(0.6)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Button {
-                Task { await addBookmark() }
-            } label: {
-                Image(systemName: "bookmark")
-                    .font(.system(size: 19, weight: .medium))
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            Menu {
-                Button {
-                    showSearch = true
-                } label: {
-                    Label("正文查找", systemImage: "magnifyingglass")
-                }
-                // 1.9.95（第 10 条）：底部菜单的「外观」「设置」可隐藏，
-                // 顶栏菜单里也放一份入口，两个按钮都藏了也能找回来。
-                Button {
-                    showAppearance = true
-                } label: {
-                    Label("外观", systemImage: "textformat.size")
-                }
-                Button {
-                    showSettings = true
-                } label: {
-                    Label("设置", systemImage: "gearshape")
-                }
-                if provider?.hasNativeComments == true || !dpMarkers.isEmpty || !dpCards.isEmpty {
-                    Button {
-                        showDpSheet = true
-                    } label: {
-                        Label("段评", systemImage: "text.bubble")
-                    }
-                }
-                if !dpMarkers.isEmpty || !dpCards.isEmpty {
-                    Button {
-                        showDiscussSheet = true
-                    } label: {
-                        Label("热评 / 本章说", systemImage: "text.bubble")
-                    }
-                }
-                Button {
-                    showNotes = true
-                } label: {
-                    Label("笔记", systemImage: "note.text")
-                }
-                Button {
-                    startTTS()
-                } label: {
-                    Label(tts.speaking ? "重新朗读本章" : "朗读本章", systemImage: "speaker.wave.2")
-                }
-                if tts.speaking {
-                    Button {
-                        showTTS = true
-                    } label: {
-                        Label("听书", systemImage: "slider.horizontal.3")
-                    }
-                }
-                if localFileBook == nil {
-                    Button {
-                        Task { await cacheNextChapters(count: 20) }
-                    } label: {
-                        Label("缓存后 20 章", systemImage: "arrow.down.circle")
-                    }
-                }
-                if provider?.supportsSourceLines == true {
-                    Button {
-                        Task { await findSources() }
-                    } label: {
-                        Label("换源", systemImage: "arrow.left.arrow.right")
-                    }
-                }
-                Button {
-                    toggleConvert()
-                } label: {
-                    Label(convertMode == "tw" ? "转回简体" : "繁体转换", systemImage: "character.book.closed")
-                }
-                if provider?.supportsSourceLines == true {
-                    Menu {
-                        if sourceLines.isEmpty {
-                            Button("检测书源线路") { Task { await refreshSourceLines(manual: true) } }
-                        } else {
-                            ForEach(sourceLines) { line in
-                                Button(lineTitle(line)) {
-                                    Task { await switchLine(line) }
-                                }
-                            }
-                            Divider()
-                            Button("重新检测延迟") { Task { await refreshSourceLines(manual: true) } }
-                        }
-                    } label: {
-                        Label(
-                            sourceLines.isEmpty
-                                ? "检测书源线路"
-                                : "线路检测 · \(sourceLines.count) 条",
-                            systemImage: "antenna.radiowaves.left.and.right"
-                        )
-                    }
-                }
-                if provider?.readerWebURL() != nil {
-                    Divider()
-                    Button {
-                        openWebReader()
-                    } label: {
-                        Label("在浏览器打开（换源等高级功能）", systemImage: "safari")
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-        }
-        .foregroundStyle(palette.text)
-        .padding(.horizontal, 15)
-        .padding(.vertical, 10)
-        .panghuGlass(cornerRadius: 24, tint: palette.glassTint)
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(palette.text.opacity(0.08)))
-        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
-        .padding(.horizontal, 10)
-        .padding(.top, 6)
-    }
-
-    /// 1.9.95（第 10 条）：底部菜单项——每项单独开关，默认全开；
-    /// 隐藏后剩余按钮仍等距分布（ForEach 里只在项与项之间放 Spacer）。
-    private enum BottomMenuItem: CaseIterable {
-        case prevChapter, toc, appearance, settings, nextChapter
-    }
-
-    private var visibleBottomMenuItems: [BottomMenuItem] {
-        BottomMenuItem.allCases.filter { item in
-            switch item {
-            case .prevChapter: return menuShowPrevChapter
-            case .toc: return menuShowTOC
-            case .appearance: return menuShowAppearance
-            case .settings: return menuShowSettings
-            case .nextChapter: return menuShowNextChapter
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func bottomMenuButton(for item: BottomMenuItem) -> some View {
-        switch item {
-        case .prevChapter:
-            // 1.9.133 13b：底部菜单「上一章」也落上一章最后一页。
-            // 1.9.135：点按即时反馈——同步置轻量态（loadingTarget + loading，
-            // 旧章轻 dim 0.9），不等 loadChapter 的 Task 排到主线程；
-            // 同步作废当次排版预热（prewarmGeneration +1），换章优先。
-            Button {
-                prewarmGeneration += 1
-                loadingTarget = index - 1
-                loading = true
-                Task { await loadChapter(index - 1, startAtEnd: true) }
-            } label: {
-                Label("上一章", systemImage: "chevron.left")
-            }
-            .disabled(index <= 0)
-        case .toc:
-            Button { showTOC = true } label: {
-                Label("目录", systemImage: "list.bullet")
-            }
-        case .appearance:
-            Button { showAppearance = true } label: {
-                Label("外观", systemImage: "textformat.size")
-            }
-        case .settings:
-            Button { showSettings = true } label: {
-                Label("设置", systemImage: "gearshape")
-            }
-        case .nextChapter:
-            // 1.9.135：点按即时反馈——同步置轻量态（loadingTarget + loading，
-            // 旧章轻 dim 0.9），不等 loadChapter 的 Task 排到主线程；
-            // 同步作废当次排版预热（prewarmGeneration +1），换章优先。
-            Button {
-                prewarmGeneration += 1
-                loadingTarget = index + 1
-                loading = true
-                Task { await loadChapter(index + 1) }
-            } label: {
-                Label("下一章", systemImage: "chevron.right")
-            }
-            .disabled(index + 1 >= chapters.count)
-        }
-    }
-
-    private var bottomBar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 12) {
-                // 1.9.95（第 6 条）：滚动模式显示字符位置（13/1618），
-                // 卷页模式保持页码/总页数。
-                Text(turnMode == "scroll" ? scrollCharPositionText : "\(displayedPage)/\(max(1, chapterPageCount))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(palette.footerText.opacity(0.6))
-                // 1.9.95（第 10 条）：进度显示 hidden 时整段进度隐藏；
-                // chapter 模式进度条按本章走，book 模式按全书走。
-                if menuProgressMode != "hidden" {
-                    ReadingProgressBar(value: menuProgressMode == "chapter" ? chapterProgressFraction : progressFraction)
-                        .frame(maxWidth: .infinity)
-                    Text(progressPercentText)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(palette.footerText.opacity(0.6))
-                }
-            }
-            HStack {
-                ForEach(Array(visibleBottomMenuItems.enumerated()), id: \.offset) { i, item in
-                    if i > 0 { Spacer() }
-                    bottomMenuButton(for: item)
-                }
-            }
-            .font(.system(size: 13, weight: .medium))
-            .labelStyle(.vstack)
-            .foregroundStyle(palette.text)
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
-        .panghuGlass(cornerRadius: 26, tint: palette.glassTint)
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(palette.text.opacity(0.08)))
-        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 4)
     }
 
     /// 1.9.133 15：线路检测静默用最快线——测完、切线都不弹；只在全部线路
@@ -5947,7 +5352,8 @@ private struct ParagraphOffsetKey: PreferenceKey {
     }
 }
 
-private struct DPBubbleFrameKey: PreferenceKey {
+// 1.9.141：原 private，拆阅读器后 ReaderSheets/ReaderChromeViews 跨文件引用，放宽为 internal。
+struct DPBubbleFrameKey: PreferenceKey {
     static var defaultValue: [Int: CGRect] = [:]
     static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
@@ -6131,7 +5537,8 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     }
 }
 
-private struct ChapterListView: View {
+// 1.9.141：原 private，拆阅读器后 ReaderSheets/ReaderChromeViews 跨文件引用，放宽为 internal。
+struct ChapterListView: View {
     let chapters: [Chapter]
     let current: Int
     /// 1.9.135（面板统一）：当前阅读背景的调色板，面板底色 sheetFill 用，
@@ -6276,7 +5683,8 @@ private struct VerticalLabelStyle: LabelStyle {
     }
 }
 
-private struct ReaderSearchSheet: View {
+// 1.9.141：原 private，拆阅读器后 ReaderSheets/ReaderChromeViews 跨文件引用，放宽为 internal。
+struct ReaderSearchSheet: View {
     let paragraphs: [String]
     let select: (Int) -> Void
 
@@ -6350,7 +5758,8 @@ private struct ReaderSearchSheet: View {
     }
 }
 
-private struct SourceSwitchSheet: View {
+// 1.9.141：原 private，拆阅读器后 ReaderSheets/ReaderChromeViews 跨文件引用，放宽为 internal。
+struct SourceSwitchSheet: View {
     let candidates: [SwitchCandidate]
     let loading: Bool
     let onSelect: (SwitchCandidate) -> Void
