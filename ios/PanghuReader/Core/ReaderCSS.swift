@@ -3,13 +3,18 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// 四期主题叠加 CSS-1 阅读区地基（照抄孤岛 CSS_GUIDE.md 明示子集）。
+/// 四期主题叠加 CSS-1 阅读区地基 + 五期 CSS-2/3 补全
+/// （::match/::before/::after/content 替换/:js/@js/js()/http()/
+/// httpJSON()/图片气泡/非阅读区域，照抄孤岛 CSS_GUIDE.md 明示子集）。
 /// 胖虎 19 主题/精选背景原图/自定义六色作底座，CSS 为可选叠加层：
-/// 空 CSS = 现有行为逐字不变；解析失败/不支持属性只记警告并忽略该条，
-/// 绝不白屏（回退底座主题）。JS（:js/@js/http）属五期 CSS-3，本期
-/// 遇到记警告并跳过该条件/值，不编造语义。
+/// 空 CSS = 现有行为逐字不变；解析/脚本/联网失败只忽略该条并回退
+/// 底座，绝不白屏。脚本走 ScriptRuntime 沙箱，远程值走
+/// ReaderCSSRemoteCache（首次空、后台请求、到数通知重排）。
 enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable {
     case content, title, hot, chapter
+    // 五期非阅读区域：编辑器可选，书架/详情已消费基础颜色/背景，
+    // 其余区域先解析打包待各页消费（空 CSS 行为不变）。
+    case shelf, detail, explore, menu, header, footer, comment
     var id: String { rawValue }
     var displayName: String {
         switch self {
@@ -17,6 +22,13 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable {
         case .title: return "标题"
         case .hot: return "热评"
         case .chapter: return "本章说"
+        case .shelf: return "书架"
+        case .detail: return "详情"
+        case .explore: return "发现"
+        case .menu: return "菜单"
+        case .header: return "顶栏"
+        case .footer: return "底栏"
+        case .comment: return "评论"
         }
     }
     var sample: String {
@@ -29,6 +41,20 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable {
             return "/* 热评：橙色标签 */\n.label { color: #fff; background: #E07B39; border-radius: 6px; }"
         case .chapter:
             return "/* 本章说：标题换色 */\n.header { color: #B48642; }\n@dark { .header { color: #D9A55B; } }"
+        case .shelf:
+            return "/* 书架：卡片底色与书名色，背景图可用 url(asset:名称) */\n.card { background: #FFF8EC; border-radius: 12px; padding: 8px; }\n.title { color: #8A6D3B; }\n@dark { .card { background: #1C1C22; } .title { color: #D9A55B; } }"
+        case .detail:
+            return "/* 详情：页背景与标题色 */\nbody { background: #FFF8EC; }\n.title { color: #8A6D3B; }"
+        case .explore:
+            return "/* 发现：卡片底色 */\n.card { background: #FFF8EC; border-radius: 12px; }"
+        case .menu:
+            return "/* 菜单：底色与文字色 */\nbody { background: #FFFFFF; color: #333333; }"
+        case .header:
+            return "/* 顶栏：底色与文字色 */\nbody { background: #FFF8EC; color: #8A6D3B; }"
+        case .footer:
+            return "/* 底栏：底色与文字色 */\nbody { background: #FFF8EC; color: #8A6D3B; }"
+        case .comment:
+            return "/* 评论：标签与正文色 */\n.label { color: #fff; background: #E07B39; border-radius: 6px; }"
         }
     }
 }
@@ -96,17 +122,9 @@ struct ReaderCSSStyle: Equatable {
         if t.hasSuffix("%") { return Double(t.dropLast()).map { $0 / 100 } }
         return Double(t)
     }
-    /// content 文字：去掉引号；none/normal 返回 nil。
-    var contentText: String? {
-        guard let raw = values["content"] else { return nil }
-        let t = raw.trimmingCharacters(in: .whitespaces)
-        if t == "none" || t == "normal" { return nil }
-        if (t.hasPrefix("\"") && t.hasSuffix("\"") && t.count >= 2)
-            || (t.hasPrefix("'") && t.hasSuffix("'") && t.count >= 2) {
-            return String(t.dropFirst().dropLast())
-        }
-        return t
-    }
+    /// content 文字部分：引号文字拼接，纯图片/none/normal 返回 nil
+    /// （标签类消费方据此回退原文字，不显示 url(...) 原文）。
+    var contentText: String? { contentPlainText }
 }
 
 enum ReaderCSSValue {
@@ -341,9 +359,33 @@ struct ReaderCSSSheet: Equatable {
         var conditions: [String]
     }
     var rules: [Rule] = []
+    /// @js{} 脚本块（书写顺序）：求值期先跑，返回对象合并进 ctx
+    /// 环境，无顶层 return 的块作 js()/:js 的前置助手代码。
+    var scripts: [String] = []
     var warnings: [String] = []
     var errors: [String] = []
-    var isEmpty: Bool { rules.isEmpty }
+    var isEmpty: Bool { rules.isEmpty && scripts.isEmpty }
+    /// 是否含五期高级面（伪元素/脚本/联网值），消费方据此走新路。
+    var hasAdvanced: Bool {
+        if !scripts.isEmpty { return true }
+        return rules.contains { rule in
+            rule.selectors.contains { $0.contains("::") }
+                || rule.declarations.contains {
+                    $0.value.contains("js(") || $0.value.contains("http(")
+                        || $0.value.contains("httpJSON(")
+                }
+        }
+    }
+    var hasMatchRules: Bool {
+        rules.contains { $0.selectors.contains { $0.contains("::match(") } }
+    }
+    var hasPseudoRules: Bool {
+        rules.contains {
+            $0.selectors.contains {
+                $0.contains("::before") || $0.contains("::after")
+            }
+        }
+    }
 
     /// 几何类属性：改断行/行高/页边界/附件尺寸，进 layoutKey 与
     /// geometryFingerprint，失效后预排队列后台追赶（方案 §1.4）。
@@ -376,20 +418,45 @@ struct ReaderCSSSheet: Equatable {
         "border-right-color", "border-top-style", "border-bottom-style",
         "border-left-style", "border-right-style", "border-radius",
         "size", "order", "-cay-bubble-text", "-cay-bubble-number-color",
+        "-cay-bubble-image",
     ])
 
     var geometryFingerprint: String { fingerprint(geometry: true) }
     var colorFingerprint: String { fingerprint(geometry: false) }
     private func fingerprint(geometry: Bool) -> String {
         var parts: [String] = []
+        var usesRemote = false
         for rule in rules {
-            for decl in rule.declarations
-            where Self.geometryProperties.contains(decl.property) == geometry
-                || decl.property.hasPrefix("--") {
+            for decl in rule.declarations {
+                // 五期新属性双指纹：伪元素/::match（字重/字体改断行）、
+                // js()/http() 值（结果未知先按几何+颜色都失效）、
+                // content/-cay-bubble（进排版）一律同时进两类指纹，
+                // 到数/改脚本必重排+重绘，不串旧页。
+                let advanced = rule.selectors.contains { $0.contains("::") }
+                    || decl.value.contains("js(")
+                    || decl.value.contains("http(")
+                    || decl.value.contains("httpJSON(")
+                    || decl.property == "content"
+                    || decl.property == "-cay-bubble"
+                    || decl.property == "-cay-bubble-image"
+                if decl.value.contains("http(")
+                    || decl.value.contains("httpJSON(")
+                    || decl.value.contains("url(http") {
+                    usesRemote = true
+                }
+                guard advanced
+                    || Self.geometryProperties.contains(decl.property) == geometry
+                    || decl.property.hasPrefix("--") else { continue }
                 parts.append(rule.selectors.joined(separator: ",")
                              + rule.conditions.joined(separator: "&")
                              + "{" + decl.property + ":" + decl.value + "}")
             }
+        }
+        if !scripts.isEmpty {
+            parts.append("@js{" + scripts.joined(separator: "\n") + "}")
+        }
+        if usesRemote {
+            parts.append("remote-v\(ReaderCSSRemoteCache.shared.version)")
         }
         return parts.isEmpty ? "" : CurlLayoutDiskCache.stableHash(parts.joined(separator: ";"))
     }
@@ -429,7 +496,7 @@ struct ReaderCSSSheet: Equatable {
                 i = s.index(after: i)
                 continue
             }
-            if c == "\"" || c == "'" {
+            if c == "\"" || c == "'" || c == "`" {
                 inString = c; result.append(c); i = s.index(after: i); continue
             }
             let next = s.index(after: i)
@@ -473,7 +540,7 @@ struct ReaderCSSSheet: Equatable {
                 let c = text[j]
                 if let q = inString {
                     if c == q { inString = nil }
-                } else if c == "\"" || c == "'" {
+                } else if c == "\"" || c == "'" || c == "`" {
                     inString = c
                 } else if c == "(" || c == "[" {
                     depth += 1
@@ -494,7 +561,7 @@ struct ReaderCSSSheet: Equatable {
                     let c = text[k]
                     if let q = inStr {
                         if c == q { inStr = nil }
-                    } else if c == "\"" || c == "'" {
+                    } else if c == "\"" || c == "'" || c == "`" {
                         inStr = c
                     } else if c == "{" {
                         braceDepth += 1
@@ -588,7 +655,14 @@ struct ReaderCSSSheet: Equatable {
             return
         }
         if lower.hasPrefix("@js") {
-            sheet.warnings.append("@js 属五期 CSS-3，本期已忽略")
+            // @js{} 脚本块：原文存下，求值期在 ScriptRuntime 沙箱跑；
+            // 花括号配对已在 parseBlock 完成（字符串/模板串内不计）。
+            let script = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+            if script.utf8.count > ScriptRuntime.maxScriptBytes {
+                sheet.errors.append("@js 脚本超过 256KB 上限，已忽略")
+            } else if !script.isEmpty {
+                sheet.scripts.append(script)
+            }
             return
         }
         if lower.hasPrefix("@") {
@@ -644,10 +718,8 @@ struct ReaderCSSSheet: Equatable {
             sheet.warnings.append("不支持的属性「\(property)」已忽略")
             return nil
         }
-        if value.contains("js(") || value.contains("http(") || value.contains("httpJSON(") {
-            sheet.warnings.append("js()/http() 属五期 CSS-3，属性「\(property)」本期已忽略")
-            return nil
-        }
+        // js()/http()/httpJSON() 值五期已支持，求值期展开，
+        // 失败/未到数时整条声明回退底座（见 expandValue）。
         // margin/padding 简写展开为四边，后续消费只认长写。
         return Declaration(property: property, value: value,
                            important: important, order: order)
@@ -656,17 +728,96 @@ struct ReaderCSSSheet: Equatable {
     // MARK: 求值
 
     /// 求某一部分（part=nil 为整体）的样式。ctx 提供数据面。
+    /// 五期：@js 先跑出环境，:js/js()/http() 在此展开；::match 与
+    /// ::before/::after 结果以 JSON 载荷挂在 values 保留键上，
+    /// 只拿到样式的消费方（滚动正文/标签）也能消费。
     func resolve(part: String?, context: ReaderCSSContext,
                  baseFontSize: Double = 19) -> ReaderCSSStyle {
-        // 先收集自定义属性（整体定义供各部分使用）。
-        var variables: [String: String] = [:]
+        let env = scriptEnvironment(context: context)
+        let matched = collectMatched(part: part, context: context, env: env)
+        var style = cascaded(matched: matched, context: context, env: env,
+                             baseFontSize: baseFontSize)
+        if hasMatchRules,
+           let payload = ReaderCSSPayload.encodeMatch(
+               matchStyles(basePart: part, context: context,
+                           baseFontSize: baseFontSize, env: env)) {
+            style.values[ReaderCSSPayload.matchKey] = payload
+        }
+        if hasPseudoRules {
+            if let payload = ReaderCSSPayload.encodeStyle(
+                resolvePseudo(basePart: part, pseudo: "before",
+                              context: context, baseFontSize: baseFontSize,
+                              env: env)) {
+                style.values[ReaderCSSPayload.beforeKey] = payload
+            }
+            if let payload = ReaderCSSPayload.encodeStyle(
+                resolvePseudo(basePart: part, pseudo: "after",
+                              context: context, baseFontSize: baseFontSize,
+                              env: env)) {
+                style.values[ReaderCSSPayload.afterKey] = payload
+            }
+        }
+        return style
+    }
+
+    /// @js{} 环境：逐块在沙箱跑，返回对象合并进环境（供 js()/:js
+    /// 以 ctx 键读取）；失败的块跳过回退，不白屏。结果有缓存。
+    func scriptEnvironment(context: ReaderCSSContext) -> [String: Any] {
+        guard !scripts.isEmpty else { return [:] }
+        var env: [String: Any] = [:]
+        for script in scripts {
+            if case .success(let value) = ReaderCSSScriptCache.shared.evaluate(
+                script: script, context: context, extraEnv: env),
+               let dict = value as? [String: Any] {
+                for (key, item) in dict { env[key] = item }
+            }
+        }
+        return env
+    }
+
+    /// js(表达式) 求值：无顶层 return 的 @js 块作前置助手同上下文
+    /// 拼接（定义的函数/变量在表达式里可用）；失败返回 failure，
+    /// 调用方整条声明回退底座。
+    func evaluateJS(expression: String, context: ReaderCSSContext,
+                    env: [String: Any]) -> Result<Any?, Error> {
+        let prelude = scripts
+            .filter { !ScriptRuntime.hasTopLevelReturn($0) }
+            .joined(separator: "\n")
+        let script = prelude.isEmpty
+            ? expression
+            : prelude + "\nreturn (" + expression + ");"
+        return ReaderCSSScriptCache.shared.evaluate(
+            script: script, context: context, extraEnv: env)
+    }
+
+    /// 脚本返回值真值判定（:js 条件用）。
+    static func scriptTruthy(_ value: Any?) -> Bool {
+        switch value {
+        case nil, is NSNull:
+            return false
+        case let bool as Bool:
+            return bool
+        case let number as NSNumber:
+            return number.doubleValue != 0
+        case let string as String:
+            return !string.isEmpty && string.lowercased() != "false"
+        default:
+            return true
+        }
+    }
+
+    private func collectMatched(part: String?, context: ReaderCSSContext,
+                                env: [String: Any])
+        -> [(specificity: Int, decl: Declaration)] {
         var matched: [(specificity: Int, decl: Declaration)] = []
         for rule in rules {
-            guard rule.conditions.allSatisfy({ Self.conditionHolds($0, context: context) })
-            else { continue }
+            guard rule.conditions.allSatisfy({
+                conditionHolds($0, context: context, env: env)
+            }) else { continue }
             var best: Int?
             for selector in rule.selectors {
-                if let spec = Self.match(selector: selector, part: part, context: context) {
+                if let spec = match(selector: selector, part: part,
+                                    context: context, env: env) {
                     best = max(best ?? -1, spec)
                 }
             }
@@ -675,25 +826,200 @@ struct ReaderCSSSheet: Equatable {
                 matched.append((specificity, decl))
             }
         }
-        // 层叠：!important > 优先级 > 书写顺序，后写覆盖。
-        matched.sort {
+        return matched
+    }
+
+    /// 层叠求值：!important > 优先级 > 书写顺序，后写覆盖；
+    /// js()/http() 展开失败的声明整条丢弃（回退底座）。
+    private func cascaded(matched: [(specificity: Int, decl: Declaration)],
+                          context: ReaderCSSContext, env: [String: Any],
+                          baseFontSize: Double,
+                          extraVariables: [String: String] = [:])
+        -> ReaderCSSStyle {
+        let sorted = matched.sorted {
             if $0.decl.important != $1.decl.important { return !$0.decl.important }
             if $0.specificity != $1.specificity { return $0.specificity < $1.specificity }
             return $0.decl.order < $1.decl.order
         }
-        var values: [String: String] = [:]
-        for entry in matched where entry.decl.property.hasPrefix("--") {
+        var variables = extraVariables
+        for entry in sorted where entry.decl.property.hasPrefix("--") {
             variables[entry.decl.property] = entry.decl.value
         }
-        for entry in matched where !entry.decl.property.hasPrefix("--") {
-            let expanded = Self.expandValue(entry.decl.value, variables: variables,
-                                            context: context, baseFontSize: baseFontSize)
-            // margin/padding/border 简写展开。
+        var values: [String: String] = [:]
+        for entry in sorted where !entry.decl.property.hasPrefix("--") {
+            guard let expanded = expandValue(
+                entry.decl.value, property: entry.decl.property,
+                variables: variables, context: context, env: env,
+                baseFontSize: baseFontSize) else { continue }
             for (prop, val) in Self.expandShorthand(entry.decl.property, expanded) {
                 values[prop] = val
             }
         }
         return ReaderCSSStyle(values: values)
+    }
+
+    /// 整体定义的自定义属性（伪元素/::match 共用）。
+    private func overallVariables(context: ReaderCSSContext,
+                                  env: [String: Any]) -> [String: String] {
+        var variables: [String: String] = [:]
+        for entry in collectMatched(part: nil, context: context, env: env)
+        where entry.decl.property.hasPrefix("--") {
+            variables[entry.decl.property] = entry.decl.value
+        }
+        return variables
+    }
+
+    // MARK: ::before / ::after / ::match
+
+    /// 求伪元素样式：basePart=nil 为整体（p::before），
+    /// basePart="label" 为部分（.label::after）。无规则返回空样式。
+    func resolvePseudo(basePart: String?, pseudo: String,
+                       context: ReaderCSSContext,
+                       baseFontSize: Double = 19,
+                       env: [String: Any]? = nil) -> ReaderCSSStyle {
+        let environment = env ?? scriptEnvironment(context: context)
+        var matched: [(specificity: Int, decl: Declaration)] = []
+        for rule in rules {
+            guard rule.conditions.allSatisfy({
+                conditionHolds($0, context: context, env: environment)
+            }) else { continue }
+            var best: Int?
+            for selector in rule.selectors {
+                if let spec = pseudoSpecificity(
+                    selector: selector, basePart: basePart, pseudo: pseudo,
+                    context: context, env: environment) {
+                    best = max(best ?? -1, spec)
+                }
+            }
+            guard let specificity = best else { continue }
+            for decl in rule.declarations {
+                matched.append((specificity, decl))
+            }
+        }
+        guard !matched.isEmpty else { return ReaderCSSStyle() }
+        return cascaded(matched: matched, context: context,
+                        env: environment, baseFontSize: baseFontSize,
+                        extraVariables: overallVariables(
+                            context: context, env: environment))
+    }
+
+    /// ::match(/正则/flags) 规则集：逐条带模式与层叠序，
+    /// 应用时按（优先级，书写顺序）覆盖，重叠后者赢。
+    func matchStyles(basePart: String?, context: ReaderCSSContext,
+                     baseFontSize: Double = 19,
+                     env: [String: Any]? = nil) -> [ReaderCSSMatchRule] {
+        let environment = env ?? scriptEnvironment(context: context)
+        var result: [ReaderCSSMatchRule] = []
+        for rule in rules {
+            guard rule.conditions.allSatisfy({
+                conditionHolds($0, context: context, env: environment)
+            }) else { continue }
+            for selector in rule.selectors {
+                guard let parsed = matchSelector(
+                    selector, basePart: basePart,
+                    context: context, env: environment) else { continue }
+                let matched = rule.declarations.map {
+                    (specificity: parsed.specificity, decl: $0)
+                }
+                let style = cascaded(
+                    matched: matched, context: context, env: environment,
+                    baseFontSize: baseFontSize,
+                    extraVariables: overallVariables(
+                        context: context, env: environment))
+                result.append(ReaderCSSMatchRule(
+                    pattern: parsed.pattern, flags: parsed.flags,
+                    specificity: parsed.specificity,
+                    order: rule.declarations.first?.order ?? 0,
+                    style: style))
+            }
+        }
+        return result
+    }
+
+    /// 选择器末段拆伪元素：返回（前缀复合段，伪元素名，::match 参数）。
+    private func splitPseudoElement(_ selector: String)
+        -> (prefix: String, pseudo: String, argument: String?)? {
+        let compounds = Self.splitCompounds(selector)
+        guard let last = compounds.last,
+              compounds.dropLast().allSatisfy({ Self.isOverallCompound($0) }),
+              let marker = last.range(of: "::") else { return nil }
+        let prefix = String(last[..<marker.lowerBound])
+        let rest = String(last[marker.upperBound...])
+        let name = String(rest.prefix(while: {
+            $0.isLetter || $0.isNumber || $0 == "-"
+        })).lowercased()
+        var argument: String?
+        let afterName = rest.dropFirst(name.count)
+        if afterName.hasPrefix("(") {
+            let full = String(afterName)
+            guard let close = Self.matchingParen(full, from: full.startIndex)
+            else { return nil }
+            argument = String(full[full.index(after: full.startIndex)..<close])
+        }
+        return (prefix, name, argument)
+    }
+
+    private func pseudoSpecificity(selector: String, basePart: String?,
+                                   pseudo: String,
+                                   context: ReaderCSSContext,
+                                   env: [String: Any]) -> Int? {
+        guard let split = splitPseudoElement(selector),
+              split.pseudo == pseudo else { return nil }
+        return prefixSpecificity(split.prefix, basePart: basePart,
+                                 context: context, env: env)
+            .map { $0 + 10 }
+    }
+
+    private func matchSelector(_ selector: String, basePart: String?,
+                               context: ReaderCSSContext,
+                               env: [String: Any])
+        -> (pattern: String, flags: String, specificity: Int)? {
+        guard let split = splitPseudoElement(selector),
+              split.pseudo == "match",
+              let argument = split.argument,
+              let literal = Self.parseRegexLiteral(argument),
+              let specificity = prefixSpecificity(
+                split.prefix, basePart: basePart,
+                context: context, env: env)
+        else { return nil }
+        return (literal.pattern, literal.flags, specificity + 10)
+    }
+
+    /// 伪元素前缀匹配：空前缀 = 整体；其余按普通复合段匹配 basePart。
+    private func prefixSpecificity(_ prefix: String, basePart: String?,
+                                   context: ReaderCSSContext,
+                                   env: [String: Any]) -> Int? {
+        if prefix.isEmpty {
+            return basePart == nil ? 0 : nil
+        }
+        return matchCompound(prefix, part: basePart,
+                             context: context, env: env)
+    }
+
+    /// /正则/flags、"正则"、裸正则 三形态解析。
+    static func parseRegexLiteral(_ raw: String)
+        -> (pattern: String, flags: String)? {
+        let t = raw.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("/") {
+            var lastSlash: String.Index?
+            var i = t.index(after: t.startIndex)
+            while i < t.endIndex {
+                if t[i] == "/" && t[t.index(before: i)] != "\\" {
+                    lastSlash = i
+                }
+                i = t.index(after: i)
+            }
+            guard let slash = lastSlash else { return nil }
+            let pattern = String(t[t.index(after: t.startIndex)..<slash])
+            let flags = String(t[t.index(after: slash)...])
+            return pattern.isEmpty ? nil : (pattern, flags)
+        }
+        if (t.hasPrefix("\"") && t.hasSuffix("\""))
+            || (t.hasPrefix("'") && t.hasSuffix("'")), t.count >= 2 {
+            let pattern = String(t.dropFirst().dropLast())
+            return pattern.isEmpty ? nil : (pattern, "")
+        }
+        return t.isEmpty ? nil : (t, "")
     }
 
     private static func expandShorthand(_ property: String,
@@ -747,12 +1073,8 @@ struct ReaderCSSSheet: Equatable {
             }
             // 含 url 的复合写法：抽 url 与尾随颜色。
             var result: [(String, String)] = []
-            if let urlRange = value.range(of: "url(") {
-                let rest = String(value[urlRange.lowerBound...])
-                if let close = rest.firstIndex(of: ")") {
-                    result.append(("background-image",
-                                   String(rest[...close])))
-                }
+            if let inner = ReaderCSSContent.urlInner(value) {
+                result.append(("background-image", "url(\(inner))"))
             }
             for token in value.split(separator: " ").map(String.init)
             where ReaderCSSValue.color(token) != nil {
@@ -782,16 +1104,19 @@ struct ReaderCSSSheet: Equatable {
         return [(property, value)]
     }
 
-    /// var()/calc()/env()/attr()/{{模板}} 展开。展开失败保留原文，
-    /// 消费方解析不出就回退底座，不白屏。
-    private static func expandValue(_ raw: String, variables: [String: String],
-                                    context: ReaderCSSContext,
-                                    baseFontSize: Double) -> String {
+    /// var()/js()/http()/httpJSON()/calc()/env()/attr()/{{模板}} 展开。
+    /// js/http 失败或远程未到数返回 nil，整条声明回退底座；
+    /// 其它展开失败保留原文，消费方解析不出就回退，不白屏。
+    private func expandValue(_ raw: String, property: String,
+                             variables: [String: String],
+                             context: ReaderCSSContext,
+                             env: [String: Any],
+                             baseFontSize: Double) -> String? {
         var value = raw
         // var(--x, fallback) 迭代展开（防环上限 8 轮）。
         for _ in 0..<8 {
             guard let start = value.range(of: "var(") else { break }
-            guard let close = matchingParen(value, from: start.lowerBound) else { break }
+            guard let close = Self.matchingParen(value, from: start.lowerBound) else { break }
             let inner = String(value[value.index(start.lowerBound, offsetBy: 4)..<close])
             let args = ReaderCSSValue.splitTopLevel(inner, separator: ",")
             let name = args.first ?? ""
@@ -799,9 +1124,14 @@ struct ReaderCSSSheet: Equatable {
                 ?? (args.count > 1 ? args.dropFirst().joined(separator: ",") : "")
             value.replaceSubrange(start.lowerBound...close, with: replacement)
         }
+        // js(表达式) / http(url[, ttl]) / httpJSON(url[, ttl])[.路径]
+        guard let scriptExpanded = expandScriptFunctions(
+            value, property: property, context: context, env: env)
+        else { return nil }
+        value = scriptExpanded
         // attr(name, default)
         while let start = value.range(of: "attr("),
-              let close = matchingParen(value, from: start.lowerBound) {
+              let close = Self.matchingParen(value, from: start.lowerBound) {
             let inner = String(value[value.index(start.lowerBound, offsetBy: 5)..<close])
             let args = ReaderCSSValue.splitTopLevel(inner, separator: ",")
             let replacement = args.first.flatMap { context.value($0) }
@@ -810,7 +1140,7 @@ struct ReaderCSSSheet: Equatable {
         }
         // env(safe-area-inset-*, default)：阅读区安全区由布局管，CSS 里按 0/默认。
         while let start = value.range(of: "env("),
-              let close = matchingParen(value, from: start.lowerBound) {
+              let close = Self.matchingParen(value, from: start.lowerBound) {
             let inner = String(value[value.index(start.lowerBound, offsetBy: 4)..<close])
             let args = ReaderCSSValue.splitTopLevel(inner, separator: ",")
             let replacement = args.count > 1 ? args.dropFirst().joined(separator: ",") : "0px"
@@ -822,7 +1152,7 @@ struct ReaderCSSSheet: Equatable {
             let expr = String(value[start.upperBound..<end.lowerBound])
                 .trimmingCharacters(in: .whitespaces)
             value.replaceSubrange(start.lowerBound..<end.upperBound,
-                                  with: evaluateTemplate(expr, context: context))
+                                  with: Self.evaluateTemplate(expr, context: context))
         }
         // calc/min/max/clamp：整值或嵌在长度里时求成 px。
         let lower = value.lowercased()
@@ -838,6 +1168,167 @@ struct ReaderCSSSheet: Equatable {
         return value.trimmingCharacters(in: .whitespaces)
     }
 
+    /// js()/http()/httpJSON() 展开：可整值可嵌在复合值里。
+    /// http 首次未到数/失败冷却中返回 nil（整条回退底座，
+    /// 后台请求到数后通知重排）；ttl 默认 300 秒。
+    private func expandScriptFunctions(_ raw: String, property: String,
+                                       context: ReaderCSSContext,
+                                       env: [String: Any]) -> String? {
+        var value = raw
+        // 防死循环：同一值最多展开 8 个函数。
+        for _ in 0..<8 {
+            guard let found = Self.findScriptFunction(in: value) else {
+                return value
+            }
+            let inner = String(value[value.index(
+                found.range.lowerBound, offsetBy: found.name.count + 1)
+                ..<found.close])
+            var replacement: String?
+            var consumedEnd = found.close
+            switch found.name {
+            case "js":
+                switch evaluateJS(expression: inner, context: context, env: env) {
+                case .success(let result):
+                    replacement = Self.stringifyScriptResult(result)
+                case .failure:
+                    return nil
+                }
+            case "http", "httpJSON":
+                let args = ReaderCSSValue.splitTopLevel(inner, separator: ",")
+                guard let urlArg = args.first else { return nil }
+                let urlString = Self.unquote(urlArg)
+                let ttl = args.count > 1
+                    ? (Double(args[1].trimmingCharacters(in: .whitespaces)) ?? 300)
+                    : 300
+                guard let remote = ReaderCSSRemoteCache.shared.value(
+                    urlString: urlString, ttl: ttl) else { return nil }
+                if found.name == "http" {
+                    replacement = remote.trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                } else {
+                    // httpJSON(url).a.b 路径取值；无路径给原文。
+                    var path = ""
+                    var cursor = value.index(after: found.close)
+                    if cursor < value.endIndex && value[cursor] == "." {
+                        cursor = value.index(after: cursor)
+                        while cursor < value.endIndex
+                                && (value[cursor].isLetter
+                                    || value[cursor].isNumber
+                                    || value[cursor] == "_"
+                                    || value[cursor] == ".") {
+                            path.append(value[cursor])
+                            cursor = value.index(after: cursor)
+                        }
+                        consumedEnd = value.index(before: cursor)
+                    }
+                    if path.isEmpty {
+                        replacement = remote.trimmingCharacters(
+                            in: .whitespacesAndNewlines)
+                    } else {
+                        replacement = Self.jsonPathValue(remote, path: path)
+                    }
+                }
+            default:
+                return value
+            }
+            guard var text = replacement else { return nil }
+            // content 的脚本/远程结果是纯文字时补引号，
+            // 免得被 content 解析拆成裸词丢空格。
+            if property == "content"
+                && found.range.lowerBound == value.startIndex
+                && consumedEnd == value.index(before: value.endIndex)
+                && !text.hasPrefix("\"") && !text.hasPrefix("'")
+                && !text.contains("url(") {
+                text = "\"" + text.replacingOccurrences(of: "\"", with: "'") + "\""
+            }
+            value.replaceSubrange(found.range.lowerBound...consumedEnd,
+                                  with: text)
+        }
+        return value
+    }
+
+    /// 找值里第一个 js(/http(/httpJSON(（函数名不被标识符前缀粘连）。
+    private static func findScriptFunction(in value: String)
+        -> (name: String, range: Range<String.Index>, close: String.Index)? {
+        var best: (name: String, range: Range<String.Index>, close: String.Index)?
+        for name in ["httpJSON", "http", "js"] {
+            var searchFrom = value.startIndex
+            while let range = value.range(
+                of: name + "(", range: searchFrom..<value.endIndex) {
+                let preceded = range.lowerBound > value.startIndex
+                    && (value[value.index(before: range.lowerBound)].isLetter
+                        || value[value.index(before: range.lowerBound)] == "-"
+                        || value[value.index(before: range.lowerBound)] == "_")
+                if !preceded,
+                   let close = matchingParen(value, from: range.lowerBound) {
+                    if best == nil
+                        || range.lowerBound < best!.range.lowerBound {
+                        best = (name, range, close)
+                    }
+                    break
+                }
+                searchFrom = range.upperBound
+            }
+        }
+        return best
+    }
+
+    private static func unquote(_ raw: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespaces)
+        if (t.hasPrefix("\"") && t.hasSuffix("\""))
+            || (t.hasPrefix("'") && t.hasSuffix("'")), t.count >= 2 {
+            return String(t.dropFirst().dropLast())
+        }
+        return t
+    }
+
+    /// 脚本结果转 CSS 值串：null/undefined 返回 nil（整条回退）。
+    private static func stringifyScriptResult(_ value: Any?) -> String? {
+        // Bool 与 NSNumber(1) 条件转换会串，先按 CF 类型判布尔。
+        if let value, CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID(),
+           let bool = value as? Bool {
+            return bool ? "true" : "false"
+        }
+        switch value {
+        case nil, is NSNull:
+            return nil
+        case let number as NSNumber:
+            let double = number.doubleValue
+            if double == double.rounded() && abs(double) < 1e15 {
+                return String(Int(double))
+            }
+            return String(double)
+        case let string as String:
+            return string
+        default:
+            if let data = try? JSONSerialization.data(withJSONObject: value!),
+               let text = String(data: data, encoding: .utf8) {
+                return text
+            }
+            return String(describing: value!)
+        }
+    }
+
+    /// httpJSON 路径取值：a.b.0.c，末端转值串。
+    private static func jsonPathValue(_ json: String, path: String) -> String? {
+        guard let data = json.data(using: .utf8),
+              var current = try? JSONSerialization.jsonObject(with: data)
+        else { return nil }
+        for component in path.split(separator: ".").map(String.init) {
+            if let dict = current as? [String: Any],
+               let next = dict[component] {
+                current = next
+            } else if let array = current as? [Any],
+                      let index = Int(component),
+                      array.indices.contains(index) {
+                current = array[index]
+            } else {
+                return nil
+            }
+        }
+        return stringifyScriptResult(current)
+    }
+
     private static func matchingParen(_ s: String, from: String.Index) -> String.Index? {
         var depth = 0
         var i = from
@@ -846,7 +1337,7 @@ struct ReaderCSSSheet: Equatable {
             let c = s[i]
             if let q = inString {
                 if c == q { inString = nil }
-            } else if c == "\"" || c == "'" {
+            } else if c == "\"" || c == "'" || c == "`" {
                 inString = c
             } else if c == "(" {
                 depth += 1
@@ -910,22 +1401,24 @@ struct ReaderCSSSheet: Equatable {
         return false
     }
 
-    private static func conditionHolds(_ condition: String,
-                                       context: ReaderCSSContext) -> Bool {
+    private func conditionHolds(_ condition: String,
+                                context: ReaderCSSContext,
+                                env: [String: Any]) -> Bool {
         if condition == "dark" { return context.dark }
         if condition == "light" { return !context.dark }
         if condition.hasPrefix("media:") {
-            return mediaHolds(String(condition.dropFirst(6)), context: context)
+            return Self.mediaHolds(String(condition.dropFirst(6)), context: context)
         }
         if condition.hasPrefix("supports:") {
             let query = String(condition.dropFirst(9))
                 .trimmingCharacters(in: CharacterSet(charactersIn: "() "))
             let prop = query.split(separator: ":").first
                 .map { String($0).trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
-            return knownProperties.contains(prop)
+            return Self.knownProperties.contains(prop)
         }
         if condition.hasPrefix("if:") {
-            return ifHolds(String(condition.dropFirst(3)), context: context)
+            return ifHolds(String(condition.dropFirst(3)),
+                           context: context, env: env)
         }
         return true
     }
@@ -981,13 +1474,13 @@ struct ReaderCSSSheet: Equatable {
         return false
     }
 
-    private static func ifHolds(_ query: String,
-                                context: ReaderCSSContext) -> Bool {
+    private func ifHolds(_ query: String, context: ReaderCSSContext,
+                         env: [String: Any]) -> Bool {
         let t = query.trimmingCharacters(in: .whitespaces)
         // or / and / not 组合（顶层切分，括号内不切）。
-        for part in splitLogical(t, keyword: " or ") {
-            if splitLogical(part, keyword: " and ").allSatisfy({
-                ifAtomHolds($0, context: context)
+        for part in Self.splitLogical(t, keyword: " or ") {
+            if Self.splitLogical(part, keyword: " and ").allSatisfy({
+                ifAtomHolds($0, context: context, env: env)
             }) { return true }
         }
         return false
@@ -1015,23 +1508,45 @@ struct ReaderCSSSheet: Equatable {
         return parts
     }
 
-    private static func ifAtomHolds(_ atom: String,
-                                    context: ReaderCSSContext) -> Bool {
+    private func ifAtomHolds(_ atom: String, context: ReaderCSSContext,
+                             env: [String: Any]) -> Bool {
         var t = atom.trimmingCharacters(in: .whitespaces)
         if t.lowercased().hasPrefix("not ") {
-            return !ifAtomHolds(String(t.dropFirst(4)), context: context)
+            return !ifAtomHolds(String(t.dropFirst(4)),
+                                context: context, env: env)
         }
-        if t.hasPrefix("(") && t.hasSuffix(")") {
-            t = String(t.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("(") && t.hasSuffix(")")
+            && !t.lowercased().hasPrefix("regex(")
+            && !t.lowercased().hasPrefix("js(") {
+            // 整段括号只剥一层且须配对到末尾（js/regex 的括号是函数括号）。
+            if Self.matchingParen(t, from: t.startIndex)
+                == t.index(before: t.endIndex) {
+                t = String(t.dropFirst().dropLast())
+                    .trimmingCharacters(in: .whitespaces)
+            }
         }
         if t.lowercased().hasPrefix("regex(") && t.hasSuffix(")") {
             let inner = String(t.dropFirst(6).dropLast())
             let args = ReaderCSSValue.splitTopLevel(inner, separator: ",")
-            guard args.count == 2, let text = context.value(args[0]) else { return false }
-            return regexMatches(patternLiteral: args[1], text: text)
+            // regex(名字, /正则/) 或 regex(/正则/)（默认对 text）。
+            if args.count == 1 {
+                return Self.regexMatches(patternLiteral: args[0],
+                                         text: context.text)
+            }
+            guard args.count == 2, let text = context.value(args[0])
+            else { return false }
+            return Self.regexMatches(patternLiteral: args[1], text: text)
         }
-        if t.lowercased().hasPrefix("js(") {
-            return false // 五期 CSS-3，本期不成立（解析期已警告）
+        if t.lowercased().hasPrefix("js(") && t.hasSuffix(")") {
+            // :js/@if js(表达式)：沙箱求值，失败条件不成立回退底座。
+            let expression = String(t.dropFirst(3).dropLast())
+            switch evaluateJS(expression: expression,
+                              context: context, env: env) {
+            case .success(let value):
+                return Self.scriptTruthy(value)
+            case .failure:
+                return false
+            }
         }
         // (名字: 值)
         if let colon = t.firstIndex(of: ":"),
@@ -1047,16 +1562,25 @@ struct ReaderCSSSheet: Equatable {
             let pattern = String(t[range.upperBound...]).trimmingCharacters(in: .whitespaces)
             guard let text = context.value(name) else { return false }
             if pattern.hasPrefix("/") {
-                return regexMatches(patternLiteral: pattern, text: text)
+                return Self.regexMatches(patternLiteral: pattern, text: text)
             }
             return text.split(separator: " ").map(String.init).contains(pattern)
         }
-        return evaluateComparison(t, context: context)
+        return Self.evaluateComparison(t, context: context)
     }
 
     static func regexMatches(patternLiteral: String, text: String) -> Bool {
         let t = patternLiteral.trimmingCharacters(in: .whitespaces)
-        guard t.hasPrefix("/") else { return false }
+        // 裸正则串（无 /.../flags 包裹）按无 flags 处理。
+        guard t.hasPrefix("/") else {
+            guard let literal = parseRegexLiteral(t),
+                  let regex = try? NSRegularExpression(pattern: literal.pattern)
+            else { return false }
+            return regex.firstMatch(
+                in: text,
+                range: NSRange(location: 0,
+                               length: (text as NSString).length)) != nil
+        }
         // 找最后一个未转义 / 分隔 flags。
         var lastSlash: String.Index?
         var i = t.index(after: t.startIndex)
@@ -1082,18 +1606,20 @@ struct ReaderCSSSheet: Equatable {
 
     private static let overallTags: Set<String> = [
         "*", "p", "h1", "body", "html", ":root", ".card", ".main",
+        "div", "section", "article", "main", "header", "footer", "nav",
     ]
 
     /// 返回优先级（ID>类/条件/伪类>标签），不匹配返回 nil。
-    private static func match(selector: String, part: String?,
-                              context: ReaderCSSContext) -> Int? {
+    private func match(selector: String, part: String?,
+                       context: ReaderCSSContext,
+                       env: [String: Any]) -> Int? {
         // 后代/子代：祖先只能是主体（整体），末段匹配 part。
-        let compounds = splitCompounds(selector)
+        let compounds = Self.splitCompounds(selector)
         guard let last = compounds.last else { return nil }
         for ancestor in compounds.dropLast() {
-            guard isOverallCompound(ancestor) else { return nil }
+            guard Self.isOverallCompound(ancestor) else { return nil }
         }
-        return matchCompound(last, part: part, context: context)
+        return matchCompound(last, part: part, context: context, env: env)
     }
 
     private static func splitCompounds(_ selector: String) -> [String] {
@@ -1130,11 +1656,13 @@ struct ReaderCSSSheet: Equatable {
         return !t.contains(".") || t.hasPrefix(".card") || t.hasPrefix(".main")
     }
 
-    private static func matchCompound(_ compound: String, part: String?,
-                                      context: ReaderCSSContext) -> Int? {
+    private func matchCompound(_ compound: String, part: String?,
+                               context: ReaderCSSContext,
+                               env: [String: Any]) -> Int? {
         var rest = compound.trimmingCharacters(in: .whitespaces)
         var specificity = 0
-        // ::before/::after/::match 伪元素：CSS-2，本期不匹配（不误伤）。
+        // ::before/::after/::match 伪元素走 resolvePseudo/matchStyles，
+        // 普通求值不匹配（不误伤整体样式）。
         if rest.contains("::") { return nil }
         // 标签/整体名（开头裸词或 * 或 :root）。
         if rest.hasPrefix("*") {
@@ -1146,11 +1674,11 @@ struct ReaderCSSSheet: Equatable {
         } else if let first = rest.first, first.isLetter {
             let tag = String(rest.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" }))
             let lower = tag.lowercased()
-            if overallTags.contains(lower) {
-                if part != nil && lower != "p" && lower != "h1" { return nil }
-                // p/h1 在正文/标题即整体；对 part 规则 p .x 已在祖先处理，
-                // 这里 p 单独出现只匹配整体。
-                if part != nil { return nil }
+            if Self.overallTags.contains(lower) {
+                // 整体标签只匹配整体（part=nil）或同名 part
+                // （书架/详情页级样式用 part="body" 取 body/* 规则，
+                // 不混入 .card 等部分规则）。
+                if part != nil && part != lower { return nil }
             } else {
                 return nil // 未知标签不匹配
             }
@@ -1164,12 +1692,13 @@ struct ReaderCSSSheet: Equatable {
                     $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_"
                 }))
                 guard !name.isEmpty else { return nil }
-                sawClass = true
                 specificity += 10
                 if name == "card" || name == "main" {
+                    // .card/.main 即整体（书架卡片/热评卡），不算部分类。
                     if part != nil { return nil }
-                } else if part != name {
-                    return nil
+                } else {
+                    sawClass = true
+                    if part != name { return nil }
                 }
                 rest = String(rest.dropFirst(1 + name.count))
             } else if rest.hasPrefix("#") {
@@ -1183,11 +1712,11 @@ struct ReaderCSSSheet: Equatable {
                 guard let close = rest.firstIndex(of: "]") else { return nil }
                 let inner = String(rest[rest.index(after: rest.startIndex)..<close])
                 specificity += 10
-                guard attributeHolds(inner, context: context) else { return nil }
+                guard Self.attributeHolds(inner, context: context) else { return nil }
                 rest = String(rest[rest.index(after: close)...])
             } else if rest.hasPrefix(":") {
                 guard let consumed = matchPseudo(rest, part: part,
-                                                 context: context,
+                                                 context: context, env: env,
                                                  specificity: &specificity)
                 else { return nil }
                 rest = String(rest.dropFirst(consumed))
@@ -1200,9 +1729,10 @@ struct ReaderCSSSheet: Equatable {
     }
 
     /// 匹配一个伪类，返回消费字符数；不成立返回 nil。
-    private static func matchPseudo(_ rest: String, part: String?,
-                                    context: ReaderCSSContext,
-                                    specificity: inout Int) -> Int? {
+    private func matchPseudo(_ rest: String, part: String?,
+                             context: ReaderCSSContext,
+                             env: [String: Any],
+                             specificity: inout Int) -> Int? {
         let name = String(rest.dropFirst().prefix(while: {
             $0.isLetter || $0.isNumber || $0 == "-"
         })).lowercased()
@@ -1211,10 +1741,10 @@ struct ReaderCSSSheet: Equatable {
         let afterName = rest.dropFirst(consumed)
         if afterName.hasPrefix("(") {
             let full = String(rest)
-            guard let close = matchingParen(full, from: full.startIndex) else { return nil }
+            guard let close = Self.matchingParen(full, from: full.startIndex) else { return nil }
             // matchingParen 从首字符找，括号在 consumed 处。
             let openIdx = full.index(full.startIndex, offsetBy: consumed)
-            guard let closeIdx = matchingParen(full, from: openIdx) else { return nil }
+            guard let closeIdx = Self.matchingParen(full, from: openIdx) else { return nil }
             _ = close
             argument = String(full[full.index(after: openIdx)..<closeIdx])
             consumed = full.distance(from: full.startIndex, to: closeIdx) + 1
@@ -1241,16 +1771,16 @@ struct ReaderCSSSheet: Equatable {
             let position = name == "nth-child"
                 ? context.index + 1
                 : context.total - context.index
-            return nthMatches(arg, position: position) ? consumed : nil
+            return Self.nthMatches(arg, position: position) ? consumed : nil
         case "not", "is", "where":
             guard let arg = argument else { return nil }
             let inners = ReaderCSSValue.splitTopLevel(arg, separator: ",")
             let specs = inners.compactMap {
-                match(selector: $0, part: part, context: context)
+                match(selector: $0, part: part, context: context, env: env)
             }
             if name == "not" {
                 specificity += inners.compactMap {
-                    match(selector: $0, part: part, context: context)
+                    match(selector: $0, part: part, context: context, env: env)
                 }.max() ?? 10
                 return specs.isEmpty ? consumed : nil
             }
@@ -1260,14 +1790,30 @@ struct ReaderCSSSheet: Equatable {
             specificity += 10
             guard let arg = argument else { return nil }
             let args = ReaderCSSValue.splitTopLevel(arg, separator: ",")
-            guard args.count == 2, let text = context.value(args[0]) else { return nil }
-            return regexMatches(patternLiteral: args[1], text: text) ? consumed : nil
+            // :regex(名字, /正则/) 或 :regex(/正则/)（默认对 text）。
+            if args.count == 1 {
+                return Self.regexMatches(patternLiteral: args[0],
+                                         text: context.text) ? consumed : nil
+            }
+            guard args.count == 2, let text = context.value(args[0])
+            else { return nil }
+            return Self.regexMatches(patternLiteral: args[1],
+                                     text: text) ? consumed : nil
         case "if":
             specificity += 10
             guard let arg = argument else { return nil }
-            return evaluateComparison(arg, context: context) ? consumed : nil
+            // :if 完整条件：比较/regex()/js()/and/or/not/(名字: 值)。
+            return ifHolds(arg, context: context, env: env) ? consumed : nil
         case "js":
-            return nil // 五期 CSS-3
+            specificity += 10
+            guard let arg = argument else { return nil }
+            // :js(表达式)：沙箱求值，失败不成立回退底座。
+            switch evaluateJS(expression: arg, context: context, env: env) {
+            case .success(let value):
+                return Self.scriptTruthy(value) ? consumed : nil
+            case .failure:
+                return nil
+            }
         default:
             // :数据名 判断数据为真。
             specificity += 10
@@ -1324,7 +1870,7 @@ struct ReaderCSSSheet: Equatable {
                 case "=": return a == e
                 case "!=":
                     if expected.hasPrefix("/") {
-                        return !regexMatches(patternLiteral: expected, text: actual)
+                        return !Self.regexMatches(patternLiteral: expected, text: actual)
                     }
                     return a != e
                 case "^=": return a.hasPrefix(e)
@@ -1332,7 +1878,7 @@ struct ReaderCSSSheet: Equatable {
                 case "*=": return a.contains(e)
                 case "~=":
                     if expected.hasPrefix("/") {
-                        return regexMatches(patternLiteral: expected, text: actual)
+                        return Self.regexMatches(patternLiteral: expected, text: actual)
                     }
                     return a.split(separator: " ").map(String.init).contains(e)
                 case "|=": return a == e || a.hasPrefix(e + "-")
@@ -1357,16 +1903,43 @@ struct ReaderCSSSheet: Equatable {
     }
 }
 
-/// 四区 CSS 一次求值的打包结果（阅读器一帧内共用，避免逐段重解析）。
+/// 全部区域 CSS 一次求值的打包结果（阅读器一帧内共用，避免逐段
+/// 重解析）。几何/颜色指纹只含阅读区（content/title/hot/chapter）
+/// 与评论颜色，非阅读区域不失效阅读排版。
 struct ReaderCSSResolved: Equatable {
     var content: ReaderCSSSheet
     var title: ReaderCSSSheet
     var hot: ReaderCSSSheet
     var chapter: ReaderCSSSheet
-    var geometryFingerprint: String
-    var colorFingerprint: String
+    var shelf: ReaderCSSSheet = ReaderCSSSheet()
+    var detail: ReaderCSSSheet = ReaderCSSSheet()
+    var explore: ReaderCSSSheet = ReaderCSSSheet()
+    var menu: ReaderCSSSheet = ReaderCSSSheet()
+    var header: ReaderCSSSheet = ReaderCSSSheet()
+    var footer: ReaderCSSSheet = ReaderCSSSheet()
+    var comment: ReaderCSSSheet = ReaderCSSSheet()
+    var geometryFingerprint: String = ""
+    var colorFingerprint: String = ""
     var isEmpty: Bool {
         content.isEmpty && title.isEmpty && hot.isEmpty && chapter.isEmpty
+            && shelf.isEmpty && detail.isEmpty && explore.isEmpty
+            && menu.isEmpty && header.isEmpty && footer.isEmpty
+            && comment.isEmpty
+    }
+    func sheet(for region: ReaderCSSRegion) -> ReaderCSSSheet {
+        switch region {
+        case .content: return content
+        case .title: return title
+        case .hot: return hot
+        case .chapter: return chapter
+        case .shelf: return shelf
+        case .detail: return detail
+        case .explore: return explore
+        case .menu: return menu
+        case .header: return header
+        case .footer: return footer
+        case .comment: return comment
+        }
     }
     static let empty = ReaderCSSResolved(
         content: ReaderCSSSheet(), title: ReaderCSSSheet(),

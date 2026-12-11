@@ -5,6 +5,7 @@ import SwiftUI
 struct TTSPlayerView: View {
     @ObservedObject var tts: TTSController
     @StateObject private var serviceStore = TTSServiceStore()
+    @ObservedObject private var sourceStore = TTSSourceStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appPalette) private var palette
     @State private var newRoleName = 
@@ -164,6 +165,8 @@ struct TTSPlayerView: View {
                                 detail: serviceStore.custom.url.isEmpty
                                     ? "未配置服务地址" : serviceStore.custom.url
                             )
+                        } else if tts.engineKind == .imported {
+                            importedConfigRow
                         } else if tts.engineKind == .mimo {
                             serviceConfigRow(
                                 title: "MiMo 语音",
@@ -301,6 +304,30 @@ struct TTSPlayerView: View {
         }
         .presentationDetents([.large])
         .onAppear { serviceStore.reload() }
+    }
+
+    /// 导入朗读源状态行：显示选中源，入口直达管理页（选中/导入/试听）。
+    @ViewBuilder
+    private var importedConfigRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("导入朗读源")
+                    .font(.caption)
+                Spacer()
+                NavigationLink("管理…") { TTSSourceManageView() }
+                    .font(.subheadline)
+            }
+            if let source = sourceStore.selectedSource {
+                Text(source.enabled ? source.name : "\(source.name)（已停用，朗读将回落系统语音）")
+                    .font(.caption)
+                    .foregroundStyle(source.enabled ? Color.secondary : Color.red)
+                    .lineLimit(1)
+            } else {
+                Text("尚未选择朗读源，去管理页导入并选中")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
     }
 
     /// 三路新引擎的配置状态行：没配好时提示去配置，配好了显示当前地址/模型。

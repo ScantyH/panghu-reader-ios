@@ -35,6 +35,9 @@ final class ReaderThemeOverlayStore: ObservableObject {
     static let shared = ReaderThemeOverlayStore()
 
     @Published private(set) var overlays: [String: ReaderThemeOverlay] = [:]
+    /// 五期远程样式到数版本号：http()/图片到数时 bump，
+    /// 观察本 store 的阅读器/书架/详情重算样式并重排/重绘。
+    @Published private(set) var remoteRevision = 0
     /// 自定义测试文本（三处共用、本机保存、不随包导出，CSS_GUIDE 明示）。
     @Published var testTitle: String = "第1章、测试标题"
     @Published var testBody: String = "这是一段测试正文，用来预览 CSS 效果。\n“对话文字”会被 ::match 高亮，书名《测试之书》也可以。\n热门段落的段评气泡会按 count 条件换样式。"
@@ -53,6 +56,11 @@ final class ReaderThemeOverlayStore: ObservableObject {
     }
 
     private init() {
+        NotificationCenter.default.addObserver(
+            forName: .readerCSSRemoteDidUpdate, object: nil,
+            queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.remoteRevision += 1 }
+        }
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode(Persisted.self, from: data) {
             overlays = decoded.overlays
@@ -105,19 +113,31 @@ final class ReaderThemeOverlayStore: ObservableObject {
         try? data.write(to: fileURL, options: .atomic)
     }
 
-    /// 当前主题四区 CSS 解析打包（阅读器一帧共用）。
+    /// 当前主题全部区域 CSS 解析打包（阅读器一帧共用）。
     /// 解析失败的区域回退空表（底座主题），错误由编辑器提示。
+    /// 几何指纹只含阅读四区；颜色指纹含阅读四区 + 评论区，
+    /// 非阅读区域（书架/详情等）不失效阅读排版。
     func resolved(themeRaw: String, dark: Bool) -> ReaderCSSResolved {
         let overlay = self.overlay(for: themeRaw)
-        let content = ReaderCSSSheet.parse(overlay.css(region: .content, dark: dark))
-        let title = ReaderCSSSheet.parse(overlay.css(region: .title, dark: dark))
-        let hot = ReaderCSSSheet.parse(overlay.css(region: .hot, dark: dark))
-        let chapter = ReaderCSSSheet.parse(overlay.css(region: .chapter, dark: dark))
-        let sheets = [content, title, hot, chapter]
+        func sheet(_ region: ReaderCSSRegion) -> ReaderCSSSheet {
+            ReaderCSSSheet.parse(overlay.css(region: region, dark: dark))
+        }
+        let content = sheet(.content)
+        let title = sheet(.title)
+        let hot = sheet(.hot)
+        let chapter = sheet(.chapter)
+        let comment = sheet(.comment)
+        let reading = [content, title, hot, chapter]
         return ReaderCSSResolved(
             content: content, title: title, hot: hot, chapter: chapter,
-            geometryFingerprint: sheets.map(\.geometryFingerprint).joined(separator: "|"),
-            colorFingerprint: sheets.map(\.colorFingerprint).joined(separator: "|"))
+            shelf: sheet(.shelf), detail: sheet(.detail),
+            explore: sheet(.explore), menu: sheet(.menu),
+            header: sheet(.header), footer: sheet(.footer),
+            comment: comment,
+            geometryFingerprint: reading.map(\.geometryFingerprint)
+                .joined(separator: "|"),
+            colorFingerprint: (reading + [comment]).map(\.colorFingerprint)
+                .joined(separator: "|"))
     }
 
     /// 绑定同步：切换应用或阅读主题时，若当前叠加层开了绑定，

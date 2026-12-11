@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 四期 CSS 编辑器（胖虎皮）：每区域编辑 + 日/夜切换 + 示例填入
+/// 四期 CSS 编辑器 + 五期区域/高级面（胖虎皮）：每区域编辑 + 日/夜切换 + 示例填入
 /// （非空先确认）+ 错误/警告提示 + 测试文本预览 + 清空/恢复。
 /// CSS 是可选叠加层：清空即回到 19 主题/精选背景/自定义主题底座；
 /// 解析出错只提示并回退底座，绝不白屏。底栏与三点菜单不动，
@@ -40,12 +40,14 @@ struct ReaderCSSEditorView: View {
         NavigationStack {
             List {
                 Section {
+                    // 五期区域增至 11 个（阅读四区 + 书架/详情/发现/
+                    // 菜单/顶栏/底栏/评论），分段放不下改菜单选择。
                     Picker("区域", selection: $region) {
                         ForEach(ReaderCSSRegion.allCases) { item in
                             Text(item.displayName).tag(item)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
                     Picker("日夜", selection: $night) {
                         Text("日间").tag(false)
                         Text("夜间").tag(true)
@@ -79,9 +81,7 @@ struct ReaderCSSEditorView: View {
                     TextField("测试标题", text: $overlays.testTitle)
                         .font(.headline)
                         .onSubmit { overlays.saveTestText() }
-                    Text(overlays.testBody)
-                        .font(.system(size: previewFontSize))
-                        .foregroundStyle(previewStyle.swiftUIColor("color") ?? .primary)
+                    Text(previewAttributed)
                         .lineSpacing(previewLineSpacing)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
@@ -111,6 +111,12 @@ struct ReaderCSSEditorView: View {
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
+                    if !sheet.scripts.isEmpty {
+                        Label("@js 脚本块 \(sheet.scripts.count) 个（沙箱求值，失败回退底座）",
+                              systemImage: "curlybraces")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     if sheet.errors.isEmpty && sheet.warnings.isEmpty && !draft.isEmpty {
                         Label("解析通过", systemImage: "checkmark.circle.fill")
                             .font(.caption)
@@ -130,6 +136,13 @@ struct ReaderCSSEditorView: View {
                         Button("清空", role: .destructive) { confirmClear = true }
                             .buttonStyle(.bordered)
                     }
+                }
+                .listRowBackground(appPalette.cardFill)
+
+                Section("五期语法速记") {
+                    Text("::match(/正则/flags) { color:…; text-background:…; font-weight: bold; } 片段高亮（字号跟正文）\n::before/::after { content: \"文字\" / url(asset:名称) / url(data:…) / url(https:…) }\ncontent: \"替换文字\" 段落/标题/标签替换，{{text}} 为原文\n:regex(/正则/)、:if(count>=100)、:js(ctx.count>10) 条件\n@js { return { hot: ctx.count>=500 } } 后 js(hot ? '#e5484d' : '#333')\ncolor: http(\"https://…\", 300) 联网样式（ttl 秒，首次空、到数刷新）\n-cay-bubble: url(asset:bubble.svg) 图片气泡，SVG 可用 {{count}}/{{color}}")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .listRowBackground(appPalette.cardFill)
 
@@ -233,6 +246,45 @@ struct ReaderCSSEditorView: View {
                 Text(importError ?? "")
             }
         }
+    }
+
+    /// 预览富文本：content 替换、::before/::after、::match 高亮
+    /// 与阅读器同口径（载荷挂在 previewStyle 里）。
+    private var previewAttributed: AttributedString {
+        let size = previewFontSize
+        let font = UIFont.systemFont(ofSize: size)
+        let color = previewStyle.color("color") ?? .label
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: color,
+        ]
+        let output = NSMutableAttributedString()
+        let before = previewStyle.beforeStyle
+        if !before.contentParts.isEmpty && !before.isHidden {
+            output.append(ReaderCSSAttributed.attributedContent(
+                parts: before.contentParts, style: before,
+                baseAttributes: attrs, baseFont: font, count: 520))
+        }
+        if !previewStyle.contentParts.isEmpty {
+            output.append(ReaderCSSAttributed.attributedContent(
+                parts: previewStyle.contentParts, style: previewStyle,
+                baseAttributes: attrs, baseFont: font, count: 520))
+        } else {
+            let text = region == .title ? overlays.testTitle : overlays.testBody
+            let start = output.length
+            output.append(NSAttributedString(string: text, attributes: attrs))
+            ReaderCSSAttributed.applyMatch(
+                previewStyle.matchRules, to: output,
+                range: NSRange(location: start,
+                               length: output.length - start),
+                baseFont: font)
+        }
+        let after = previewStyle.afterStyle
+        if !after.contentParts.isEmpty && !after.isHidden {
+            output.append(ReaderCSSAttributed.attributedContent(
+                parts: after.contentParts, style: after,
+                baseAttributes: attrs, baseFont: font, count: 520))
+        }
+        return AttributedString(output)
     }
 
     private var previewFontSize: CGFloat {

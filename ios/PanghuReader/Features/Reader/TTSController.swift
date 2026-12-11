@@ -7,6 +7,7 @@ enum TTSEngineKind: String, CaseIterable {
     case http = "http"      // HTTP 语音（用户填的语音服务地址）
     case custom = "custom"  // 自定义语音（地址 + 请求模板）
     case mimo = "mimo"      // MiMo 语音（小米 MiMo）
+    case imported = "imported"  // 导入朗读源（HttpTTS 兼容，多源选一）
     case system = "system"  // 系统语音
     var displayName: String {
         switch self {
@@ -14,6 +15,7 @@ enum TTSEngineKind: String, CaseIterable {
         case .http: return "HTTP 语音"
         case .custom: return "自定义语音"
         case .mimo: return "MiMo 语音"
+        case .imported: return "导入朗读源"
         case .system: return "系统语音"
         }
     }
@@ -370,6 +372,26 @@ final class TTSController: NSObject, ObservableObject {
                 try await MiMoTTSClient.fetchAudio(text: text, voice: voice, config: config)
             }
             return engine
+        case .imported:
+            // 选中源快照：没选/已停用时 fetcher 直接抛未配置，
+            // 由 engineFailed 统一回落系统语音（在线引擎口径）。
+            let source = TTSSourceStore.shared.selectedSource
+            let engine = HTTPAudioTTSEngine()
+            engine.rate = rate
+            engine.voice = source?.primaryVoice ?? ""
+            engine.dialogueVoice = source.flatMap {
+                $0.dialogueVoice.isEmpty ? nil : $0.dialogueVoice
+            } ?? engine.voice
+            engine.dialogueDistinction = dialogueDistinction
+            engine.prefetchNext = prefetchNext
+            engine.fetcher = { text, voice, rate in
+                guard let source else {
+                    throw TTSServiceError.notConfigured("导入朗读源（尚未选择）")
+                }
+                return try await ImportedTTSClient.fetchAudio(
+                    text: text, voice: voice, rate: rate, source: source)
+            }
+            return engine
         case .system:
             let engine = SystemTTSEngine()
             engine.rate = rate
@@ -392,7 +414,7 @@ final class TTSController: NSObject, ObservableObject {
             edge.dialogueDistinction = dialogueDistinction
             edge.prefetchNext = prefetchNext
         } else if let http = engine as? HTTPAudioTTSEngine {
-            // 三路共用：语速、预载、对话区分实时同步；音色与地址是创建时读的快照，
+            // HTTP 类共用：语速、预载、对话区分实时同步；音色与地址是创建时读的快照，
             // 换配置后从下一段起用新引擎（engineKind 不变时下次 start 生效）。
             http.rate = rate
             http.dialogueDistinction = dialogueDistinction

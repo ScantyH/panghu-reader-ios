@@ -476,27 +476,66 @@ struct ReaderView: View {
         themeOverlays.resolved(themeRaw: themeRaw, dark: nightModeActive || effectiveIsDark)
     }
     private var cssDark: Bool { nightModeActive || effectiveIsDark }
-    /// 标题 CSS 求值（整体 + .text 部分，.text 优先）。
-    private var titleCSSStyle: ReaderCSSStyle {
-        let context = ReaderCSSContext(
+    /// 标题 CSS 上下文（整体/.text/伪元素/::match 共用）。
+    private var titleCSSContext: ReaderCSSContext {
+        ReaderCSSContext(
             text: titleForDisplay,
             count: sortedMarkers.first(where: { $0.paragraph == -1 })?.count ?? 0,
             dark: cssDark,
             width: Double(UIScreen.main.bounds.width),
             height: Double(UIScreen.main.bounds.height),
             pageMode: turnMode)
+    }
+    /// 标题 CSS 求值（整体 + .text 部分，.text 优先）。
+    private var titleCSSStyle: ReaderCSSStyle {
+        let context = titleCSSContext
         var merged = cssResolved.title.resolve(part: nil, context: context, baseFontSize: fontSize)
         let textPart = cssResolved.title.resolve(part: "text", context: context, baseFontSize: fontSize)
         for (key, value) in textPart.values { merged.values[key] = value }
         return merged
     }
-    /// 标题显示文本：CSS content 替换只改显示，不改目录/原始数据。
-    private var titleDisplayText: String {
-        if titleCSSStyle.isHidden { return "" }
-        if let content = titleCSSStyle.contentText {
-            return content.replacingOccurrences(of: "{{text}}", with: titleForDisplay)
+    /// 标题 ::match 是否实际命中：命中时高亮标题由
+    /// ReaderCSSTitleAdvancedView 绘制，原标题行文字置空防重影。
+    private var titleHasMatch: Bool {
+        cssResolved.title.hasMatchRules
+            && !cssResolved.title.matchStyles(
+                basePart: nil, context: titleCSSContext,
+                baseFontSize: fontSize).isEmpty
+    }
+    /// 标题伪元素图片行高：有图才预留（样式 height 或默认 48，
+    /// 失败占位同高不改页码）；无图为 0，预留与旧版一致。
+    private var titlePseudoImageHeight: CGFloat {
+        let sheet = cssResolved.title
+        guard sheet.hasPseudoRules else { return 0 }
+        for pseudo in ["before", "after"] {
+            let style = sheet.resolvePseudo(
+                basePart: nil, pseudo: pseudo, context: titleCSSContext,
+                baseFontSize: fontSize)
+            if style.contentParts.contains(where: {
+                if case .image = $0 { return true }
+                return false
+            }) {
+                let height = style.length(
+                    "height", baseFontSize: fontSize,
+                    viewport: UIScreen.main.bounds.size) ?? 48
+                return CGFloat(min(96, max(24, height)))
+            }
         }
-        return titleForDisplay
+        return 0
+    }
+    /// 标题显示文本：CSS content 替换 + ::before/::after 文字拼接，
+    /// 只改显示，不改目录/原始数据；伪元素图片走独占行 overlay。
+    private var titleDisplayText: String {
+        let style = titleCSSStyle
+        if style.isHidden { return "" }
+        var text = titleForDisplay
+        if let content = style.contentText {
+            text = content.replacingOccurrences(of: "{{text}}",
+                                                with: titleForDisplay)
+        }
+        let before = style.beforeStyle.contentText ?? ""
+        let after = style.afterStyle.contentText ?? ""
+        return before + text + after
     }
     @AppStorage("reader.turnMode") private var turnMode = "curl"
     @AppStorage("reader.turnModeVersion") private var turnModeVersion = 0
@@ -809,20 +848,47 @@ struct ReaderView: View {
                     hasTitle: chapterTitleRowHasTitle,
                     bigVisible: bigChapterTitleVisible,
                     smallVisible: smallChapterTitleVisible,
-                    titleText: titleDisplayText,
-                    cssStyle: titleCSSStyle,
+                    titleText: titleHasMatch && bigChapterTitleVisible
+                        ? "" : titleDisplayText,
                     displayedTitleOpacity: displayedTitleOpacity,
                     palette: palette,
                     themeBackgroundColor: theme.background,
                     isScrollMode: turnMode == "scroll",
                     titleMarker: sortedMarkers.first(where: { $0.paragraph == -1 }),
                     titleFont: bodyFont(size: fontSize * titleScale),
+                    cssStyle: titleCSSStyle,
                     onOpenDpPanel: { openDpPanel($0) },
                     onLastDpTap: { lastDPTap = Date() }
                 )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: chapterTitleRowAlignment)
                     .safeAreaPadding(.top, 2)
                     .zIndex(3)
+                // 五期标题高级面：::match 高亮标题 + 伪元素图片独占行。
+                // 独立 struct overlay，不进 ReaderView body 类型链；
+                // 图片行高已计入 bigTitleReserve，失败占位不改页码。
+                if bigChapterTitleVisible
+                    && (titleHasMatch || titlePseudoImageHeight > 0) {
+                    ReaderCSSTitleAdvancedView(
+                        titleText: titleDisplayText,
+                        sheet: cssResolved.title,
+                        context: titleCSSContext,
+                        fontSize: CGFloat(fontSize * titleScale),
+                        baseColor: UIColor(palette.titleText),
+                        imageHeight: titlePseudoImageHeight,
+                        showTitle: titleHasMatch
+                    )
+                    .opacity(displayedTitleOpacity)
+                    .padding(.leading, chapterTitleRowAlignment == .topLeading
+                             ? leftPadding + 18 : 0)
+                    .padding(.trailing, chapterTitleRowAlignment == .topTrailing
+                             ? rightPadding + 10 : 0)
+                    .padding(.top, titleHasMatch
+                             ? 4 : ceil(bigTitleLineHeight) + 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: chapterTitleRowAlignment)
+                    .safeAreaPadding(.top, 2)
+                    .zIndex(3)
+                }
                 if showPageHUD {
                     ReaderHUDView(text: pageHUDText, color: palette.footerText)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hudBottomAlignment(pageHUDAlign))
@@ -3032,7 +3098,11 @@ struct ReaderView: View {
     /// 分页预留、滚动占位、滚动收起阈值三处共用，改一处即三处一致；
     /// 以前滚动用行高 + 6、分页用 ceil(行高) + 10，两端差约 4pt（RC-L6）。
     private var bigTitleReserve: CGFloat {
-        ceil(bigTitleLineHeight) + 10
+        // 五期：标题伪元素图片独占行计入预留（分页/滚动占位同口径，
+        // 图片失败占位同高，不改页码）；无图时与旧版一致。
+        let imageHeight = titlePseudoImageHeight
+        return ceil(bigTitleLineHeight) + 10
+            + (imageHeight > 0 ? imageHeight + 6 : 0)
     }
 
     /// 大标题浮层是否显示：分页第 1 页、滚动未滚出顶部时。

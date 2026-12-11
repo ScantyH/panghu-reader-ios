@@ -79,8 +79,11 @@ final class LocalReaderDataProvider: ReaderDataProvider {
 
     func chapters() async throws -> [Chapter] {
         let runtime = try await store.runtime(forBook: localBook)
-        let list = try await store.chapters(for: localBook, runtime: runtime)
-        guard !list.isEmpty else { throw LocalReaderProviderError.emptyTOC }
+        let rawList = try await store.chapters(for: localBook, runtime: runtime)
+        guard !rawList.isEmpty else { throw LocalReaderProviderError.emptyTOC }
+        // 五期模块：toc 后处理（只挂本地书源；失败回退原目录，不白屏）。
+        let list = await SourceModuleEngine.transformTOC(
+            chapters: rawList, sourceID: localBook.sourceID, book: localBook)
         cachedChapters = list.enumerated().map { offset, chapter in
             Chapter(index: offset, title: chapter.title, url: chapter.url)
         }
@@ -131,8 +134,13 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         markersByChapter[index] = DpMarker.normalized(parsed.markers.map {
             DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url, hot: $0.hot, key: $0.key)
         })
+        // 五期模块：content 后处理作用在解析后的正文上（段评标记已抽走，
+        // 不会被脚本误伤；ctx.raw 附带书源原始返回）。失败回退原文。
+        let moduleText = await SourceModuleEngine.transformContent(
+            text: parsed.text, raw: raw, chapter: chapter,
+            sourceID: localBook.sourceID, book: localBook)
         let text = await Task.detached(priority: .userInitiated) { [self] in
-            convertText(parsed.text, mode: convert)
+            convertText(moduleText, mode: convert)
         }.value
         textByChapter[index] = text
         return text
@@ -588,7 +596,18 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     }
 
     func availableSources() async throws -> [SwitchCandidate] {
-        let (results, _) = await store.search(book.name)
+        let (searched, _) = await store.search(book.name)
+        // 五期模块：search 后处理按书源分组跑（模块只挂对应本地书源）。
+        var results: [OfflineSearchBook] = []
+        var seenSources: [String] = []
+        for item in searched where !seenSources.contains(item.sourceID) {
+            seenSources.append(item.sourceID)
+        }
+        for sourceID in seenSources {
+            let group = searched.filter { $0.sourceID == sourceID }
+            results += await SourceModuleEngine.transformBookList(
+                books: group, operation: .search, sourceID: sourceID)
+        }
         var mapping: [String: OfflineSearchBook] = [:]
         var candidates: [SwitchCandidate] = []
         for item in results {

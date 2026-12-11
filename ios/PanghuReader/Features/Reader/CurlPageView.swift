@@ -352,7 +352,7 @@ struct CurlPageConfig {
         accentColor.withAlphaComponent(0.55)
     }
 
-    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26, bubble: BubbleStyleConfig = BubbleStyleConfig(), palette: ReaderPalette? = nil, isDark: Bool = false, cssLabel: String? = nil, cssStyle: String? = nil, cssFill: UIColor? = nil, cssTextColor: UIColor? = nil, cssFontScale: Double = 1) -> NSAttributedString? {
+    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26, bubble: BubbleStyleConfig = BubbleStyleConfig(), palette: ReaderPalette? = nil, isDark: Bool = false, cssLabel: String? = nil, cssStyle: String? = nil, cssFill: UIColor? = nil, cssTextColor: UIColor? = nil, cssFontScale: Double = 1, cssBubbleImage: String? = nil) -> NSAttributedString? {
         // 菜单落位：样式三选一（对话气泡/胶囊/纯数字）+ 数字模式 +
         // 热度阈值换色/换样式。尺寸随样式与 label 变，调用方已把
         // bubble.sizeKey 并入排版失效键；只改色时 recolor 按同尺寸重渲。
@@ -366,18 +366,34 @@ struct CurlPageConfig {
         let height = max(14, min(26 * CGFloat(cssFontScale), maxHeight))
         let font = UIFont.systemFont(ofSize: min(12 * CGFloat(cssFontScale), height * 0.46), weight: .semibold)
         let textWidth = (label as NSString).size(withAttributes: [.font: font]).width
+        // 五期图片气泡：-cay-bubble: url(asset:/data:/https:)，
+        // SVG 先替换 {{count}}/{{color}}，数字居中叠在图上
+        // （SVG 已含 {{count}} 时可用 -cay-bubble-text: none 去重）。
+        let bubbleImage = cssBubbleImage.map {
+            ReaderCSSImageLoader.shared.image(
+                for: $0, count: count,
+                colorHex: (cssTextColor ?? colors.text).cssHexString)
+        }
         let width: CGFloat
-        switch style {
-        case "plain":
-            width = max(16, textWidth + 8)
-        case "capsule":
-            width = max(30, textWidth + 18)
-        default:
-            width = max(34, textWidth + 20)
+        if let bubbleImage, bubbleImage.size.height > 0 {
+            width = min(96, max(24, height * bubbleImage.size.width
+                                / bubbleImage.size.height))
+        } else {
+            switch style {
+            case "plain":
+                width = max(16, textWidth + 8)
+            case "capsule":
+                width = max(30, textWidth + 18)
+            default:
+                width = max(34, textWidth + 20)
+            }
         }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
         let image = renderer.image { _ in
-            if style != "plain" {
+            if let bubbleImage {
+                bubbleImage.draw(in: CGRect(x: 0, y: 0,
+                                            width: width, height: height))
+            } else if style != "plain" {
                 let path = UIBezierPath()
                 if style == "capsule" {
                     let radius = height / 2
@@ -413,7 +429,9 @@ struct CurlPageConfig {
                 path.lineWidth = 1
                 path.stroke()
             }
-            let bodyHeight = style == "dialogue" ? height - 5 : height
+            let bodyHeight = bubbleImage != nil
+                ? height
+                : (style == "dialogue" ? height - 5 : height)
             (label as NSString).draw(
                 at: CGPoint(x: (width - textWidth) / 2, y: (bodyHeight - font.lineHeight) / 2),
                 withAttributes: [.font: font, .foregroundColor: colors.text]
@@ -704,24 +722,115 @@ struct CurlPageConfig {
 
         func appendPlain(_ range: NSRange) {
             guard range.length > 0 else { return }
-            let para = paragraphIndex(at: range.location)
-            if cssEnabled && cssStyle(forParagraph: para).isHidden {
-                // display:none 整段去掉（几何类，已进 layoutKey）；
-                // plainMap 不为消失的字形留位，后段映射仍按 plainMap 值对齐。
+            if !cssEnabled {
+                output.append(NSAttributedString(
+                    string: nsText.substring(with: range),
+                    attributes: baseAttributes))
+                for offset in 0..<range.length {
+                    plainMap.append(range.location + offset)
+                }
                 return
             }
-            var string = nsText.substring(with: range)
-            if cssEnabled, let transform = cssStyle(forParagraph: para)["text-transform"]?.lowercased() {
-                switch transform {
-                case "uppercase": string = string.uppercased()
-                case "lowercase": string = string.lowercased()
-                case "capitalize": string = string.capitalized
-                default: break
+            // 五期逐段处理：按换行切段，content 替换、::before/::after
+            // 文字与图片进排版、::match 片段高亮；plainMap 对替换/
+            // 伪元素字符映射到段首偏移，进度换算不串段。
+            var chunkStart = range.location
+            let rangeEnd = NSMaxRange(range)
+            while chunkStart < rangeEnd {
+                var chunkEnd = chunkStart
+                while chunkEnd < rangeEnd
+                        && nsText.character(at: chunkEnd) != 10 {
+                    chunkEnd += 1
+                }
+                let chunk = NSRange(location: chunkStart,
+                                    length: chunkEnd - chunkStart)
+                let hasNewline = chunkEnd < rangeEnd
+                appendParagraphChunk(chunk)
+                if hasNewline {
+                    let para = paragraphIndex(at: chunk.location)
+                    if !cssStyle(forParagraph: para).isHidden {
+                        output.append(NSAttributedString(
+                            string: "\n",
+                            attributes: attributes(forParagraph: para)))
+                        plainMap.append(chunkEnd)
+                    }
+                }
+                chunkStart = chunkEnd + (hasNewline ? 1 : 0)
+            }
+        }
+
+        func appendParagraphChunk(_ chunk: NSRange) {
+            let para = paragraphIndex(at: chunk.location)
+            let style = cssStyle(forParagraph: para)
+            if style.isHidden {
+                // display:none 整段去掉（几何类，已进 layoutKey）。
+                return
+            }
+            let attrs = attributes(forParagraph: para)
+            let baseFont = (attrs[.font] as? UIFont) ?? font
+            let count = cssCountByParagraph[para] ?? 0
+            let isParagraphStart = chunk.location == 0
+                || nsText.character(at: chunk.location - 1) == 10
+            let chunkEnd = NSMaxRange(chunk)
+            // 段末判定只看下一 UTF-16 单元（换行/💬代理对首/\u{0003}），
+            // 不取后缀子串，避免整章 O(n²)。
+            let nextUnit: unichar? = chunkEnd < nsText.length
+                ? nsText.character(at: chunkEnd) : nil
+            let isParagraphEnd = nextUnit == nil || nextUnit == 10
+                || nextUnit == 0xD83D || nextUnit == 3
+            func appendAdvanced(_ attributed: NSAttributedString) {
+                output.append(attributed)
+                for _ in 0..<attributed.length {
+                    plainMap.append(chunk.location)
                 }
             }
-            output.append(NSAttributedString(string: string, attributes: attributes(forParagraph: para)))
-            for offset in 0..<range.length {
-                plainMap.append(range.location + offset)
+            if isParagraphStart {
+                let before = style.beforeStyle
+                if !before.contentParts.isEmpty && !before.isHidden {
+                    appendAdvanced(ReaderCSSAttributed.attributedContent(
+                        parts: before.contentParts, style: before,
+                        baseAttributes: attrs, baseFont: baseFont,
+                        count: count))
+                }
+            }
+            let contentParts = style.contentParts
+            if isParagraphStart && !contentParts.isEmpty {
+                // content 替换整段（{{text}} 已在求值期展开为原文）。
+                appendAdvanced(ReaderCSSAttributed.attributedContent(
+                    parts: contentParts, style: style,
+                    baseAttributes: attrs, baseFont: baseFont,
+                    count: count))
+            } else if chunk.length > 0 {
+                var string = nsText.substring(with: chunk)
+                if let transform = style["text-transform"]?.lowercased() {
+                    switch transform {
+                    case "uppercase": string = string.uppercased()
+                    case "lowercase": string = string.lowercased()
+                    case "capitalize": string = string.capitalized
+                    default: break
+                    }
+                }
+                let start = output.length
+                output.append(NSAttributedString(string: string,
+                                                 attributes: attrs))
+                for offset in 0..<chunk.length {
+                    plainMap.append(chunk.location + offset)
+                }
+                // ::match 片段高亮（字号恒跟正文，重叠后者赢）。
+                ReaderCSSAttributed.applyMatch(
+                    style.matchRules, to: output,
+                    range: NSRange(location: start,
+                                   length: output.length - start),
+                    baseFont: baseFont)
+            }
+            if isParagraphEnd {
+                let after = style.afterStyle
+                if !after.contentParts.isEmpty && !after.isHidden {
+                    appendAdvanced(ReaderCSSAttributed.attributedContent(
+                        parts: after.contentParts, style: after,
+                        baseAttributes: attrs, baseFont: baseFont,
+                        count: count))
+                }
             }
         }
 
@@ -745,6 +854,7 @@ struct CurlPageConfig {
                     var cssBubbleText: UIColor?
                     var cssBubbleScale = 1.0
                     var cssBubbleHidden = false
+                    var cssBubbleImage: String?
                     if cssEnabled {
                         let overall = cssStyle(forParagraph: paragraph)
                         let bubblePart = cssBubbleStyle(forParagraph: paragraph, count: count)
@@ -761,8 +871,8 @@ struct CurlPageConfig {
                             } else if v.contains("纯数字") {
                                 cssBubbleStyleName = "plain"
                             }
-                            // url(asset:/data:/https:) 图片气泡属素材渲染，
-                            // 本期按内置样式兜底不白屏（五期补图片气泡）。
+                            // 五期图片气泡：url(asset:/data:/https:)。
+                            cssBubbleImage = ReaderCSSContent.urlInner(v)
                         }
                         if let textValue = bubblePart["-cay-bubble-text"] ?? overall["-cay-bubble-text"] {
                             let v = textValue.trimmingCharacters(in: .whitespaces)
@@ -773,6 +883,13 @@ struct CurlPageConfig {
                                     .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
                                     .replacingOccurrences(of: "{{count}}", with: String(count))
                             }
+                        }
+                        if cssBubbleImage == nil {
+                            cssBubbleImage = ReaderCSSContent.urlInner(
+                                bubblePart["-cay-bubble-image"]
+                                ?? overall["-cay-bubble-image"]
+                                ?? bubblePart["background-image"]
+                                ?? overall["background-image"])
                         }
                         cssBubbleFill = bubblePart.color("color")
                         cssBubbleText = bubblePart.color("-cay-bubble-number-color")
@@ -797,7 +914,8 @@ struct CurlPageConfig {
                         cssStyle: cssBubbleStyleName,
                         cssFill: cssBubbleFill,
                         cssTextColor: cssBubbleText,
-                        cssFontScale: cssBubbleScale
+                        cssFontScale: cssBubbleScale,
+                        cssBubbleImage: cssBubbleImage
                     ) {
                         output.append(attachment)
                         plainMap.append(matchRange.location)
@@ -963,10 +1081,15 @@ enum CurlPaginator {
         // 行距/缩进/气泡尺寸等改断行），颜色类指纹不进 key 走 recolor
         // （几何/颜色二分，方案 §1.4）；旧 v21 快照失效，预排队列
         // 按优先级后台补齐。CSS 为空时指纹为空串，行为与 v21 一致。
+        // v23：五期 CSS-2/3——content 替换/::before/::after 进排版、
+        // ::match 字重字体、图片气泡、js()/http() 值改变富文本长度
+        // 与附件尺寸，排版语义变化，旧 v22 快照失效，预排队列后台
+        // 补齐；新属性双指纹（几何+颜色），远程到数版本号进指纹，
+        // 到数重排。CSS 为空时指纹为空串，行为与 v22 一致。
         let paragraphSignature = CurlLayoutDiskCache.stableHash(
             paragraphMap.map(String.init).joined(separator: ",")
         )
-        let key = "v22|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)|\(config.commentSizeKey)|\(config.css.geometryFingerprint)"
+        let key = "v23|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)|\(config.commentSizeKey)|\(config.css.geometryFingerprint)"
         if let cached = CurlLayoutCache.shared.get(key) {
             // PF-09/阶段 D：背景与 palette 不在 key 里，命中时布局
             // 对象可能还带着旧背景/旧配色——原地换色（字色属性 +
@@ -1122,16 +1245,50 @@ enum CurlPaginator {
         for (bubble, count) in bubbles {
             var cssFill: UIColor?
             var cssText: UIColor?
+            var cssLabel: String?
+            var cssStyleName: String?
+            var cssImage: String?
+            var cssScale = 1.0
             if !config.css.content.isEmpty {
                 let context = ReaderCSSContext(
                     count: count, index: bubble.paragraph, dark: config.cssDark,
                     width: Double(UIScreen.main.bounds.width),
                     height: Double(UIScreen.main.bounds.height),
                     pageMode: config.cssPageMode)
+                let overall = config.css.content.resolve(
+                    part: nil, context: context, baseFontSize: config.fontSize)
                 let part = config.css.content.resolve(
                     part: "bubble", context: context, baseFontSize: config.fontSize)
                 cssFill = part.color("color")
                 cssText = part.color("-cay-bubble-number-color")
+                if let bubbleValue = part["-cay-bubble"] ?? overall["-cay-bubble"] {
+                    if bubbleValue.contains("对话气泡") {
+                        cssStyleName = "dialogue"
+                    } else if bubbleValue.contains("胶囊") {
+                        cssStyleName = "capsule"
+                    } else if bubbleValue.contains("纯数字") {
+                        cssStyleName = "plain"
+                    }
+                    cssImage = ReaderCSSContent.urlInner(bubbleValue)
+                }
+                if cssImage == nil {
+                    cssImage = ReaderCSSContent.urlInner(
+                        part["-cay-bubble-image"] ?? overall["-cay-bubble-image"]
+                        ?? part["background-image"] ?? overall["background-image"])
+                }
+                if let textValue = part["-cay-bubble-text"]
+                    ?? overall["-cay-bubble-text"] {
+                    let v = textValue.trimmingCharacters(in: .whitespaces)
+                    cssLabel = v.lowercased() == "none" ? "" : v
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                        .replacingOccurrences(of: "{{count}}",
+                                              with: String(count))
+                }
+                if let fs = part.length(
+                    "font-size", baseFontSize: config.fontSize,
+                    viewport: UIScreen.main.bounds.size) {
+                    cssScale = min(2, max(0.5, fs / 12))
+                }
             }
             guard let rendered = CurlPageConfig.dpAttachment(
                 count: count, paragraph: bubble.paragraph,
@@ -1139,7 +1296,9 @@ enum CurlPaginator {
                 stroke: config.artStroke, maxHeight: config.font.lineHeight,
                 bubble: config.bubble, palette: config.palette,
                 isDark: config.palette?.isDark ?? config.theme.isDark,
-                cssFill: cssFill, cssTextColor: cssText
+                cssLabel: cssLabel, cssStyle: cssStyleName,
+                cssFill: cssFill, cssTextColor: cssText,
+                cssFontScale: cssScale, cssBubbleImage: cssImage
             ), let fresh = rendered.attribute(.attachment, at: 0, effectiveRange: nil) as? DpBubbleAttachment,
                // 固定行数模式字号吸附 0.5 磅，重渲高度可能差 <1pt；
                // bounds 不动、图按 bounds 绘制，容差内直接换。

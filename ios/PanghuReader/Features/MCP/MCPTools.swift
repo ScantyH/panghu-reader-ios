@@ -50,8 +50,8 @@ private struct MCPBoolSwitch {
 }
 
 /// MCP 工具层（1.9.105，第 21 条，做了 16 个；1.9.108 补齐剩下 6 个，共 22 个）。
-/// 模板的 .cay 模块在胖虎没有对应物，modules_get / modules_put 映射到替换规则 +
-/// RSS 订阅源；theme_test_css 映射成主题预览（临时应用 + 截图 + 恢复）。
+/// 五期起 modules_get / modules_put 默认读写真书源模块（.cay，只挂本地书源）；
+/// kind=replaceRules / rssSources 保留旧映射兼容。theme_test_css 映射成主题预览。
 @MainActor
 enum MCPTools {
     // MARK: - 注册表
@@ -142,17 +142,16 @@ enum MCPTools {
                                                 "limit": ["type": "integer", "description": "最多返回几条，默认 50，最大 200"],
                                                 "timeout": ["type": "integer", "description": "超时秒数，默认 60，最大 300"]],
                                  "required": ["operation"]]),
-        Definition(name: "modules_get", description: "读“模块”列表：胖虎没有模板的 .cay 模块，映射到两类可独立读写的数据——replaceRules（替换规则）和 rssSources（RSS 订阅源）。返回完整列表 + revision，保存时要带回 revision。",
+        Definition(name: "modules_get", description: "读模块列表：默认（不传 kind 或 kind=modules）读真书源模块（.cay，只挂本地书源，含 id/title/sourceId/enabled/icon/script/transforms/detailSections/pages/actions/revision）；kind=replaceRules 读替换规则、kind=rssSources 读 RSS 订阅源（旧兼容）。返回完整列表 + revision，保存时要带回 revision。",
                    inputSchema: ["type": "object",
-                                 "properties": ["kind": ["type": "string", "description": "replaceRules 或 rssSources"]],
-                                 "required": ["kind"]]),
-        Definition(name: "modules_put", description: "保存“模块”列表：传完整数组（[] 表示清空）。先调 modules_get 拿 revision 再保存，revision 过期会拒绝；dryRun 只校验格式不保存。替换规则每条要 name / pattern / replacement / isRegex，正则要编得过；RSS 每条要 url（http/https）/ name / group。",
+                                 "properties": ["kind": ["type": "string", "description": "modules（默认，真模块）/ replaceRules / rssSources"]]]),
+        Definition(name: "modules_put", description: "保存模块列表：传完整数组（[] 表示清空）。默认保存真书源模块：每条要 id（不含 /、同源唯一）/ title，sourceId 可选限定本地书源，enabled 默认 true，script 是函数定义，transforms/detailSections/pages/actions 引用 script 函数。kind=replaceRules 保存替换规则（name/pattern/replacement/isRegex），kind=rssSources 保存 RSS（url/name/group）。先调 modules_get 拿 revision 再保存，revision 过期会拒绝；dryRun 只校验不保存。",
                    inputSchema: ["type": "object",
-                                 "properties": ["kind": ["type": "string", "description": "replaceRules 或 rssSources"],
+                                 "properties": ["kind": ["type": "string", "description": "modules（默认，真模块）/ replaceRules / rssSources"],
                                                 "modules": ["type": "array", "description": "完整列表"],
                                                 "revision": ["type": "string", "description": "modules_get 返回的 revision"],
                                                 "dryRun": ["type": "boolean", "description": "true 只校验不保存"]],
-                                 "required": ["kind", "modules"]]),
+                                 "required": ["modules"]]),
         Definition(name: "theme_test_css", description: "主题预览测试：按给的颜色临时生成一个主题并应用，截一张当前界面返回，随后恢复原来的主题、删掉临时主题，不改用户当前选中。先用 app_open 打开阅读页再测，效果最明显。颜色 key：background / text / title / hotCard / bubble / footer。",
                    inputSchema: ["type": "object",
                                  "properties": ["colors": ["type": "object", "description": "要预览的颜色，#RRGGBB"]],
@@ -203,7 +202,7 @@ enum MCPTools {
     - asset_put {name, data, useAs?}：上传素材（base64 或 data: 地址，≤5 MiB），返回 url(asset:名称)；useAs 传 readerBackground 时同时设为阅读背景。
     - shelf_list {offset?, limit?}：书架上的书，含完整书籍对象（可直接传给 app_open）。
     - source_test {id 或 source, operation, key?, page?, book?, chapter?, entry?, limit?, timeout?}：测书源。operation：search / detail / toc / content / explore；id 用已安装书源的地址，source 传未保存的草稿 JSON（草稿在本地规则引擎里测，不安装）；content 再传 chapter（从 0 开始）；timeout 默认 60 秒、最大 300 秒。返回 {ok, result, trace}。
-    - modules_get {kind} / modules_put {kind, modules, revision, dryRun?}：胖虎没有模板的 .cay 模块，映射到 replaceRules（替换规则）/ rssSources（RSS 订阅源）。先调 modules_get 拿 revision 再保存；[] 表示清空；dryRun 只校验不保存。
+    - modules_get {kind?} / modules_put {kind?, modules, revision, dryRun?}：默认读写真书源模块（.cay，只挂本地书源；id/title 必填、id 不含 / 且同源唯一、sourceId 可选限定、script 函数定义、transforms 后处理 detail/content/toc/search/explore、detailSections 详情板块、pages 自定义页面、actions 动作按钮）；kind=replaceRules / rssSources 为旧兼容（替换规则 / RSS 订阅源）。先调 modules_get 拿 revision 再保存；[] 表示清空；dryRun 只校验不保存。
     - theme_test_css {colors}：主题预览——按颜色临时生成主题并应用，截图返回，随后恢复原主题、删掉临时主题。先用 app_open 打开阅读页再测。
     - theme_copy {id}：复制一个主题成“我的主题”，返回新 id。
     - app_screenshot {}：当前界面 PNG。
@@ -1221,11 +1220,10 @@ enum MCPTools {
 
     // MARK: - 模块（替换规则 / RSS 订阅源）
 
-    /// 胖虎没有模板的 .cay 模块：modules 映射到两类可独立读写的数据——
-    /// replaceRules（替换规则）和 rssSources（RSS 订阅源）。
+    /// 五期真模块为默认 kind；replaceRules / rssSources 保留旧映射兼容。
     /// revision 是列表规范 JSON 的 SHA-256 前 16 位，内容一变就变；保存时对不上就拒绝（防覆盖）。
     private enum ModuleKind: String {
-        case replaceRules, rssSources
+        case sourceModules, replaceRules, rssSources
     }
 
     private struct ModuleReplaceRule {
@@ -1250,11 +1248,18 @@ enum MCPTools {
     }
 
     private static func moduleKind(_ arguments: [String: Any]) throws -> ModuleKind {
-        let kind = try requiredString(arguments, "kind")
-        guard let value = ModuleKind(rawValue: kind) else {
-            throw MCPToolError.message("未知的 kind：\(kind)，可选 replaceRules（替换规则）/ rssSources（RSS 订阅源）")
+        let kind = ((arguments["kind"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        switch kind {
+        case "", "modules", "sourceModules", "cay":
+            return .sourceModules
+        case "replaceRules":
+            return .replaceRules
+        case "rssSources":
+            return .rssSources
+        default:
+            throw MCPToolError.message("未知的 kind：\(kind)，可选 modules（真模块，默认）/ replaceRules（替换规则）/ rssSources（RSS 订阅源）")
         }
-        return value
     }
 
     private static func canonicalJSON(_ items: [[String: Any]]) -> String {
@@ -1270,6 +1275,11 @@ enum MCPTools {
 
     private static func modulesGet(arguments: [String: Any], server: MCPServer) async throws -> [String: Any] {
         switch try moduleKind(arguments) {
+        case .sourceModules:
+            let store = SourceModuleStore.shared
+            let items = store.modules.map(\.jsonObject)
+            return ["ok": true, "kind": "modules", "modules": items, "total": items.count,
+                    "revision": store.listRevision]
         case .replaceRules:
             let rules = try await currentReplaceRules(server: server)
             let items = rules.map(\.json)
@@ -1317,6 +1327,17 @@ enum MCPTools {
             throw MCPToolError.message("缺少参数：modules（完整数组，[] 表示清空）")
         }
         switch kind {
+        case .sourceModules:
+            let modules = try validateSourceModules(rawModules)
+            let store = SourceModuleStore.shared
+            if !dryRun { try checkRevision(arguments, current: store.listRevision) }
+            if dryRun {
+                return ["ok": true, "kind": "modules", "dryRun": true, "valid": true,
+                        "checked": modules.count]
+            }
+            store.replaceAll(modules)
+            return ["ok": true, "kind": "modules", "saved": modules.count,
+                    "revision": store.listRevision]
         case .replaceRules:
             let rules = try validateReplaceRules(rawModules)
             let current = try await currentReplaceRules(server: server)
@@ -1340,6 +1361,27 @@ enum MCPTools {
             let revision = modulesRevision(canonicalJSON(feeds.map(\.json)))
             return ["ok": true, "kind": "rssSources", "saved": feeds.count, "revision": revision]
         }
+    }
+
+    private static func validateSourceModules(_ raw: [[String: Any]]) throws -> [SourceModule] {
+        guard raw.count <= 200 else {
+            throw MCPToolError.message("模块太多（最多 200 个）")
+        }
+        let data = try JSONSerialization.data(withJSONObject: raw)
+        guard data.count <= SourceModuleStore.maxImportBytes else {
+            throw MCPToolError.message("模块列表超过 2MB")
+        }
+        let modules: [SourceModule]
+        do {
+            modules = try JSONDecoder().decode([SourceModule].self, from: data)
+        } catch {
+            throw MCPToolError.message("模块格式不对：\(error.localizedDescription)")
+        }
+        let errors = SourceModule.validationErrors(for: modules)
+        if let first = errors.first {
+            throw MCPToolError.message(first)
+        }
+        return modules
     }
 
     private static func checkRevision(_ arguments: [String: Any], current: String) throws {

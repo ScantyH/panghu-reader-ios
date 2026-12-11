@@ -3,6 +3,9 @@ import UIKit
 
 struct BookDetailView: View {
     @EnvironmentObject private var session: Session
+    @Environment(\.colorScheme) private var colorScheme
+    /// 五期详情区域 CSS（空 = 现有行为）；远程到数经 store bump 重绘。
+    @ObservedObject private var themeOverlays = ReaderThemeOverlayStore.shared
     private let book: Book
 
     @State private var detail: Book
@@ -35,7 +38,12 @@ struct BookDetailView: View {
             }
             .padding(20)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background {
+            ZStack {
+                Color(uiColor: .systemGroupedBackground)
+                ReaderCSSBackgroundView(style: detailOverallStyle)
+            }
+        }
         .navigationTitle(detail.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -136,6 +144,31 @@ struct BookDetailView: View {
         )) { showReader = true }
     }
 
+    // MARK: - 五期详情区域 CSS（基础颜色/背景/content，空表不变）
+
+    private var detailSheet: ReaderCSSSheet {
+        ReaderCSSRegionResolver.sheet(region: .detail,
+                                      dark: colorScheme == .dark)
+    }
+    private var detailContext: ReaderCSSContext {
+        ReaderCSSContext(
+            text: detail.name, count: detail.unreadCount,
+            dark: colorScheme == .dark,
+            width: Double(UIScreen.main.bounds.width),
+            height: Double(UIScreen.main.bounds.height),
+            extra: ["name": detail.name, "author": detail.author,
+                    "kind": detail.kind])
+    }
+    private var detailOverallStyle: ReaderCSSStyle {
+        // part=body 只取页级规则（body/*），不混入 .title 等部分。
+        detailSheet.resolve(part: "body", context: detailContext,
+                            baseFontSize: 16)
+    }
+    private func detailPart(_ part: String) -> ReaderCSSStyle {
+        detailSheet.resolve(part: part, context: detailContext,
+                            baseFontSize: 16)
+    }
+
     private var header: some View {
         HStack(alignment: .top, spacing: 16) {
             CoverImage(url: session.client?.coverURL(for: detail), name: detail.name)
@@ -149,8 +182,16 @@ struct BookDetailView: View {
                 // 1.9.142：点封面与点「继续阅读」按钮同一打开动作。
                 .onTapGesture { openReader() }
             VStack(alignment: .leading, spacing: 8) {
-                Text(detail.name).font(.title3.weight(.semibold)).lineLimit(2)
-                Text(detail.author).font(.subheadline).foregroundStyle(.secondary)
+                Text(detailPart("title").contentText ?? detail.name)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(detailPart("title").swiftUIColor("color")
+                                     ?? detailOverallStyle.swiftUIColor("color")
+                                     ?? .primary)
+                    .lineLimit(2)
+                Text(detailPart("author").contentText ?? detail.author)
+                    .font(.subheadline)
+                    .foregroundStyle(detailPart("author").swiftUIColor("color")
+                                     ?? .secondary)
                 if detail.totalChapterNum > 0 {
                     Text("共 \(detail.totalChapterNum) 章").font(.caption).foregroundStyle(.secondary)
                 }
@@ -174,10 +215,11 @@ struct BookDetailView: View {
     private var intro: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("简介").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-            Text(detail.intro)
+            Text(detailPart("intro").contentText ?? detail.intro)
                 .font(.callout)
                 .lineSpacing(3)
-                .foregroundStyle(.primary)
+                .foregroundStyle(detailPart("intro").swiftUIColor("color")
+                                 ?? .primary)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)

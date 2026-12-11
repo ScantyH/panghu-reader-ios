@@ -39,6 +39,7 @@ struct LocalSourceManagerView: View {
     @State private var showBundleManager = false
     @State private var keySource: OfflineSource?
     @State private var loginSource: OfflineSource?
+    @State private var showModules = false
 
     private var groups: [String] {
         Array(Set(sources.map(\.bookSourceGroup).filter { !$0.isEmpty }))
@@ -107,6 +108,9 @@ struct LocalSourceManagerView: View {
         }
         .sheet(item: $testingSource) { source in
             NavigationStack { LocalSourceDebugView(source: source) }
+        }
+        .sheet(isPresented: $showModules) {
+            NavigationStack { SourceModuleManagerView() }
         }
         .sheet(isPresented: $showBundleManager) {
             LocalSourceBundleManagerView()
@@ -322,6 +326,11 @@ struct LocalSourceManagerView: View {
                 } label: {
                     Label("启用全部书源", systemImage: "checkmark.circle")
                 }
+                Button {
+                    showModules = true
+                } label: {
+                    Label("书源模块", systemImage: "puzzlepiece.extension")
+                }
             } footer: {
                 Text("本地书源只保存在本机；导入后默认启用，需要密钥的源会提示填写。")
             }
@@ -505,6 +514,11 @@ struct LocalSourceManagerView: View {
                     showBundleManager = true
                 } label: {
                     Label("批次管理", systemImage: "shippingbox")
+                }
+                Button {
+                    showModules = true
+                } label: {
+                    Label("书源模块", systemImage: "puzzlepiece.extension")
                 }
                 Button(role: .destructive) {
                     Task { await purgeInvalid() }

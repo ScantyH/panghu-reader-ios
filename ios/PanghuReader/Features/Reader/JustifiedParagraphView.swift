@@ -11,7 +11,7 @@ struct JustifiedParagraphView: UIViewRepresentable {
     let letterSpacing: CGFloat
     let alignment: NSTextAlignment
     let color: UIColor
-    /// 四期 CSS 逐段样式（空 = 现有行为）。
+    /// 四期 CSS 逐段样式 + 五期载荷（content/伪元素/::match，空 = 现有行为）。
     var cssStyle: ReaderCSSStyle = ReaderCSSStyle()
 
     func makeCoordinator() -> Coordinator {
@@ -183,6 +183,36 @@ struct JustifiedParagraphView: UIViewRepresentable {
             default: break
             }
         }
-        return NSAttributedString(string: displayText, attributes: attrs)
+        // 五期：content 替换整段、::before/::after 文字与图片进排版、
+        // ::match 片段高亮（载荷挂在样式 values 里，见 ReaderCSS）。
+        // 空样式时三者皆空，行为与旧版逐字一致。
+        let output = NSMutableAttributedString()
+        let before = cssStyle.beforeStyle
+        if !before.contentParts.isEmpty && !before.isHidden {
+            output.append(ReaderCSSAttributed.attributedContent(
+                parts: before.contentParts, style: before,
+                baseAttributes: attrs, baseFont: font))
+        }
+        if !cssStyle.contentParts.isEmpty {
+            output.append(ReaderCSSAttributed.attributedContent(
+                parts: cssStyle.contentParts, style: cssStyle,
+                baseAttributes: attrs, baseFont: font))
+        } else {
+            let start = output.length
+            output.append(NSAttributedString(string: displayText,
+                                             attributes: attrs))
+            ReaderCSSAttributed.applyMatch(
+                cssStyle.matchRules, to: output,
+                range: NSRange(location: start,
+                               length: output.length - start),
+                baseFont: font)
+        }
+        let after = cssStyle.afterStyle
+        if !after.contentParts.isEmpty && !after.isHidden {
+            output.append(ReaderCSSAttributed.attributedContent(
+                parts: after.contentParts, style: after,
+                baseAttributes: attrs, baseFont: font))
+        }
+        return output
     }
 }

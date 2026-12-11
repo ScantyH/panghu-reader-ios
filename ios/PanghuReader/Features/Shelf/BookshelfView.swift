@@ -4,6 +4,9 @@ import UIKit
 struct BookshelfView: View {
     @EnvironmentObject private var session: Session
     @Environment(\.appPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+    /// 五期书架区域 CSS（空 = 现有行为）；远程到数经 store bump 重绘。
+    @ObservedObject private var themeOverlays = ReaderThemeOverlayStore.shared
     @ObservedObject private var library = LocalLibrary.shared
     @ObservedObject private var sourceShelf = LocalSourceShelf.shared
     @ObservedObject private var audiobookStore = AudiobookStore.shared
@@ -64,6 +67,22 @@ struct BookshelfView: View {
         _cachedContinueBook = State(initialValue: visible.first { $0.durChapterTime > 0 } ?? visible.first)
     }
 
+    /// 五期书架区域 sheet（当前阅读主题叠加层，空表 = 现有行为）。
+    private var shelfSheet: ReaderCSSSheet {
+        ReaderCSSRegionResolver.sheet(region: .shelf,
+                                      dark: colorScheme == .dark)
+    }
+    private var shelfOverallStyle: ReaderCSSStyle {
+        // part=body 只取页级规则，不把 .card 卡片底色铺满整页。
+        shelfSheet.resolve(
+            part: "body",
+            context: ReaderCSSContext(
+                count: books.count, dark: colorScheme == .dark,
+                width: Double(UIScreen.main.bounds.width),
+                height: Double(UIScreen.main.bounds.height)),
+            baseFontSize: 16)
+    }
+
     /// 1.9.106（第 22 条）：书架网格按实际宽度算列数（见 iPadLayout），
     /// iPhone 宽度算出来正好是现在的 3 / 4 列，外观不变。
     private func shelfGridColumns(for width: CGFloat, compact: Bool) -> [GridItem] {
@@ -91,7 +110,12 @@ struct BookshelfView: View {
                     shelf
                 }
             }
-            .background(palette.base)
+            .background {
+                ZStack {
+                    palette.base
+                    ReaderCSSBackgroundView(style: shelfOverallStyle)
+                }
+            }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
@@ -519,9 +543,9 @@ struct BookshelfView: View {
     private func bookItem(_ book: Book, asRow: Bool) -> some View {
         let content = Group {
             if asRow {
-                BookRow(book: book, coverURL: coverURL(for: book), progressStyle: shelfProgressStyle)
+                BookRow(book: book, coverURL: coverURL(for: book), progressStyle: shelfProgressStyle, cssSheet: shelfSheet, cssDark: colorScheme == .dark)
             } else {
-                BookCard(book: book, coverURL: coverURL(for: book), progressStyle: shelfProgressStyle)
+                BookCard(book: book, coverURL: coverURL(for: book), progressStyle: shelfProgressStyle, cssSheet: shelfSheet, cssDark: colorScheme == .dark)
             }
         }
 
@@ -1102,8 +1126,30 @@ private struct BookCard: View {
     let book: Book
     let coverURL: URL?
     var progressStyle = "bar"
+    /// 五期书架区域 CSS（空表 = 现有行为）。
+    var cssSheet = ReaderCSSSheet()
+    var cssDark = false
+
+    private var cssContext: ReaderCSSContext {
+        ReaderCSSContext(
+            text: book.name, count: book.unreadCount, dark: cssDark,
+            width: Double(UIScreen.main.bounds.width),
+            height: Double(UIScreen.main.bounds.height),
+            extra: ["name": book.name, "author": book.author,
+                    "kind": book.kind])
+    }
+    private var cardStyle: ReaderCSSStyle {
+        cssSheet.resolve(part: nil, context: cssContext, baseFontSize: 16)
+    }
+    private var titleStyle: ReaderCSSStyle {
+        cssSheet.resolve(part: "title", context: cssContext, baseFontSize: 16)
+    }
+    private var authorStyle: ReaderCSSStyle {
+        cssSheet.resolve(part: "author", context: cssContext, baseFontSize: 16)
+    }
 
     var body: some View {
+        ReaderCSSCardSurface(style: cardStyle) {
         VStack(alignment: .leading, spacing: 6) {
             // 固定 3:4 容器：不管封面原图是什么比例都只做等比裁切，绝不拉伸，
             // 卡片高度也保持一致（1600×2678 这类长图不会把网格撑歪）。
@@ -1125,13 +1171,15 @@ private struct BookCard: View {
                     }
                 }
                 .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
-            Text(book.name)
+            Text(titleStyle.contentText ?? book.name)
                 .font(.footnote.weight(.semibold))
+                .foregroundStyle(titleStyle.swiftUIColor("color") ?? .primary)
                 .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
-            Text(book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)")
+            Text(authorStyle.contentText
+                 ?? (book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)"))
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(authorStyle.swiftUIColor("color") ?? .secondary)
                 .lineLimit(1)
             // 1.9.112（第 1 条）：网格卡片补“最新：”更新行，有更新时紫色；
             // 列表行 1.9.96 已有。只在有更新且有最新章标题时显示，没更新
@@ -1155,6 +1203,7 @@ private struct BookCard: View {
                     .foregroundStyle(.secondary)
             }
         }
+        }
     }
 }
 
@@ -1162,15 +1211,44 @@ private struct BookRow: View {
     let book: Book
     let coverURL: URL?
     var progressStyle = "bar"
+    /// 五期书架区域 CSS（空表 = 现有行为）。
+    var cssSheet = ReaderCSSSheet()
+    var cssDark = false
+
+    private var cssContext: ReaderCSSContext {
+        ReaderCSSContext(
+            text: book.name, count: book.unreadCount, dark: cssDark,
+            width: Double(UIScreen.main.bounds.width),
+            height: Double(UIScreen.main.bounds.height),
+            extra: ["name": book.name, "author": book.author,
+                    "kind": book.kind])
+    }
+    private var cardStyle: ReaderCSSStyle {
+        cssSheet.resolve(part: nil, context: cssContext, baseFontSize: 16)
+    }
+    private var titleStyle: ReaderCSSStyle {
+        cssSheet.resolve(part: "title", context: cssContext, baseFontSize: 16)
+    }
+    private var authorStyle: ReaderCSSStyle {
+        cssSheet.resolve(part: "author", context: cssContext, baseFontSize: 16)
+    }
 
     var body: some View {
+        ReaderCSSCardSurface(style: cardStyle) {
         HStack(spacing: 12) {
             CoverImage(url: coverURL, name: book.name)
                 .frame(width: 56, height: 76)
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             VStack(alignment: .leading, spacing: 4) {
-                Text(book.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(titleStyle.contentText ?? book.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(titleStyle.swiftUIColor("color") ?? .primary)
+                    .lineLimit(1)
+                Text(authorStyle.contentText
+                     ?? (book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)"))
+                    .font(.caption)
+                    .foregroundStyle(authorStyle.swiftUIColor("color") ?? .secondary)
+                    .lineLimit(1)
                 // 1.9.96（第 11 条）：当前章节行改紫色；有更新时“最新：”行
                 // 也用紫色高亮，否则灰色。最新章标题直接用后端/本地已有的
                 // latestChapterTitle 字段，不另拉。
@@ -1201,6 +1279,7 @@ private struct BookRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .contentShape(Rectangle())
+        }
     }
 }
 

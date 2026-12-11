@@ -6,6 +6,7 @@ struct LocalSourceBookDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var library = LocalLibrary.shared
     @ObservedObject private var shelf = LocalSourceShelf.shared
+    @ObservedObject private var moduleStore = SourceModuleStore.shared
     @State private var book: LocalSourceBook
     @State private var showReader = false
     @State private var showDelete = false
@@ -16,6 +17,9 @@ struct LocalSourceBookDetailView: View {
     @State private var zoomImage: UIImage?
     /// PF-15：本机缓存章节数，只在出现/缓存变化时刷新一次，不再每次 body 求值全量扫盘。
     @State private var cachedChapters = 0
+    /// 五期模块：详情板块（静态+脚本生成）与模块页面导航。
+    @State private var moduleSections: [ResolvedSourceModuleSection] = []
+    @State private var openedModulePage: SourceModulePageRef?
 
     init(book: LocalSourceBook) {
         _book = State(initialValue: book)
@@ -35,6 +39,10 @@ struct LocalSourceBookDetailView: View {
                 actions
                 if !book.intro.isEmpty { introCard }
                 infoCard
+                moduleEntries
+                ForEach(moduleSections) { resolved in
+                    SourceModuleSectionCard(resolved: resolved, book: book.searchBook)
+                }
             }
             .padding(20)
         }
@@ -91,6 +99,13 @@ struct LocalSourceBookDetailView: View {
         .transaction { $0.disablesAnimations = true }
         .onAppear { refresh() }
         .onChange(of: shelf.books) { _, _ in refresh() }
+        .task(id: moduleTaskID) { await loadModuleSections() }
+        .navigationDestination(for: SourceModulePageRef.self) { ref in
+            SourceModulePageView(ref: ref)
+        }
+        .navigationDestination(item: $openedModulePage) { ref in
+            SourceModulePageView(ref: ref)
+        }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -228,15 +243,84 @@ struct LocalSourceBookDetailView: View {
         .padding(.vertical, 12)
     }
 
+    /// 模块启停/排序/编辑后板块跟着变：task id 带上适用模块的身份与 revision。
+    private var moduleTaskID: String {
+        let applicable = moduleStore.applicableModules(sourceID: book.sourceID)
+        return book.bookUrl + "|" + applicable
+            .map { "\($0.scopeKey)#\($0.revision)" }.joined(separator: ",")
+    }
+
+    @ViewBuilder
+    private var moduleEntries: some View {
+        let modules = moduleStore.applicableModules(sourceID: book.sourceID)
+        let pages: [(module: SourceModule, page: SourceModulePage)] = modules.flatMap {
+            module in module.pages.map { (module: module, page: $0) }
+        }
+        let actions: [(module: SourceModule, action: SourceModuleAction)] = modules.flatMap {
+            module in module.actions.map { (module: module, action: $0) }
+        }
+        if !pages.isEmpty || !actions.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("模块").font(.headline)
+                if !pages.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(Array(pages.enumerated()), id: \.offset) { _, entry in
+                                NavigationLink(value: SourceModulePageRef(
+                                    moduleID: entry.module.id,
+                                    pageID: entry.page.id,
+                                    book: book.searchBook
+                                )) {
+                                    Label(entry.page.title,
+                                          systemImage: entry.page.icon.isEmpty
+                                            ? "doc.text" : entry.page.icon)
+                                        .font(.subheadline.weight(.medium))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            Color(uiColor: .secondarySystemGroupedBackground),
+                                            in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                if !actions.isEmpty {
+                    SourceModuleActionsBar(entries: actions, book: book.searchBook) { outcome in
+                        if let page = outcome.openedPage { openedModulePage = page }
+                        if let text = outcome.message { message = text }
+                        if outcome.refresh {
+                            refresh()
+                            Task { await loadModuleSections() }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private func loadModuleSections() async {
+        moduleSections = await SourceModuleEngine.detailSections(
+            sourceID: book.sourceID, book: book.searchBook)
+    }
+
     private func refreshInfo() {
         Task {
             guard let source = OfflineSourceStore.shared.sources.first(where: { $0.id == book.sourceID }),
                   let runtime = try? await OfflineSourceStore.shared.runtime(for: source),
                   let info = try? await runtime.info(book.bookUrl),
-                  let dict = info as? [String: Any] else {
+                  let rawDict = info as? [String: Any] else {
                 message = "书源没有返回书籍信息"
                 return
             }
+            // 五期模块：detail 后处理（部分字段合并，空串/null 清除；失败回退原信息）。
+            let dict = await SourceModuleEngine.transformDetail(
+                info: rawDict, sourceID: book.sourceID, book: book.searchBook)
             func text(_ keys: [String]) -> String {
                 for key in keys {
                     if let value = dict[key] as? String, !value.isEmpty { return value }
@@ -253,7 +337,8 @@ struct LocalSourceBookDetailView: View {
                 lastChapter: text(["lastChapter", "latestChapterTitle"])
             )
             refresh()
-            message = "已刷新书籍信息"
+            await loadModuleSections()
+            message = SourceModuleStore.shared.lastTransformError ?? "已刷新书籍信息"
         }
     }
 

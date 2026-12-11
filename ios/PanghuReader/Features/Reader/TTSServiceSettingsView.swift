@@ -6,6 +6,7 @@ import SwiftUI
 /// 每路都有“试听”：用当前配置合成一句试听文本，播出来确认服务可用。
 struct TTSServiceSettingsView: View {
     @StateObject private var store = TTSServiceStore()
+    @ObservedObject private var sourceStore = TTSSourceStore.shared
     @State private var player: AVAudioPlayer?
     @State private var testMessage: String?
     @State private var testOK = false
@@ -22,12 +23,44 @@ struct TTSServiceSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            importedSection
             httpSection
             customSection
             mimoSection
         }
         .navigationTitle("语音服务")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    // MARK: - 导入朗读源
+
+    /// 五期：HttpTTS 兼容导入源的管理入口与选中；与下面三路并存不迁移，
+    /// 听书页引擎切到「导入朗读源」时用这里选中的那一个。
+    private var importedSection: some View {
+        Section {
+            if sourceStore.sources.isEmpty {
+                Text("还没有导入朗读源")
+                    .foregroundStyle(.secondary)
+            } else {
+                Picker("当前朗读源", selection: Binding(
+                    get: { sourceStore.selectedID ?? "" },
+                    set: { if !$0.isEmpty { sourceStore.select(id: $0) } }
+                )) {
+                    Text("未选择").tag("")
+                    ForEach(sourceStore.sources) { source in
+                        Text(source.enabled ? source.name : "\(source.name)（已停用）")
+                            .tag(source.id)
+                    }
+                }
+            }
+            NavigationLink("管理导入朗读源…") {
+                TTSSourceManageView()
+            }
+        } header: {
+            Text("导入朗读源")
+        } footer: {
+            Text("兼容开源阅读 HttpTTS：粘贴 JSON、网址或文件导入，多源管理与试听在管理页。导入内容只存本机；选中后去听书页把引擎切到「导入朗读源」。")
+        }
     }
 
     // MARK: - HttpTTS

@@ -9,7 +9,7 @@ import SwiftUI
 /// 有声书/视频（条目指向本机媒体文件，光备条目没用）、
 /// 密钥类（MiMo API Key、CustomTTS 里带 auth/key/token 的请求头）。
 struct LocalBackupPayload: Codable {
-    var version: Int = 2
+    var version: Int = 3
     var createdAt: Double
     var books: [LocalBook]
     var groups: [String]
@@ -30,6 +30,12 @@ struct LocalBackupPayload: Codable {
     var searchHistory: [String]? = nil
     /// 四期 CSS 叠加层（按 themeRaw 索引；老备份无此字段照样解）。
     var themeOverlays: [String: ReaderThemeOverlay]? = nil
+    /// 五期书源模块（.cay 全量，含启停与顺序；老备份无此字段照样解，
+    /// 缺失时恢复不动现有模块）。
+    var sourceModules: [SourceModule]? = nil
+    /// 五期导入朗读源与选中项（老备份无此字段照样解，缺失时不动现有朗读源）。
+    var ttsSources: [ImportedTTSSource]? = nil
+    var ttsSelectedSourceID: String? = nil
 }
 
 /// 听书配置快照（1.9.115）。密钥不进备份：MiMo 的 apiKey 备份时强制置空，
@@ -342,7 +348,7 @@ struct LocalBackupView: View {
                 }
                 .disabled(busy || url.trimmingCharacters(in: .whitespaces).isEmpty)
             } footer: {
-                Text("备份包含本地书（正文、进度、封面）、书源网络书书架、分组、书源文件、书签、替换规则、RSS、我的主题、听书配置、阅读设置与搜索历史；恢复会覆盖当前本地数据。")
+                Text("备份包含本地书（正文、进度、封面）、书源网络书书架、分组、书源文件、书源模块、书签、替换规则、RSS、我的主题、听书配置与朗读源、阅读设置与搜索历史；恢复会覆盖当前本地数据。")
             }
         }
         .navigationTitle("本地备份")
@@ -384,7 +390,12 @@ struct LocalBackupView: View {
                 settings: LocalBackupExtras.snapshotSettings(),
                 searchHistory: LocalBackupExtras.snapshotSearchHistory(),
                 themeOverlays: ReaderThemeOverlayStore.shared.overlays.isEmpty
-                    ? nil : ReaderThemeOverlayStore.shared.overlays
+                    ? nil : ReaderThemeOverlayStore.shared.overlays,
+                sourceModules: SourceModuleStore.shared.modules.isEmpty
+                    ? nil : SourceModuleStore.shared.modules,
+                ttsSources: TTSSourceStore.shared.sources.isEmpty
+                    ? nil : TTSSourceStore.shared.sources,
+                ttsSelectedSourceID: TTSSourceStore.shared.selectedID
             )
             let data = try JSONEncoder().encode(payload)
             try await LocalWebDAVClient.upload(
@@ -422,6 +433,13 @@ struct LocalBackupView: View {
             if let overlays = payload.themeOverlays {
                 ReaderThemeOverlayStore.shared.restore(overlays: overlays)
             }
+            if let modules = payload.sourceModules {
+                SourceModuleStore.shared.replaceAll(modules)
+            }
+            if let ttsSources = payload.ttsSources {
+                TTSSourceStore.shared.restore(
+                    sources: ttsSources, selectedID: payload.ttsSelectedSourceID)
+            }
             // 正用着的自定义主题若不在恢复后的表里，切回默认主题，别留一个指不到的 custom:<id>。
             // 放设置恢复之后：备份里的 reader.theme 若也指向缺失主题，这里一并兜底。
             if payload.customThemes != nil || payload.settings != nil {
@@ -434,6 +452,8 @@ struct LocalBackupView: View {
             var restored = "已恢复 \(payload.books.count + (payload.sourceBooks?.count ?? 0)) 本书、\(payload.sources.count) 个书源文件"
             if let themes = payload.customThemes { restored += "、\(themes.count) 个自定义主题" }
             if payload.tts != nil || payload.settings != nil { restored += "、听书与阅读设置" }
+            if let modules = payload.sourceModules { restored += "、\(modules.count) 个书源模块" }
+            if let ttsSources = payload.ttsSources { restored += "、\(ttsSources.count) 个朗读源" }
             message = restored
         } catch {
             message = error.localizedDescription
