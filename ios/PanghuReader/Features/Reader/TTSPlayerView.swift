@@ -8,7 +8,7 @@ struct TTSPlayerView: View {
     @ObservedObject private var sourceStore = TTSSourceStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appPalette) private var palette
-    @State private var newRoleName = 
+    @State private var newRoleName = ""
 
     var body: some View {
         NavigationStack {
