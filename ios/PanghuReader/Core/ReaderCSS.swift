@@ -655,7 +655,7 @@ struct ReaderCSSSheet: Equatable {
                 .trimmingCharacters(in: .whitespaces)
             parseBlock(inner, parentSelectors: parentSelectors,
                        conditions: conditions + ["supports:" + query],
-                       into: &sheet, order: &sheet, order: &order)
+                       into: &sheet, order: &order)
             return
         }
         if lower.hasPrefix("@layer") {
