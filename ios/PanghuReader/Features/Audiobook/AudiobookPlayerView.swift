@@ -118,19 +118,17 @@ struct AudiobookPlayerView: View {
         }
         .background(palette.base)
         .sheet(isPresented: $showVoiceSheet) {
-            if let book {
-                AudioVoicePickerSheet(
-                    voices: book.effectiveVoices(
-                        for: displayedEpisode(book: book)?.episode),
-                    selectedVoiceID: book.selectedVoiceID
-                ) { voiceID in
-                    showVoiceSheet = false
-                    if player.currentBook?.id == book.id {
-                        voiceNotice = player.selectVoice(voiceID: voiceID)
-                    } else {
-                        store.setSelectedVoice(bookID: book.id, voiceID: voiceID)
-                        voiceNotice = nil
-                    }
+            AudioVoicePickerSheet(
+                voices: book.effectiveVoices(
+                    for: displayedEpisode(book: book)?.episode),
+                selectedVoiceID: book.selectedVoiceID
+            ) { voiceID in
+                showVoiceSheet = false
+                if player.currentBook?.id == book.id {
+                    voiceNotice = player.selectVoice(voiceID: voiceID)
+                } else {
+                    store.setSelectedVoice(bookID: book.id, voiceID: voiceID)
+                    voiceNotice = nil
                 }
             }
         }
