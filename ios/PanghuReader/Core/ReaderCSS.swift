@@ -1213,8 +1213,7 @@ struct ReaderCSSSheet: Equatable {
                 return value
             }
             let inner = String(value[value.index(
-                found.range.lowerBound, offsetBy: found.name.count + 1)
-                ..<found.close])
+                found.range.lowerBound, offsetBy: found.name.count + 1) ..< found.close])
             var replacement: String?
             var consumedEnd = found.close
             switch found.name {
