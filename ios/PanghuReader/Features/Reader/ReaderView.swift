@@ -6369,9 +6369,10 @@ struct ReaderView: View {
         currentBook: Book
     ) async {
         let identity = provider.commentCacheIdentity
+        // 照孤岛抄：整章每段面板首页都预取进永久缓存，点任意气泡秒开，
+        // 不只预取 Top-3 段。按评论数从多到少拉，热门段先就绪。
         let targets = DpMarker.normalized(markers)
             .sorted { $0.count > $1.count }
-            .prefix(3)
         var missing: [DpMarker] = []
         for marker in targets {
             let cached = await ReaderCache.loadDpPanelAsync(
