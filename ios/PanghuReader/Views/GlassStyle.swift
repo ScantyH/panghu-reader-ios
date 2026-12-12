@@ -91,10 +91,10 @@ struct PanghuGlassBackground: View {
     var body: some View {
         if #available(iOS 26.0, *) {
             Rectangle().fill(.clear)
-                .glassEffect(.regular, in: .rect(cornerRadius: 0))
+                .glassEffect(.clear, in: .rect(cornerRadius: 0))
                 .ignoresSafeArea()
         } else {
-            Rectangle().fill(.ultraThinMaterial)
+            Rectangle().fill(.thinMaterial)
                 .ignoresSafeArea()
         }
     }
