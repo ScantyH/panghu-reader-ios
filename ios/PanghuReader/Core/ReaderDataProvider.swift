@@ -373,7 +373,25 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         guard dpPageURL(panelURL: url, theme: "light", background: "") != nil else {
             return DpPanelResult(limit: limit, unavailableReason: "unsupported")
         }
-        // 后端模式的段评只走面板 HTML 解析（与本地模式同款）。
+        // 1.9.153：后端原生面板优先——后端用书源 qget() 带签名直拉
+        // /qddp/api 返回结构化评论，原生液态玻璃面板渲染并进缓存；
+        // 手机直拉面板 HTML 解析不出 __QD_BOOT__ 时会退成网页版
+        // （米色不透明、每次重拉），只留作后端失败时的兜底。
+        if let native = try? await client.paragraphCommentPanel(
+            book: book, index: index, paragraph: paragraph,
+            offset: offset, limit: limit, tab: tab, sort: sort
+        ), !native.comments.isEmpty {
+            return DpPanelResult(
+                comments: native.comments,
+                total: max(native.total, native.comments.count),
+                offset: offset,
+                limit: limit,
+                hasMore: native.hasMore,
+                panelURL: url,
+                counts: native.counts
+            )
+        }
+        // 后端原生拿不到时回退面板 HTML 解析（与本地模式同款）。
         if let parsed = await localPanelComments(
             index: index, paragraph: paragraph, url: url,
             forceRefresh: forceRefresh, priority: priority
