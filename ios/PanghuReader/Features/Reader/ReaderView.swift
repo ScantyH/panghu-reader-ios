@@ -1829,6 +1829,11 @@ struct ReaderView: View {
                         guard chapters.indices.contains(target), boundaryLoadTarget == nil else { return }
                         boundaryLoadTarget = target
                         Task {
+                            // 边界转圈 8 秒兜底清除，不常驻底部。
+                            Task {
+                                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                                if boundaryLoadTarget == target { boundaryLoadTarget = nil }
+                            }
                             let fromIndex = index
                             await loadChapter(target, startAtEnd: !forward)
                             boundaryLoadTarget = nil
@@ -5135,12 +5140,12 @@ struct ReaderView: View {
     /// 接口不收，单独走逐段拉。
     private func fetchHotFirstsBatch(markers rawMarkers: [DpMarker], chapter: Int, provider: any ReaderDataProvider, priority: CommentFetchPriority = .current) async -> HotFirstsResult {
         let markers = DpMarker.normalized(rawMarkers)
-        guard provider.kind == .server else {
-            return await fetchHotFirsts(
-                markers: markers, chapter: chapter, provider: provider, limit: 1,
-                stopWhenChapterChanges: false, priority: priority
-            )
-        }
+        // 照孤岛抄：热评每段直拉面板首条并行取，不走后端整章批量
+        // 串行链；后端只在直拉单段内部兜底。
+        return await fetchHotFirsts(
+            markers: markers, chapter: chapter, provider: provider, limit: 1,
+            stopWhenChapterChanges: false, priority: priority
+        )
         let batchable = markers.filter { $0.paragraph >= 0 }
         let others = markers.filter { $0.paragraph < 0 }
         var collected: [ParagraphDiscussion] = []
