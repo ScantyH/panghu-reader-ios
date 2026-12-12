@@ -2146,6 +2146,8 @@ struct ReaderView: View {
                     openDpPanel(discussion.marker)
                 }
                 .padding(.top, 2)
+                // 1.9.157：抵消一份段距，卡下方只留行距量级留空。
+                .padding(.bottom, -max(0, fontSize * paragraphSpacing) + fontSize * 0.25)
                 .opacity(isCommentRevealed(offset) ? 1 : 0)
                 .scaleEffect(isCommentRevealed(offset) ? 1 : 0.98)
                 .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
@@ -2412,7 +2414,10 @@ struct ReaderView: View {
     /// cover/fold/vertical/ripple/fade/none 全覆盖）；关 seamless
     /// 回退旧边界挂起换章。
     private var pagedSeamlessActive: Bool {
-        seamlessReading && turnMode != "scroll"
+        // 1.9.157：分页跨章落点定死——不用邻章页流，章末往后翻必落
+        // 下一章第 1 页，章首往回翻必落上一章最后一页（本章说页），
+        // 走 boundary 加载通道。滚动无缝流不受影响。
+        false
     }
 
     /// 邻章材料驻留条件（三期泛化）：滚动流与分页页流共用同一份
@@ -6273,6 +6278,17 @@ struct ReaderView: View {
             provider: provider
         )
         if Task.isCancelled { return }
+        // 4.5) 头像预取进永久缓存：热评 + 本章说 Top-3 头像随预加载
+        // 一起下，翻到那章直接出图，不再现拉灰占位。
+        var avatarComments: [DpComment] = hot.discussions.compactMap(\.hot)
+        avatarComments.append(contentsOf: top3Items(discussions: hot.discussions).map(\.comment))
+        let avatarURLs = avatarComments.compactMap { comment -> URL? in
+            guard !comment.avatar.isEmpty else { return nil }
+            return provider.mediaURL(comment.avatar)
+        }
+        if !avatarURLs.isEmpty {
+            AvatarImageStore.shared.prefetch(urls: avatarURLs) {}
+        }
         // 5) 面板首页预取（Top-3 段）。
         await preloadCommentPanels(
             chapter: target, markers: markers,
