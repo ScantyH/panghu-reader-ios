@@ -639,8 +639,10 @@ enum ReaderCache {
 
     /// 本地书源的原始正文（含段评 `<img>` 等标记）。统一阅读器展示的是清洗后的正文，
     /// 但段评定位、图片地址仍需要原始内容，单独存一份避免被清洗后的缓存覆盖。
-    /// key 与 payload 都带来源身份和版本，切源/切线路后旧 raw 不再命中。
+    /// key 与 payload 都带来源身份和版本；切源后旧 raw 不命中，
+    /// 切线/换地址按别名表认领（见 loadRawChapter）。
     static func saveRawChapter(bookUrl: String, index: Int, raw: String, identity: String) {
+        registerIdentityAlias(identity)
         let savedAt = Date().timeIntervalSince1970
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)
@@ -663,23 +665,85 @@ enum ReaderCache {
     }
 
     static func loadRawChapter(bookUrl: String, index: Int, identity: String) -> String? {
+        // 迁移写捕获读开始时的代次：读期间发生清理（bump）时迁移写
+        // 失效，不在删除后复活旧 raw。
+        let scope = generationScope(bookUrl: bookUrl, identity: identity)
+        let generation = generationStore.current(scope)
         let key = rawKey(bookUrl: bookUrl, index: index, identity: identity)
-        if let box = memoryCache.object(forKey: key as NSString) as? StringBox { return box.value }
-        let target = file([commentCacheVersion, identity, bookUrl, "raw", String(index)])
+        if let box = memoryCache.object(forKey: key as NSString) as? StringBox {
+            registerIdentityAlias(identity)
+            return box.value
+        }
+        if let hit = readRawChapterFile(bookUrl: bookUrl, index: index,
+                                        storedIdentity: identity) {
+            registerIdentityAlias(identity)
+            rememberKey(key, cost: hit.raw.utf8.count, object: StringBox(hit.raw))
+            return hit.raw
+        }
+        // 别名认领：切线/换地址后严格 identity 未命中，按同书源旧
+        // identity 逐个试读内存/文件（文件名 hash 与内存键都按旧
+        // identity 构造），命中作种子并迁移一份到新 identity。
+        for alias in identityAliases(for: identity) {
+            let aliasKey = rawKey(bookUrl: bookUrl, index: index, identity: alias)
+            let hit: (raw: String, savedAt: TimeInterval)?
+            if let box = memoryCache.object(forKey: aliasKey as NSString) as? StringBox {
+                hit = (box.value, Date().timeIntervalSince1970)
+            } else {
+                hit = readRawChapterFile(bookUrl: bookUrl, index: index,
+                                         storedIdentity: alias)
+            }
+            guard let hit else { continue }
+            registerIdentityAlias(identity)
+            rememberKey(key, cost: hit.raw.utf8.count, object: StringBox(hit.raw))
+            migrateRawChapterFile(bookUrl: bookUrl, index: index, raw: hit.raw,
+                                  identity: identity, savedAt: hit.savedAt,
+                                  generation: generation)
+            return hit.raw
+        }
+        return nil
+    }
+
+    /// 按存储 identity 读 raw 文件并校验 payload（bookUrl/identity/
+    /// 版本/TTL）；过期删该 identity 的文件并返回 nil。
+    private static func readRawChapterFile(bookUrl: String, index: Int,
+                                           storedIdentity: String)
+        -> (raw: String, savedAt: TimeInterval)? {
+        let target = file([commentCacheVersion, storedIdentity, bookUrl, "raw", String(index)])
         guard let data = try? Data(contentsOf: target),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["bookUrl"] as? String == bookUrl,
-              object["identity"] as? String == identity,
+              object["identity"] as? String == storedIdentity,
               object["version"] as? String == commentCacheVersion,
               let raw = object["raw"] as? String else { return nil }
         let savedAt = object["savedAt"] as? TimeInterval ?? 0
         guard savedAt > 0, Date().timeIntervalSince1970 - savedAt < rawChapterTTL else {
-            forgetKey(key)
+            forgetKey(rawKey(bookUrl: bookUrl, index: index, identity: storedIdentity))
             ioQueue.async { try? FileManager.default.removeItem(at: target) }
             return nil
         }
-        rememberKey(key, cost: raw.utf8.count, object: StringBox(raw))
-        return raw
+        return (raw, savedAt)
+    }
+
+    /// 别名命中迁移：按新 identity 写一份 raw 文件（形状与
+    /// saveRawChapter 一致，savedAt 保留原值不续期），代次守卫防复活。
+    private static func migrateRawChapterFile(bookUrl: String, index: Int, raw: String,
+                                              identity: String, savedAt: TimeInterval,
+                                              generation: Int) {
+        let scope = generationScope(bookUrl: bookUrl, identity: identity)
+        ioQueue.async {
+            guard generationStore.isCurrent(generation, scope: scope) else { return }
+            ensureFolder()
+            let target = file([commentCacheVersion, identity, bookUrl, "raw", String(index)])
+            let oldSize = fileSize(at: target)
+            let payload: [String: Any] = [
+                "bookUrl": bookUrl, "raw": raw, "identity": identity,
+                "version": commentCacheVersion, "savedAt": savedAt,
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+            try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
+            AppCache.enforceLimitIfNeeded()
+        }
     }
 
     static func loadChapter(bookUrl: String, index: Int, convert: String = "") -> (title: String, text: String)? {
@@ -746,6 +810,7 @@ enum ReaderCache {
     /// key/payload 带来源身份与算法版本，本地/后端/切源后互不串味。
     static func saveDP(bookUrl: String, index: Int, markers rawMarkers: [DpMarker],
                        cards rawCards: [DpCard], identity: String) {
+        registerIdentityAlias(identity)
         let newMarkers = DpMarker.normalized(rawMarkers)
         let newCards = DpCard.normalized(rawCards)
         let existing = loadDP(bookUrl: bookUrl, index: index, identity: identity)
@@ -790,35 +855,197 @@ enum ReaderCache {
         }
     }
 
+    // MARK: - identity 别名表（切线/换地址后按章认领）
+    //
+    // 孤岛口径：评论认领只看「同书源 + bookUrl + 章」，服务器地址/
+    // 线路只是 identity 字符串里的易变段，不该让 panel/raw/dp/
+    // discussions 整章重拉。identity 字符串本身保留兼容（文件名
+    // hash、内存键、payload 都照旧带完整 identity，旧文件仍可读），
+    // 另加一张持久化别名表：canonical（sameCommentSource 等价键）
+    // -> 见过的完整 identity 列表（最近在前）。写入时登记，严格
+    // identity 未命中时按别名逐个试读旧 identity 的内存/文件，
+    // 命中作种子上屏并迁移一份到新 identity，下次严格命中。
+    // 别名表损坏/丢失时降级为严格匹配（与旧行为一致），不崩不串源：
+    // 试读仍校验 payload 的 bookUrl 与存储 identity，且别名必须与
+    // 当前 identity 同 canonical（换书源永不认领）。
+
     /// 1.9.167 阶段1：identity 只把「同书源」与「换书源」分开。
     /// 服务器地址/线路变化不算换源：旧 ChapterPack 评论可按章作种子展示，
     /// 后台按新 identity 刷新合并；书源 origin/sourceID 变了才不认领，
     /// 避免切源后串旧源评论。展示认领看 (bookUrl,index)，identity 管刷新。
     static func sameCommentSource(_ lhs: String?, _ rhs: String) -> Bool {
-        guard let lhs, !lhs.isEmpty else { return false }
+        guard let lhs, !lhs.isEmpty, !rhs.isEmpty else { return false }
         if lhs == rhs { return true }
-        let a = lhs.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-        let b = rhs.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-        guard a.first == b.first else { return false }
-        if a.first == "server", a.count >= 4, b.count >= 4 {
-            return a[2] == b[2] && a[3] == b[3]
+        guard let a = commentSourceCanonicalKey(lhs),
+              let b = commentSourceCanonicalKey(rhs) else { return false }
+        return a == b
+    }
+
+    /// sameCommentSource 的等价键：剥掉易变段（后端地址/线路），
+    /// 只留同书源判定段。server|<地址>|<origin>|<bookUrl>|<线路>
+    /// -> server|<origin>|<bookUrl>；local-source|<sourceID>|
+    /// <bookSourceUrl>|<线路>|<bookUrl> -> local-source|<sourceID>|
+    /// <bookSourceUrl>|<bookUrl>。未知格式返回 nil：只认严格相等，
+    /// 不进别名表（降级严格匹配，宁可重拉不串源）。
+    static func commentSourceCanonicalKey(_ identity: String) -> String? {
+        let parts = identity.split(separator: "|", omittingEmptySubsequences: false)
+            .map(String.init)
+        if parts.first == "server", parts.count >= 4 {
+            return "server|\(parts[2])|\(parts[3])"
         }
-        if a.first == "local-source", a.count >= 5, b.count >= 5 {
-            return a[1] == b[1] && a[2] == b[2] && a[4] == b[4]
+        if parts.first == "local-source", parts.count >= 5 {
+            return "local-source|\(parts[1])|\(parts[2])|\(parts[4])"
         }
-        return false
+        return nil
+    }
+
+    /// 别名表存储：Caches/ReaderCache/.identity-aliases.json（隐藏名，
+    /// 与章计数索引同口径：files()/用量统计跳过，clear() 删目录时
+    /// 一并消失）。锁保护内存副本，登记时同步落盘（小文件、仅新
+    /// identity 或顺序变化时写）；读损坏降级空表 = 严格匹配。
+    private final class IdentityAliasStore: @unchecked Sendable {
+        private let lock = NSLock()
+        /// nil = 还没从盘上加载。
+        private var map: [String: [String]]?
+        private static let maxAliasesPerSource = 8
+        private static let maxSources = 512
+
+        private var fileURL: URL {
+            let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory())
+            // 与 ReaderCache.root 同目录（folderName = "ReaderCache"）。
+            return base.appendingPathComponent("ReaderCache", isDirectory: true)
+                .appendingPathComponent(".identity-aliases.json")
+        }
+
+        /// 锁内加载并校验：canonical 与 identity 对不上的条目丢弃，
+        /// 解码失败返回空表（降级严格匹配，旧文件本身不受影响）。
+        private func loadLocked() -> [String: [String]] {
+            if let map { return map }
+            var cleaned: [String: [String]] = [:]
+            if let data = try? Data(contentsOf: fileURL),
+               let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) {
+                for (canonical, identities) in decoded {
+                    var seen = Set<String>()
+                    let valid = identities.filter {
+                        ReaderCache.commentSourceCanonicalKey($0) == canonical
+                            && seen.insert($0).inserted
+                    }
+                    if !valid.isEmpty {
+                        cleaned[canonical] = Array(valid.prefix(Self.maxAliasesPerSource))
+                    }
+                }
+            }
+            map = cleaned
+            return cleaned
+        }
+
+        private func persistLocked() {
+            guard let map else { return }
+            let url = fileURL
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let data = try? encoder.encode(map) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+
+        func register(_ identity: String) {
+            guard let canonical = ReaderCache.commentSourceCanonicalKey(identity) else { return }
+            lock.lock()
+            defer { lock.unlock() }
+            var current = loadLocked()
+            var list = current[canonical] ?? []
+            if list.first == identity { return }
+            list.removeAll { $0 == identity }
+            list.insert(identity, at: 0)
+            if current[canonical] == nil, current.count >= Self.maxSources,
+               let victim = current.keys.first {
+                current.removeValue(forKey: victim)
+            }
+            current[canonical] = Array(list.prefix(Self.maxAliasesPerSource))
+            map = current
+            persistLocked()
+        }
+
+        /// 确保已登记但不重排：章包旧 identity 每次命中都登记时用，
+        /// 已在表中直接返回，避免反复落盘把旧 identity 顶到最前。
+        func ensureRegistered(_ identity: String) {
+            guard let canonical = ReaderCache.commentSourceCanonicalKey(identity) else { return }
+            lock.lock()
+            defer { lock.unlock() }
+            var current = loadLocked()
+            var list = current[canonical] ?? []
+            guard !list.contains(identity) else { return }
+            list.append(identity)
+            if current[canonical] == nil, current.count >= Self.maxSources,
+               let victim = current.keys.first {
+                current.removeValue(forKey: victim)
+            }
+            current[canonical] = Array(list.prefix(Self.maxAliasesPerSource))
+            map = current
+            persistLocked()
+        }
+
+        /// 同 canonical 的其它 identity（最近在前），不含自己。
+        func aliases(for identity: String) -> [String] {
+            guard let canonical = ReaderCache.commentSourceCanonicalKey(identity) else { return [] }
+            lock.lock()
+            defer { lock.unlock() }
+            return (loadLocked()[canonical] ?? []).filter { $0 != identity }
+        }
+
+        func removeAll() {
+            lock.lock()
+            defer { lock.unlock() }
+            map = [:]
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+
+        /// 清某本书缓存时摘掉它的别名（canonical 末段即 bookUrl）。
+        func remove(bookUrl: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            var current = loadLocked()
+            let doomed = current.keys.filter { $0.hasSuffix("|\(bookUrl)") }
+            guard !doomed.isEmpty else { return }
+            for key in doomed { current.removeValue(forKey: key) }
+            map = current
+            persistLocked()
+        }
+    }
+    private static let identityAliasStore = IdentityAliasStore()
+
+    private static func registerIdentityAlias(_ identity: String) {
+        identityAliasStore.register(identity)
+    }
+
+    private static func ensureIdentityAliasRegistered(_ identity: String) {
+        identityAliasStore.ensureRegistered(identity)
+    }
+
+    /// 当前 identity 的别名（同书源、不同地址/线路的旧 identity）。
+    private static func identityAliases(for identity: String) -> [String] {
+        identityAliasStore.aliases(for: identity)
     }
 
     static func loadDP(bookUrl: String, index: Int, identity: String) -> DPCacheEntry? {
+        let scope = generationScope(bookUrl: bookUrl, identity: identity)
+        let generation = generationStore.current(scope)
         let key = dpKey(bookUrl: bookUrl, index: index, identity: identity)
         if let box = memoryCache.object(forKey: key as NSString) as? DPBox,
            box.entry.identity == identity {
+            registerIdentityAlias(identity)
             return box.entry
         }
         // 阶段 C：先查章包。阶段1：同书源换地址/线路也认领作种子，
         // 不再因 identity 字符串变化整章无气泡。
         if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
            sameCommentSource(pack.identity, identity), let dpSavedAt = pack.dpSavedAt {
+            if let packIdentity = pack.identity { ensureIdentityAliasRegistered(packIdentity) }
+            registerIdentityAlias(identity)
             let entry = DPCacheEntry(
                 markers: DpMarker.normalized(pack.markers ?? []),
                 cards: DpCard.normalized(pack.dpCards),
@@ -829,52 +1056,133 @@ enum ReaderCache {
                         object: DPBox(entry))
             return entry
         }
-        let target = file([commentCacheVersion, identity, bookUrl, "dp", String(index)])
+        if let entry = readDPFile(bookUrl: bookUrl, index: index,
+                                  storedIdentity: identity) {
+            registerIdentityAlias(identity)
+            rememberKey(key, cost: entry.markers.count * 64 + entry.cards.count * 256,
+                        object: DPBox(entry))
+            migrateDPEntryToPack(entry, bookUrl: bookUrl, index: index)
+            return entry
+        }
+        // 别名认领：旧文件层按同书源旧 identity 逐个试读（内存键与
+        // 文件名 hash 都按旧 identity 构造），命中作种子并迁移到
+        // 新 identity（章包 + 旧格式文件各一份）。
+        for alias in identityAliases(for: identity) {
+            let aliasKey = dpKey(bookUrl: bookUrl, index: index, identity: alias)
+            let stored: DPCacheEntry?
+            if let box = memoryCache.object(forKey: aliasKey as NSString) as? DPBox,
+               box.entry.identity == alias {
+                stored = box.entry
+            } else {
+                stored = readDPFile(bookUrl: bookUrl, index: index,
+                                    storedIdentity: alias)
+            }
+            guard let stored else { continue }
+            let entry = DPCacheEntry(markers: stored.markers, cards: stored.cards,
+                                     savedAt: stored.savedAt, identity: identity)
+            registerIdentityAlias(identity)
+            rememberKey(key, cost: entry.markers.count * 64 + entry.cards.count * 256,
+                        object: DPBox(entry))
+            migrateDPEntryToPack(entry, bookUrl: bookUrl, index: index)
+            writeDPFile(entry, bookUrl: bookUrl, index: index, generation: generation)
+            return entry
+        }
+        return nil
+    }
+
+    /// 按存储 identity 读 DP 旧文件并校验 payload；条目 identity
+    /// 为存储 identity，认领方负责改写为当前 identity 作种子。
+    private static func readDPFile(bookUrl: String, index: Int,
+                                   storedIdentity: String) -> DPCacheEntry? {
+        let target = file([commentCacheVersion, storedIdentity, bookUrl, "dp", String(index)])
         guard let data = try? Data(contentsOf: target),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["bookUrl"] as? String == bookUrl,
-              object["identity"] as? String == identity,
+              object["identity"] as? String == storedIdentity,
               object["version"] as? String == commentCacheVersion else { return nil }
         let markerData = try? JSONSerialization.data(withJSONObject: object["markers"] ?? [])
         let cardData = try? JSONSerialization.data(withJSONObject: object["cards"] ?? [])
         let markers = markerData.flatMap { try? JSONDecoder().decode([DpMarker].self, from: $0) } ?? []
         let cards = cardData.flatMap { try? JSONDecoder().decode([DpCard].self, from: $0) } ?? []
-        let savedAt = object["savedAt"] as? TimeInterval ?? 0
-        let entry = DPCacheEntry(
+        return DPCacheEntry(
             markers: DpMarker.normalized(markers),
             cards: DpCard.normalized(cards),
-            savedAt: savedAt,
-            identity: identity
+            savedAt: object["savedAt"] as? TimeInterval ?? 0,
+            identity: storedIdentity
         )
-        rememberKey(key, cost: entry.markers.count * 64 + entry.cards.count * 256,
-                    object: DPBox(entry))
-        // 旧格式兼容迁移：读到旧文件顺手写包（空条目也迁，保留
-        // dpEmptyTTL 语义）；包内已有同 identity 更新段评时不回退。
+    }
+
+    /// DP 条目迁移入章包：剥离口径统一 sameCommentSource——同书源
+    /// 换地址/线路不剥已有热评，换书源才剥；包内同书源已有更新
+    /// 段评时不回退。
+    private static func migrateDPEntryToPack(_ entry: DPCacheEntry,
+                                             bookUrl: String, index: Int) {
         updatePack(bookUrl: bookUrl, index: index, seedFromDisk: false) { pack in
-            if pack.identity == identity, (pack.dpSavedAt ?? 0) > savedAt { return }
-            if pack.identity != identity { stripPackDiscussions(&pack) }
-            pack.identity = identity
+            if sameCommentSource(pack.identity, entry.identity),
+               (pack.dpSavedAt ?? 0) > entry.savedAt { return }
+            if !sameCommentSource(pack.identity, entry.identity) {
+                stripPackDiscussions(&pack)
+            }
+            pack.identity = entry.identity
             pack.markers = entry.markers
             pack.cards = entry.cards.map {
                 ChapterPackCard(paragraph: $0.paragraph, src: $0.src, alt: $0.alt)
             }
-            pack.dpSavedAt = savedAt
+            pack.dpSavedAt = entry.savedAt
         }
-        return entry
+    }
+
+    /// 别名命中迁移写 DP 旧格式文件（形状与 saveDP 一致，savedAt
+    /// 保留原值），代次守卫防清理后复活。
+    private static func writeDPFile(_ entry: DPCacheEntry, bookUrl: String,
+                                    index: Int, generation: Int) {
+        let scope = generationScope(bookUrl: bookUrl, identity: entry.identity)
+        ioQueue.async {
+            guard generationStore.isCurrent(generation, scope: scope) else { return }
+            ensureFolder()
+            let payload: [String: Any] = [
+                "bookUrl": bookUrl,
+                "identity": entry.identity,
+                "version": commentCacheVersion,
+                "savedAt": entry.savedAt,
+                "markers": entry.markers.map {
+                    ["paragraph": $0.paragraph, "count": $0.count, "url": $0.url ?? ""]
+                },
+                "cards": entry.cards.map {
+                    ["paragraph": $0.paragraph, "src": $0.src, "alt": $0.alt]
+                },
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+            let target = file([commentCacheVersion, entry.identity, bookUrl, "dp", String(index)])
+            let oldSize = fileSize(at: target)
+            try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
+            AppCache.enforceLimitIfNeeded()
+        }
     }
 
     static func clearDP(bookUrl: String, index: Int, identity: String) {
-        generationStore.bump(generationScope(bookUrl: bookUrl, identity: identity))
-        forgetKey(dpKey(bookUrl: bookUrl, index: index, identity: identity))
-        // 阶段 C：同步剥包内段评（identity 不符的包不动）。
-        updatePack(bookUrl: bookUrl, index: index) { pack in
-            if pack.identity == identity { stripPackDP(&pack) }
+        // 清理口径与认领口径一致（同书源+bookUrl+章）：别名 identity
+        // 的内存/文件一并清，否则清完又被别名认领复活。
+        let identities = [identity] + identityAliases(for: identity)
+        for alias in identities {
+            generationStore.bump(generationScope(bookUrl: bookUrl, identity: alias))
+            forgetKey(dpKey(bookUrl: bookUrl, index: index, identity: alias))
         }
-        let target = file([commentCacheVersion, identity, bookUrl, "dp", String(index)])
+        // 阶段 C：同步剥包内段评（同书源的包都剥，换书源的包不动）。
+        updatePack(bookUrl: bookUrl, index: index) { pack in
+            if sameCommentSource(pack.identity, identity) { stripPackDP(&pack) }
+        }
+        let targets = identities.map {
+            file([commentCacheVersion, $0, bookUrl, "dp", String(index)])
+        }
         ioQueue.async {
-            let size = fileSize(at: target)
-            try? FileManager.default.removeItem(at: target)
-            if size > 0 { AppCache.noteReaderBytesChanged(by: -size) }
+            var removedBytes: Int64 = 0
+            for target in targets {
+                removedBytes += fileSize(at: target)
+                try? FileManager.default.removeItem(at: target)
+            }
+            if removedBytes > 0 { AppCache.noteReaderBytesChanged(by: -removedBytes) }
         }
     }
 
@@ -885,12 +1193,15 @@ enum ReaderCache {
         forgetKey(chapterKey(bookUrl: bookUrl, index: index))
         forgetKey(chapterKey(bookUrl: bookUrl, index: index, convert: "tw"))
         forgetKey(chapterKey(bookUrl: bookUrl, index: index, convert: "cn"))
-        if !identity.isEmpty {
-            generationStore.bump(generationScope(bookUrl: bookUrl, identity: identity))
-            forgetKey(rawKey(bookUrl: bookUrl, index: index, identity: identity))
-            forgetKey(dpKey(bookUrl: bookUrl, index: index, identity: identity))
-            forgetKey(discussionsKey(bookUrl: bookUrl, index: index, identity: identity))
-            forgetKeys(withPrefix: "panel|\(commentCacheVersion)|\(identity)|\(bookUrl)|\(index)|")
+        // 同书源别名 identity 一并清（认领口径一致，防清后复活）。
+        let commentIdentities = identity.isEmpty
+            ? [] : [identity] + identityAliases(for: identity)
+        for alias in commentIdentities {
+            generationStore.bump(generationScope(bookUrl: bookUrl, identity: alias))
+            forgetKey(rawKey(bookUrl: bookUrl, index: index, identity: alias))
+            forgetKey(dpKey(bookUrl: bookUrl, index: index, identity: alias))
+            forgetKey(discussionsKey(bookUrl: bookUrl, index: index, identity: alias))
+            forgetKeys(withPrefix: "panel|\(commentCacheVersion)|\(alias)|\(bookUrl)|\(index)|")
         }
         // 阶段 C：同步剥章包——正文恒剥（与旧文件口径一致）；评论只在
         // identity 给出且匹配时剥，包变空由 updatePack 删盘。
@@ -899,7 +1210,7 @@ enum ReaderCache {
             pack.text = nil
             pack.convert = ""
             pack.chapterSavedAt = nil
-            if !identity.isEmpty && pack.identity == identity {
+            if !identity.isEmpty && sameCommentSource(pack.identity, identity) {
                 stripPackComments(&pack)
             }
         }
@@ -908,10 +1219,10 @@ enum ReaderCache {
         let chapterTwTarget = file([bookUrl, "chapter", suffix, "tw"])
         let chapterCnTarget = file([bookUrl, "chapter", suffix, "cn"])
         var targets = [chapterTarget, chapterTwTarget, chapterCnTarget]
-        if !identity.isEmpty {
-            targets.append(file([commentCacheVersion, identity, bookUrl, "raw", suffix]))
-            targets.append(file([commentCacheVersion, identity, bookUrl, "dp", suffix]))
-            targets.append(file([commentCacheVersion, identity, bookUrl, "comments", suffix]))
+        for alias in commentIdentities {
+            targets.append(file([commentCacheVersion, alias, bookUrl, "raw", suffix]))
+            targets.append(file([commentCacheVersion, alias, bookUrl, "dp", suffix]))
+            targets.append(file([commentCacheVersion, alias, bookUrl, "comments", suffix]))
         }
         ioQueue.async {
             let hadChapter = FileManager.default.fileExists(atPath: chapterTarget.path)
@@ -928,19 +1239,25 @@ enum ReaderCache {
         }
     }
 
-    /// 切源/切线路后清掉整本书的 DP、discussions、panel 与 raw 评论缓存。
+    /// 切源后清掉整本书的 DP、discussions、panel 与 raw 评论缓存
+    /// （同书源各线路别名一并清；切线/换地址不走这里、靠别名认领）。
     /// 先 bump 代次阻止旧异步写复活，再清内存；磁盘删除进同一串行队列，
     /// 排在清理前已开始的写之后，最终状态一定是已删除。
     static func clearAllCommentCaches(bookUrl: String, identity: String) {
-        generationStore.bump(generationScope(bookUrl: bookUrl, identity: identity))
-        forgetKeys(withPrefix: "dp|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
-        forgetKeys(withPrefix: "comments|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
-        forgetKeys(withPrefix: "panel|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
-        forgetKeys(withPrefix: "raw|\(commentCacheVersion)|\(identity)|\(bookUrl)|")
+        // 同书源别名 identity（不同地址/线路）一并清：切源时旧源
+        // 各线路缓存全清，认领口径下不留复活入口；新源 canonical
+        // 不同，不受影响。
+        for alias in [identity] + identityAliases(for: identity) {
+            generationStore.bump(generationScope(bookUrl: bookUrl, identity: alias))
+            forgetKeys(withPrefix: "dp|\(commentCacheVersion)|\(alias)|\(bookUrl)|")
+            forgetKeys(withPrefix: "comments|\(commentCacheVersion)|\(alias)|\(bookUrl)|")
+            forgetKeys(withPrefix: "panel|\(commentCacheVersion)|\(alias)|\(bookUrl)|")
+            forgetKeys(withPrefix: "raw|\(commentCacheVersion)|\(alias)|\(bookUrl)|")
+        }
         // 阶段 C：LRU 里该书该 identity 的包同步剥评论字段并落盘；
         // 不在 LRU 的包文件由 io 队列扫盘剥（保序在先前包写之后）。
         let stripped = packStore.updateMatching(
-            { $0.bookUrl == bookUrl && $0.identity == identity },
+            { $0.bookUrl == bookUrl && sameCommentSource($0.identity, identity) },
             { stripPackComments(&$0) }
         )
         for (key, pack) in stripped {
@@ -969,7 +1286,7 @@ enum ReaderCache {
         for url in names where url.pathExtension == "json" {
             guard let data = try? Data(contentsOf: url),
                   var pack = try? JSONDecoder().decode(ChapterPack.self, from: data),
-                  pack.bookUrl == bookUrl, pack.identity == identity,
+                  pack.bookUrl == bookUrl, sameCommentSource(pack.identity, identity),
                   packStore.get(packKey(bookUrl: pack.bookUrl, index: pack.index)) == nil
             else { continue }
             stripPackComments(&pack)
@@ -1001,7 +1318,7 @@ enum ReaderCache {
             guard let data = try? Data(contentsOf: url),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   object["bookUrl"] as? String == bookUrl,
-                  object["identity"] as? String == identity,
+                  sameCommentSource(object["identity"] as? String, identity),
                   object["version"] as? String == commentCacheVersion else { continue }
             // index 非 nil 时只删该章面板；DP/discussions/raw 已按确定文件名删，
             // 这里主要补面板这类文件名含 tab/sort/URL 的条目。
@@ -1033,6 +1350,7 @@ enum ReaderCache {
                                 discussions rawDiscussions: [ParagraphDiscussion],
                                 identity: String, markerFingerprint: String,
                                 complete: Bool, failedParagraphs: [Int] = []) {
+        registerIdentityAlias(identity)
         let newDiscussions = ParagraphDiscussion.normalized(rawDiscussions)
         let existing = loadDiscussions(bookUrl: bookUrl, index: index, identity: identity)
         if newDiscussions.isEmpty, let existing, !existing.discussions.isEmpty {
@@ -1089,15 +1407,20 @@ enum ReaderCache {
     }
 
     static func loadDiscussions(bookUrl: String, index: Int, identity: String) -> DiscussionsCacheEntry? {
+        let scope = generationScope(bookUrl: bookUrl, identity: identity)
+        let generation = generationStore.current(scope)
         let key = discussionsKey(bookUrl: bookUrl, index: index, identity: identity)
         if let box = memoryCache.object(forKey: key as NSString) as? DiscussionsBox,
            box.entry.identity == identity {
+            registerIdentityAlias(identity)
             return box.entry
         }
         // 阶段 C：先查章包。阶段1同上：同书源换地址/线路认领种子。
         if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
            sameCommentSource(pack.identity, identity), let discussionsSavedAt = pack.discussionsSavedAt,
            let fingerprint = pack.markerFingerprint {
+            if let packIdentity = pack.identity { ensureIdentityAliasRegistered(packIdentity) }
+            registerIdentityAlias(identity)
             let entry = DiscussionsCacheEntry(
                 discussions: ParagraphDiscussion.normalized(pack.discussions ?? []),
                 savedAt: discussionsSavedAt,
@@ -1110,36 +1433,106 @@ enum ReaderCache {
                         object: DiscussionsBox(entry))
             return entry
         }
-        let target = file([commentCacheVersion, identity, bookUrl, "comments", String(index)])
+        if let entry = readDiscussionsFile(bookUrl: bookUrl, index: index,
+                                           storedIdentity: identity) {
+            registerIdentityAlias(identity)
+            rememberKey(key, cost: entry.discussions.count * 512,
+                        object: DiscussionsBox(entry))
+            migrateDiscussionsEntryToPack(entry, bookUrl: bookUrl, index: index)
+            return entry
+        }
+        // 别名认领：旧文件层按同书源旧 identity 逐个试读，命中作
+        // 种子并迁移到新 identity（章包 + 旧格式文件各一份）。
+        for alias in identityAliases(for: identity) {
+            let aliasKey = discussionsKey(bookUrl: bookUrl, index: index, identity: alias)
+            let stored: DiscussionsCacheEntry?
+            if let box = memoryCache.object(forKey: aliasKey as NSString) as? DiscussionsBox,
+               box.entry.identity == alias {
+                stored = box.entry
+            } else {
+                stored = readDiscussionsFile(bookUrl: bookUrl, index: index,
+                                             storedIdentity: alias)
+            }
+            guard let stored else { continue }
+            let entry = DiscussionsCacheEntry(
+                discussions: stored.discussions, savedAt: stored.savedAt,
+                identity: identity, markerFingerprint: stored.markerFingerprint,
+                complete: stored.complete, failedParagraphs: stored.failedParagraphs)
+            registerIdentityAlias(identity)
+            rememberKey(key, cost: entry.discussions.count * 512,
+                        object: DiscussionsBox(entry))
+            migrateDiscussionsEntryToPack(entry, bookUrl: bookUrl, index: index)
+            writeDiscussionsFile(entry, bookUrl: bookUrl, index: index,
+                                 generation: generation)
+            return entry
+        }
+        return nil
+    }
+
+    /// 按存储 identity 读 discussions 旧文件并校验 payload。
+    private static func readDiscussionsFile(bookUrl: String, index: Int,
+                                            storedIdentity: String) -> DiscussionsCacheEntry? {
+        let target = file([commentCacheVersion, storedIdentity, bookUrl, "comments", String(index)])
         guard let data = try? Data(contentsOf: target),
               let payload = try? JSONDecoder().decode(DiscussionsPayload.self, from: data),
               payload.bookUrl == bookUrl,
-              payload.identity == identity,
+              payload.identity == storedIdentity,
               payload.version == commentCacheVersion,
               let fingerprint = payload.markerFingerprint else { return nil }
-        let entry = DiscussionsCacheEntry(
+        return DiscussionsCacheEntry(
             discussions: ParagraphDiscussion.normalized(payload.discussions),
             savedAt: payload.savedAt ?? 0,
-            identity: identity,
+            identity: storedIdentity,
             markerFingerprint: fingerprint,
             complete: payload.complete ?? false,
             failedParagraphs: payload.failedParagraphs ?? []
         )
-        rememberKey(key, cost: entry.discussions.count * 512,
-                    object: DiscussionsBox(entry))
-        // 旧格式兼容迁移：读到旧文件顺手写包；包内已有同 identity
-        // 更新热评时不回退。
+    }
+
+    /// discussions 条目迁移入章包：剥离口径统一 sameCommentSource
+    /// ——同书源换地址/线路不剥已有段评，换书源才剥；包内同书源
+    /// 已有更新热评时不回退。
+    private static func migrateDiscussionsEntryToPack(_ entry: DiscussionsCacheEntry,
+                                                      bookUrl: String, index: Int) {
         updatePack(bookUrl: bookUrl, index: index, seedFromDisk: false) { pack in
-            if pack.identity == identity, (pack.discussionsSavedAt ?? 0) > entry.savedAt { return }
-            if pack.identity != identity { stripPackDP(&pack) }
-            pack.identity = identity
+            if sameCommentSource(pack.identity, entry.identity),
+               (pack.discussionsSavedAt ?? 0) > entry.savedAt { return }
+            if !sameCommentSource(pack.identity, entry.identity) {
+                stripPackDP(&pack)
+            }
+            pack.identity = entry.identity
             pack.discussions = entry.discussions
             pack.discussionsSavedAt = entry.savedAt
             pack.markerFingerprint = entry.markerFingerprint
             pack.discussionsComplete = entry.complete
             pack.failedParagraphs = entry.failedParagraphs
         }
-        return entry
+    }
+
+    /// 别名命中迁移写 discussions 旧格式文件（形状与 saveDiscussions
+    /// 一致，savedAt 保留原值），代次守卫防清理后复活。
+    private static func writeDiscussionsFile(_ entry: DiscussionsCacheEntry,
+                                             bookUrl: String, index: Int,
+                                             generation: Int) {
+        let scope = generationScope(bookUrl: bookUrl, identity: entry.identity)
+        ioQueue.async {
+            guard generationStore.isCurrent(generation, scope: scope) else { return }
+            ensureFolder()
+            let payload = DiscussionsPayload(
+                bookUrl: bookUrl, discussions: entry.discussions,
+                savedAt: entry.savedAt, identity: entry.identity,
+                version: commentCacheVersion,
+                markerFingerprint: entry.markerFingerprint,
+                complete: entry.complete, failedParagraphs: entry.failedParagraphs
+            )
+            guard let data = try? JSONEncoder().encode(payload) else { return }
+            let target = file([commentCacheVersion, entry.identity, bookUrl,
+                               "comments", String(index)])
+            let oldSize = fileSize(at: target)
+            try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
+            AppCache.enforceLimitIfNeeded()
+        }
     }
 
     // MARK: - PF-19 卡片原图磁盘缓存
@@ -1241,6 +1634,7 @@ enum ReaderCache {
                             tab: String, sort: String, comments: [DpComment],
                             total: Int, counts: DpCounts, hasMore: Bool,
                             identity: String, panelURL: String? = nil) {
+        registerIdentityAlias(identity)
         let normalizedComments = DpComment.normalized(comments)
         let normalizedCounts = counts.normalized
         let savedAt = Date().timeIntervalSince1970
@@ -1280,26 +1674,106 @@ enum ReaderCache {
     static func loadDpPanel(bookUrl: String, index: Int, paragraph: Int,
                             tab: String, sort: String, identity: String,
                             panelURL: String? = nil) -> CachedDpPanel? {
+        let scope = generationScope(bookUrl: bookUrl, identity: identity)
+        let generation = generationStore.current(scope)
         let key = panelKey(bookUrl: bookUrl, index: index, paragraph: paragraph, tab: tab, sort: sort,
                            identity: identity, panelURL: panelURL)
         if let box = memoryCache.object(forKey: key as NSString) as? PanelBox,
            box.panel.identity == identity,
            box.panel.version == commentCacheVersion {
+            registerIdentityAlias(identity)
             return normalizedPanel(box.panel)
         }
-        let target = file([commentCacheVersion, identity, bookUrl, "panel", String(index),
+        if let hit = readDpPanelFile(bookUrl: bookUrl, index: index, paragraph: paragraph,
+                                     tab: tab, sort: sort, storedIdentity: identity) {
+            registerIdentityAlias(identity)
+            let normalized = normalizedPanel(hit.panel)
+            rememberKey(key, cost: hit.bytes, object: PanelBox(normalized))
+            return normalized
+        }
+        // 别名认领：切线/换地址后严格 identity 未命中，按同书源旧
+        // identity 逐个试读内存/文件（内存键与文件名 hash 都按旧
+        // identity 构造），命中作种子并迁移一份到新 identity，
+        // 面板不重拉。认领只看同书源+bookUrl+章+段，换书源不认。
+        for alias in identityAliases(for: identity) {
+            let aliasKey = panelKey(bookUrl: bookUrl, index: index, paragraph: paragraph,
+                                    tab: tab, sort: sort, identity: alias,
+                                    panelURL: panelURL)
+            let stored: CachedDpPanel?
+            var bytes = 0
+            if let box = memoryCache.object(forKey: aliasKey as NSString) as? PanelBox,
+               box.panel.identity == alias,
+               box.panel.version == commentCacheVersion {
+                stored = box.panel
+                bytes = box.panel.comments.count * 512
+            } else if let hit = readDpPanelFile(bookUrl: bookUrl, index: index,
+                                                paragraph: paragraph, tab: tab,
+                                                sort: sort, storedIdentity: alias) {
+                stored = hit.panel
+                bytes = hit.bytes
+            } else {
+                stored = nil
+            }
+            guard let stored else { continue }
+            let normalized = normalizedPanel(stored)
+            // 种子改写 identity 为当前值：内存键、返回条目、迁移文件
+            // 三处口径一致，后台刷新按新 identity 合并。
+            let seed = CachedDpPanel(
+                bookUrl: normalized.bookUrl, comments: normalized.comments,
+                total: normalized.total, all: normalized.all,
+                img: normalized.img, audio: normalized.audio,
+                hasMore: normalized.hasMore, savedAt: normalized.savedAt,
+                identity: identity, version: normalized.version,
+                index: normalized.index, paragraph: normalized.paragraph,
+                panelURLHash: normalized.panelURLHash)
+            registerIdentityAlias(identity)
+            rememberKey(key, cost: bytes, object: PanelBox(seed))
+            writeDpPanelFile(seed, bookUrl: bookUrl, index: index,
+                             paragraph: paragraph, tab: tab, sort: sort,
+                             generation: generation)
+            return seed
+        }
+        return nil
+    }
+
+    /// 按存储 identity 读面板文件并校验 payload（bookUrl/identity/
+    /// 版本/章/段/面板哈希）；返回条目与文件字节数（内存 cost 用）。
+    private static func readDpPanelFile(bookUrl: String, index: Int, paragraph: Int,
+                                        tab: String, sort: String,
+                                        storedIdentity: String)
+        -> (panel: CachedDpPanel, bytes: Int)? {
+        let target = file([commentCacheVersion, storedIdentity, bookUrl, "panel", String(index),
                            String(paragraph), tab, sort, hash([""])])
         guard let data = try? Data(contentsOf: target),
               let payload = try? JSONDecoder().decode(CachedDpPanel.self, from: data),
               payload.bookUrl == bookUrl,
-              payload.identity == identity,
+              payload.identity == storedIdentity,
               payload.version == commentCacheVersion,
               payload.index == index,
               payload.paragraph == paragraph,
               payload.panelURLHash == hash([""]) else { return nil }
-        let normalized = normalizedPanel(payload)
-        rememberKey(key, cost: data.count, object: PanelBox(normalized))
-        return normalized
+        return (payload, data.count)
+    }
+
+    /// 别名命中迁移写面板文件（文件名 hash 按条目 identity 构造，
+    /// 形状与 saveDpPanel 一致，savedAt 保留原值），代次守卫防复活。
+    private static func writeDpPanelFile(_ panel: CachedDpPanel, bookUrl: String,
+                                         index: Int, paragraph: Int,
+                                         tab: String, sort: String,
+                                         generation: Int) {
+        guard let identity = panel.identity else { return }
+        let scope = generationScope(bookUrl: bookUrl, identity: identity)
+        let target = file([commentCacheVersion, identity, bookUrl, "panel", String(index),
+                           String(paragraph), tab, sort, hash([""])])
+        ioQueue.async {
+            guard generationStore.isCurrent(generation, scope: scope) else { return }
+            ensureFolder()
+            guard let data = try? JSONEncoder().encode(panel) else { return }
+            let oldSize = fileSize(at: target)
+            try? data.write(to: target, options: .atomic)
+            noteFileSizeChanged(at: target, oldSize: oldSize)
+            AppCache.enforceLimitIfNeeded()
+        }
     }
 
     private static func normalizedPanel(_ panel: CachedDpPanel) -> CachedDpPanel {
@@ -1411,6 +1885,7 @@ enum ReaderCache {
             pack.text = nil
             stripPackComments(&pack)
         })
+        identityAliasStore.remove(bookUrl: bookUrl)
         noteBookCountsCleared(bookUrl: bookUrl)
         clearTOC(bookUrl: bookUrl)
         // 旧版本缓存没有 bookUrl；用目录里的章节标题认领旧正文缓存。
@@ -1494,6 +1969,7 @@ enum ReaderCache {
     static func clear() {
         generationStore.bumpAll()
         forgetAllMemory()
+        identityAliasStore.removeAll()
         // 阶段 C：章包 LRU + Application Support 包目录一并清。
         packStore.removeAll()
         invalidateCountsIndex()
@@ -1509,6 +1985,7 @@ enum ReaderCache {
     static func clearTextAndInteraction() {
         generationStore.bumpAll()
         forgetAllMemory()
+        identityAliasStore.removeAll()
         packStore.removeAll()
         invalidateCountsIndex()
         if let files = try? FileManager.default.contentsOfDirectory(
