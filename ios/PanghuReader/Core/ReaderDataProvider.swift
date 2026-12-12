@@ -343,39 +343,41 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         // 等满才发后端。两路都空/失败才抛后端错误，调用方按空重试。
         let client = self.client
         let book = self.book
-        return try await withThrowingTaskGroup(of: DpCommentsResult?.self) { group in
-            group.addTask { @MainActor in
-                await self.directParagraphComments(index: index, priority: priority)
-            }
-            group.addTask {
-                let result = try await client.paragraphComments(book: book, index: index)
-                // 1.9.129：后端图卡自带白底丢掉，只留 markers。
-                return DpCommentsResult(
-                    markers: result.markers, cards: [],
-                    cacheSavedAt: result.cacheSavedAt)
-            }
-            var backendError: Error?
-            var emptyResult: DpCommentsResult?
-            while let outcome = await group.nextResult() {
-                switch outcome {
-                case .success(let result?):
-                    if !result.markers.isEmpty {
-                        group.cancelAll()
-                        markersByChapter[index] = result.markers
-                        Task { await ensureSourceKey() }
-                        return result
-                    }
-                    emptyResult = result
-                case .success(nil):
-                    break
-                case .failure(let error):
-                    if !(error is CancellationError) { backendError = error }
+        // 1.9.171 真竞速：先到非空者胜出立刻返回，不再等直拉
+        // content() 跑满 60 秒（withTaskGroup 假竞速是开屏一分钟主因）。
+        // 落败路被取消，迟到结果被 TrueRace 丢弃不写状态。
+        let outcome = try await TrueRace.firstAcceptable(
+            seconds: 8,
+            operations: [
+                { @MainActor in
+                    await self.directParagraphComments(index: index, priority: priority)
+                },
+                { @MainActor in
+                    let result = try await client.paragraphComments(book: book, index: index)
+                    return DpCommentsResult(
+                        markers: result.markers, cards: [],
+                        cacheSavedAt: result.cacheSavedAt) as DpCommentsResult?
                 }
-            }
-            if let emptyResult { return emptyResult }
-            if let backendError { throw backendError }
-            return DpCommentsResult(markers: [], cards: [])
+            ],
+            isAcceptable: { $0?.markers.isEmpty == false })
+        if let winner = outcome.winner, let result = winner {
+            markersByChapter[index] = result.markers
+            Task { await ensureSourceKey() }
+            return result
         }
+        var backendError: Error?
+        var emptyResult: DpCommentsResult?
+        for settled in outcome.settled {
+            switch settled {
+            case .success(let result):
+                if let result { emptyResult = result }
+            case .failure(let error):
+                if !(error is CancellationError) { backendError = error }
+            }
+        }
+        if let emptyResult { return emptyResult }
+        if let backendError { throw backendError }
+        return DpCommentsResult(markers: [], cards: [])
     }
 
     /// 1.9.135：后端模式从后端拉一份书源密钥存 APP 本地（2.0.18 新端点
@@ -507,7 +509,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             chapterURL = chapterURLByIndex[index] ?? ""
         }
         let lane = directLane(group: .markers, priority: priority)
-        guard !chapterURL.isEmpty, let runtime = await directRuntime(lane: lane) else { return nil }
+        guard !Task.isCancelled, !chapterURL.isEmpty, let runtime = await directRuntime(lane: lane) else { return nil }
         guard let raw = try? await runtime.content(chapterUrl: chapterURL),
               !raw.isEmpty else { return nil }
         let parsed = await Task.detached(priority: .utility) {
@@ -516,7 +518,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         let markers = DpMarker.normalized(parsed.markers.map {
             DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
         })
-        guard !markers.isEmpty else { return nil }
+        guard !markers.isEmpty, !Task.isCancelled else { return nil }
         markersByChapter[index] = markers
         return DpCommentsResult(markers: markers, cards: [])
     }
@@ -725,27 +727,42 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         // 不再先在手机上逐段 qget 挤同一个 WKWebView。批量成功（含部分
         // 失败段）直接交付，失败段由调用方退避补差集；只有批量接口
         // 本身抛错（老后端/网络）才回退逐段直拉，且直拉并发受限流器管。
+        var batchDiscussions: [ParagraphDiscussion] = []
+        var fallbackParagraphs = paragraphs
         do {
             let batch = try await client.chapterHotComments(
                 book: book, index: index, paragraphs: paragraphs, limit: limit
             )
-            if !batch.discussions.isEmpty || batch.failedParagraphs.isEmpty {
+            batchDiscussions = batch.discussions
+            let covered = Set(batch.discussions.map { $0.marker.paragraph })
+            // 1.9.171：批量空/只回部分段都不许定稿——未覆盖段
+            // （含后端没报失败的后段）一律走直拉兜底补齐，
+            // 这是热评只到前面几页就停的根因之一。
+            fallbackParagraphs = paragraphs.filter { !covered.contains($0) }
+            if fallbackParagraphs.isEmpty {
                 return batch
             }
-            // 批量返回空且全段失败：继续走直拉兜底，不把空当定稿。
         } catch {
             if Task.isCancelled { throw error }
             // 落到下方逐段直拉兜底。
         }
-        let markers = markersByChapter[index] ?? []
+        var markers = markersByChapter[index] ?? []
+        if markers.isEmpty,
+           let cached = await ReaderCache.loadDPAsync(
+               bookUrl: book.bookUrl, index: index, identity: commentCacheIdentity) {
+            // 直拉兜底找不到 markersByChapter 时用盘上种子地址，
+            // 不许整批秒失败。
+            markers = DpMarker.normalized(cached.markers)
+            if !markers.isEmpty { markersByChapter[index] = markers }
+        }
         let markerByParagraph = Dictionary(markers.map { ($0.paragraph, $0) },
                                            uniquingKeysWith: { first, _ in first })
         var discussions: [ParagraphDiscussion] = []
         var failed: [Int] = []
         // 直拉兜底分批 12 段，与全局限流同量级，不再整章任务一次全开。
         var start = 0
-        while start < paragraphs.count {
-            let chunk = Array(paragraphs[start..<min(start + 12, paragraphs.count)])
+        while start < fallbackParagraphs.count {
+            let chunk = Array(fallbackParagraphs[start..<min(start + 32, fallbackParagraphs.count)])
             start += chunk.count
             await withTaskGroup(of: (Int, DpPanelResult?).self) { group in
             for paragraph in chunk {
@@ -780,14 +797,17 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             }
             // 熔断：已试至少 12 段且一段没成，剩余段不再逐段三路试满，
             // 记失败段走退避，后台再走批量补差集。
-            if discussions.isEmpty, failed.count >= 12, start < paragraphs.count {
-                failed.append(contentsOf: paragraphs[start...])
+            if discussions.isEmpty, batchDiscussions.isEmpty, failed.count >= 12, start < fallbackParagraphs.count {
+                failed.append(contentsOf: fallbackParagraphs[start...])
                 break
             }
         }
+        let mergedDiscussions = ParagraphDiscussion.normalized(batchDiscussions + discussions)
+        let coveredAll = Set(mergedDiscussions.map { $0.marker.paragraph })
+        let stillMissing = paragraphs.filter { !coveredAll.contains($0) }
         return ChapterHotCommentsResult(
-            discussions: ParagraphDiscussion.normalized(discussions),
-            failedParagraphs: Array(Set(failed)).sorted())
+            discussions: mergedDiscussions,
+            failedParagraphs: Array(Set(failed + stillMissing)).sorted())
     }
 
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
@@ -824,38 +844,33 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         // 才走后端。两路都空才落下方 HTML 解析兜底。
         let client = self.client
         let book = self.book
-        let raced: DpPanelResult? = await withTaskGroup(of: DpPanelResult?.self) { group in
-            group.addTask { @MainActor in
-                // 面板 qget 走 panel lane（preload 优先级走 preload lane）。
-                await self.directPanel(
-                    markerURL: url, offset: offset, limit: limit,
-                    tab: tab, sort: sort, priority: priority, group: .panel)
-            }
-            group.addTask {
-                guard let native = try? await client.paragraphCommentPanel(
-                    book: book, index: index, paragraph: paragraph,
-                    offset: offset, limit: limit, tab: tab, sort: sort
-                ), !native.comments.isEmpty else { return nil }
-                return DpPanelResult(
-                    comments: native.comments,
-                    total: max(native.total, native.comments.count),
-                    offset: offset,
-                    limit: limit,
-                    hasMore: native.hasMore,
-                    panelURL: url,
-                    counts: native.counts
-                )
-            }
-            var winner: DpPanelResult?
-            for await result in group {
-                if let result, !result.comments.isEmpty {
-                    winner = result
-                    group.cancelAll()
-                    break
+        // 1.9.171 真竞速：先到非空立刻返回，不等另一路跑满。
+        let raceOutcome = try? await TrueRace.firstAcceptable(
+            seconds: 4,
+            operations: [
+                { @MainActor in
+                    await self.directPanel(
+                        markerURL: url, offset: offset, limit: limit,
+                        tab: tab, sort: sort, priority: priority, group: .panel)
+                },
+                { @MainActor in
+                    guard let native = try? await client.paragraphCommentPanel(
+                        book: book, index: index, paragraph: paragraph,
+                        offset: offset, limit: limit, tab: tab, sort: sort
+                    ), !native.comments.isEmpty else { return nil as DpPanelResult? }
+                    return DpPanelResult(
+                        comments: native.comments,
+                        total: max(native.total, native.comments.count),
+                        offset: offset,
+                        limit: limit,
+                        hasMore: native.hasMore,
+                        panelURL: url,
+                        counts: native.counts
+                    ) as DpPanelResult?
                 }
-            }
-            return winner
-        }
+            ],
+            isAcceptable: { $0?.comments.isEmpty == false })
+        let raced: DpPanelResult? = raceOutcome?.winner ?? nil
         if let raced { return raced }
         // 后端原生拿不到时回退面板 HTML 解析（与本地模式同款）。
         if let parsed = await localPanelComments(
