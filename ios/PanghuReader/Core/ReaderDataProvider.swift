@@ -494,15 +494,34 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     /// 同步。批量失败（老后端无接口/网络错）由 ReaderView
     /// fetchHotFirstsBatch 回退逐段本地直拉，本地书源路径保留为降级。
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult {
-        // 1.9.154 孤岛直拉：各段 qget 并行直连评论接口取热评首条，
-        // 整批在手机上完成；直拉全失败才回退后端批量。
+        // 1.9.167 阶段0路径熔断：后端整章批量做第一路（一次请求），
+        // 不再先在手机上逐段 qget 挤同一个 WKWebView。批量成功（含部分
+        // 失败段）直接交付，失败段由调用方退避补差集；只有批量接口
+        // 本身抛错（老后端/网络）才回退逐段直拉，且直拉并发受限流器管。
+        do {
+            let batch = try await client.chapterHotComments(
+                book: book, index: index, paragraphs: paragraphs, limit: limit
+            )
+            if !batch.discussions.isEmpty || batch.failedParagraphs.isEmpty {
+                return batch
+            }
+            // 批量返回空且全段失败：继续走直拉兜底，不把空当定稿。
+        } catch {
+            if Task.isCancelled { throw error }
+            // 落到下方逐段直拉兜底。
+        }
         let markers = markersByChapter[index] ?? []
         let markerByParagraph = Dictionary(markers.map { ($0.paragraph, $0) },
                                            uniquingKeysWith: { first, _ in first })
         var discussions: [ParagraphDiscussion] = []
         var failed: [Int] = []
-        await withTaskGroup(of: (Int, DpPanelResult?).self) { group in
-            for paragraph in paragraphs {
+        // 直拉兜底分批 12 段，与全局限流同量级，不再整章任务一次全开。
+        var start = 0
+        while start < paragraphs.count {
+            let chunk = Array(paragraphs[start..<min(start + 12, paragraphs.count)])
+            start += chunk.count
+            await withTaskGroup(of: (Int, DpPanelResult?).self) { group in
+            for paragraph in chunk {
                 guard let marker = markerByParagraph[paragraph], let markerURL = marker.url, !markerURL.isEmpty else {
                     failed.append(paragraph)
                     continue
@@ -522,15 +541,17 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                     failed.append(paragraph)
                 }
             }
+            }
+            // 熔断：已试至少 12 段且一段没成，剩余段不再逐段三路试满，
+            // 记失败段走退避，后台再走批量补差集。
+            if discussions.isEmpty, failed.count >= 12, start < paragraphs.count {
+                failed.append(contentsOf: paragraphs[start...])
+                break
+            }
         }
-        if !discussions.isEmpty {
-            return ChapterHotCommentsResult(
-                discussions: ParagraphDiscussion.normalized(discussions),
-                failedParagraphs: Array(Set(failed)).sorted())
-        }
-        return try await client.chapterHotComments(
-            book: book, index: index, paragraphs: paragraphs, limit: limit
-        )
+        return ChapterHotCommentsResult(
+            discussions: ParagraphDiscussion.normalized(discussions),
+            failedParagraphs: Array(Set(failed)).sorted())
     }
 
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
