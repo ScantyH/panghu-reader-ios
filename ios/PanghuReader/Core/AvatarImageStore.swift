@@ -23,9 +23,25 @@ final class AvatarImageStore {
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// 1.9.157：头像永久落盘缓存（Caches/AvatarCache），只由主人清缓存消失。
+    private static var diskFolder: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent("AvatarCache", isDirectory: true)
+    }
+    private static func diskURL(for url: URL) -> URL {
+        diskFolder.appendingPathComponent(Self.token(for: url) + ".png")
+    }
+
     func image(for url: URL) -> UIImage? {
         if let cached = cache.object(forKey: url.absoluteString as NSString) {
             return cached
+        }
+        if let data = try? Data(contentsOf: Self.diskURL(for: url)),
+           let image = UIImage(data: data) {
+            cache.setObject(image, forKey: url.absoluteString as NSString,
+                            cost: Self.cost(of: image))
+            return image
         }
         if let response = URLCache.shared.cachedResponse(for: URLRequest(url: url)),
            let image = UIImage(data: response.data) {
@@ -41,7 +57,7 @@ final class AvatarImageStore {
     func prefetch(urls: [URL], onReady: @escaping @MainActor () -> Void) {
         let unique = Array(Set(urls.map(\.absoluteString))).compactMap(URL.init(string:))
         let missing = unique.filter { url in
-            cache.object(forKey: url.absoluteString as NSString) == nil
+            self.image(for: url) == nil
                 && !inFlight.contains(url.absoluteString)
                 && (failedAt[url.absoluteString].map { Date().timeIntervalSince($0) > 60 } ?? true)
         }
@@ -66,6 +82,11 @@ final class AvatarImageStore {
                     inFlight.remove(key)
                     if let image {
                         cache.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
+                        if let url = URL(string: key), let png = image.pngData() {
+                            try? FileManager.default.createDirectory(
+                                at: Self.diskFolder, withIntermediateDirectories: true)
+                            try? png.write(to: Self.diskURL(for: url), options: .atomic)
+                        }
                         failedAt.removeValue(forKey: key)
                         anyLoaded = true
                     } else {
