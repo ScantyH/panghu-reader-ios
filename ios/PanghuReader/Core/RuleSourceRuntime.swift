@@ -128,6 +128,27 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     func qget(_ url: String) async throws -> String? {
+        // 1.9.168 孤岛分组隔离：qget 8 秒封顶（并发闸在调用方 directPanel 分道），
+        // 不再整章面板无上限挤同一个 WKWebView 的 JS 线程；超时后
+        // 底层 JS 可能成僵尸跑完，闸把僵尸数量封在 4 以内。
+        let result = await withTaskGroup(of: String?.self) { group in
+            group.addTask { @MainActor in try? await self.qgetRaw(url) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                return nil
+            }
+            var first: String? = nil
+            for await value in group {
+                first = value
+                group.cancelAll()
+                break
+            }
+            return first
+        }
+        return result
+    }
+
+    private func qgetRaw(_ url: String) async throws -> String? {
         guard isReady, let webView else { return nil }
         let js = """
         var fn = null;
