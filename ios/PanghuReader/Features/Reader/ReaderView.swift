@@ -3491,7 +3491,7 @@ struct ReaderView: View {
 
     private func pageForward() {
         Haptics.tap()
-        let snapshot: UIImage? = nil // 翻页不用快照叠层，避免重影
+        let snapshot: UIImage? = nil
         let viewport = UIScreen.main.bounds.height
         let candidates = offsetsBox.values
             .filter { $0.value > viewport * 0.72 }
@@ -3506,7 +3506,7 @@ struct ReaderView: View {
 
     private func pageBackward() {
         Haptics.tap()
-        let snapshot: UIImage? = nil // 翻页不用快照叠层，避免重影
+        let snapshot: UIImage? = nil
         let viewport = UIScreen.main.bounds.height
         let candidates = offsetsBox.values
             .filter { $0.value < -viewport * 0.35 }
@@ -6123,7 +6123,7 @@ struct ReaderView: View {
             ["bookUrl": book.bookUrl, "chapter": chapter, "count": count ?? preloadCount],
             forKey: "reader.pendingPreload")
         guard preloadTask == nil else { return }
-        preloadTask = Task(priority: .userInitiated) // 性能拉满：预加载高优先级 {
+        preloadTask = Task(priority: .userInitiated) {
             // 1.9.143 C：预加载纯后台低优先级，不与翻页抢帧。
             // 快相材料由本任务持有，慢相直接用，不重拉正文。
             var fastMaterials: [Int: (text: String, markers: [DpMarker], cards: [DpCard])] = [:]
