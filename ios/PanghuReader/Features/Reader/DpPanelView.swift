@@ -78,6 +78,7 @@ struct DpPanelView: View {
             }
             .background { PanghuGlassBackground() }
             .toolbarBackground(.hidden, for: .navigationBar)
+            .scrollContentBackground(.hidden)
             .task { startLoad(reset: true) }
             .onDisappear {
                 loadGeneration += 1
