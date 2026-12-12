@@ -2146,8 +2146,6 @@ struct ReaderView: View {
                     openDpPanel(discussion.marker)
                 }
                 .padding(.top, 2)
-                // 1.9.157：抵消一份段距，卡下方只留行距量级留空。
-                .padding(.bottom, -max(0, fontSize * paragraphSpacing) + fontSize * 0.25)
                 .opacity(isCommentRevealed(offset) ? 1 : 0)
                 .scaleEffect(isCommentRevealed(offset) ? 1 : 0.98)
                 .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
