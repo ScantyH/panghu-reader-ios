@@ -1119,15 +1119,19 @@ private final class CurlLayoutExecutor: @unchecked Sendable {
     static let shared = CurlLayoutExecutor()
 
     private let queue = DispatchQueue(
-        label: "com.panghu.reader.layout-executor", qos: .userInitiated)
+        label: "com.panghu.reader.layout-executor", qos: .utility)
+    /// 当前章优先通道（1.9.171）：不被邻章/预加载串行队列堵住。
+    private let priorityQueue = DispatchQueue(
+        label: "com.panghu.reader.layout-executor.current", qos: .userInteractive)
 
     private init() {}
 
     func layout(
-        jobBox: CurlLayoutTransferBox<CurlLayoutJob>
+        jobBox: CurlLayoutTransferBox<CurlLayoutJob>,
+        priority: Bool = false
     ) async -> CurlLayoutTransferBox<CurlChapterLayout> {
         await withCheckedContinuation { continuation in
-            queue.async {
+            (priority ? priorityQueue : queue).async {
                 let job = jobBox.take()
                 let result = CurlPaginator.buildLayoutOffMain(job)
                 continuation.resume(
@@ -1362,7 +1366,8 @@ enum CurlPaginator {
         config: CurlPageConfig,
         paragraphMap: [Int] = [],
         storeInMemoryCache: Bool = true,
-        textHash: String? = nil
+        textHash: String? = nil,
+        priority: Bool = false
     ) async -> CurlChapterLayout {
         let effectiveConfig = snapshottedConfig(
             config, size: size, paragraphMap: paragraphMap)
@@ -1397,7 +1402,7 @@ enum CurlPaginator {
             // 只回 Void，layout 不跨任务边界（非 Sendable）。
             task = Task { @MainActor in
                 let resultBox = await CurlLayoutExecutor.shared.layout(
-                    jobBox: jobBox)
+                    jobBox: jobBox, priority: priority)
                 let result = resultBox.take()
                 // 在途期间同步兜底 layout() 可能已算好存入
                 // （颜色更新），优先用已存入者，不覆盖。
@@ -2322,10 +2327,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
             let incomingKey = chapterKey
             // 用户正停在邻章占位页时记住章号与方向：真实包到达后
             // rebuild 落到该章首/末页原地替换，不把人拽回旧章。
+            // 1.9.171：占位判定查复合下标 self.current，不是章内页码参数。
             let landedPlaceholder: (chapter: Int, forward: Bool)? =
-                flowList.indices.contains(current) && flowList[current].isPlaceholder
-                ? (flowList[current].chapter,
-                   flowList[current].chapter > parent.chapterIndex)
+                flowList.indices.contains(self.current) && flowList[self.current].isPlaceholder
+                ? (flowList[self.current].chapter,
+                   flowList[self.current].chapter > parent.chapterIndex)
                 : nil
             let pending = pendingBoundary
             pendingBoundary = nil
