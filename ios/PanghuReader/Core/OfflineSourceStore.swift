@@ -206,6 +206,117 @@ final class OfflineRuntimeCallOutcome {
     var error: String?
 }
 
+
+/// 真竞速原语（1.9.171）：不用 withTaskGroup——组作用域必须等全部
+/// 子任务结束，子任务 await 非结构化 Task.value / 不响应取消的 JS 时，
+/// 名义超时形同虚设（开屏一分钟根因）。这里各操作起非结构化任务，
+/// 第一个可接受结果胜出并取消其余；超时/调用方取消立刻返回，
+/// 迟到结果只进 settled 被 finished 挡掉，绝不写状态。
+@MainActor
+enum TrueRace {
+    struct Outcome<T> {
+        var winner: T?
+        var settled: [Result<T, Error>]
+        var timedOut: Bool
+    }
+
+    @MainActor
+    private final class Coordinator<T> {
+        var remaining: Int
+        var settled: [Result<T, Error>] = []
+        var finished = false
+        var tasks: [Task<Void, Never>] = []
+        var timer: Task<Void, Never>?
+        var continuation: CheckedContinuation<Outcome<T>, Error>?
+        init(remaining: Int) { self.remaining = remaining }
+
+        func settle(_ result: Result<T, Error>, acceptable: Bool) {
+            guard !finished else { return }
+            settled.append(result)
+            remaining -= 1
+            if acceptable, case .success(let value) = result {
+                finish(winner: value, timedOut: false)
+            } else if remaining <= 0 {
+                finish(winner: nil, timedOut: false)
+            }
+        }
+        func timeout() {
+            guard !finished else { return }
+            finish(winner: nil, timedOut: true)
+        }
+        func cancel() {
+            guard !finished else { return }
+            finished = true
+            tasks.forEach { $0.cancel() }
+            timer?.cancel()
+            continuation?.resume(throwing: CancellationError())
+            continuation = nil
+        }
+        private func finish(winner: T?, timedOut: Bool) {
+            finished = true
+            tasks.forEach { $0.cancel() }
+            timer?.cancel()
+            continuation?.resume(returning: Outcome(
+                winner: winner, settled: settled, timedOut: timedOut))
+            continuation = nil
+        }
+    }
+
+    static func firstAcceptable<T>(
+        seconds: Double? = nil,
+        operations: [@MainActor () async throws -> T],
+        isAcceptable: @escaping @MainActor (T) -> Bool = { _ in true }
+    ) async throws -> Outcome<T> {
+        if operations.isEmpty {
+            return Outcome(winner: nil, settled: [], timedOut: false)
+        }
+        let coordinator = Coordinator<T>(remaining: operations.count)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                coordinator.continuation = continuation
+                for operation in operations {
+                    let task = Task { @MainActor in
+                        do {
+                            let value = try await operation()
+                            coordinator.settle(.success(value),
+                                               acceptable: isAcceptable(value))
+                        } catch {
+                            coordinator.settle(.failure(error), acceptable: false)
+                        }
+                    }
+                    coordinator.tasks.append(task)
+                }
+                if let seconds {
+                    coordinator.timer = Task { @MainActor in
+                        try? await Task.sleep(
+                            nanoseconds: UInt64(max(0.05, seconds) * 1_000_000_000))
+                        guard !Task.isCancelled else { return }
+                        coordinator.timeout()
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in coordinator.cancel() }
+        }
+    }
+
+    /// 单操作 deadline：超时返回 nil（操作任务被取消，底层不响应
+    /// 取消的 JS 继续后台跑但结果被丢弃），操作抛错原样抛。
+    static func deadline<T>(
+        seconds: Double,
+        operation: @escaping @MainActor () async throws -> T
+    ) async throws -> T? {
+        let outcome = try await firstAcceptable(
+            seconds: seconds, operations: [operation])
+        if let winner = outcome.winner { return winner }
+        if outcome.timedOut { return nil }
+        for result in outcome.settled {
+            if case .failure(let error) = result { throw error }
+        }
+        return nil
+    }
+}
+
 /// 超时竞速：work 是独立 Task，超时只让调用方先返回，底层 JS 继续跑完
 /// （僵尸由调用方 markPoisoned 隔离、串行闸继续被它持有到跑完为止）。
 /// 不用 withTaskGroup：组作用域会等全部子任务结束，JS 不响应取消时超时形同虚设。
