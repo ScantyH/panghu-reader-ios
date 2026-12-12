@@ -5951,9 +5951,11 @@ struct ReaderView: View {
             // 超时，见 APIClient.paragraphComments；正文不等评论，静默刷新
             // 拖住了只影响气泡到达，不拦开读）。
             do {
-                result = try await TrueRace.deadline(seconds: 5) {
+                // task.value 本身可选，deadline 再包一层可选，?? nil 拍平
+                // （同 4957 口径），否则泛型推断成非可选 DpCommentsResult 报错。
+                result = (try await TrueRace.deadline(seconds: 5) {
                     try await task.value
-                }
+                }) ?? nil
             } catch { result = nil }
             dpFetchTask = nil
             dpFetchChapter = -1
@@ -6794,10 +6796,11 @@ struct ReaderView: View {
                 // 1.9.135：预取不再做 5 秒竞速（孤岛口径：单次调用 HTTP 20 秒
                 // 超时，见 APIClient.paragraphComments）。
                 do {
-                result = try await TrueRace.deadline(seconds: 5) {
-                    try await task.value
-                }
-            } catch { result = nil }
+                    // 同 fetchDPData：双层可选 ?? nil 拍平，防泛型推断报错。
+                    result = (try await TrueRace.deadline(seconds: 5) {
+                        try await task.value
+                    }) ?? nil
+                } catch { result = nil }
                 if dpFetchChapter == chapter {
                     dpFetchTask = nil
                     dpFetchChapter = -1
