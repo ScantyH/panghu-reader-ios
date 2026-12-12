@@ -25,10 +25,15 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
         let id = UUID()
         let continuation: CheckedContinuation<String?, Never>
         let deadline: Date
+        /// 本等待者自己的优先级：共享请求优先级 = 在场等待者最大值，
+        /// 当前章等待者取消后只剩预加载时降回去，不借高优先级占 worker。
+        let priority: CommentFetchPriority
         var timer: DispatchWorkItem?
-        init(continuation: CheckedContinuation<String?, Never>, deadline: Date) {
+        init(continuation: CheckedContinuation<String?, Never>, deadline: Date,
+             priority: CommentFetchPriority) {
             self.continuation = continuation
             self.deadline = deadline
+            self.priority = priority
         }
     }
 
@@ -79,6 +84,10 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     private var snapshotOrder: [String] = []
     private var snapshotQueue: [URL] = []
     private var snapshotQueued: Set<String> = []
+    /// 快照预热引用计数：同 URL 被多次 prefetch 只排一份、计数累加；
+    /// cancelPrefetch(urls:) 逐个递减，归零才摘队列/停正在跑的
+    /// snapshot worker（孤岛抢占：多等待者只摘自己）。
+    private var snapshotRefCounts: [String: Int] = [:]
     private var pumpDelayScheduled = false
 
     private override init() {
@@ -117,7 +126,8 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
             await withCheckedContinuation { continuation in
                 let waiter = Waiter(
                     continuation: continuation,
-                    deadline: Date().addingTimeInterval(max(1, timeout))
+                    deadline: Date().addingTimeInterval(max(1, timeout)),
+                    priority: priority
                 )
                 waiterIDBox.id = waiter.id
                 let request: HTMLRequest
@@ -190,18 +200,74 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     }
 
     /// 后台预热快照：最低优先级、去重、数量有上限。
+    /// 同 URL 已排队/正在跑时只累加引用计数，不重复排队。
     func prefetch(_ urls: [URL]) {
         for url in urls where Self.isAllowedURL(url, initialHost: url.host) {
             let key = url.absoluteString
-            guard snapshots[key] == nil, !snapshotQueued.contains(key),
-                  requests[key] == nil,
-                  !workers.contains(where: { $0.snapshotKey == key }) else { continue }
+            if snapshotQueued.contains(key)
+                || workers.contains(where: { $0.snapshotKey == key }) {
+                snapshotRefCounts[key, default: 1] += 1
+                continue
+            }
+            guard snapshots[key] == nil, requests[key] == nil else { continue }
             if let failedAt = negativeCache[key],
                Date().timeIntervalSince(failedAt) < Self.negativeCacheTTL { continue }
             snapshotQueued.insert(key)
             snapshotQueue.append(url)
+            snapshotRefCounts[key] = 1
         }
         schedulePump()
+    }
+
+    /// 抢占式取消全部快照预热：清 snapshotQueue 并 stopLoading 正在
+    /// 跑的 snapshot worker，立刻把 worker 让给当前章 fetchHTML。
+    /// 只动快照：正在跑的 HTML 请求（含当前章/预加载面板）一律不碰，
+    /// 不误杀；取消不记负缓存，之后可重新 prefetch。
+    func cancelPrefetch() {
+        snapshotQueue.removeAll()
+        snapshotQueued.removeAll()
+        snapshotRefCounts.removeAll()
+        for worker in workers where worker.snapshotKey != nil && worker.requestKey == nil {
+            stopSnapshotWorker(worker)
+        }
+        schedule()
+    }
+
+    /// 按 URL 递减快照引用计数：还有别的等待者时只摘自己这一份，
+    /// 归零才从队列移除/停正在跑的 snapshot worker。
+    func cancelPrefetch(urls: [URL]) {
+        var freedWorker = false
+        for url in urls {
+            let key = url.absoluteString
+            guard let count = snapshotRefCounts[key] else { continue }
+            if count > 1 {
+                snapshotRefCounts[key] = count - 1
+                continue
+            }
+            snapshotRefCounts.removeValue(forKey: key)
+            snapshotQueued.remove(key)
+            snapshotQueue.removeAll { $0.absoluteString == key }
+            if let worker = workers.first(where: {
+                $0.snapshotKey == key && $0.requestKey == nil
+            }) {
+                stopSnapshotWorker(worker)
+                freedWorker = true
+            }
+        }
+        if freedWorker { schedule() }
+    }
+
+    /// 停一个正在跑快照的 worker 并释放它；navigation/token 一并
+    /// 清掉，迟到的 didFinish/截图回调靠身份校验自然失效。
+    /// 调用方保证 worker.requestKey == nil，不误杀 HTML 请求。
+    private func stopSnapshotWorker(_ worker: Worker) {
+        guard let key = worker.snapshotKey else { return }
+        worker.snapshotKey = nil
+        worker.snapshotToken = nil
+        worker.navigation = nil
+        snapshotQueued.remove(key)
+        snapshotRefCounts.removeValue(forKey: key)
+        worker.webView.stopLoading()
     }
 
     // MARK: - 调度
@@ -312,13 +378,15 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
         worker.navigation = navigation
     }
 
+    /// 等待者引用计数收尾（孤岛抢占口径）：fetchHTML 同 URL 合并后
+    /// 每个等待者独立摘除——多等待者时只摘自己、共享加载继续；
+    /// 最后一个等待者超时/取消才 abandon 并 stopLoading，真停掉
+    /// 已发出的加载。摘除后按剩余等待者重算请求优先级。
     private func expireWaiter(requestKey: String, waiterID: UUID) {
         guard let request = requests[requestKey],
               let waiter = request.waiters.removeValue(forKey: waiterID) else { return }
         waiter.continuation.resume(returning: nil)
-        if request.waiters.isEmpty {
-            abandon(request, markNegative: false)
-        }
+        afterWaiterRemoved(request)
     }
 
     private func cancelWaiter(requestKey: String, waiterID: UUID) {
@@ -326,8 +394,14 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
               let waiter = request.waiters.removeValue(forKey: waiterID) else { return }
         waiter.timer?.cancel()
         waiter.continuation.resume(returning: nil)
+        afterWaiterRemoved(request)
+    }
+
+    private func afterWaiterRemoved(_ request: HTMLRequest) {
         if request.waiters.isEmpty {
             abandon(request, markNegative: false)
+        } else if let highest = request.waiters.values.map(\.priority).max() {
+            request.priority = highest
         }
     }
 
@@ -372,6 +446,7 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
         worker.snapshotToken = nil
         worker.navigation = nil
         snapshotQueued.remove(key)
+        snapshotRefCounts.removeValue(forKey: key)
         if let image {
             snapshots[key] = image
             snapshotOrder.removeAll { $0 == key }
