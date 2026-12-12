@@ -3,9 +3,45 @@ import CryptoKit
 
 /// 头像预取/下采样缓存：卷页位图不再只靠 URLCache 偶然命中。
 /// 只预取 hot/Top-3 头像，批量去重，下采样到约 96px，NSCache 限量。
+///
+/// 孤岛口径（抢占）：预取是最低优先级后台活，切章/当前章抢占时要能
+/// 把已发出的头像请求真取消，而不是等它跑完。同 URL 多批次共享一个
+/// 下载任务并按批次引用计数：某批次取消只摘自己，最后一个等待批次
+/// 取消才 cancel 共享 Task；还在被别的批次等着的头像不误杀。
 @MainActor
 final class AvatarImageStore {
     static let shared = AvatarImageStore()
+
+    /// 一次 prefetch 的可取消句柄。cancel() 只摘本批次的等待，
+    /// 共享下载还有别的批次在等时继续跑；本批次已下到的头像
+    /// 仍会触发一次 onReady（位图已更新，不让 UI 拿旧图）。
+    @MainActor
+    final class PrefetchHandle {
+        fileprivate let batchID: UUID
+        private weak var store: AvatarImageStore?
+        fileprivate init(batchID: UUID, store: AvatarImageStore) {
+            self.batchID = batchID
+            self.store = store
+        }
+        func cancel() { store?.cancelPrefetch(batchID: batchID) }
+    }
+
+    private final class Batch {
+        var remaining: Set<String>
+        var anyLoaded = false
+        let onReady: @MainActor () -> Void
+        init(remaining: Set<String>, onReady: @escaping @MainActor () -> Void) {
+            self.remaining = remaining
+            self.onReady = onReady
+        }
+    }
+
+    private final class Flight {
+        let id = UUID()
+        var task: Task<Void, Never>?
+        /// 等待批次引用计数（按批次 ID 去重）。
+        var waiters: Set<UUID> = []
+    }
 
     private let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -13,7 +49,8 @@ final class AvatarImageStore {
         cache.totalCostLimit = 8 * 1024 * 1024
         return cache
     }()
-    private var inFlight = Set<String>()
+    private var flights: [String: Flight] = [:]
+    private var batches: [UUID: Batch] = [:]
     private var failedAt: [String: Date] = [:]
 
     private init() {}
@@ -54,48 +91,110 @@ final class AvatarImageStore {
     }
 
     /// 批量预取；全部结束后回调一次（调用方 bump revision 触发位图更新）。
-    func prefetch(urls: [URL], onReady: @escaping @MainActor () -> Void) {
+    /// 返回可取消句柄（旧调用点可忽略）；同 URL 已在下载时只登记等待，
+    /// 不重复发请求。没有要下的头像时不回调、句柄 cancel 为无操作。
+    @discardableResult
+    func prefetch(urls: [URL], onReady: @escaping @MainActor () -> Void) -> PrefetchHandle {
+        let batchID = UUID()
+        let handle = PrefetchHandle(batchID: batchID, store: self)
         let unique = Array(Set(urls.map(\.absoluteString))).compactMap(URL.init(string:))
-        let missing = unique.filter { url in
+        let wanted = unique.filter { url in
             self.image(for: url) == nil
-                && !inFlight.contains(url.absoluteString)
-                && (failedAt[url.absoluteString].map { Date().timeIntervalSince($0) > 60 } ?? true)
+                && (flights[url.absoluteString] != nil
+                    || (failedAt[url.absoluteString].map { Date().timeIntervalSince($0) > 60 } ?? true))
         }
-        guard !missing.isEmpty else { return }
-        for url in missing { inFlight.insert(url.absoluteString) }
-        Task {
-            await withTaskGroup(of: (String, UIImage?).self) { group in
-                for url in missing {
-                    group.addTask {
-                        var request = URLRequest(url: url)
-                        request.timeoutInterval = 10
-                        guard let (data, response) = try? await URLSession.shared.data(for: request),
-                              (((response as? HTTPURLResponse)?.statusCode) ?? 200) < 400,
-                              let image = UIImage(data: data) else {
-                            return (url.absoluteString, nil)
-                        }
-                        return (url.absoluteString, Self.downsampled(image))
-                    }
-                }
-                var anyLoaded = false
-                for await (key, image) in group {
-                    inFlight.remove(key)
-                    if let image {
-                        cache.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
-                        if let url = URL(string: key), let png = image.pngData() {
-                            try? FileManager.default.createDirectory(
-                                at: Self.diskFolder, withIntermediateDirectories: true)
-                            try? png.write(to: Self.diskURL(for: url), options: .atomic)
-                        }
-                        failedAt.removeValue(forKey: key)
-                        anyLoaded = true
-                    } else {
-                        failedAt[key] = Date()
-                    }
-                }
-                if anyLoaded { onReady() }
+        guard !wanted.isEmpty else { return handle }
+        let batch = Batch(remaining: Set(wanted.map(\.absoluteString)), onReady: onReady)
+        batches[batchID] = batch
+        for url in wanted {
+            let key = url.absoluteString
+            if let flight = flights[key] {
+                flight.waiters.insert(batchID)
+                continue
+            }
+            let flight = Flight()
+            flight.waiters.insert(batchID)
+            flights[key] = flight
+            let flightID = flight.id
+            flight.task = Task { [weak self] in
+                let image = await Self.download(url)
+                guard let self else { return }
+                self.finishFlight(key: key, flightID: flightID, image: image)
             }
         }
+        return handle
+    }
+
+    /// 取消某个 prefetch 批次：只摘本批次等待；某 URL 再无等待批次
+    /// 时才 cancel 其共享下载。批次不存在/已结束时无操作（幂等）。
+    func cancelPrefetch(batchID: UUID) {
+        guard let batch = batches.removeValue(forKey: batchID) else { return }
+        for key in batch.remaining {
+            guard let flight = flights[key] else { continue }
+            flight.waiters.remove(batchID)
+            if flight.waiters.isEmpty {
+                flights.removeValue(forKey: key)
+                flight.task?.cancel()
+            }
+        }
+        if batch.anyLoaded { batch.onReady() }
+    }
+
+    /// 取消句柄对应的批次（同 handle.cancel()）。
+    func cancelPrefetch(_ handle: PrefetchHandle) {
+        cancelPrefetch(batchID: handle.batchID)
+    }
+
+    /// 抢占式全清：取消全部预取批次与在途头像下载（当前章开拉前用）。
+    /// 已下到的批次仍各回调一次 onReady；被取消的下载不记失败负缓存，
+    /// 下次预取照常重试。
+    func cancelPrefetch() {
+        let pending = batches
+        batches.removeAll()
+        let running = flights
+        flights.removeAll()
+        for flight in running.values { flight.task?.cancel() }
+        for batch in pending.values where batch.anyLoaded { batch.onReady() }
+    }
+
+    private func finishFlight(key: String, flightID: UUID, image: UIImage?) {
+        // 被抢占取消后任务才返回：登记已摘除/已被新下载替换，
+        // 旧结果不入缓存、不记失败、不惊动新等待者。
+        guard let flight = flights[key], flight.id == flightID else { return }
+        flights.removeValue(forKey: key)
+        if let image {
+            cache.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
+            if let url = URL(string: key), let png = image.pngData() {
+                try? FileManager.default.createDirectory(
+                    at: Self.diskFolder, withIntermediateDirectories: true)
+                try? png.write(to: Self.diskURL(for: url), options: .atomic)
+            }
+            failedAt.removeValue(forKey: key)
+        } else if !Task.isCancelled {
+            failedAt[key] = Date()
+        }
+        for batchID in flight.waiters {
+            guard let batch = batches[batchID] else { continue }
+            if image != nil { batch.anyLoaded = true }
+            batch.remaining.remove(key)
+            if batch.remaining.isEmpty {
+                batches.removeValue(forKey: batchID)
+                if batch.anyLoaded { batch.onReady() }
+            }
+        }
+    }
+
+    /// 下载+下采样在后台执行；取消时 URLSession 抛错返回 nil，
+    /// finishFlight 靠登记校验区分「被取消」与「真失败」。
+    private nonisolated static func download(_ url: URL) async -> UIImage? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (((response as? HTTPURLResponse)?.statusCode) ?? 200) < 400,
+              let image = UIImage(data: data) else {
+            return nil
+        }
+        return Self.downsampled(image)
     }
 
     private nonisolated static func downsampled(_ image: UIImage) -> UIImage {
