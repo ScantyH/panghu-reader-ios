@@ -320,6 +320,7 @@ struct ReaderTopBar: View {
     @Binding var showTTS: Bool
     let lineTitle: (SourceLine) -> String
     let onBookmark: () -> Void
+    var isBookmarked: Bool = false
     let onStartTTS: () -> Void
     let onCache: () -> Void
     let onFindSources: () -> Void
@@ -398,7 +399,7 @@ struct ReaderTopBar: View {
         Button {
             onBookmark()
         } label: {
-            Image(systemName: "bookmark")
+            Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
                 .font(.system(size: 19, weight: .medium))
                 .frame(width: 36, height: 36)
                 .contentShape(Rectangle())
