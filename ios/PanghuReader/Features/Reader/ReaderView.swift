@@ -2584,7 +2584,7 @@ struct ReaderView: View {
         // 评论种子：数据包 identity 匹配才用，切源旧评论不串章。
         if localFileBook == nil,
            let pack = ReaderCache.loadChapterPack(bookUrl: book.bookUrl, index: chapter),
-           true /* 预加载整章包按章认领，跨章直接上屏不等网络 */ {
+           true {
             section.markers = pack.markers ?? []
             section.cards = pack.dpCards
             section.discussions = pack.discussions ?? []
