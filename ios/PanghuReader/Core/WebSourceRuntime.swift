@@ -10,27 +10,34 @@ import UIKit
 final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate, OfflineBookRuntime {
     let source: OfflineSource
     private(set) var isReady = false
+    /// 超时僵尸标记：置位后本 runtime 待隔离，Store 下次取时 dispose 重建，不再还池。
+    private(set) var isPoisoned = false
+    /// 在途调用数（含已超时、底层 JS 还没跑完的僵尸），供空闲回收避让。
+    var isBusy: Bool { activeCalls > 0 }
 
     private var webView: WKWebView?
     private var navigationContinuation: CheckedContinuation<Void, Error>?
     private var navigationFinished = false
+    /// vars/cache 只是共享持久存储的快照：写入逐键合并落盘，调用前刷新快照，
+    /// 各 lane 看到同一份 key/token；JS 堆状态（如段落 key 映射）不进快照、
+    /// 只活在本 lane 的 WKWebView 里，不跨组共享。
     private var vars: [String: String] = [:]
     private var cache: [String: String] = [:]
-    private let deviceID: String
+    private var deviceID: String
+    /// 组内串行闸：同一 lane 的调用排队串行，不同 lane 各有自己的闸、组间并行。
+    private let gate = OfflineRuntimeSerialGate()
+    private var activeCalls = 0
 
     private static let userAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
     init(source: OfflineSource) throws {
         self.source = source
+        // deviceID 单飞：共享存储里只生成一次，全部 lane 用同一个。
+        deviceID = OfflineSourceVars.deviceID(sourceURL: source.bookSourceUrl)
         vars = OfflineSourceVars.load(source.bookSourceUrl)
-        cache = UserDefaults.standard.dictionary(forKey: "offline.cache.\(source.bookSourceUrl)") as? [String: String] ?? [:]
-        if let existing = cache["pyqdDid"], !existing.isEmpty {
-            deviceID = existing
-        } else {
-            deviceID = "ios-" + UUID().uuidString.lowercased()
-            cache["pyqdDid"] = deviceID
-        }
+        cache = OfflineSourceVars.loadCache(source.bookSourceUrl)
+        cache["pyqdDid"] = deviceID
         super.init()
         if !source.html.isEmpty {
             setupWebView()
@@ -39,6 +46,9 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
 
     private func setupWebView() {
         let configuration = WKWebViewConfiguration()
+        // 全部 lane 显式共用默认持久存储：Cookie/登录态/localStorage 跨组共享，
+        // 不随 lane 销毁而丢；隔离的只有 JS 堆与执行线程。
+        configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.userContentController.add(self, name: "sourceBridge")
@@ -49,6 +59,8 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         webView.alpha = 0.01
         webView.customUserAgent = Self.userAgent
         self.webView = webView
+        // 与规则源对齐：把原生 HTTPCookieStorage 里的登录 Cookie 灌进 WebView。
+        CookieSync.seed(into: webView)
         // 挂到窗口上，避免离屏 WebView 的定时器/网络被系统挂起
         if let window = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
@@ -127,7 +139,84 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
 
     // MARK: - 调用书源函数
 
+    /// 调用前从共享存储刷新 vars/cache 快照：其它 lane 刚写的 key/token
+    /// 本组立刻可见。段落 key 映射等 JS 堆状态不在快照里、只在本 lane
+    /// 的 JS 内（markers 组靠自己跑 content() 建映射），不跨组共享。
+    func refreshSharedState() async {
+        refreshSnapshot()
+    }
+
+    private func refreshSnapshot() {
+        vars = OfflineSourceVars.load(source.bookSourceUrl)
+        cache = OfflineSourceVars.loadCache(source.bookSourceUrl)
+        deviceID = OfflineSourceVars.deviceID(sourceURL: source.bookSourceUrl)
+        cache["pyqdDid"] = deviceID
+    }
+
+    /// 标记超时僵尸待隔离：唤醒组内排队者让它们失败退出（不在僵尸后排队），
+    /// Store 下次取该 lane 时 dispose 本 runtime 并重建，不把僵尸还池。
+    func markPoisoned() {
+        guard !isPoisoned else { return }
+        isPoisoned = true
+        gate.invalidate()
+        Diagnostics.shared.record("SOURCE", "书源 \(source.name) 运行时超时僵尸，已标记待隔离重建")
+    }
+
+    /// 取组内串行闸并刷新共享快照，返回闸 token；调用方必须 endSerial。
+    /// 超时场景下闸由底层 work 任务持有到 JS 真正跑完，僵尸不与新调用同组交错。
+    private func beginSerial() async throws -> Int {
+        guard isReady, webView != nil else {
+            throw LocalLibraryError.message("书源还没有准备好")
+        }
+        guard !isPoisoned else {
+            throw LocalLibraryError.message("书源运行时已隔离，请重新取运行时")
+        }
+        let token = await gate.acquire()
+        guard isReady, webView != nil, !isPoisoned, !Task.isCancelled else {
+            gate.release(token)
+            if Task.isCancelled { throw CancellationError() }
+            throw LocalLibraryError.message("书源运行时已隔离，请重新取运行时")
+        }
+        activeCalls += 1
+        refreshSnapshot()
+        return token
+    }
+
+    private func endSerial(_ token: Int) {
+        activeCalls -= 1
+        gate.release(token)
+    }
+
+    /// qget/content/call 超时（秒）：qget 沿用 8 秒；content 60 秒兜底
+    /// （调用方套更短超时时，超时后应调 markPoisoned() 立即隔离）；
+    /// search/info/chapters 90 秒，防止挂死的 JS 堵住同 lane 串行闸。
+    private static let qgetTimeoutSeconds: Double = 8
+    private static let contentTimeoutSeconds: Double = 60
+    private static let callTimeoutSeconds: Double = 90
+
     func call(_ function: String, _ args: [Any]) async throws -> Any? {
+        let token = try await beginSerial()
+        let outcome = OfflineRuntimeCallOutcome()
+        let work = Task<Void, Never> { @MainActor in
+            defer { self.endSerial(token) }
+            do {
+                outcome.value = try await self.callRaw(function, args)
+            } catch {
+                outcome.error = error.localizedDescription
+            }
+        }
+        let race = await OfflineRuntimeTimeout.race(seconds: Self.callTimeoutSeconds, work: work)
+        if race.timedOut {
+            markPoisoned()
+            throw LocalLibraryError.message("书源调用超时，已隔离该书源运行时")
+        }
+        if let error = outcome.error {
+            throw LocalLibraryError.message(error)
+        }
+        return outcome.value
+    }
+
+    private func callRaw(_ function: String, _ args: [Any]) async throws -> Any? {
         guard isReady, let webView else {
             throw LocalLibraryError.message("书源还没有准备好")
         }
@@ -163,31 +252,63 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     func content(chapterUrl: String) async throws -> String {
-        let value = try await call("content", [chapterUrl])
+        // 正文 60 秒封顶（桥接 http 单次 40 秒，留足正常慢请求）：超时说明
+        // JS 已成僵尸，标记待隔离、下次取 runtime 时 dispose 重建；
+        // 串行闸由底层任务持有到 JS 跑完，僵尸不与同组新调用交错。
+        // 调用前已在 beginSerial 刷新 vars/cache 快照（共享 key/token）。
+        let token = try await beginSerial()
+        let work = Task<(text: String?, error: String?), Never> { @MainActor in
+            defer { self.endSerial(token) }
+            do {
+                return (try await self.contentRaw(chapterUrl: chapterUrl), nil)
+            } catch {
+                return (nil, error.localizedDescription)
+            }
+        }
+        let race = await OfflineRuntimeTimeout.race(seconds: Self.contentTimeoutSeconds, work: work)
+        if race.timedOut {
+            markPoisoned()
+            throw LocalLibraryError.message("正文加载超时，已隔离该书源运行时")
+        }
+        if let outcome = race.value {
+            if let error = outcome.error {
+                throw LocalLibraryError.message(error)
+            }
+            return outcome.text ?? ""
+        }
+        throw LocalLibraryError.message("正文加载失败")
+    }
+
+    private func contentRaw(chapterUrl: String) async throws -> String {
+        let value = try await callRaw("content", [chapterUrl])
         if let text = value as? String { return text }
         if let dict = value as? [String: Any], let text = dict["content"] as? String { return text }
         return ""
     }
 
     func qget(_ url: String) async throws -> String? {
-        // 1.9.168 孤岛分组隔离：qget 8 秒封顶（并发闸在调用方 directPanel 分道），
-        // 不再整章面板无上限挤同一个 WKWebView 的 JS 线程；超时后
-        // 底层 JS 可能成僵尸跑完，闸把僵尸数量封在 4 以内。
-        let result = await withTaskGroup(of: String?.self) { group in
-            group.addTask { @MainActor in try? await self.qgetRaw(url) }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                return nil
-            }
-            var first: String? = nil
-            for await value in group {
-                first = value
-                group.cancelAll()
-                break
-            }
-            return first
+        // 孤岛分组隔离：qget 在本 lane 内串行、8 秒封顶；超时后底层 JS
+        // 成僵尸继续跑完（串行闸被它持有），本 runtime 标记待隔离，
+        // Store 下次取该 lane 时 dispose 重建，不把僵尸还池复用。
+        // 调用前已在 beginSerial 刷新 vars/cache 快照（共享 key/token）；
+        // 段落 key 映射只在 markers lane 的 JS 内，不跨组共享。
+        guard isReady, !isPoisoned else { return nil }
+        let token: Int
+        do {
+            token = try await beginSerial()
+        } catch {
+            return nil
         }
-        return result
+        let work = Task<String?, Never> { @MainActor in
+            defer { self.endSerial(token) }
+            return try? await self.qgetRaw(url)
+        }
+        let race = await OfflineRuntimeTimeout.race(seconds: Self.qgetTimeoutSeconds, work: work)
+        if race.timedOut {
+            markPoisoned()
+            return nil
+        }
+        return race.value ?? nil
     }
 
     private func qgetRaw(_ url: String) async throws -> String? {
@@ -210,6 +331,12 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     func dispose() {
+        // dispose 前把 Cookie 同步回原生存储（登录态不丢）；数据存储本身是
+        // .default() 共享持久存储，销毁本 lane 的 WebView 不清 Cookie。
+        if let webView {
+            CookieSync.sync(from: webView)
+        }
+        gate.invalidate()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "sourceBridge")
         webView?.stopLoading()
         webView?.removeFromSuperview()
@@ -267,13 +394,17 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     private func handleBridge(name: String, args: [Any]) async -> Any {
         switch name {
         case "getVariable":
+            // 读共享存储而非本 lane 快照：其它 lane 刚写的变量立刻可见。
             let key = String(describing: args.first ?? "")
-            return vars[key] ?? ""
+            let value = OfflineSourceVars.value(source.bookSourceUrl, key)
+            vars[key] = value
+            return value
         case "setVariable":
+            // 逐键合并落盘：只写这一键，不拿本 lane 快照整表覆盖其它 lane 的写入。
             let key = String(describing: args.first ?? "")
             let value = String(describing: args.dropFirst().first ?? "")
             vars[key] = value
-            persistVars()
+            OfflineSourceVars.setValue(value, forKey: key, sourceURL: source.bookSourceUrl)
             return value
         case "http":
             return await performHTTP(args)
@@ -292,15 +423,16 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             let key = String(describing: args.first ?? "")
             return cacheValue(key)
         case "cache.set":
+            // 逐键合并落盘，同 setVariable 口径。
             let key = String(describing: args.first ?? "")
             let value = String(describing: args.dropFirst().first ?? "")
             cache[key] = value
-            persistCache()
+            OfflineSourceVars.setCacheValue(value, forKey: key, sourceURL: source.bookSourceUrl)
             return ""
         case "cache.remove":
             let key = String(describing: args.first ?? "")
             cache.removeValue(forKey: key)
-            persistCache()
+            OfflineSourceVars.setCacheValue(nil, forKey: key, sourceURL: source.bookSourceUrl)
             return ""
         case "base64encode":
             return Data(String(describing: args.first ?? "").utf8).base64EncodedString()
@@ -331,7 +463,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         case "getsearch":
             return String(describing: args.first ?? "")
         case "getLoginUser":
-            return vars["loginUser"] ?? ""
+            return OfflineSourceVars.value(source.bookSourceUrl, "loginUser")
         case "toTraditional", "toSimplified":
             return String(describing: args.first ?? "")
         case "utf8ToGbkUrlEncoded":
@@ -394,7 +526,13 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     private func cacheValue(_ key: String) -> String {
-        let keyValue = vars["key"] ?? ""
+        // 密钥与 cache 都以共享存储为准（其它 lane 可能刚更新），快照只作兜底。
+        let sharedKey = OfflineSourceVars.value(source.bookSourceUrl, "key")
+        let keyValue = sharedKey.isEmpty ? (vars["key"] ?? "") : sharedKey
+        let sharedCache = OfflineSourceVars.cacheValue(source.bookSourceUrl, key)
+        if !sharedCache.isEmpty {
+            cache[key] = sharedCache
+        }
         // 用户刚改过密钥时，旧 cache 里的 pyqdKey 可能还是失效值；变量优先。
         if (key == "pyqdKey" || key == "qdAuthKey"), !keyValue.isEmpty {
             return keyValue
@@ -557,13 +695,8 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func persistVars() {
-        OfflineSourceVars.save(source.bookSourceUrl, vars)
-    }
-
-    private func persistCache() {
-        UserDefaults.standard.set(cache, forKey: "offline.cache.\(source.bookSourceUrl)")
-    }
+    // 注：vars/cache 写入已全部改逐键合并（OfflineSourceVars.setValue /
+    // setCacheValue），不再有整表 persist，避免多 lane 并发互相覆盖。
 
     // MARK: - JS
 
