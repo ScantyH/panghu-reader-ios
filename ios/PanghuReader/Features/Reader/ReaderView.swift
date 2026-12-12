@@ -5077,10 +5077,10 @@ struct ReaderView: View {
         let identity = provider.commentCacheIdentity
         let fingerprint = ReaderCache.markerFingerprint(markers)
         let cached = await ReaderCache.loadDiscussionsAsync(bookUrl: bookUrl, index: chapter, identity: identity)
-        if let cached, cached.markerFingerprint == fingerprint, cached.isFresh() {
+        if let cached, !cached.discussions.isEmpty, cached.isFresh() {
             return (cached.discussions, cached.complete, cached.failedParagraphs)
         }
-        let cacheValid = cached?.markerFingerprint == fingerprint
+        let cacheValid = !(cached?.discussions.isEmpty ?? true)
         let retryParagraphs = cacheValid ? (cached?.failedParagraphs ?? []) : []
         // 1.9.144 A：指纹变只补差集——已有 discussions 的段不重拉，
         // 只拉新增段+失败段；缓存先上屏、后台批量刷新合并只增不减。
@@ -5334,7 +5334,7 @@ struct ReaderView: View {
                 guard isCurrent() else { return }
                 if let cached = await ReaderCache.loadDiscussionsAsync(
                     bookUrl: currentBook.bookUrl, index: chapter, identity: identity
-                ), cached.markerFingerprint == fingerprint, cached.isFresh() {
+                ), !cached.discussions.isEmpty, cached.isFresh() {
                     if discussions != cached.discussions { discussions = cached.discussions }
                     discussionsLoadedChapter = chapter
                     discussionsFailedParagraphs = cached.failedParagraphs
@@ -5348,7 +5348,7 @@ struct ReaderView: View {
                 if base.isEmpty,
                    let cached = await ReaderCache.loadDiscussionsAsync(
                        bookUrl: currentBook.bookUrl, index: chapter, identity: identity
-                   ), cached.markerFingerprint == fingerprint {
+                   ), !cached.discussions.isEmpty {
                     base = cached.discussions
                     if retryParagraphs.isEmpty { retryParagraphs = cached.failedParagraphs }
                 }
