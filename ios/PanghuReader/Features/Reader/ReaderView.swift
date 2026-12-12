@@ -4303,7 +4303,12 @@ struct ReaderView: View {
         }
         // 严格交付（开关开）：正文等四组齐了再上屏，单项失败留空，
         // 超时上限 8 秒先到为准，绝不无限转圈；默认关时零等待。
-        if commentsWaitAll {
+        // 重新打开已缓存章：正文+气泡都在盘上，直接上屏，不等网络组，
+        // 不显示重新加载；评论回填走缓存同帧揭示。
+        let cachedDP = await ReaderCache.loadDPAsync(
+            bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)
+        let cacheComplete = cachedDP?.isFresh() == true && !(cachedDP?.markers.isEmpty ?? true)
+        if commentsWaitAll, !cacheComplete {
             await waitForChapterInteractionGroups(chapter: next, generation: generation)
             guard generation == loadGeneration,
                   targetBookUrl == book.bookUrl,
