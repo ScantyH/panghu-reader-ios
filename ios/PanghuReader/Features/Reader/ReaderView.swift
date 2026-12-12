@@ -197,8 +197,10 @@ struct ReaderView: View {
     @State private var chapterInteractionTask: Task<Void, Never>?
     @State private var chapterInteractionChapter = -1
     @State private var chapterInteractionResult = ChapterInteractionResult.empty
-    /// 「评论齐了再显示」严格交付开关（默认关：先上屏、齐了只重排一次）。
-    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = false
+    /// 「评论齐了再显示」严格交付开关（孤岛口径：默认开，正文与
+    /// 气泡/热评/本章说齐了再一起上屏；关 = 先上屏、齐了只重排一次）。
+    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = true
+    @AppStorage("reader.commentsWaitAllVersion") private var commentsWaitAllVersion = 0
     /// 二期 无缝接章（孤岛 reader.seamless）：滚动模式同一流跨章不断流，
     /// 默认开；关 = 回退旧换章模型，行为与改版前一致。
     @AppStorage("reader.seamless") private var seamlessReading = true
@@ -971,6 +973,12 @@ struct ReaderView: View {
             if turnModeVersion < 2 {
                 turnMode = "curl"
                 turnModeVersion = 2
+            }
+            // 1.9.152 孤岛口径：严格交付默认开，老设备存量 false 一次性
+            // 迁移为 true，之后用户在设置里关掉不再被改回。
+            if commentsWaitAllVersion < 1 {
+                commentsWaitAll = true
+                commentsWaitAllVersion = 1
             }
             // 需求 4：默认主题改淡紫、默认字体改宋体；只迁移一次，且只动
             // 仍停留在旧默认值（米黄 / 系统字体）的设备，明确选过其他
@@ -4288,7 +4296,7 @@ struct ReaderView: View {
             return false
         }
         // 严格交付（开关开）：正文等四组齐了再上屏，单项失败留空，
-        // 超时上限 3 秒先到为准，绝不无限转圈；默认关时零等待。
+        // 超时上限 8 秒先到为准，绝不无限转圈；默认关时零等待。
         if commentsWaitAll {
             await waitForChapterInteractionGroups(chapter: next, generation: generation)
             guard generation == loadGeneration,
@@ -4682,6 +4690,14 @@ struct ReaderView: View {
             discussionsFailedParagraphs = layoutExtrasSnapshot.top3State.failedParagraphs
             if layoutExtrasSnapshot.top3State.complete { discussionsCompleteChapter = index }
             dpCardImages = layoutExtrasSnapshot.cardImages
+        }
+        // 1.9.152 孤岛口径：快照种子里的气泡/热评/本章说与正文同帧
+        // 揭示，不等回填再动画展开（回填只补缺、不负责首帧可见）。
+        if !dpMarkers.isEmpty {
+            revealedCommentParagraphs = Set(dpMarkers.map(\.paragraph))
+            if !discussions.isEmpty {
+                revealedCommentParagraphs.insert(paragraphs.count)
+            }
         }
         // 1.9.91：统计用的正文是纯正文，不含气泡/卡片——先清旧章段评再算
         // 页码统计，仍是必要的（页码按纯正文定死，旧章段评不参与）。
@@ -5557,7 +5573,7 @@ struct ReaderView: View {
         }
     }
 
-    /// 严格交付等待：等段评数/热评/本章说作者说三组结束，3 秒上限
+    /// 严格交付等待：等段评数/热评/本章说作者说三组结束，8 秒上限
     /// 先到为准；单项失败已在各组内留空，这里不抛错、不无限等。
     /// 只等本章实际发出的组（本地书源无段评数预取就不等它）。
     private func waitForChapterInteractionGroups(chapter: Int, generation: Int) async {
@@ -5572,7 +5588,7 @@ struct ReaderView: View {
                 if let interactionTask { await interactionTask.value }
             }
             group.addTask {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
             }
             for await _ in group {
                 group.cancelAll()
@@ -5690,6 +5706,11 @@ struct ReaderView: View {
                     dpCards = cards
                     loadDpCardImages()
                     prefetchDpWebPages(for: markers, provider: provider)
+                    revealNewCommentsAnimated()
+                    scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
+                } else if !markers.isEmpty {
+                    // 1.9.152：标记与种子一致也必须揭示+进快照，
+                    // 否则气泡占了槽位却永远透明。
                     revealNewCommentsAnimated()
                     scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
                 }
