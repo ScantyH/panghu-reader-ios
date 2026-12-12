@@ -154,6 +154,7 @@ struct ReaderView: View {
     @State private var dpPanelTarget: DpMarker?
     @State private var dpPanelQuote = ""
     @State private var notice: String?
+    @State private var bookmarkedPages: Set<String> = []
     @State private var showChrome = false
     @State private var topParagraph = 0
     @State private var restoreTarget: Int?
@@ -789,6 +790,7 @@ struct ReaderView: View {
                     showTTS: $showTTS,
                     lineTitle: { lineTitle($0) },
                     onBookmark: { Task { await addBookmark() } },
+                    isBookmarked: bookmarkedPages.contains("\(index)-\(topParagraph)"),
                     onStartTTS: { startTTS() },
                     onCache: { Task { await cacheNextChapters(count: 20) } },
                     onFindSources: { Task { await findSources() } },
@@ -5939,6 +5941,7 @@ struct ReaderView: View {
                 paragraph: topParagraph,
                 excerpt: excerpt
             )
+            bookmarkedPages.insert("\(index)-\(topParagraph)")
             Haptics.success()
             notice = "已加入书签"
         } catch {
