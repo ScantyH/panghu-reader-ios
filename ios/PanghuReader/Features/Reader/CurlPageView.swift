@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-enum CurlPageKind: Equatable {
+enum CurlPageKind: Equatable, Sendable {
     case text
     /// 1.9.168 邻章占位页：邻章 bundle 还没备齐时先占一页原地等待，
     /// 备齐后 rebuild 原地替换成真实页，不回退整章 loadChapter。
@@ -10,7 +10,7 @@ enum CurlPageKind: Equatable {
 
 /// 一页正文。页码、字符偏移都来自整章唯一的 NSLayoutManager，
 /// 每页只记录自己要绘制的字形范围和顶部位置，不再二次排版。
-struct CurlPage {
+struct CurlPage: Sendable {
     let kind: CurlPageKind
     let glyphRange: NSRange
     let pageTop: CGFloat
@@ -314,6 +314,30 @@ struct CurlPageConfig {
     var cssParagraphMap: [Int] = []
     /// 固定行数分页：按行高把每页切成相同行数，保证每页首/末行在同一基线。
     var fixedLineCount: Bool = true
+    /// 主线程快照（阶段2 TextKit 后台分页，孤岛口径：后台排版不碰
+    /// UIScreen.main / GlassTintCache）。CurlPaginator 三个入口
+    /// （layout / cachedLayout / layoutOffMain）在主线程把屏幕
+    /// scale、viewport、气泡取样底色快照进这三个字段再下发，
+    /// makeAttributed / dpAttachment / recolor 只读快照。
+    /// 默认值 0 / .zero / nil 表示未快照，此时 effective* 回退
+    /// 读 UIScreen.main（仅主线程同步兜底路径会走到）。
+    /// 快照字段不进 layoutKey：scale/viewport 只影响 CSS 求值与
+    /// 气泡位图分辨率，口径与旧版读 UIScreen.main 时一致；
+    /// artFill 本就是颜色类，走 recolor 不重排。
+    var snapshotScale: CGFloat = 0
+    var snapshotViewport: CGSize = .zero
+    var snapshotArtFill: UIColor? = nil
+
+    /// CSS 求值用的 viewport：优先主线程快照，未快照才读屏幕
+    /// （后台路径必经入口快照，不会走到回退分支）。
+    var effectiveViewport: CGSize {
+        snapshotViewport == .zero ? UIScreen.main.bounds.size : snapshotViewport
+    }
+
+    /// 气泡位图渲染 scale：优先主线程快照，未快照才读屏幕。
+    var effectiveScale: CGFloat {
+        snapshotScale > 0 ? snapshotScale : UIScreen.main.scale
+    }
 
     var font: UIFont {
         if !fontName.isEmpty, let custom = UIFont(name: fontName, size: fontSize) {
@@ -341,6 +365,9 @@ struct CurlPageConfig {
     /// 下次重排即用新色（背景单变不重排，见 TH-L1）。
     /// 1.9.100：自定义主题的气泡色单独走 palette.bubbleFill，不再与热评卡共用 artFill。
     var artFill: UIColor {
+        // 主线程已快照时直接用快照，后台排版不触碰 GlassTintCache
+        // （其线程安全性未核实，保守不在后台读）。
+        if let snapshotArtFill { return snapshotArtFill }
         if let palette { return UIColor(palette.bubbleFill) }
         let base: Color
         if !backgroundKey.isEmpty, let avg = GlassTintCache.averageColor(forKey: backgroundKey) {
@@ -355,7 +382,9 @@ struct CurlPageConfig {
         accentColor.withAlphaComponent(0.55)
     }
 
-    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26, bubble: BubbleStyleConfig = BubbleStyleConfig(), palette: ReaderPalette? = nil, isDark: Bool = false, cssLabel: String? = nil, cssStyle: String? = nil, cssFill: UIColor? = nil, cssTextColor: UIColor? = nil, cssFontScale: Double = 1, cssBubbleImage: String? = nil) -> NSAttributedString? {
+    /// renderScale：主线程快照的屏幕 scale（后台排版传入，避免
+    /// UIGraphicsImageRenderer 默认格式读 UIScreen.main）；0 = 默认格式。
+    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26, bubble: BubbleStyleConfig = BubbleStyleConfig(), palette: ReaderPalette? = nil, isDark: Bool = false, cssLabel: String? = nil, cssStyle: String? = nil, cssFill: UIColor? = nil, cssTextColor: UIColor? = nil, cssFontScale: Double = 1, cssBubbleImage: String? = nil, renderScale: CGFloat = 0) -> NSAttributedString? {
         // 菜单落位：样式三选一（对话气泡/胶囊/纯数字）+ 数字模式 +
         // 热度阈值换色/换样式。尺寸随样式与 label 变，调用方已把
         // bubble.sizeKey 并入排版失效键；只改色时 recolor 按同尺寸重渲。
@@ -391,7 +420,10 @@ struct CurlPageConfig {
                 width = max(34, textWidth + 20)
             }
         }
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
+        let rendererFormat = UIGraphicsImageRendererFormat.default()
+        if renderScale > 0 { rendererFormat.scale = renderScale }
+        let renderer = UIGraphicsImageRenderer(
+            size: CGSize(width: width, height: height), format: rendererFormat)
         let image = renderer.image { _ in
             if let bubbleImage {
                 bubbleImage.draw(in: CGRect(x: 0, y: 0,
@@ -509,6 +541,12 @@ struct CurlPageConfig {
 
     /// 生成排版用的富文本，同时记录「富文本下标 → 纯文本下标」的映射。
     /// 段评气泡/热评卡片会被替换成附件，长度和纯文本不同，进度映射靠这张表。
+    /// 非主线程隔离（阶段2）：只读 config 快照字段
+    /// （effectiveViewport/effectiveScale/snapshotArtFill），
+    /// 不读 UIScreen.main、不碰 GlassTintCache；CSS 非空时
+    /// 会碰 ReaderCSS 求值与 ReaderCSSImageLoader（均已核实线程安全），入口已
+    /// 保守回退主线程（见 CurlPaginator.layoutOffMain），
+    /// 故后台调用时 CSS 必为空。
     func makeAttributed(_ text: String) -> (attributed: NSMutableAttributedString, plainMap: [Int]) {
         let nsText = text as NSString
 
@@ -566,8 +604,8 @@ struct CurlPageConfig {
                 index: para,
                 total: max(1, cssTextByParagraph.count),
                 dark: cssDark,
-                width: Double(UIScreen.main.bounds.width),
-                height: Double(UIScreen.main.bounds.height),
+                width: Double(effectiveViewport.width),
+                height: Double(effectiveViewport.height),
                 pageMode: cssPageMode)
             let style = css.content.resolve(part: nil, context: context, baseFontSize: fontSize)
             cssStyleCache[para] = style
@@ -578,8 +616,8 @@ struct CurlPageConfig {
                 text: cssTextByParagraph[para] ?? "", count: count,
                 index: para, total: max(1, cssTextByParagraph.count),
                 dark: cssDark,
-                width: Double(UIScreen.main.bounds.width),
-                height: Double(UIScreen.main.bounds.height),
+                width: Double(effectiveViewport.width),
+                height: Double(effectiveViewport.height),
                 pageMode: cssPageMode)
             return css.content.resolve(part: "bubble", context: context, baseFontSize: fontSize)
         }
@@ -595,7 +633,7 @@ struct CurlPageConfig {
             paraStyle.firstLineHeadIndent = paragraph.firstLineHeadIndent
             paraStyle.headIndent = paragraph.headIndent
             paraStyle.tailIndent = paragraph.tailIndent
-            let viewport = UIScreen.main.bounds.size
+            let viewport = effectiveViewport
             var size = fontSize
             if let v = style.length("font-size", baseFontSize: fontSize, viewport: viewport) {
                 size = min(48, max(8, v))
@@ -897,7 +935,7 @@ struct CurlPageConfig {
                         cssBubbleFill = bubblePart.color("color")
                         cssBubbleText = bubblePart.color("-cay-bubble-number-color")
                         if let fs = bubblePart.length("font-size", baseFontSize: fontSize,
-                                                      viewport: UIScreen.main.bounds.size) {
+                                                      viewport: effectiveViewport) {
                             cssBubbleScale = min(2, max(0.5, fs / 12))
                         }
                     }
@@ -918,7 +956,8 @@ struct CurlPageConfig {
                         cssFill: cssBubbleFill,
                         cssTextColor: cssBubbleText,
                         cssFontScale: cssBubbleScale,
-                        cssBubbleImage: cssBubbleImage
+                        cssBubbleImage: cssBubbleImage,
+                        renderScale: effectiveScale
                     ) {
                         output.append(attachment)
                         plainMap.append(matchRange.location)
@@ -976,11 +1015,28 @@ struct CurlPageConfig {
 }
 
 /// 阅读器分页结果缓存：切章前预排后 5 章，切换时直接复用。
+/// 阶段2：内存缓存只在主线程读写（孤岛口径——后台只算排版，
+/// 算完单所有权交回主线程存入）；在途去重表也放这里同受
+/// MainActor 保护，不另加锁。
 @MainActor
 final class CurlLayoutCache {
     static let shared = CurlLayoutCache()
     private var storage: [String: CurlChapterLayout] = [:]
     private var order: [String] = []
+    /// 在途后台排版（key → 共享任务）：同 key 并发只算一次，
+    /// 多等待者共享同一结果。任务为非结构化 Task，等待者取消
+    /// 不会取消它，算完照常按 inFlightStoreKeys 存入缓存。
+    /// 任务只回 Void（CurlChapterLayout 非 Sendable，不跨任务
+    /// 边界传），成品放 inFlightResults 由等待者在主线程取；
+    /// 登记保留到最后一个等待者取走为止（期间新调用仍可加入
+    /// 已完成的任务直接拿结果，不重复算）。
+    var inFlightLayouts: [String: Task<Void, Never>] = [:]
+    var inFlightResults: [String: CurlChapterLayout] = [:]
+    var inFlightWaiters: [String: Int] = [:]
+    /// 在途任务中至少有一个等待者要求存入内存缓存的 key 集合
+    /// （storeInMemoryCache=false 的统计路径不强迫常驻，RC-L1；
+    /// 只要后来有等待者要求存，仍存）。
+    var inFlightStoreKeys: Set<String> = []
 
     init() {
         // 内存压力淘汰：整章 layout 全清，当前页由分页器强引用不受影响，
@@ -1017,23 +1073,89 @@ final class CurlLayoutCache {
     }
 }
 
+/// 后台排版任务包：主线程组装（config 已快照 scale/viewport/
+/// 气泡底色），经交接盒单所有权交给执行器，后台取走后主线程
+/// 不再触碰这份 config 副本（UIImage 等引用型字段只读共享）。
+private struct CurlLayoutJob {
+    let key: String
+    let text: String
+    let size: CGSize
+    let config: CurlPageConfig
+    let paragraphMap: [Int]
+}
+
+/// 单所有权交接盒（阶段2，孤岛口径）：TextKit 栈
+/// （NSTextStorage/NSLayoutManager/NSTextContainer）不是
+/// Sendable，后台建完整 layout 后装盒交回主线程，主线程
+/// take 后才存入内存缓存与绘制；后台 resume 后不再触碰，
+/// 主线程交出 job 后也不再触碰。@unchecked Sendable 的
+/// 依据是所有权转移而非并发共享：同一时刻只有一侧持有，
+/// take 一次即清空，重复 take 直接崩（编程错误，早暴露）。
+private final class CurlLayoutTransferBox<Value>: @unchecked Sendable {
+    private var value: Value?
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func take() -> Value {
+        guard let value else {
+            preconditionFailure("CurlLayoutTransferBox 重复 take：所有权已交出")
+        }
+        self.value = nil
+        return value
+    }
+}
+
+/// 串行后台排版执行器（阶段2）：一章一章排，不与主线程抢
+/// TextKit、不多章并发抢 CPU（孤岛口径：整章在后台一次算齐，
+/// 主线程只收成品）。磁盘页范围读、buildLayout、落盘入队
+/// 全在执行器队列上；每章新建独立 TextKit 栈，与主线程
+/// 正在绘制的 layout 无共享对象。等待者取消不取消队列里的
+/// 计算（continuation 不感知取消），算完照常交回存缓存。
+/// 唯一存储属性是 DispatchQueue（本身线程安全），故
+/// @unchecked Sendable。
+private final class CurlLayoutExecutor: @unchecked Sendable {
+    static let shared = CurlLayoutExecutor()
+
+    private let queue = DispatchQueue(
+        label: "com.panghu.reader.layout-executor", qos: .userInitiated)
+
+    private init() {}
+
+    func layout(
+        jobBox: CurlLayoutTransferBox<CurlLayoutJob>
+    ) async -> CurlLayoutTransferBox<CurlChapterLayout> {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let job = jobBox.take()
+                let result = CurlPaginator.buildLayoutOffMain(job)
+                continuation.resume(
+                    returning: CurlLayoutTransferBox(result))
+                // resume 后不再触碰 result：所有权已交主线程。
+            }
+        }
+    }
+}
+
 /// 整章只排版一次：分页只记录每页要绘制的字形范围和顶部 y。
+/// 阶段2 分工（孤岛口径）：主线程只查内存缓存 / recolor /
+/// 存入成品；磁盘页范围读、buildLayout、落盘编码与 PNG
+/// 全移后台。入口三件套：
+/// - cachedLayout：主线程 peek，只查内存不计算，供 body 只读；
+/// - layoutOffMain：后台排版（在途去重），交付/预热任务用；
+/// - layout：同步兜底，仅首开/尺寸未知兜底。
 enum CurlPaginator {
-    /// - storeInMemoryCache：为 false 时只读共享内存缓存、不写入。
-    ///   滚动统计（refreshPageStats）每次只取页首列表，不需要把这次的布局
-    ///   常驻缓存：它与分页器、预热布局的 key 常因卡片到达时机不同而不同，
-    ///   写入会把预热好的后 5 章布局挤出 16 条上限（RC-L1）。
-    @MainActor
-    static func layout(
+    /// 分页 key：同步与后台共用同一口径、同一页边界，磁盘
+    /// 快照互通。本次只改执行线程、不改分页算法与 key 口径，
+    /// 故不升版，仍为 v28（基线 1.9.168 已是 v28）。
+    private static func layoutKey(
         text: String,
         size: CGSize,
         config: CurlPageConfig,
-        paragraphMap: [Int] = [],
-        storeInMemoryCache: Bool = true,
-        /// 正文哈希（PF-39）：调用方在正文缓存里已算好时传进来，不再每次全文 SHA-256；
-        /// 传 nil 时这里现算（预热等一次性路径）。
-        textHash: String? = nil
-    ) -> CurlChapterLayout {
+        paragraphMap: [Int],
+        textHash: String?
+    ) -> String {
         // 卡片签名 = 段号 + 卡片身份 + 图片尺寸：只拼段号时，同一段的神评内容变化、
         // 卡片图重新生成高度变化（或图片缓存淘汰后重建尺寸不同），只要段号与文本不变
         // 就命中旧分页，卡片被按旧高度排版、底部裁剪或留出错误空白。
@@ -1107,43 +1229,249 @@ enum CurlPaginator {
             paragraphMap.map(String.init).joined(separator: ",")
         )
         let key = "v28|\(textHash ?? CurlLayoutDiskCache.sha256Hex(text))|\(Int((size.width * 100).rounded()))x\(Int((size.height * 100).rounded()))|\(config.fontSize)|\(config.lineHeight)|\(config.paragraphSpacing)|\(config.firstLineIndent)|\(config.letterSpacing)|\(config.title)|\(config.titleFontSize)|\(Int((config.firstPageTitleReserve * 100).rounded()))|\(config.fontName)|\(config.alignment)|\(config.theme.rawValue)|\(config.textInsets.top),\(config.textInsets.left),\(config.textInsets.bottom),\(config.textInsets.right)|\(config.fixedLineCount)|\(Int((config.inlineCardWidth * 100).rounded()))|\(config.top3CardParagraph ?? -999)|\(paragraphSignature)|\(cardSignature)|\(config.commentSizeKey)|\(config.css.geometryFingerprint)"
-        if let cached = CurlLayoutCache.shared.get(key) {
-            // PF-09/阶段 D：背景与 palette 不在 key 里，命中时布局
-            // 对象可能还带着旧背景/旧配色——原地换色（字色属性 +
-            // 气泡/卡片位图，几何不变）并换绘制字段，复用同一份
-            // storage/layoutManager/pages，不重新分页。
-            let paletteChanged = cached.palette?.signature != config.palette?.signature
-            let backgroundChanged = !Self.sameBackgroundImage(cached.backgroundImage, config.backgroundImage)
-                || cached.backgroundDim != config.backgroundDim
-                || cached.backgroundKey != config.backgroundKey
-            if paletteChanged || backgroundChanged
-                || cached.commentColorKey != config.commentColorKey
-                || cached.cssColorKey != config.css.colorFingerprint {
-                Self.recolor(cached, config: config)
-                // 无 palette 时气泡底色靠 backgroundKey 取样；取样色
-                // 还没算好时 recolor 烤的是主题兜底色，保留旧
-                // backgroundKey 让下次命中再换一次，不把兜底色定死。
-                let tintPending = config.palette == nil && !config.backgroundKey.isEmpty
-                    && GlassTintCache.averageColor(forKey: config.backgroundKey) == nil
-                let updated = cached.withBackground(
-                    image: config.backgroundImage, dim: config.backgroundDim,
-                    palette: config.palette,
-                    backgroundKey: tintPending ? cached.backgroundKey : config.backgroundKey,
-                    commentColorKey: config.commentColorKey,
-                    cssColorKey: config.css.colorFingerprint
-                )
-                CurlLayoutCache.shared.set(key, updated)
-                return updated
-            }
-            return cached
-        }
+        return key
+    }
+
+    /// 主线程快照：把 UIScreen scale/viewport、气泡取样底色
+    /// （GlassTintCache 只在主线程读，其线程安全性未核实）
+    /// 冻进 config 副本，后台排版只读快照。顺带补齐
+    /// cssParagraphMap 与卡片切片上限（旧 layout 内联逻辑）。
+    @MainActor
+    private static func snapshottedConfig(
+        _ config: CurlPageConfig,
+        size: CGSize,
+        paragraphMap: [Int]
+    ) -> CurlPageConfig {
+        var effective = config
+        effective.cssParagraphMap = paragraphMap
+        effective.snapshotScale = UIScreen.main.scale
+        effective.snapshotViewport = UIScreen.main.bounds.size
+        // 调用方 config 若带旧快照，先清掉再现算，保证底色新鲜。
+        var probe = config
+        probe.snapshotArtFill = nil
+        effective.snapshotArtFill = probe.artFill
         // 切片上限：单片必须连第一页（容量最小、要扣标题预留）都放得下，
         // 再留两行余量给段距与取整误差；超过就按此高度切片。
-        var effectiveConfig = config
-        effectiveConfig.cssParagraphMap = paragraphMap
-        if effectiveConfig.maxCardAttachmentHeight <= 0 {
+        if effective.maxCardAttachmentHeight <= 0 {
             let rowHeight = max(1, config.font.lineHeight + max(0, config.fontSize * (config.lineHeight - 1)))
-            effectiveConfig.maxCardAttachmentHeight = max(120, size.height - config.firstPageTitleReserve - 2 * rowHeight)
+            effective.maxCardAttachmentHeight = max(120, size.height - config.firstPageTitleReserve - 2 * rowHeight)
+        }
+        return effective
+    }
+
+    /// 内存命中处理：颜色指纹没变直接返回；变了原地 recolor
+    /// （几何不动）并按 storeUpdated 决定是否把新绘制字段
+    /// 写回缓存。主线程专用。
+    @MainActor
+    private static func recoloredIfNeeded(
+        _ cached: CurlChapterLayout,
+        key: String,
+        config: CurlPageConfig,
+        storeUpdated: Bool
+    ) -> CurlChapterLayout {
+        // PF-09/阶段 D：背景与 palette 不在 key 里，命中时布局
+        // 对象可能还带着旧背景/旧配色——原地换色（字色属性 +
+        // 气泡/卡片位图，几何不变）并换绘制字段，复用同一份
+        // storage/layoutManager/pages，不重新分页。
+        let paletteChanged = cached.palette?.signature != config.palette?.signature
+        let backgroundChanged = !Self.sameBackgroundImage(cached.backgroundImage, config.backgroundImage)
+            || cached.backgroundDim != config.backgroundDim
+            || cached.backgroundKey != config.backgroundKey
+        guard paletteChanged || backgroundChanged
+            || cached.commentColorKey != config.commentColorKey
+            || cached.cssColorKey != config.css.colorFingerprint
+        else { return cached }
+        Self.recolor(cached, config: config)
+        // 无 palette 时气泡底色靠 backgroundKey 取样；取样色
+        // 还没算好时 recolor 烤的是主题兜底色，保留旧
+        // backgroundKey 让下次命中再换一次，不把兜底色定死。
+        let tintPending = config.palette == nil && !config.backgroundKey.isEmpty
+            && GlassTintCache.averageColor(forKey: config.backgroundKey) == nil
+        let updated = cached.withBackground(
+            image: config.backgroundImage, dim: config.backgroundDim,
+            palette: config.palette,
+            backgroundKey: tintPending ? cached.backgroundKey : config.backgroundKey,
+            commentColorKey: config.commentColorKey,
+            cssColorKey: config.css.colorFingerprint
+        )
+        if storeUpdated {
+            CurlLayoutCache.shared.set(key, updated)
+        }
+        return updated
+    }
+
+    /// 只查内存缓存（命中含 recolor 口径），不读盘、不分页。
+    @MainActor
+    private static func memoryHit(
+        key: String,
+        config: CurlPageConfig
+    ) -> CurlChapterLayout? {
+        guard let cached = CurlLayoutCache.shared.get(key) else {
+            return nil
+        }
+        return recoloredIfNeeded(
+            cached, key: key, config: config, storeUpdated: true)
+    }
+
+    /// 主线程 peek（阶段2）：只查内存缓存、不计算，供 SwiftUI
+    /// body 只读——body 求值不再触发整章分页。未命中（含后台
+    /// 在途未算完）返回 nil，调用方占位并等 layoutOffMain
+    /// 交付后刷新。唯一例外：颜色指纹变时按旧 layout 命中
+    /// 口径原地 recolor（不重排），保证换主题/背景后 body
+    /// 拿到的颜色不 stale。textHash 应传调用方已算好的哈希，
+    /// 传 nil 时主线程现算全文 SHA-256（body 路径勿传 nil）。
+    @MainActor
+    static func cachedLayout(
+        text: String,
+        size: CGSize,
+        config: CurlPageConfig,
+        paragraphMap: [Int] = [],
+        textHash: String? = nil
+    ) -> CurlChapterLayout? {
+        // peek 不下发后台，无需快照；清掉调用方可能带的旧
+        // 快照，让 recolor 在主线程读当前屏幕与取样色。
+        var effective = config
+        effective.snapshotScale = 0
+        effective.snapshotViewport = .zero
+        effective.snapshotArtFill = nil
+        let key = layoutKey(
+            text: text, size: size, config: effective,
+            paragraphMap: paragraphMap, textHash: textHash)
+        return memoryHit(key: key, config: effective)
+    }
+
+    /// 后台排版（阶段2，孤岛口径）：主线程只做快照、查内存
+    /// 缓存/recolor、登记在途、收成品存缓存；磁盘页范围读、
+    /// buildLayout、落盘全在串行执行器上，与同步 layout()
+    /// 同 key、同页边界。同 key 并发只算一次、多等待者共享；
+    /// 等待者取消不取消计算（非结构化共享任务 + continuation
+    /// 不感知取消），结果照常进缓存——签名非 throwing，取消
+    /// 也不提前返回，调用方拿到结果后自行判 Task.isCancelled
+    /// 丢弃。storeInMemoryCache=false 时不强迫常驻（RC-L1），
+    /// 但任一等待者要求存则存。
+    ///
+    /// CSS 章也走后台（1.9.169 补完）：已核实 GlassTintCache
+    /// （NSLock）、ReaderCSSImageLoader（NSLock+NSCache、
+    /// @unchecked Sendable）线程安全，CSS 求值是纯值计算；
+    /// GlassTintCache 底色与 UIScreen scale/viewport 仍由
+    /// 主线程快照传入，后台只碰独立 TextKit 栈与位图渲染。
+    @MainActor
+    static func layoutOffMain(
+        text: String,
+        size: CGSize,
+        config: CurlPageConfig,
+        paragraphMap: [Int] = [],
+        storeInMemoryCache: Bool = true,
+        textHash: String? = nil
+    ) async -> CurlChapterLayout {
+        let effectiveConfig = snapshottedConfig(
+            config, size: size, paragraphMap: paragraphMap)
+        // 正文哈希未传时后台现算，不占主线程（孤岛口径）。
+        let resolvedTextHash: String
+        if let textHash {
+            resolvedTextHash = textHash
+        } else {
+            resolvedTextHash = await Task.detached(
+                priority: .userInitiated
+            ) {
+                CurlLayoutDiskCache.sha256Hex(text)
+            }.value
+        }
+        let key = layoutKey(
+            text: text, size: size, config: effectiveConfig,
+            paragraphMap: paragraphMap, textHash: resolvedTextHash)
+        if let hit = memoryHit(key: key, config: effectiveConfig) {
+            return hit
+        }
+        // 在途去重：查表、登记、等待者计数都在主线程无 await
+        // 间隔，原子；同 key 只算一次，多等待者共享。
+        let task: Task<Void, Never>
+        if let inFlight = CurlLayoutCache.shared.inFlightLayouts[key] {
+            task = inFlight
+        } else {
+            let jobBox = CurlLayoutTransferBox(CurlLayoutJob(
+                key: key, text: text, size: size,
+                config: effectiveConfig, paragraphMap: paragraphMap))
+            // 非结构化任务持有计算：等待者取消不连带取消它，
+            // 算完仍由它把成品放进结果表并按需存入缓存。
+            // 只回 Void，layout 不跨任务边界（非 Sendable）。
+            task = Task { @MainActor in
+                let resultBox = await CurlLayoutExecutor.shared.layout(
+                    jobBox: jobBox)
+                let result = resultBox.take()
+                // 在途期间同步兜底 layout() 可能已算好存入
+                // （颜色更新），优先用已存入者，不覆盖。
+                if let alreadyStored = CurlLayoutCache.shared.get(key) {
+                    CurlLayoutCache.shared.inFlightResults[key] =
+                        alreadyStored
+                } else {
+                    if CurlLayoutCache.shared.inFlightStoreKeys
+                        .contains(key) {
+                        CurlLayoutCache.shared.set(key, result)
+                    }
+                    CurlLayoutCache.shared.inFlightResults[key] = result
+                }
+            }
+            CurlLayoutCache.shared.inFlightLayouts[key] = task
+        }
+        if storeInMemoryCache {
+            CurlLayoutCache.shared.inFlightStoreKeys.insert(key)
+        }
+        CurlLayoutCache.shared.inFlightWaiters[key, default: 0] += 1
+        await task.value
+        // 主线程取成品；最后一个等待者清在途登记。
+        guard let result = CurlLayoutCache.shared.inFlightResults[key]
+        else {
+            preconditionFailure("在途排版完成但结果表为空：\(key)")
+        }
+        let remaining = (CurlLayoutCache.shared.inFlightWaiters[key] ?? 1) - 1
+        if remaining <= 0 {
+            CurlLayoutCache.shared.inFlightLayouts[key] = nil
+            CurlLayoutCache.shared.inFlightResults[key] = nil
+            CurlLayoutCache.shared.inFlightWaiters[key] = nil
+            CurlLayoutCache.shared.inFlightStoreKeys.remove(key)
+        } else {
+            CurlLayoutCache.shared.inFlightWaiters[key] = remaining
+        }
+        // 加入已完成任务的等待者要求存、而完成时无人要求存的
+        // 情况，在这里补存（幂等）。
+        if storeInMemoryCache,
+           CurlLayoutCache.shared.get(key) == nil {
+            CurlLayoutCache.shared.set(key, result)
+        }
+        return recoloredIfNeeded(
+            result, key: key, config: effectiveConfig,
+            storeUpdated: storeInMemoryCache)
+    }
+
+    /// 同步排版兜底：仅首开/尺寸未知时 body 无成品可读、
+    /// 或 CSS 非空回退（见 layoutOffMain）时用；正常路径走
+    /// cachedLayout（body 只读）+ layoutOffMain（后台算）。
+    /// 本路径磁盘读与 buildLayout 仍在主线程。与在途后台
+    /// 同 key 时可能重复算一次，后台完成时优先已存入者、
+    /// 不覆盖（同 key 同页边界，无错页风险）。
+    /// - storeInMemoryCache：为 false 时只读共享内存缓存、不写入。
+    ///   滚动统计（refreshPageStats）每次只取页首列表，不需要把这次的布局
+    ///   常驻缓存：它与分页器、预热布局的 key 常因卡片到达时机不同而不同，
+    ///   写入会把预热好的后 5 章布局挤出 16 条上限（RC-L1）。
+    /// - textHash：正文哈希（PF-39），调用方已算好时传进来，
+    ///   不再每次全文 SHA-256；传 nil 时这里现算。
+    @MainActor
+    static func layout(
+        text: String,
+        size: CGSize,
+        config: CurlPageConfig,
+        paragraphMap: [Int] = [],
+        storeInMemoryCache: Bool = true,
+        textHash: String? = nil
+    ) -> CurlChapterLayout {
+        let effectiveConfig = snapshottedConfig(
+            config, size: size, paragraphMap: paragraphMap)
+        let key = layoutKey(
+            text: text, size: size, config: effectiveConfig,
+            paragraphMap: paragraphMap, textHash: textHash)
+        if let hit = memoryHit(key: key, config: effectiveConfig) {
+            return hit
         }
         if let persisted = CurlLayoutDiskCache.pages(for: key) {
             let result = buildLayout(text: text, size: size, config: effectiveConfig, paragraphMap: paragraphMap, cachedPages: persisted)
@@ -1156,6 +1484,31 @@ enum CurlPaginator {
         // 但旧的无卡片版会一直占着磁盘，下次图又没加载完时又被命中。
         if !config.cardsPending {
             CurlLayoutDiskCache.save(pages: result.pages, layoutKey: key, paragraphMap: paragraphMap)
+        }
+        return result
+    }
+
+    /// 执行器队列上执行（非主线程）：磁盘页范围读、buildLayout、
+    /// 落盘入队全在后台。buildLayout 内新建独立
+    /// NSTextStorage/NSLayoutManager/NSTextContainer，与主线程
+    /// 绘制中的 layout 无共享 TextKit 对象；成品经交接盒交回
+    /// 后后台不再触碰。仅 CurlLayoutExecutor 调用。
+    fileprivate static func buildLayoutOffMain(
+        _ job: CurlLayoutJob
+    ) -> CurlChapterLayout {
+        if let persisted = CurlLayoutDiskCache.pages(for: job.key) {
+            return buildLayout(
+                text: job.text, size: job.size, config: job.config,
+                paragraphMap: job.paragraphMap, cachedPages: persisted)
+        }
+        let result = buildLayout(
+            text: job.text, size: job.size, config: job.config,
+            paragraphMap: job.paragraphMap)
+        // 卡片图还没加载完时不要把无卡片版写入磁盘（同 layout()）。
+        if !job.config.cardsPending {
+            CurlLayoutDiskCache.save(
+                pages: result.pages, layoutKey: job.key,
+                paragraphMap: job.paragraphMap)
         }
         return result
     }
@@ -1238,8 +1591,8 @@ enum CurlPaginator {
                         count: countByParagraph[para] ?? 0,
                         index: para, total: max(1, segments.count),
                         dark: config.cssDark,
-                        width: Double(UIScreen.main.bounds.width),
-                        height: Double(UIScreen.main.bounds.height),
+                        width: Double(config.effectiveViewport.width),
+                        height: Double(config.effectiveViewport.height),
                         pageMode: config.cssPageMode)
                     style = config.css.content.resolve(
                         part: nil, context: context, baseFontSize: config.fontSize)
@@ -1269,8 +1622,8 @@ enum CurlPaginator {
             if !config.css.content.isEmpty {
                 let context = ReaderCSSContext(
                     count: count, index: bubble.paragraph, dark: config.cssDark,
-                    width: Double(UIScreen.main.bounds.width),
-                    height: Double(UIScreen.main.bounds.height),
+                    width: Double(config.effectiveViewport.width),
+                    height: Double(config.effectiveViewport.height),
                     pageMode: config.cssPageMode)
                 let overall = config.css.content.resolve(
                     part: nil, context: context, baseFontSize: config.fontSize)
@@ -1303,7 +1656,7 @@ enum CurlPaginator {
                 }
                 if let fs = part.length(
                     "font-size", baseFontSize: config.fontSize,
-                    viewport: UIScreen.main.bounds.size) {
+                    viewport: config.effectiveViewport) {
                     cssScale = min(2, max(0.5, fs / 12))
                 }
             }
@@ -1315,7 +1668,8 @@ enum CurlPaginator {
                 isDark: config.palette?.isDark ?? config.theme.isDark,
                 cssLabel: cssLabel, cssStyle: cssStyleName,
                 cssFill: cssFill, cssTextColor: cssText,
-                cssFontScale: cssScale, cssBubbleImage: cssImage
+                cssFontScale: cssScale, cssBubbleImage: cssImage,
+                renderScale: config.effectiveScale
             ), let fresh = rendered.attribute(.attachment, at: 0, effectiveRange: nil) as? DpBubbleAttachment,
                // 固定行数模式字号吸附 0.5 磅，重渲高度可能差 <1pt；
                // bounds 不动、图按 bounds 绘制，容差内直接换。
@@ -1353,7 +1707,10 @@ enum CurlPaginator {
         return expectedStart == glyphCount
     }
 
-    @MainActor
+    /// 非主线程隔离（阶段2）：只用入参 config（已快照）与本地
+    /// 新建的 TextKit 栈，无 UIScreen/GlassTintCache 依赖
+    /// （CSS 非空时入口已回退主线程，见 layoutOffMain），
+    /// 可在执行器后台队列跑，也可主线程同步兜底跑。
     private static func buildLayout(
         text: String,
         size: CGSize,
@@ -1456,6 +1813,7 @@ enum CurlPaginator {
             palette: config.palette,
             backgroundKey: config.backgroundKey,
             commentColorKey: config.commentColorKey,
+            cssColorKey: config.css.colorFingerprint,
             pages: pages,
             firstPageTitleReserve: config.firstPageTitleReserve
         )
@@ -1463,6 +1821,8 @@ enum CurlPaginator {
 
     /// 固定行数分页：每页固定 N 行，首行永远落在同一顶部基线，末行也落在同一底部基线。
     /// 段落间距在固定行数模式下不参与（否则行高不恒定）；热评卡片按行高折算成多行。
+    /// 非主线程隔离（阶段2）：与 buildLayout 同口径，只用入参
+    /// config 快照与本地新建 TextKit 栈，后台可跑。
     private static func fixedLineLayout(
         text: String,
         size: CGSize,
@@ -1609,6 +1969,7 @@ enum CurlPaginator {
             palette: config.palette,
             backgroundKey: config.backgroundKey,
             commentColorKey: config.commentColorKey,
+            cssColorKey: config.css.colorFingerprint,
             pages: pages,
             firstPageTitleReserve: config.firstPageTitleReserve
         )
