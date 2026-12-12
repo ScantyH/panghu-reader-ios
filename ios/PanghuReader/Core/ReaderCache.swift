@@ -175,7 +175,7 @@ enum ReaderCache {
 
     /// 正文/目录缓存的有效期：超过 7 天视为过期，下次打开重新拉网络。
     /// 书源修订章节内容、纠错、重排后标题不变也可能换正文，没有 TTL 会永久读旧文。
-    static let staleAfter: TimeInterval = 7 * 24 * 3600
+    static let staleAfter: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
 
     /// 阶段 A（2026-12-11）：段评/热评展示永不过期。1.9.135 借孤岛
     /// cay.http 的 30 秒是书源 JS 层 HTTP 缓存新鲜期，不是阅读器评论
@@ -193,14 +193,14 @@ enum ReaderCache {
     static let commentFailureRetryDelay: TimeInterval = 30
     /// 非空段评的后台刷新参考间隔（与正文 7 天齐平）；展示不过期，
     /// isFresh() 对非空恒 true，不读这个值判过期。
-    static let dpTTL: TimeInterval = 7 * 24 * 3600
+    static let dpTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
     /// 非空热评/讨论的后台刷新参考间隔，同 dpTTL 口径。
-    static let discussionsTTL: TimeInterval = 7 * 24 * 3600
+    static let discussionsTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
     /// 面板展示缓存与本地 raw 首屏缓存的 TTL；过期后刷新，失败时可用旧值兜底。
     /// 1.9.135：按 cay.http 口径 0–300 秒，默认 300 秒。
-    static let panelTTL: TimeInterval = 7 * 24 * 3600 // 1.9.153：面板缓存与 raw 齐平 7 天，同段再点秒显不重拉
-    static let rawPanelTTL: TimeInterval = 7 * 24 * 3600 // 1.9.144 C：面板 raw 缓存 300 秒→7 天与 discussions 齐平
-    static let rawChapterTTL: TimeInterval = 7 * 24 * 3600
+    static let panelTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
+    static let rawPanelTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
+    static let rawChapterTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
 
     /// PF-18/PF-19：段评缓存条目（含写入时间，供调用方判断新鲜度）。
     /// loadDP 不替调用方丢弃过期条目：过期后仍要“先显示旧缓存、再后台
@@ -1210,9 +1210,9 @@ enum ReaderCache {
         }
 
         func isFresh(tab: String, now: Date = Date()) -> Bool {
-            guard let savedAt, savedAt > 0 else { return false }
-            let ttl = tab == "raw" ? ReaderCache.rawPanelTTL : ReaderCache.panelTTL
-            return now.timeIntervalSince1970 - savedAt < ttl
+            // 1.9.155：面板缓存永久有效，非空恒新鲜；只由主人清除
+            // 该本小说缓存或在存储页清除全部缓存时消失。
+            !comments.isEmpty
         }
     }
 
