@@ -6743,7 +6743,7 @@ struct ReaderView: View {
             // 1.9.92/1.9.135：直拉不再做 8 秒竞速（HTTP 20 秒超时）——
             // 超时按空结果走，后面 30 秒重试会再补一次。
             if result == nil {
-                result = await fetchParagraphCommentsDirect(index: chapter, provider: provider, priority: priority)
+                result = await fetchParagraphCommentsDirect(index: chapter, provider: provider, priority: .current)
             }
             guard isCurrent() else { return }
             if let result {
