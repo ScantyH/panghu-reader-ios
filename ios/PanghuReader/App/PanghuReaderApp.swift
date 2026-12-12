@@ -120,6 +120,9 @@ struct RootView: View {
                 LoginView()
             }
         }
+        // 1.9.151：主题底色铺满安全区，顶部状态栏/工具栏与底部标签栏
+        // 下方不再露系统白底；所有主题与夜间模式同走 appPalette。
+        .background(appPalette.base.ignoresSafeArea())
         .environment(\.appPalette, appPalette)
         .preferredColorScheme(appearance == "system" ? nil : (appearance == "dark" ? .dark : .light))
     }
