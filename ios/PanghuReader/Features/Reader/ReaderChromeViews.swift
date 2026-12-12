@@ -500,11 +500,18 @@ struct ReaderTopBar: View {
                                         onSwitchLine(line)
                                     } label: {
                                         HStack(spacing: 12) {
-                                            Circle()
-                                                .fill(line.ok ? (line.latency < 300 ? Color.green : (line.latency < 1000 ? Color.yellow : Color.red)) : Color.red)
-                                                .frame(width: 10, height: 10)
-                                                .frame(width: 24)
-                                            Text(lineTitle(line)).foregroundStyle(palette.text)
+                                            Group {
+                                                if line.ok {
+                                                    Circle()
+                                                        .fill(line.latency <= 100 ? Color.green : (line.latency <= 500 ? Color.yellow : Color.red))
+                                                        .frame(width: 10, height: 10)
+                                                } else {
+                                                    Image(systemName: "xmark.circle.fill")
+                                                        .foregroundStyle(Color.gray)
+                                                }
+                                            }
+                                            .frame(width: 24)
+                                            Text(line.ok ? lineTitle(line) : "\(line.name) · 连不上").foregroundStyle(line.ok ? palette.text : palette.secondaryText)
                                             Spacer()
                                         }
                                         .padding(.vertical, 11)
