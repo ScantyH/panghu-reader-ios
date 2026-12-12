@@ -242,9 +242,9 @@ struct APIClient {
     /// 注：这里内联了一份信封解析（与上面的 decodeEnvelope 同义，取的是
     /// performData 返回的 statusCode 而非 URLResponse）；decodeEnvelope
     /// 仍由流式上传路径共用，合并时保留两份以避免改动重试/去重核心。
-    private func perform<T: Decodable>(_ request: URLRequest, idempotent: Bool = false) async throws -> T {
+    private func perform<T: Decodable>(_ request: URLRequest, idempotent: Bool = false, attempts: Int = 3) async throws -> T {
         do {
-            let (data, statusCode) = try await performData(request, idempotent: idempotent)
+            let (data, statusCode) = try await performData(request, idempotent: idempotent, attempts: attempts)
             if let envelope = try? JSONDecoder().decode(APIEnvelope<T>.self, from: data) {
                 if envelope.isSuccess == false {
                     if envelope.errorMsg == "NEED_LOGIN" {
@@ -275,12 +275,14 @@ struct APIClient {
     /// 等待者取消只摘自己（引用计数），最后一个等待者取消才 cancel
     /// 共享任务——预加载被当前章抢占时已发出的请求真停，当前章还在
     /// 等同一请求时不误杀（孤岛抢占口径）。
-    private func performData(_ request: URLRequest, idempotent: Bool) async throws -> (Data, Int) {
+    private func performData(_ request: URLRequest, idempotent: Bool, attempts: Int = 3) async throws -> (Data, Int) {
         guard idempotent, let key = dedupKey(for: request) else {
             return try await fetchDataWithRetry(request, attempts: 1)
         }
+        // 1.9.171：交付路径单次尝试不重试叠加（段评/热评/面板传 1），
+        // 外层已有双路竞速+退避补拉，API 层再乘 3 次是分钟级来源。
         let (task, entryID, waiterID) = APIClient.inflight.acquire(key: key) {
-            try await self.fetchDataWithRetry(request, attempts: 3)
+            try await self.fetchDataWithRetry(request, attempts: attempts)
         }
         do {
             let result = try await withTaskCancellationHandler {
@@ -363,8 +365,8 @@ struct APIClient {
         try await perform(try makeRequest(path: path, method: "GET", query: query, body: nil, timeout: timeout ?? 15), idempotent: true)
     }
 
-    func post<T: Decodable>(_ path: String, body: [String: Any] = [:], timeout: TimeInterval? = nil, idempotent: Bool = false) async throws -> T {
-        try await perform(try makeRequest(path: path, method: "POST", query: [:], body: body, timeout: timeout ?? 15), idempotent: idempotent)
+    func post<T: Decodable>(_ path: String, body: [String: Any] = [:], timeout: TimeInterval? = nil, idempotent: Bool = false, attempts: Int = 3) async throws -> T {
+        try await perform(try makeRequest(path: path, method: "POST", query: [:], body: body, timeout: timeout ?? 15), idempotent: idempotent, attempts: attempts)
     }
 
     @discardableResult
@@ -1063,7 +1065,7 @@ struct APIClient {
         try await post("reader3/getParagraphComments", body: [
             "bookUrl": book.bookUrl,
             "index": index,
-        ], timeout: 20, idempotent: true)
+        ], timeout: 8, idempotent: true, attempts: 1)
     }
 
     /// 1.9.135：按 bookSourceUrl 取一份完整书源的密钥（2.0.18 新端点）。
@@ -1091,7 +1093,7 @@ struct APIClient {
             "index": index,
             "paragraphs": paragraphs,
             "limit": limit,
-        ], timeout: 90, idempotent: true)
+        ], timeout: 5, idempotent: true, attempts: 1)
     }
 
     func paragraphCommentPanel(
@@ -1111,7 +1113,7 @@ struct APIClient {
             "limit": limit,
             "tab": tab,
             "sort": sort,
-        ], timeout: 30, idempotent: true)
+        ], timeout: 5, idempotent: true, attempts: 1)
     }
 
     func commentReplies(
