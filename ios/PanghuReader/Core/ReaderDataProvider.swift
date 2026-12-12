@@ -159,7 +159,10 @@ final class BackendReaderDataProvider: ReaderDataProvider {
 
     func chapters() async throws -> [Chapter] {
         do {
-            return try await client.chapters(book: book)
+            let list = try await client.chapters(book: book)
+            chapterURLByIndex = Dictionary(list.map { ($0.index, $0.url) },
+                                           uniquingKeysWith: { first, _ in first })
+            return list
         } catch let error as APIError where book.isLocalUpload
             && error.message.contains("书源不存在") {
             // 本地上传书：服务端目录缓存丢了（比如清过本书缓存），getChapterList
@@ -276,6 +279,11 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     func paragraphComments(index: Int) async throws -> DpCommentsResult {
+        // 1.9.154 孤岛直拉优先：手机跑书源拿原始正文解析气泡，
+        // 直拉失败才回退后端解析。
+        if let direct = await directParagraphComments(index: index) {
+            return direct
+        }
         let result = try await client.paragraphComments(book: book, index: index)
         // 1.9.129：后端图卡（DpCard）自带白底，直接丢掉，只留 markers；
         // 像本地模式一样 cards 恒空，Top-3 成为唯一的本章说。清洗逻辑不动。
@@ -310,6 +318,153 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         keySyncTask = nil
     }
 
+// MARK: - 1.9.154 孤岛直拉（手机直连评论接口，后端只兜底）
+
+    private var chapterURLByIndex: [Int: String] = [:]
+    private var directRuntimeTask: Task<(any OfflineBookRuntime)?, Never>?
+
+    /// 在手机上起书源运行时：书源 JSON 从后端取（不含密钥），密钥走
+    /// getBookSourceKey 存本地变量表，签名在书源 JS 里完成，与孤岛同路。
+    private func directRuntime() async -> (any OfflineBookRuntime)? {
+        if let task = directRuntimeTask { return await task.value }
+        let origin = book.origin
+        guard !origin.isEmpty, !origin.hasPrefix("local://") else { return nil }
+        let client = self.client
+        let task = Task<(any OfflineBookRuntime)?, Never> { @MainActor in
+            await self.ensureSourceKey()
+            guard let raw = try? await client.bookSourceRaw(url: origin),
+                  let dict = raw as? [String: Any] else { return nil }
+            let html = dict["html"] as? String ?? ""
+            let searchUrl = dict["searchUrl"] as? String ?? ""
+            guard !html.isEmpty || !searchUrl.isEmpty else { return nil }
+            let rawJSON = (try? JSONSerialization.data(withJSONObject: dict))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+            let source = OfflineSource(
+                bookSourceUrl: origin,
+                name: dict["bookSourceName"] as? String ?? "",
+                group: dict["bookSourceGroup"] as? String ?? "",
+                html: html,
+                searchUrl: searchUrl,
+                loginUrl: dict["loginUrl"] as? String ?? "",
+                rawJSON: rawJSON,
+                rewrites: [],
+                fileID: "",
+                fileName: ""
+            )
+            return try? await OfflineSourceStore.shared.runtime(for: source)
+        }
+        directRuntimeTask = task
+        let runtime = await task.value
+        if runtime == nil { directRuntimeTask = nil }
+        return runtime
+    }
+
+    /// 直拉整章标记：手机跑书源 content() 拿原始正文，本地解析 dp 标记。
+    private func directParagraphComments(index: Int) async -> DpCommentsResult? {
+        var chapterURL = chapterURLByIndex[index] ?? ""
+        if chapterURL.isEmpty {
+            _ = try? await chapters()
+            chapterURL = chapterURLByIndex[index] ?? ""
+        }
+        guard !chapterURL.isEmpty, let runtime = await directRuntime() else { return nil }
+        guard let raw = try? await runtime.content(chapterUrl: chapterURL),
+              !raw.isEmpty else { return nil }
+        let parsed = await Task.detached(priority: .utility) {
+            LocalDpParser.parse(raw)
+        }.value
+        let markers = DpMarker.normalized(parsed.markers.map {
+            DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
+        })
+        guard !markers.isEmpty else { return nil }
+        markersByChapter[index] = markers
+        return DpCommentsResult(markers: markers, cards: [])
+    }
+
+    /// 直拉单段面板：marker 地址改 /qddp/api，qget 带签名直连起点接口。
+    private func directPanel(markerURL: String, offset: Int, limit: Int,
+                             tab: String, sort: String) async -> DpPanelResult? {
+        guard var components = URLComponents(string: markerURL) else { return nil }
+        if components.path.hasSuffix("/qddp") {
+            components.path += "/api"
+        } else if components.path.hasSuffix("/qddp/") {
+            components.path += "api"
+        }
+        var items = components.queryItems ?? []
+        items.removeAll { ["tab", "pg", "pz", "offset", "sort"].contains($0.name) }
+        items.append(URLQueryItem(name: "tab", value: tab))
+        items.append(URLQueryItem(name: "pg", value: String(offset / max(1, limit) + 1)))
+        items.append(URLQueryItem(name: "pz", value: String(limit)))
+        items.append(URLQueryItem(name: "offset", value: String(offset)))
+        if sort == "new" { items.append(URLQueryItem(name: "sort", value: "0")) }
+        if sort == "hot" { items.append(URLQueryItem(name: "sort", value: "1")) }
+        components.queryItems = items
+        guard let apiURL = components.url,
+              let runtime = await directRuntime(),
+              let text = try? await runtime.qget(apiURL.absoluteString),
+              let data = text.data(using: .utf8),
+              let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let dataDict = payload["Data"] as? [String: Any] ?? payload["data"] as? [String: Any] ?? [:]
+        let rawList = dataDict["DataList"] as? [Any] ?? dataDict["dataList"] as? [Any]
+            ?? dataDict["data"] as? [Any] ?? dataDict["list"] as? [Any] ?? []
+        let comments = rawList.compactMap { ($0 as? [String: Any]).map(mapDirectComment) }
+        guard !comments.isEmpty else { return nil }
+        let total = max(reviewJSONInt(dataDict["TotalCount"] ?? dataDict["total"]) ?? 0, comments.count)
+        let countsDict = dataDict["Counts"] as? [String: Any] ?? payload["Counts"] as? [String: Any] ?? [:]
+        let counts = DpCounts(
+            all: max(reviewJSONInt(countsDict["all"]) ?? 0, total),
+            img: max(0, reviewJSONInt(countsDict["img"]) ?? 0),
+            audio: max(0, reviewJSONInt(countsDict["audio"]) ?? 0)
+        ).normalized
+        return DpPanelResult(
+            comments: Array(comments.prefix(limit)),
+            total: total,
+            offset: offset,
+            limit: limit,
+            hasMore: offset + min(comments.count, limit) < total,
+            panelURL: markerURL,
+            counts: counts
+        )
+    }
+
+    private func mapDirectComment(_ item: [String: Any]) -> DpComment {
+        let user = reviewJSONString(item["UserName"] ?? item["userName"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = stripReviewHTML(reviewJSONString(item["Content"] ?? item["content"]))
+        let time = reviewJSONTime(item["CreateTime"] ?? item["createTime"])
+        let floor = max(0, reviewJSONInt(item["Floor"] ?? item["floor"]) ?? 0)
+        let images = reviewJSONImages(item)
+        let audio = reviewJSONString(item["AudioUrl"] ?? item["audio"] ?? item["Audio"])
+        let rawID = reviewJSONString(item["Id"] ?? item["id"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        var titles: [String] = []
+        if let list = item["TitleInfoList"] as? [Any] {
+            for raw in list {
+                let name = (raw as? [String: Any]).map { reviewJSONString($0["TitleName"] ?? $0["title"]) } ?? ""
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, !titles.contains(trimmed) { titles.append(trimmed) }
+            }
+        }
+        return DpComment(
+            id: rawID.isEmpty
+                ? DpComment.stableID(user: user.isEmpty ? "书友" : user, content: content,
+                                     time: time, floor: floor, images: images, audio: audio)
+                : rawID,
+            user: user.isEmpty ? "书友" : user,
+            avatar: reviewJSONString(item["UserHeadIcon"] ?? item["HeadIcon"] ?? item["Avatar"] ?? item["UserAvatar"]),
+            content: content,
+            quote: stripReviewHTML(reviewJSONString(item["RefferContent"] ?? item["quote"])),
+            agree: max(0, reviewJSONInt(item["AgreeAmount"] ?? item["agree"]) ?? 0),
+            disagree: max(0, reviewJSONInt(item["OpposeAmount"] ?? item["disagree"]) ?? 0),
+            ip: reviewJSONString(item["IpLocation"] ?? item["ip"]),
+            time: time,
+            images: images,
+            audio: audio,
+            audioTime: max(0, reviewJSONInt(item["AudioTime"] ?? item["audioTime"]) ?? 0),
+            floor: floor,
+            replyCount: max(0, reviewJSONInt(item["ReviewCount"] ?? item["replyCount"]) ?? 0),
+            titles: Array(titles.prefix(3))
+        )
+    }
+
     /// 1.9.135：面板直拉用的带密钥地址——与后端 fetchParagraphPanel 拼
     /// panelUrl 同款：当前线路 host 改写（有选线时）+ 查询参数 k。
     /// 返回 nil 时调用方用 dpPageURL 的原地址直拉（无 k）；k 只进这一次
@@ -339,7 +494,41 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     /// 同步。批量失败（老后端无接口/网络错）由 ReaderView
     /// fetchHotFirstsBatch 回退逐段本地直拉，本地书源路径保留为降级。
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult {
-        try await client.chapterHotComments(
+        // 1.9.154 孤岛直拉：各段 qget 并行直连评论接口取热评首条，
+        // 整批在手机上完成；直拉全失败才回退后端批量。
+        let markers = markersByChapter[index] ?? []
+        let markerByParagraph = Dictionary(markers.map { ($0.paragraph, $0) },
+                                           uniquingKeysWith: { first, _ in first })
+        var discussions: [ParagraphDiscussion] = []
+        var failed: [Int] = []
+        await withTaskGroup(of: (Int, DpPanelResult?).self) { group in
+            for paragraph in paragraphs {
+                guard let marker = markerByParagraph[paragraph], !marker.url.isEmpty else {
+                    failed.append(paragraph)
+                    continue
+                }
+                group.addTask { @MainActor in
+                    (paragraph, await self.directPanel(
+                        markerURL: marker.url, offset: 0, limit: limit, tab: "all", sort: "hot"))
+                }
+            }
+            for await (paragraph, panel) in group {
+                if let panel, !panel.comments.isEmpty {
+                    let count = max(1, panel.total)
+                    discussions.append(ParagraphDiscussion(
+                        marker: DpMarker(paragraph: paragraph, count: count),
+                        comments: panel.comments))
+                } else {
+                    failed.append(paragraph)
+                }
+            }
+        }
+        if !discussions.isEmpty {
+            return ChapterHotCommentsResult(
+                discussions: ParagraphDiscussion.normalized(discussions),
+                failedParagraphs: Array(Set(failed)).sorted())
+        }
+        return try await client.chapterHotComments(
             book: book, index: index, paragraphs: paragraphs, limit: limit
         )
     }
@@ -373,7 +562,13 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         guard dpPageURL(panelURL: url, theme: "light", background: "") != nil else {
             return DpPanelResult(limit: limit, unavailableReason: "unsupported")
         }
-        // 1.9.153：后端原生面板优先——后端用书源 qget() 带签名直拉
+        // 1.9.154 孤岛直拉优先：qget 带签名直连评论接口。
+        if let direct = await directPanel(
+            markerURL: url, offset: offset, limit: limit, tab: tab, sort: sort
+        ), !direct.comments.isEmpty {
+            return direct
+        }
+        // 1.9.153：后端原生面板次之——后端用书源 qget() 带签名直拉
         // /qddp/api 返回结构化评论，原生液态玻璃面板渲染并进缓存；
         // 手机直拉面板 HTML 解析不出 __QD_BOOT__ 时会退成网页版
         // （米色不透明、每次重拉），只留作后端失败时的兜底。
