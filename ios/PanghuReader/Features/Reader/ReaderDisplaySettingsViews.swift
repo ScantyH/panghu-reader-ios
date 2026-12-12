@@ -614,16 +614,7 @@ struct ReaderDisplayPanel: View {
                 .padding(.vertical, 2)
             }
             .padding(.horizontal, -16)
-            .overlay(alignment: .trailing) {
-                // 右缘渐隐：提示还能横滚（渐隐到卡片 artFill，不遮挡点按）。
-                LinearGradient(
-                    colors: [palette.artFill.opacity(0), palette.artFill],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(width: 28)
-                .allowsHitTesting(false)
-            }
+            // 右缘不再叠渐隐层：渐隐硬边会在最后一张缩略图上留一条竖杠。
 
             // 自定义格与上传/移除按钮同高同皮（sheetFill 底 + 描边），
             // 同一视觉层级；无图时不再整格 opacity 变灰像禁用态，
