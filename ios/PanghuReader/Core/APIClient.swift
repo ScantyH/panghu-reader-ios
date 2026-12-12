@@ -162,6 +162,32 @@ struct APIClient {
         self.token = token
     }
 
+    /// token 的稳定哈希（SHA256 十六进制）：NEED_LOGIN 广播只带哈希不带
+    /// token 本身，Session 用同一函数比对当前 token，迟到的旧 token
+    /// 通知据此忽略。APIClient 与 Session 必须共用这一份实现。
+    static func tokenHash(_ token: String) -> String {
+        SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 广播 NEED_LOGIN，userInfo 带本请求所用 token 的哈希，
+    /// 供 Session 判断是不是当前 token 失效（还是迟到的旧通知）。
+    private func postNeedsLogin() {
+        NotificationCenter.default.post(
+            name: .panghuNeedsLogin,
+            object: nil,
+            userInfo: ["tokenHash": Self.tokenHash(token)]
+        )
+    }
+
+    /// 下载类接口没有信封解码：单独判断响应体是不是 NEED_LOGIN 信封。
+    private static func isNeedLoginEnvelope(_ data: Data) -> Bool {
+        // NEED_LOGIN 信封很小；大文件是正常导出内容，不整包解析。
+        guard data.count <= 8192,
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let success = object["isSuccess"] as? Bool, !success else { return false }
+        return object["errorMsg"] as? String == "NEED_LOGIN"
+    }
+
     // MARK: - 地址规范化（唯一实现）
 
     /// 后端地址的唯一规范化入口：允许用户只填域名或带端口，自动补 https、
@@ -224,7 +250,7 @@ struct APIClient {
         if let envelope = try? JSONDecoder().decode(APIEnvelope<T>.self, from: data) {
             if envelope.isSuccess == false {
                 if envelope.errorMsg == "NEED_LOGIN" {
-                    NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+                    postNeedsLogin()
                 }
                 throw APIError(message: envelope.errorMsg ?? "请求失败", statusCode: http.statusCode)
             }
@@ -248,7 +274,7 @@ struct APIClient {
             if let envelope = try? JSONDecoder().decode(APIEnvelope<T>.self, from: data) {
                 if envelope.isSuccess == false {
                     if envelope.errorMsg == "NEED_LOGIN" {
-                        NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+                        postNeedsLogin()
                     }
                     throw APIError(message: envelope.errorMsg ?? "请求失败", statusCode: statusCode)
                 }
@@ -310,7 +336,7 @@ struct APIClient {
         } else {
             bodyHash = "-"
         }
-        let tokenHash = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+        let tokenHash = Self.tokenHash(token)
         return "\(method) \(url) \(bodyHash) \(tokenHash)"
     }
 
@@ -380,7 +406,7 @@ struct APIClient {
         if let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyPayload>.self, from: data),
            envelope.isSuccess == false {
             if envelope.errorMsg == "NEED_LOGIN" {
-                NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+                postNeedsLogin()
             }
             let message = envelope.errorMsg ?? "请求失败"
             logFailure(request, message)
@@ -414,7 +440,7 @@ struct APIClient {
         }
         if let success = object["isSuccess"] as? Bool, !success {
             if object["errorMsg"] as? String == "NEED_LOGIN" {
-                NotificationCenter.default.post(name: .panghuNeedsLogin, object: nil)
+                postNeedsLogin()
             }
             throw APIError(message: object["errorMsg"] as? String ?? "请求失败", statusCode: http.statusCode)
         }
@@ -1086,14 +1112,15 @@ struct APIClient {
         paragraphs: [Int],
         limit: Int = 1
     ) async throws -> ChapterHotCommentsResult {
-        // 1.9.153：整章热评后端逐段签名拉取，15 秒默认超时必然掐断
-        // （视频里神评/本章说 55 秒没出来就是这一下），给足 90 秒。
+        // 整章热评后端逐段签名拉取较慢：请求超时恢复到 25 秒。
+        // 交付层仍有 5 秒上限保首屏先上屏，本请求在后台跑完后落盘，
+        // 不会因为等热评把正文交付拖住。
         try await post("reader3/getChapterHotComments", body: [
             "bookUrl": book.bookUrl,
             "index": index,
             "paragraphs": paragraphs,
             "limit": limit,
-        ], timeout: 5, idempotent: true, attempts: 1)
+        ], timeout: 25, idempotent: true, attempts: 1)
     }
 
     func paragraphCommentPanel(
@@ -1255,11 +1282,18 @@ struct APIClient {
         // 仍是调用方要写盘的那一份（调用方随即写文件），峰值约减半。
         let (tempURL, response) = try await APIClient.session.download(for: request)
         defer { try? FileManager.default.removeItem(at: tempURL) }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw APIError(message: "导出失败（HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)）")
-        }
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard let data = try? Data(contentsOf: tempURL) else {
-            throw APIError(message: "导出失败（无法读取下载文件）")
+            throw APIError(message: "导出失败（无法读取下载文件）", statusCode: statusCode)
+        }
+        // 受保护下载：token 失效时后端回 401 / NEED_LOGIN 信封，
+        // 与普通请求一样广播，触发自动重登，而不是只报导出失败。
+        if statusCode == 401 || Self.isNeedLoginEnvelope(data) {
+            postNeedsLogin()
+            throw APIError(message: "NEED_LOGIN", statusCode: statusCode)
+        }
+        guard (200..<300).contains(statusCode) else {
+            throw APIError(message: "导出失败（HTTP \(statusCode)）", statusCode: statusCode)
         }
         return data
     }
@@ -1287,11 +1321,17 @@ struct APIClient {
         // PF-43 流式下载：同 exportBackupData。
         let (tempURL, response) = try await APIClient.session.download(for: request)
         defer { try? FileManager.default.removeItem(at: tempURL) }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw APIError(message: "导出书源失败")
-        }
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard let data = try? Data(contentsOf: tempURL) else {
-            throw APIError(message: "导出书源失败（无法读取下载文件）")
+            throw APIError(message: "导出书源失败（无法读取下载文件）", statusCode: statusCode)
+        }
+        // 受保护下载：同 exportBackupData，401 / NEED_LOGIN 广播自动重登。
+        if statusCode == 401 || Self.isNeedLoginEnvelope(data) {
+            postNeedsLogin()
+            throw APIError(message: "NEED_LOGIN", statusCode: statusCode)
+        }
+        guard (200..<300).contains(statusCode) else {
+            throw APIError(message: "导出书源失败（HTTP \(statusCode)）", statusCode: statusCode)
         }
         return data
     }
@@ -1429,5 +1469,13 @@ struct Bookmark: Identifiable, Decodable, Hashable {
         // 老书签没有这两个字段，缺省为章首、无摘录。
         paragraph = container.flexInt(.paragraph) ?? 0
         excerpt = container.flexString(.excerpt) ?? ""
+    }
+}
+
+extension APIError {
+    /// 是否登录失效（后端 NEED_LOGIN 或 HTTP 401），供上层与普通失败区分，
+    /// 例如决定走自动重登/回登录页而不是只弹错误提示。
+    var isNeedLogin: Bool {
+        message == "NEED_LOGIN" || statusCode == 401
     }
 }
