@@ -367,8 +367,8 @@ struct CurlPageConfig {
         let font = UIFont.systemFont(ofSize: min(12 * CGFloat(cssFontScale), height * 0.46), weight: .semibold)
         let textWidth = (label as NSString).size(withAttributes: [.font: font]).width
         // 五期图片气泡：-cay-bubble: url(asset:/data:/https:)，
-        {color}}，数字居中叠在图上
-        {count}} 时可用 -cay-bubble-text: none 去重）。
+        // SVG 先替换 {{count}}/{{color}}，数字居中叠在图上
+        // （SVG 已含 {{count}} 时可用 -cay-bubble-text: none 去重）。
         let bubbleImage = cssBubbleImage.map {
             ReaderCSSImageLoader.shared.image(
                 for: $0, count: count,
@@ -772,7 +772,7 @@ struct CurlPageConfig {
             let isParagraphStart = chunk.location == 0
                 || nsText.character(at: chunk.location - 1) == 10
             let chunkEnd = NSMaxRange(chunk)
-            {0003}），
+            // 段末判定只看下一 UTF-16 单元（换行/💬代理对首/\u{0003}），
             // 不取后缀子串，避免整章 O(n²)。
             let nextUnit: unichar? = chunkEnd < nsText.length
                 ? nsText.character(at: chunkEnd) : nil
@@ -795,7 +795,7 @@ struct CurlPageConfig {
             }
             let contentParts = style.contentParts
             if isParagraphStart && !contentParts.isEmpty {
-                {text}} 已在求值期展开为原文）。
+                // content 替换整段（{{text}} 已在求值期展开为原文）。
                 appendAdvanced(ReaderCSSAttributed.attributedContent(
                     parts: contentParts, style: style,
                     baseAttributes: attrs, baseFont: baseFont,
