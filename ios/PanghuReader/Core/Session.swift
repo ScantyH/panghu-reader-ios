@@ -1,6 +1,12 @@
 import Foundation
 import Combine
 
+extension Notification.Name {
+    /// 自动重登成功（已换新 token、保持 signedIn）后广播，
+    /// 供上层刷新书架/重拉刚才因 NEED_LOGIN 失败的数据。
+    static let panghuDidRelogin = Notification.Name("panghu.didRelogin")
+}
+
 /// 登录态与全局连接信息。token 进 Keychain，其余进 UserDefaults。
 /// 无后端时 `localMode` 为真，`client` 返回 nil，界面走本地书库。
 @MainActor
@@ -252,6 +258,71 @@ final class Session: ObservableObject {
         }
         userInfoInFlight = task
         await task.value
+    }
+
+    // MARK: - 自动重登
+
+    /// 自动重登单飞标记：并发 NEED_LOGIN 只跑一次 authenticate。
+    private var reloginInFlight = false
+    /// 上次自动重登尝试的旧 token 哈希与时间：同一旧 token 60 秒只试一次。
+    private var lastReloginAttempt: (tokenHash: String, at: Date)?
+
+    /// 处理 NEED_LOGIN 广播：能自动重登就直接换新 token，不先 signOut，
+    /// 界面不闪回登录页；条件不满足或重登失败才走现有 signOut() 回填。
+    /// - Parameter tokenHash: 广播时失效 token 的哈希（APIClient.tokenHash），
+    ///   与当前 token 哈希不符说明是迟到的旧通知（已换过 token），直接忽略；
+    ///   nil 为旧广播兼容，按当前 token 处理。
+    func handleNeedsLogin(tokenHash: String?) {
+        let currentHash = APIClient.tokenHash(token)
+        if let tokenHash, tokenHash != currentHash { return }
+        // 单飞：已有重登在跑，后续并发通知直接丢弃，结果由那一次决定。
+        if reloginInFlight { return }
+
+        let trimmedInstance = instance.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 本地模式/未登录收到失效通知与后端会话无关，直接忽略不踢出。
+        guard signedIn, !localMode else { return }
+        guard rememberPassword, !trimmedInstance.isEmpty else {
+            signOut()
+            return
+        }
+        let saved = Keychain.readAll()
+        let savedUsername = saved["savedUsername"] ?? ""
+        let savedPassword = saved["password"] ?? ""
+        guard !savedUsername.isEmpty, !savedPassword.isEmpty else {
+            signOut()
+            return
+        }
+
+        // 同一旧 token 60 秒内只试一次：刚试过又报失效，说明重登没解决问题，
+        // 不再循环重试，回登录页让用户处理。
+        if let last = lastReloginAttempt,
+           last.tokenHash == currentHash,
+           Date().timeIntervalSince(last.at) < 60 {
+            signOut()
+            return
+        }
+        lastReloginAttempt = (tokenHash: currentHash, at: Date())
+        reloginInFlight = true
+
+        let instanceToUse = instance
+        Task {
+            defer { reloginInFlight = false }
+            do {
+                try await authenticate(
+                    instance: instanceToUse,
+                    username: savedUsername,
+                    password: savedPassword
+                )
+                // authenticate 成功已换新 token 并保持 signedIn，不回登录页。
+                NotificationCenter.default.post(name: .panghuDidRelogin, object: nil)
+            } catch {
+                // 失败才 signOut 回填；期间 token 已被换掉（用户手动登录等）
+                // 说明会话已不是失效的那个，不误踢新会话。
+                if APIClient.tokenHash(token) == currentHash {
+                    signOut()
+                }
+            }
+        }
     }
 
     func signOutRemotely() async {
