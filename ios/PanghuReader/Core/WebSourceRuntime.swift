@@ -169,6 +169,25 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         return ""
     }
 
+    func qget(_ url: String) async throws -> String? {
+        guard isReady, let webView else { return nil }
+        let js = """
+        var fn = null;
+        try { fn = (typeof qget === 'function') ? qget : null; } catch (e) {}
+        if (!fn && typeof window.qget === 'function') fn = window.qget;
+        if (!fn) return null;
+        var r = await fn(url);
+        if (r == null) return null;
+        if (typeof r === 'string') return r;
+        if (r.statusCode && Number(r.statusCode) >= 400) return null;
+        if (r.data != null) return (typeof r.data === 'string') ? r.data : JSON.stringify(r.data);
+        return JSON.stringify(r);
+        """
+        let value = try? await webView.callAsyncJavaScript(
+            js, arguments: ["url": url], in: nil, contentWorld: .page)
+        return value as? String
+    }
+
     func dispose() {
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "sourceBridge")
         webView?.stopLoading()
