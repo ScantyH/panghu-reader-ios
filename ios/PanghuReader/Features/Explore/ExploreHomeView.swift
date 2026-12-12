@@ -47,7 +47,7 @@ struct ExploreHomeView: View {
                 .padding(.bottom, 28)
                 .readerCSSRegion(.explore, part: "body", extra: ["mode": "explore", "source": selectedSources])
             }
-            .background(palette.base)
+            .background(palette.base.ignoresSafeArea())
             .navigationBarHidden(true)
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
             .task {
