@@ -234,8 +234,10 @@ enum ReaderCache {
         let failedParagraphs: [Int]
         /// 阶段 A：完整且非空恒 true（展示永不过期）；空或部分结果
         /// 为 false，调用方后台补拉，补拉失败/返回空不覆盖本条目。
+        /// 一致性：complete=true 但 failed 非空是自相矛盾的旧条目，
+        /// 不认新鲜，逼调用方继续补拉后段。
         func isFresh(now: Date = Date()) -> Bool {
-            complete && !discussions.isEmpty
+            complete && failedParagraphs.isEmpty && !discussions.isEmpty
         }
     }
 
@@ -326,8 +328,24 @@ enum ReaderCache {
             (text?.isEmpty == false) || dpSavedAt != nil || discussionsSavedAt != nil
         }
         mutating func refreshComplete() {
+            // 章包认领一致性校验：complete/discussionsComplete 只认
+            // 「非空 + 无失败段 + 已知 markers 全覆盖」。旧包里
+            // complete=true 但 failed 非空、讨论为空、或后段没覆盖
+            // 的，一律降为不完整，调用方据此继续补拉，不再停在
+            // 前面几页。markers 未知（nil/空）时无法核覆盖，只查
+            // 非空与 failed，不凭空降级。
+            if discussionsComplete {
+                let covered = Set((discussions ?? []).map { $0.marker.paragraph })
+                let expected = Set((markers ?? []).map(\.paragraph))
+                if discussionsSavedAt == nil || covered.isEmpty
+                    || !failedParagraphs.isEmpty
+                    || (!expected.isEmpty && !expected.isSubset(of: covered)) {
+                    discussionsComplete = false
+                }
+            }
             complete = (text?.isEmpty == false) && dpSavedAt != nil
                 && discussionsSavedAt != nil && discussionsComplete
+                && failedParagraphs.isEmpty
         }
     }
 
@@ -499,11 +517,19 @@ enum ReaderCache {
 
     static func loadChapterPack(bookUrl: String, index: Int) -> ChapterPack? {
         let key = packKey(bookUrl: bookUrl, index: index)
-        if let pack = packStore.get(key) { return pack }
+        if let pack = packStore.get(key) {
+            // 认领前先过一致性校验（见 refreshComplete）：返回副本
+            // 已降级，LRU 原包在下次 update 时一并清洗落盘；
+            // 不回写 LRU，避免与并发 update 互相覆盖。
+            var validated = pack
+            validated.refreshComplete()
+            return validated
+        }
         let target = packFile(bookUrl: bookUrl, index: index)
         guard let data = try? Data(contentsOf: target),
-              let pack = try? JSONDecoder().decode(ChapterPack.self, from: data),
+              var pack = try? JSONDecoder().decode(ChapterPack.self, from: data),
               pack.version == 1, pack.bookUrl == bookUrl, pack.index == index else { return nil }
+        pack.refreshComplete()
         packStore.set(key, pack)
         return pack
     }
@@ -1340,12 +1366,35 @@ enum ReaderCache {
         let failedParagraphs: [Int]?
     }
 
+    /// discussions 条目一致性校验：complete 只认「非空 + 无失败段
+    /// + 已知期望段全覆盖」。期望段未知时传空，只查非空与 failed。
+    /// 旧缓存 complete=true 但 failed 非空/覆盖不全的，认领时降为
+    /// 不完整，调用方继续补拉，不作真齐定稿。
+    private static func validatedDiscussionsEntry(
+        _ entry: DiscussionsCacheEntry,
+        expectedParagraphs: [Int] = []
+    ) -> DiscussionsCacheEntry {
+        let covered = Set(entry.discussions.map { $0.marker.paragraph })
+        let expected = Set(expectedParagraphs)
+        let complete = entry.complete && !covered.isEmpty
+            && entry.failedParagraphs.isEmpty
+            && (expected.isEmpty || expected.isSubset(of: covered))
+        guard complete != entry.complete else { return entry }
+        return DiscussionsCacheEntry(
+            discussions: entry.discussions, savedAt: entry.savedAt,
+            identity: entry.identity,
+            markerFingerprint: entry.markerFingerprint,
+            complete: complete, failedParagraphs: entry.failedParagraphs)
+    }
+
     /// 热评/本章说内容落本机缓存。partial 结果也保存以便先展示，
     /// 但 complete=false 且 isFresh 为 false，下次进章后台补齐。
     /// 阶段 A 合并规则：空永不覆盖非空（已有非空时空写入直接丢弃，
     /// 不写盘不更新内存不动章包）；非空与旧按段并集、评论去重合并，
-    /// 批量失败/部分失败返回变少也不丢已展示的卡。complete 只在
-    /// 本次完整、或旧条目同指纹且完整时为 true。
+    /// 批量失败/部分失败返回变少也不丢已展示的卡。
+    /// complete 以本次覆盖为准：旧条目同指纹 complete 不再 OR 回
+    /// true、更不清 failed——本次没拉到的段即使旧卡还在，也保留
+    /// 失败段继续补拉刷新，不停在旧结果上定稿。
     static func saveDiscussions(bookUrl: String, index: Int,
                                 discussions rawDiscussions: [ParagraphDiscussion],
                                 identity: String, markerFingerprint: String,
@@ -1359,15 +1408,22 @@ enum ReaderCache {
         let discussions = existing.map {
             mergedDiscussions(old: $0.discussions, new: newDiscussions)
         } ?? newDiscussions
-        let mergedComplete = complete
-            || (existing?.complete == true && existing?.markerFingerprint == markerFingerprint)
-        let mergedFailed: [Int]
-        if mergedComplete {
-            mergedFailed = []
+        // 失败段 = 本次失败 ∪ 同指纹旧失败中本次未成功覆盖的段。
+        // 本次失败不减旧覆盖（旧卡在也要重试刷新）；旧失败只被
+        // 本次新覆盖的段消除，指纹变了旧失败作废、以本次为准。
+        let newCovered = Set(newDiscussions.map { $0.marker.paragraph })
+        let carriedFailed: [Int]
+        if let existing, existing.markerFingerprint == markerFingerprint {
+            carriedFailed = existing.failedParagraphs.filter {
+                !newCovered.contains($0)
+            }
         } else {
-            let covered = Set((existing?.discussions ?? []).map { $0.marker.paragraph })
-            mergedFailed = Array(Set(failedParagraphs).subtracting(covered)).sorted()
+            carriedFailed = []
         }
+        let mergedFailed = Array(Set(failedParagraphs + carriedFailed)).sorted()
+        // 本次说完整但失败段非空/合并后为空，自相矛盾不认完整。
+        let mergedComplete = complete && mergedFailed.isEmpty
+            && !discussions.isEmpty
         let savedAt = Date().timeIntervalSince1970
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)
@@ -1410,31 +1466,48 @@ enum ReaderCache {
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)
         let key = discussionsKey(bookUrl: bookUrl, index: index, identity: identity)
+        // 覆盖校验的期望段：章包 markers（同书源才认）。只在条目
+        // 声称 complete 时才查包，普通部分结果不额外读盘。
+        func expectedParagraphs(ifComplete complete: Bool) -> [Int] {
+            guard complete,
+                  let pack = loadChapterPack(bookUrl: bookUrl, index: index),
+                  sameCommentSource(pack.identity, identity) else { return [] }
+            return (pack.markers ?? []).map(\.paragraph)
+        }
         if let box = memoryCache.object(forKey: key as NSString) as? DiscussionsBox,
            box.entry.identity == identity {
             registerIdentityAlias(identity)
-            return box.entry
+            return validatedDiscussionsEntry(
+                box.entry,
+                expectedParagraphs: expectedParagraphs(ifComplete: box.entry.complete))
         }
         // 阶段 C：先查章包。阶段1同上：同书源换地址/线路认领种子。
+        // loadChapterPack 已做一致性校验，这里再按包 markers 核
+        // 覆盖，双保险不认 complete=true 但后段缺失的旧包。
         if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
            sameCommentSource(pack.identity, identity), let discussionsSavedAt = pack.discussionsSavedAt,
            let fingerprint = pack.markerFingerprint {
             if let packIdentity = pack.identity { ensureIdentityAliasRegistered(packIdentity) }
             registerIdentityAlias(identity)
-            let entry = DiscussionsCacheEntry(
-                discussions: ParagraphDiscussion.normalized(pack.discussions ?? []),
-                savedAt: discussionsSavedAt,
-                identity: identity,
-                markerFingerprint: fingerprint,
-                complete: pack.discussionsComplete,
-                failedParagraphs: pack.failedParagraphs
-            )
+            let entry = validatedDiscussionsEntry(
+                DiscussionsCacheEntry(
+                    discussions: ParagraphDiscussion.normalized(pack.discussions ?? []),
+                    savedAt: discussionsSavedAt,
+                    identity: identity,
+                    markerFingerprint: fingerprint,
+                    complete: pack.discussionsComplete,
+                    failedParagraphs: pack.failedParagraphs
+                ),
+                expectedParagraphs: (pack.markers ?? []).map(\.paragraph))
             rememberKey(key, cost: entry.discussions.count * 512,
                         object: DiscussionsBox(entry))
             return entry
         }
-        if let entry = readDiscussionsFile(bookUrl: bookUrl, index: index,
-                                           storedIdentity: identity) {
+        if let stored = readDiscussionsFile(bookUrl: bookUrl, index: index,
+                                            storedIdentity: identity) {
+            let entry = validatedDiscussionsEntry(
+                stored,
+                expectedParagraphs: expectedParagraphs(ifComplete: stored.complete))
             registerIdentityAlias(identity)
             rememberKey(key, cost: entry.discussions.count * 512,
                         object: DiscussionsBox(entry))
@@ -1454,10 +1527,12 @@ enum ReaderCache {
                                              storedIdentity: alias)
             }
             guard let stored else { continue }
-            let entry = DiscussionsCacheEntry(
-                discussions: stored.discussions, savedAt: stored.savedAt,
-                identity: identity, markerFingerprint: stored.markerFingerprint,
-                complete: stored.complete, failedParagraphs: stored.failedParagraphs)
+            let entry = validatedDiscussionsEntry(
+                DiscussionsCacheEntry(
+                    discussions: stored.discussions, savedAt: stored.savedAt,
+                    identity: identity, markerFingerprint: stored.markerFingerprint,
+                    complete: stored.complete, failedParagraphs: stored.failedParagraphs),
+                expectedParagraphs: expectedParagraphs(ifComplete: stored.complete))
             registerIdentityAlias(identity)
             rememberKey(key, cost: entry.discussions.count * 512,
                         object: DiscussionsBox(entry))
@@ -1479,21 +1554,27 @@ enum ReaderCache {
               payload.identity == storedIdentity,
               payload.version == commentCacheVersion,
               let fingerprint = payload.markerFingerprint else { return nil }
-        return DiscussionsCacheEntry(
+        // 旧文件同样过一致性校验：complete=true 但 failed 非空/
+        // 讨论为空不认完整（覆盖核对在 loadDiscussions 按章包
+        // markers 再做一层）。
+        return validatedDiscussionsEntry(DiscussionsCacheEntry(
             discussions: ParagraphDiscussion.normalized(payload.discussions),
             savedAt: payload.savedAt ?? 0,
             identity: storedIdentity,
             markerFingerprint: fingerprint,
             complete: payload.complete ?? false,
             failedParagraphs: payload.failedParagraphs ?? []
-        )
+        ))
     }
 
     /// discussions 条目迁移入章包：剥离口径统一 sameCommentSource
     /// ——同书源换地址/线路不剥已有段评，换书源才剥；包内同书源
     /// 已有更新热评时不回退。
-    private static func migrateDiscussionsEntryToPack(_ entry: DiscussionsCacheEntry,
+    private static func migrateDiscussionsEntryToPack(_ rawEntry: DiscussionsCacheEntry,
                                                       bookUrl: String, index: Int) {
+        // 迁移不把不一致的 complete 带进章包；包 markers 覆盖
+        // 核对由 update 内的 refreshComplete 再做一层。
+        let entry = validatedDiscussionsEntry(rawEntry)
         updatePack(bookUrl: bookUrl, index: index, seedFromDisk: false) { pack in
             if sameCommentSource(pack.identity, entry.identity),
                (pack.discussionsSavedAt ?? 0) > entry.savedAt { return }
@@ -1511,9 +1592,10 @@ enum ReaderCache {
 
     /// 别名命中迁移写 discussions 旧格式文件（形状与 saveDiscussions
     /// 一致，savedAt 保留原值），代次守卫防清理后复活。
-    private static func writeDiscussionsFile(_ entry: DiscussionsCacheEntry,
+    private static func writeDiscussionsFile(_ rawEntry: DiscussionsCacheEntry,
                                              bookUrl: String, index: Int,
                                              generation: Int) {
+        let entry = validatedDiscussionsEntry(rawEntry)
         let scope = generationScope(bookUrl: bookUrl, identity: entry.identity)
         ioQueue.async {
             guard generationStore.isCurrent(generation, scope: scope) else { return }
