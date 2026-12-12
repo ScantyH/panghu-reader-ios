@@ -2145,7 +2145,9 @@ struct ReaderView: View {
                 GodCommentCard(comment: hot, theme: theme, tint: glassTint, palette: palette, template: hotTemplate, css: cssResolved, cssDark: cssDark, provider: provider) {
                     openDpPanel(discussion.marker)
                 }
-                .padding(.top, 2)
+                // 热评卡按一行算：上留白与段距一致（段内 VStack 间距 6 已含一份，补齐差额）；
+                // 下留白由段间 LazyVStack 段距给出，上下相等。
+                .padding(.top, max(0, fontSize * paragraphSpacing - 6))
                 .opacity(isCommentRevealed(offset) ? 1 : 0)
                 .scaleEffect(isCommentRevealed(offset) ? 1 : 0.98)
                 .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
