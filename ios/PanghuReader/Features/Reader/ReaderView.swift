@@ -5267,7 +5267,7 @@ struct ReaderView: View {
            discussionsMarkerFingerprint == fingerprint {
             return
         }
-        if !force, discussionsFetchedChapter == chapter,
+        if !force, !discussions.isEmpty, discussionsFetchedChapter == chapter,
            discussionsMarkerFingerprint == fingerprint,
            discussionsCompleteChapter == chapter {
             return
