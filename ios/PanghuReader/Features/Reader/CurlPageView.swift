@@ -938,7 +938,7 @@ struct CurlPageConfig {
                         .paragraphStyle: cardParagraph,
                     ]
                     if let image = inlineCardImages[paragraph],
-                       let attachment = Self.cardAttachment(image: image, width: inlineCardWidth, paragraph: paragraph, maxHeight: maxCardAttachmentHeight, link: paragraph == top3CardParagraph ? "panghu-top3://" : nil) {
+                       let attachment = Self.cardAttachment(image: image, width: inlineCardWidth, paragraph: paragraph, maxHeight: paragraph == top3CardParagraph ? maxCardAttachmentHeight : 0, link: paragraph == top3CardParagraph ? "panghu-top3://" : nil) // 热评卡是一个整体，不切片、不拆页，放不下整卡移到下一页 {
                         let styled = NSMutableAttributedString(attributedString: attachment)
                         styled.addAttribute(.paragraphStyle, value: cardParagraph, range: NSRange(location: 0, length: styled.length))
                         output.append(styled)
