@@ -91,6 +91,6 @@ extension View {
     func appThemedList(palette: AppPalette) -> some View {
         self
             .scrollContentBackground(.hidden)
-            .background(palette.base)
+            .background(palette.base.ignoresSafeArea())
     }
 }
