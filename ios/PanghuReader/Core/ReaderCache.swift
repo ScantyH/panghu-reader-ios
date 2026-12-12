@@ -212,11 +212,12 @@ enum ReaderCache {
         let identity: String
         var isEmpty: Bool { markers.isEmpty && cards.isEmpty }
         /// 阶段 A：非空展示永不过期，恒 true（后台刷新限频由调用方管，
-        /// 不靠这里判过期重拉）；空条目仍按 dpEmptyTTL 300 秒，过期后
-        /// 调用方重拉——空条目只可能来自从未有过非空的章（空不覆盖非空）。
+        /// 不靠这里判过期重拉）。1.9.152 孤岛口径：空条目永不新鲜——
+        /// 空标记只说明上次没拉到（书源瞬时返回纯文本/网络抖动），
+        /// 不许用 5 分钟空缓存挡住重拉，气泡/热评/本章说会整章消失；
+        /// 每次进章都重拉标记，真无评论的章多一次请求换不丢评论。
         func isFresh(now: Date = Date()) -> Bool {
-            if !isEmpty { return true }
-            return savedAt > 0 && now.timeIntervalSince1970 - savedAt < ReaderCache.dpEmptyTTL
+            !isEmpty
         }
     }
 
