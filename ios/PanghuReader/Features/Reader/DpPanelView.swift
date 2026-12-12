@@ -76,7 +76,7 @@ struct DpPanelView: View {
                     }
                 }
             }
-            .background(resolvedPalette.sheetFill)
+            .background { PanghuGlassBackground() }
             .task { startLoad(reset: true) }
             .onDisappear {
                 loadGeneration += 1
@@ -84,7 +84,10 @@ struct DpPanelView: View {
                 loadTask = nil
             }
         }
-        .readerSheet(palette: resolvedPalette)
+        // 1.9.153：纯液态玻璃底，不再用 sheetFill 实色盖住玻璃。
+        .presentationBackground { PanghuGlassBackground() }
+        .preferredColorScheme(resolvedPalette.isDark ? .dark : .light)
+        .tint(resolvedPalette.accent)
     }
 
     private func startLoad(reset: Bool, force: Bool = false) {
@@ -166,7 +169,6 @@ struct DpPanelView: View {
             .padding(16)
             .readerCSSRegion(.comment, part: "body", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "count": String(total), "tab": tab, "paragraph": String(marker.paragraph)])
         }
-        .background(resolvedPalette.sheetFill)
     }
 
     private var commentLayoutContext: LayoutContext {
