@@ -503,13 +503,13 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         var failed: [Int] = []
         await withTaskGroup(of: (Int, DpPanelResult?).self) { group in
             for paragraph in paragraphs {
-                guard let marker = markerByParagraph[paragraph], !marker.url.isEmpty else {
+                guard let marker = markerByParagraph[paragraph], let markerURL = marker.url, !markerURL.isEmpty else {
                     failed.append(paragraph)
                     continue
                 }
                 group.addTask { @MainActor in
                     (paragraph, await self.directPanel(
-                        markerURL: marker.url, offset: 0, limit: limit, tab: "all", sort: "hot"))
+                        markerURL: markerURL, offset: 0, limit: limit, tab: "all", sort: "hot"))
                 }
             }
             for await (paragraph, panel) in group {
