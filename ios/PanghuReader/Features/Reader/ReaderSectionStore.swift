@@ -69,12 +69,13 @@ enum ReaderSectionStore {
         return result.sorted { $0.chapterIndex < $1.chapterIndex }
     }
 
-    /// 淘汰：keepRead 关时只留当前章与下一章（向前接章仍可用，
-    /// 已读不保留）；开时按上限/软顶卸载距当前最远者。
+    /// 淘汰：keepRead 关时留上一章+当前章+下一章（1.9.168 回翻高频，
+    /// 上一章排版常驻、切章只换页面；滚动流已读长窗仍由 keepRead 管）；
+    /// 开时按上限/软顶卸载距当前最远者。
     static func evict(_ sections: [ReaderSection], current: Int, keepRead: Bool) -> [ReaderSection] {
         var result = sections.sorted { $0.chapterIndex < $1.chapterIndex }
         if !keepRead {
-            result = result.filter { $0.chapterIndex == current || $0.chapterIndex == current + 1 }
+            result = result.filter { abs($0.chapterIndex - current) <= 1 }
         }
         while result.count > maxResidentSections
                 || result.reduce(0, { $0 + $1.charCount }) > maxResidentChars {
