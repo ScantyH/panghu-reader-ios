@@ -170,6 +170,9 @@ struct ReaderSectionView: View {
     let onRetrySection: (Int) -> Void
     let onRetryComments: (Int) -> Void
     let onQuote: (String) -> Void
+    /// 本章说独立开关（孤岛 chapter 组）：关=章末区不显示，
+    /// 与段评气泡开关互不影响。默认开兼容旧调用。
+    var showChapterComments: Bool = true
 
     private var markerMap: [Int: DpMarker] {
         Dictionary(DpMarker.normalized(section.markers).map { ($0.paragraph, $0) },
@@ -259,7 +262,7 @@ struct ReaderSectionView: View {
                         onQuote: onQuote
                     )
                 }
-                if !section.sortedMarkers.isEmpty {
+                if showChapterComments, !section.sortedMarkers.isEmpty {
                     ChapterCommentsSection(
                         discussions: section.discussions,
                         markers: section.sortedMarkers,
