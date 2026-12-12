@@ -495,10 +495,22 @@ struct ReaderTopBar: View {
                                 }
                             } else {
                                 ForEach(sourceLines) { line in
-                                    moreRow(lineTitle(line), "checkmark.circle") {
+                                    Button {
                                         showMore = false
                                         onSwitchLine(line)
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            Circle()
+                                                .fill(line.ok ? (line.latency < 300 ? Color.green : (line.latency < 1000 ? Color.yellow : Color.red)) : Color.red)
+                                                .frame(width: 10, height: 10)
+                                                .frame(width: 24)
+                                            Text(lineTitle(line)).foregroundStyle(palette.text)
+                                            Spacer()
+                                        }
+                                        .padding(.vertical, 11)
+                                        .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.plain)
                                 }
                                 moreRow("重新检测延迟", "arrow.clockwise") {
                                     onRefreshLinesManual()
