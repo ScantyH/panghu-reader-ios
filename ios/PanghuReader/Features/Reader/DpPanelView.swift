@@ -77,6 +77,7 @@ struct DpPanelView: View {
                 }
             }
             .background { PanghuGlassBackground() }
+            .toolbarBackground(.hidden, for: .navigationBar)
             .task { startLoad(reset: true) }
             .onDisappear {
                 loadGeneration += 1
@@ -169,6 +170,7 @@ struct DpPanelView: View {
             .padding(16)
             .readerCSSRegion(.comment, part: "body", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "count": String(total), "tab": tab, "paragraph": String(marker.paragraph)])
         }
+        .scrollContentBackground(.hidden)
     }
 
     private var commentLayoutContext: LayoutContext {
@@ -454,7 +456,10 @@ struct DpPanelView: View {
         guard await CommentRequestLimiter.shared.acquire(priority: .current) else { return }
         let result: DpPanelResult
         do {
-            result = try await provider.paragraphCommentPanel(
+            // 面板请求 8 秒超时，不无限转圈；超时走错误态可重试。
+            result = try await withThrowingTaskGroup(of: DpPanelResult.self) { group in
+                group.addTask {
+                    try await provider.paragraphCommentPanel(
                 index: index,
                 paragraph: marker.paragraph,
                 offset: reset ? 0 : rawFetchedCount,
@@ -464,7 +469,16 @@ struct DpPanelView: View {
                 panelURLHint: marker.url,
                 forceRefresh: force,
                 priority: .current
-            )
+                    )
+                }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: 8_000_000_000)
+                    throw URLError(.timedOut)
+                }
+                guard let first = try await group.next() else { throw URLError(.timedOut) }
+                group.cancelAll()
+                return first
+            }
         } catch {
             CommentRequestLimiter.shared.release()
             if isCurrent(), reset, comments.isEmpty {
