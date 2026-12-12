@@ -73,6 +73,9 @@ enum CurlLayoutDiskCache {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// 同步读页范围快照（读盘 + JSON 解码在调用线程执行）。
+    /// 阶段2：后台排版路径在 CurlLayoutExecutor 队列上调用，
+    /// 不占主线程；仅同步兜底 layout() 仍在主线程调用。
     static func pages(for layoutKey: String) -> [CurlPage]? {
         guard let directory else { return nil }
         let file = directory.appendingPathComponent(stableHash(layoutKey) + ".json")
@@ -96,27 +99,32 @@ enum CurlLayoutDiskCache {
         }
     }
 
+    /// 落盘页范围快照：阶段2 起快照组装与 JSON 编码也移入
+    /// 后台队列，调用线程（主线程兜底或排版执行器）只入队，
+    /// 不做编码。ownerBookUrl 在入队时读（锁保护），归属
+    /// 口径与旧版一致。
     static func save(pages: [CurlPage], layoutKey: String, paragraphMap: [Int] = []) {
         guard let directory else { return }
-        let snapshot = Snapshot(
-            version: 2,
-            layoutKey: layoutKey,
-            pages: pages.map {
-                PageRecord(
-                    kind: "text",
-                    glyphLocation: $0.glyphRange.location,
-                    glyphLength: $0.glyphRange.length,
-                    pageTop: Double($0.pageTop),
-                    start: $0.start,
-                    paragraph: $0.paragraph
-                )
-            },
-            bookUrl: ownerBookUrl,
-            paragraphMap: paragraphMap.isEmpty ? nil : paragraphMap
-        )
         let file = directory.appendingPathComponent(stableHash(layoutKey) + ".json")
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        let bookUrl = ownerBookUrl
         queue.async {
+            let snapshot = Snapshot(
+                version: 2,
+                layoutKey: layoutKey,
+                pages: pages.map {
+                    PageRecord(
+                        kind: "text",
+                        glyphLocation: $0.glyphRange.location,
+                        glyphLength: $0.glyphRange.length,
+                        pageTop: Double($0.pageTop),
+                        start: $0.start,
+                        paragraph: $0.paragraph
+                    )
+                },
+                bookUrl: bookUrl,
+                paragraphMap: paragraphMap.isEmpty ? nil : paragraphMap
+            )
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
             try? data.write(to: file, options: .atomic)
             pruneToByteLimit()
         }
@@ -129,10 +137,12 @@ enum CurlLayoutDiskCache {
     }
 
     /// 同步读卡位图（翻章/预排命中即用，不现渲 ImageRenderer）。
-    static func cardImage(forKey key: String) -> UIImage? {
+    /// scale：后台调用传主线程快照的屏幕 scale，不读
+    /// UIScreen.main；nil 时读当前屏幕（主线程调用方旧口径）。
+    static func cardImage(forKey key: String, scale: CGFloat? = nil) -> UIImage? {
         guard let file = cardFile(forKey: key),
               let data = try? Data(contentsOf: file),
-              let image = UIImage(data: data, scale: UIScreen.main.scale) else { return nil }
+              let image = UIImage(data: data, scale: scale ?? UIScreen.main.scale) else { return nil }
         queue.async {
             try? FileManager.default.setAttributes(
                 [.modificationDate: Date()], ofItemAtPath: file.path
@@ -141,10 +151,12 @@ enum CurlLayoutDiskCache {
         return image
     }
 
+    /// 落盘卡位图：阶段2 起 PNG 编码移入后台队列，调用线程
+    /// 只入队（旧版 pngData 在调用线程同步编码，占主线程）。
     static func saveCardImage(_ image: UIImage, forKey key: String) {
-        guard let file = cardFile(forKey: key),
-              let data = image.pngData() else { return }
+        guard let file = cardFile(forKey: key) else { return }
         queue.async {
+            guard let data = image.pngData() else { return }
             try? data.write(to: file, options: .atomic)
             pruneToByteLimit()
         }
