@@ -414,12 +414,9 @@ struct ReaderTopBar: View {
                 .frame(width: 36, height: 36)
                 .contentShape(Rectangle())
         }
-        // 右上角三点改右上角弹窗：锚在按钮下方弹出，不再底部 sheet。
-        .popover(isPresented: $showMore, arrowEdge: .top) {
+        .sheet(isPresented: $showMore) {
             morePanel
-                .frame(width: 320)
-                .presentationCompactAdaptation(.popover)
-                .preferredColorScheme(palette.isDark ? .dark : .light)
+                .readerSheet(palette: palette)
         }
     }
 
