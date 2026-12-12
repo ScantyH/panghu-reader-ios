@@ -107,6 +107,9 @@ protocol OfflineBookRuntime: AnyObject {
     func info(_ bookUrl: String) async throws -> Any?
     func chapters(tocUrl: String) async throws -> [OfflineChapter]
     func content(chapterUrl: String) async throws -> String
+    /// 1.9.154 孤岛直拉：调用书源 JS 里的 qget() 带签名直连评论接口，
+    /// 返回响应文本；书源没有 qget 时返回 nil，调用方回退后端。
+    func qget(_ url: String) async throws -> String?
     func dispose()
 }
 
