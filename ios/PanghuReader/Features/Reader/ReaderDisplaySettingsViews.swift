@@ -1464,9 +1464,19 @@ struct ReaderScreenPanel: View {
     @AppStorage("reader.menu.settings") private var menuShowSettings = true
     @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = true
     @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
-    /// 评论交付：默认关=正文先上屏、评论齐了只重排一次；
+    /// 评论交付总开关：默认关=正文先上屏、评论齐了只重排一次；
     /// 开=正文等评论组齐了再显示（失败留空、最多等 3 秒）。
+    /// 总开关只管「等不等齐」，不管拉不拉：拉取/显示/等待的组别
+    /// 由下面四个独立开关决定，关掉的组即使总开关开也不等它。
     @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = false
+    /// 四组互动独立开关（孤岛四组口径，默认全开）：关=该组不拉、
+    /// 不显示、不等待。ReaderView 集成方读这四个键门控各组的
+    /// 拉取/显示/等待，与 commentsWaitAll 总开关叠加：
+    /// 总开关开时只等仍开着的组齐，四组全关则无评论可等、正文直接显示。
+    @AppStorage("reader.interaction.markers") private var interactionMarkers = true
+    @AppStorage("reader.interaction.hot") private var interactionHot = true
+    @AppStorage("reader.interaction.chapter") private var interactionChapter = true
+    @AppStorage("reader.interaction.author") private var interactionAuthor = true
     /// 二期 无缝接章/保留已读：与 ReaderView 同 key，默认开。
     @AppStorage("reader.seamless") private var seamlessReading = true
     @AppStorage("reader.keepReadSections") private var keepReadSections = true
@@ -1567,10 +1577,16 @@ struct ReaderScreenPanel: View {
             ReaderSheetSection(
                 title: "评论",
                 palette: palette,
-                footer: "关：正文先上屏，段评/热评齐了只重排一次。开：正文等评论齐了再显示，单项失败留空、最多等 3 秒。已缓存章两种都同帧显示。"
+                footer: "「评论齐了再显示」是总开关，只管等不等齐：关=正文先上屏，评论齐了只重排一次；开=正文等仍开着的评论组齐了再显示，单项失败留空、最多等 3 秒，已缓存章两种都同帧显示。下面四组各自独立：关掉的组不拉、不显示、也不等待，总开关开着也不等它；四组全关则没有评论可等，正文直接显示。"
             ) {
-                Toggle("评论齐了再显示", isOn: $commentsWaitAll)
-                    .font(.subheadline)
+                VStack(spacing: 14) {
+                    Toggle("评论齐了再显示", isOn: $commentsWaitAll)
+                    Toggle("段评气泡", isOn: $interactionMarkers)
+                    Toggle("神评热评", isOn: $interactionHot)
+                    Toggle("本章说", isOn: $interactionChapter)
+                    Toggle("作者说", isOn: $interactionAuthor)
+                }
+                .font(.subheadline)
             }
 
 
