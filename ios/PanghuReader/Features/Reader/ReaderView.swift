@@ -2421,7 +2421,7 @@ struct ReaderView: View {
     /// cover/fold/vertical/ripple/fade/none 全覆盖）；关 seamless
     /// 回退旧边界挂起换章。
     private var pagedSeamlessActive: Bool {
-        seamlessReading && turnMode != "scroll"
+        false
     }
 
     /// 邻章材料驻留条件（三期泛化）：滚动流与分页页流共用同一份
