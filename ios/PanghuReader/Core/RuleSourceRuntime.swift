@@ -8,10 +8,20 @@ import UIKit
 final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate, OfflineBookRuntime {
     let source: OfflineSource
     private(set) var isReady = false
+    /// 超时僵尸标记：置位后本 runtime 待隔离，Store 下次取时 dispose 重建，不再还池。
+    private(set) var isPoisoned = false
+    /// 在途调用数（含已超时、底层 JS 还没跑完的僵尸），供空闲回收避让。
+    var isBusy: Bool { activeCalls > 0 }
 
     private var webView: WKWebView?
     private var navigationContinuation: CheckedContinuation<Void, Error>?
     private var navigationFinished = false
+    /// 上次注入 JS 的 vars 快照：刷新时先把 JS 侧相对它的改动逐键回写共享存储，
+    /// 再注入共享最新值，避免覆盖其它 lane 的写入、也避免丢本 lane 的登录态更新。
+    private var injectedVars: [String: String] = [:]
+    /// 组内串行闸：同一 lane 的调用排队串行，不同 lane 各有自己的闸、组间并行。
+    private let gate = OfflineRuntimeSerialGate()
+    private var activeCalls = 0
 
     private static let userAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -27,6 +37,9 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
             throw LocalLibraryError.message("缺少 rules-engine 资源")
         }
         let configuration = WKWebViewConfiguration()
+        // 全部 lane 显式共用默认持久存储：Cookie/登录态跨组共享，
+        // 不随 lane 销毁而丢；隔离的只有 JS 堆与执行线程。
+        configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.add(self, name: "ruleBridge")
         configuration.userContentController.addUserScript(
@@ -84,6 +97,7 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
         window.__ruleRuntime.vars = \(varsJSON);
         window.__ruleRuntimeReady = true;
         """)
+        injectedVars = vars
         let ready = try? await webView.evaluateJavaScript("!!window.__ruleRuntime")
         let ok = (ready as? Bool) ?? false
         guard ok else {
@@ -111,11 +125,158 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     func content(chapterUrl: String) async throws -> String {
-        let value = try await call("return await window.__ruleRuntime.content(url)", arguments: ["url": chapterUrl])
-        return (value as? String) ?? ""
+        // 正文 60 秒封顶：超时说明 JS 已成僵尸，标记待隔离、下次取 runtime
+        // 时 dispose 重建；串行闸由底层任务持有到 JS 跑完，不与同组新调用交错。
+        // 调用前已在 beginSerial 把最新共享 vars 注入 JS。
+        let token = try await beginSerial()
+        let work = Task<(text: String?, error: String?), Never> { @MainActor in
+            defer { self.endSerial(token) }
+            do {
+                let value = try await self.callRaw(
+                    "return await window.__ruleRuntime.content(url)",
+                    arguments: ["url": chapterUrl]
+                )
+                return ((value as? String) ?? "", nil)
+            } catch {
+                return (nil, error.localizedDescription)
+            }
+        }
+        let race = await OfflineRuntimeTimeout.race(seconds: Self.contentTimeoutSeconds, work: work)
+        if race.timedOut {
+            markPoisoned()
+            throw LocalLibraryError.message("正文加载超时，已隔离该书源运行时")
+        }
+        if let outcome = race.value {
+            if let error = outcome.error {
+                throw LocalLibraryError.message(error)
+            }
+            return outcome.text ?? ""
+        }
+        throw LocalLibraryError.message("正文加载失败")
     }
 
+    /// 每次调用前刷新共享状态（外部调用版：先取组内串行闸，避免与在途调用交错改 JS vars）。
+    func refreshSharedState() async {
+        guard isReady, !isPoisoned else { return }
+        let token = await gate.acquire()
+        defer { gate.release(token) }
+        guard isReady, !isPoisoned else { return }
+        await refreshLocked()
+    }
+
+    /// 已持有串行闸时的刷新：先回写 JS vars 改动，再注入共享最新 vars。
+    /// 回写限制：只回写字符串/数字/布尔等标量值（vars 本就是字符串表）；
+    /// JS 侧写入的对象/数组不回写、且会被本次注入的共享值覆盖掉。
+    /// 同一键两组同时改时，以后刷新回写的那组为准。
+    private func refreshLocked() async {
+        guard isReady, let webView else { return }
+        // 1) 读 JS 当前 vars，与上次注入快照 diff，改动逐键回写共享存储。
+        if let current = try? await webView.evaluateJavaScript(
+            "(window.__ruleRuntime && window.__ruleRuntime.vars) || {}"
+        ), let dict = current as? [String: Any] {
+            var jsVars: [String: String] = [:]
+            for (key, value) in dict {
+                if let text = value as? String {
+                    jsVars[key] = text
+                } else if let number = value as? NSNumber {
+                    jsVars[key] = number.stringValue
+                }
+                // 非标量值跳过回写（见上方限制说明）。
+            }
+            for (key, value) in jsVars where injectedVars[key] != value {
+                OfflineSourceVars.setValue(value, forKey: key, sourceURL: source.bookSourceUrl)
+            }
+            // JS vars 全空多半是引擎未就绪/读取失败，不当作“JS 删光了”去清共享存储；
+            // 代价是 JS 真删光全部 vars 时不传播（vars 删除本就罕见）。
+            if !jsVars.isEmpty {
+                for key in injectedVars.keys where jsVars[key] == nil {
+                    OfflineSourceVars.setValue(nil, forKey: key, sourceURL: source.bookSourceUrl)
+                }
+            }
+        }
+        // 2) 注入共享最新 vars（保留 JS vars 对象身份，只同步键值，
+        //    引擎内部若持有引用也不会失效）。段落 key 映射等 JS 堆状态
+        //    不在此列、只在本 lane 的 JS 内，不跨组共享。
+        let vars = OfflineSourceVars.load(source.bookSourceUrl)
+        let varsJSON = (try? JSONSerialization.data(withJSONObject: vars))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        _ = try? await webView.evaluateJavaScript("""
+        (function () {
+          var rt = window.__ruleRuntime;
+          if (!rt) return;
+          if (!rt.vars || typeof rt.vars !== 'object') rt.vars = {};
+          var next = \(varsJSON);
+          for (var k in rt.vars) { if (!(k in next)) delete rt.vars[k]; }
+          for (var k2 in next) { rt.vars[k2] = next[k2]; }
+        })();
+        """)
+        injectedVars = vars
+    }
+
+    /// 标记超时僵尸待隔离：唤醒组内排队者让它们失败退出（不在僵尸后排队），
+    /// Store 下次取该 lane 时 dispose 本 runtime 并重建，不把僵尸还池。
+    func markPoisoned() {
+        guard !isPoisoned else { return }
+        isPoisoned = true
+        gate.invalidate()
+        Diagnostics.shared.record("SOURCE", "规则书源 \(source.name) 运行时超时僵尸，已标记待隔离重建")
+    }
+
+    /// 取组内串行闸并刷新共享 vars，返回闸 token；调用方必须 endSerial。
+    /// 超时场景下闸由底层 work 任务持有到 JS 真正跑完。
+    private func beginSerial() async throws -> Int {
+        guard isReady, webView != nil else {
+            throw LocalLibraryError.message("规则书源还没有准备好")
+        }
+        guard !isPoisoned else {
+            throw LocalLibraryError.message("规则书源运行时已隔离，请重新取运行时")
+        }
+        let token = await gate.acquire()
+        guard isReady, webView != nil, !isPoisoned, !Task.isCancelled else {
+            gate.release(token)
+            if Task.isCancelled { throw CancellationError() }
+            throw LocalLibraryError.message("规则书源运行时已隔离，请重新取运行时")
+        }
+        activeCalls += 1
+        await refreshLocked()
+        return token
+    }
+
+    private func endSerial(_ token: Int) {
+        activeCalls -= 1
+        gate.release(token)
+    }
+
+    /// qget/content/call 超时（秒）：qget 沿用 8 秒；content 60 秒兜底
+    /// （调用方套更短超时时，超时后应调 markPoisoned() 立即隔离）；
+    /// search/info/chapters 90 秒，防止挂死的 JS 堵住同 lane 串行闸。
+    private static let qgetTimeoutSeconds: Double = 8
+    private static let contentTimeoutSeconds: Double = 60
+    private static let callTimeoutSeconds: Double = 90
+
     private func call(_ body: String, arguments: [String: Any]) async throws -> Any? {
+        let token = try await beginSerial()
+        let outcome = OfflineRuntimeCallOutcome()
+        let work = Task<Void, Never> { @MainActor in
+            defer { self.endSerial(token) }
+            do {
+                outcome.value = try await self.callRaw(body, arguments: arguments)
+            } catch {
+                outcome.error = error.localizedDescription
+            }
+        }
+        let race = await OfflineRuntimeTimeout.race(seconds: Self.callTimeoutSeconds, work: work)
+        if race.timedOut {
+            markPoisoned()
+            throw LocalLibraryError.message("规则书源调用超时，已隔离该书源运行时")
+        }
+        if let error = outcome.error {
+            throw LocalLibraryError.message(error)
+        }
+        return outcome.value
+    }
+
+    private func callRaw(_ body: String, arguments: [String: Any]) async throws -> Any? {
         guard isReady, let webView else {
             throw LocalLibraryError.message("规则书源还没有准备好")
         }
@@ -128,24 +289,28 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     func qget(_ url: String) async throws -> String? {
-        // 1.9.168 孤岛分组隔离：qget 8 秒封顶（并发闸在调用方 directPanel 分道），
-        // 不再整章面板无上限挤同一个 WKWebView 的 JS 线程；超时后
-        // 底层 JS 可能成僵尸跑完，闸把僵尸数量封在 4 以内。
-        let result = await withTaskGroup(of: String?.self) { group in
-            group.addTask { @MainActor in try? await self.qgetRaw(url) }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                return nil
-            }
-            var first: String? = nil
-            for await value in group {
-                first = value
-                group.cancelAll()
-                break
-            }
-            return first
+        // 孤岛分组隔离：qget 在本 lane 内串行、8 秒封顶；超时后底层 JS
+        // 成僵尸继续跑完（串行闸被它持有），本 runtime 标记待隔离，
+        // Store 下次取该 lane 时 dispose 重建，不把僵尸还池复用。
+        // 调用前已在 beginSerial 把最新共享 vars 注入 JS；段落 key 映射
+        // 只在 markers lane 的 JS 内，不跨组共享。
+        guard isReady, !isPoisoned else { return nil }
+        let token: Int
+        do {
+            token = try await beginSerial()
+        } catch {
+            return nil
         }
-        return result
+        let work = Task<String?, Never> { @MainActor in
+            defer { self.endSerial(token) }
+            return try? await self.qgetRaw(url)
+        }
+        let race = await OfflineRuntimeTimeout.race(seconds: Self.qgetTimeoutSeconds, work: work)
+        if race.timedOut {
+            markPoisoned()
+            return nil
+        }
+        return race.value ?? nil
     }
 
     private func qgetRaw(_ url: String) async throws -> String? {
@@ -169,6 +334,12 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     func dispose() {
+        // dispose 前把 Cookie 同步回原生存储（登录态不丢）；数据存储本身是
+        // .default() 共享持久存储，销毁本 lane 的 WebView 不清 Cookie。
+        if let webView {
+            CookieSync.sync(from: webView)
+        }
+        gate.invalidate()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "ruleBridge")
         webView?.stopLoading()
         webView?.removeFromSuperview()
