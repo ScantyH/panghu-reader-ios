@@ -3,7 +3,7 @@ import WebKit
 
 /// 本地书源段评面板网页加载池。
 ///
-/// 最多 2 个隐藏 WKWebView 有限并发（不是无限并发）：同 URL 请求合并、
+/// 最多 4 个隐藏 WKWebView 有限并发（不是无限并发）：同 URL 请求合并、
 /// 当前章优先于查看全部/预加载、排队时间计入超时、排队可取消、失败
 /// 30 秒负缓存、navigation 身份校验、重定向/HTTP 状态/最终 URL 校验。
 /// 快照预热是最低优先级，只在有空闲 worker 且没有 HTML 请求排队时跑。
@@ -11,7 +11,9 @@ import WebKit
 final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
     static let shared = DpWebPrefetcher()
 
-    private static let maxWorkers = 2
+    // 1.9.168 孤岛分组并行：worker 2→4，且预加载/查看全部最多用 3 个，
+    // 恒留 1 个给当前章；当前章排队且无空闲时抢占正在跑的预加载。
+    private static let maxWorkers = 4
     /// 1.9.133 13a：失败负缓存由 60 秒改 30 秒——与评论 30 秒重试
     /// （commentFailureRetryDelay）对齐，否则 30 秒重试撞上 60 秒负缓存、
     /// 同 URL 直接返回 nil，重试永远拿不到新数据。注意：重试触发时刻
@@ -221,24 +223,50 @@ final class DpWebPrefetcher: NSObject, WKNavigationDelegate {
                 if $0.priority != $1.priority { return $0.priority > $1.priority }
                 return $0.sequence < $1.sequence
             }
+        // 当前章在排队且没有空闲 worker：抢占一个正在跑的预加载
+        // 请求（等待者收 nil 走各自兜底/退避），不让当前章等预加载跑完。
+        if queued.contains(where: { $0.priority == .current }),
+           !workers.contains(where: \.isIdle),
+           workers.count >= Self.maxWorkers,
+           let victim = requests.values.first(where: {
+               $0.workerID != nil && $0.priority == .preload
+           }) {
+            failAndAbandon(victim)
+            return // abandon 末尾已重新 schedule
+        }
         for request in queued {
-            guard let worker = idleWorker() else { break }
+            guard let worker = idleWorker(priority: request.priority) else { continue }
             start(request, on: worker)
         }
         let hasQueuedHTML = requests.values.contains { $0.workerID == nil && !$0.waiters.isEmpty }
         guard !hasQueuedHTML else { return }
-        while let url = snapshotQueue.first, let worker = idleWorker() {
+        while let url = snapshotQueue.first, let worker = idleWorker(priority: .preload) {
             snapshotQueue.removeFirst()
             startSnapshot(url, on: worker)
         }
     }
 
-    private func idleWorker() -> Worker? {
+    private func idleWorker(priority: CommentFetchPriority) -> Worker? {
+        // 预留：非当前章请求在已有 maxWorkers-1 个 worker 忙碌时
+        // 不再占用最后一个，当前章到达立刻有 worker 可用。
+        let busy = workers.filter { !$0.isIdle }.count
+        if priority != .current, busy >= Self.maxWorkers - 1 { return nil }
         if let idle = workers.first(where: \.isIdle) { return idle }
         guard workers.count < Self.maxWorkers else { return nil }
         let worker = Worker(id: workers.count, webView: makeWebView())
         workers.append(worker)
         return worker
+    }
+
+    /// 抢占收尾：等待者全部收 nil（不记负缓存，预加载退避后可重试），
+    /// worker 立刻释放给当前章。
+    private func failAndAbandon(_ request: HTMLRequest) {
+        for waiter in request.waiters.values {
+            waiter.timer?.cancel()
+            waiter.continuation.resume(returning: nil)
+        }
+        request.waiters.removeAll()
+        abandon(request, markNegative: false)
     }
 
     private func makeWebView() -> WKWebView {
