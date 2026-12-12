@@ -1010,12 +1010,14 @@ struct APIClient {
         paragraphs: [Int],
         limit: Int = 1
     ) async throws -> ChapterHotCommentsResult {
+        // 1.9.153：整章热评后端逐段签名拉取，15 秒默认超时必然掐断
+        // （视频里神评/本章说 55 秒没出来就是这一下），给足 90 秒。
         try await post("reader3/getChapterHotComments", body: [
             "bookUrl": book.bookUrl,
             "index": index,
             "paragraphs": paragraphs,
             "limit": limit,
-        ], idempotent: true)
+        ], timeout: 90, idempotent: true)
     }
 
     func paragraphCommentPanel(
@@ -1035,7 +1037,7 @@ struct APIClient {
             "limit": limit,
             "tab": tab,
             "sort": sort,
-        ], idempotent: true)
+        ], timeout: 30, idempotent: true)
     }
 
     func commentReplies(
