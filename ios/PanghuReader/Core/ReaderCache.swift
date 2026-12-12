@@ -114,7 +114,7 @@ enum ReaderCache {
     }
     private static func panelKey(bookUrl: String, index: Int, paragraph: Int, tab: String, sort: String,
                                  identity: String, panelURL: String?) -> String {
-        "panel|\(commentCacheVersion)|\(identity)|\(bookUrl)|\(index)|\(paragraph)|\(tab)|\(sort)|\(hash([panelURL ?? ""]))"
+        "panel|\(commentCacheVersion)|\(identity)|\(bookUrl)|\(index)|\(paragraph)|\(tab)|\(sort)" // 1.9.153：不绑面板地址
     }
     private static func tocKey(bookUrl: String) -> String { "toc|\(bookUrl)" }
 
@@ -198,7 +198,7 @@ enum ReaderCache {
     static let discussionsTTL: TimeInterval = 7 * 24 * 3600
     /// 面板展示缓存与本地 raw 首屏缓存的 TTL；过期后刷新，失败时可用旧值兜底。
     /// 1.9.135：按 cay.http 口径 0–300 秒，默认 300 秒。
-    static let panelTTL: TimeInterval = 300
+    static let panelTTL: TimeInterval = 7 * 24 * 3600 // 1.9.153：面板缓存与 raw 齐平 7 天，同段再点秒显不重拉
     static let rawPanelTTL: TimeInterval = 7 * 24 * 3600 // 1.9.144 C：面板 raw 缓存 300 秒→7 天与 discussions 齐平
     static let rawChapterTTL: TimeInterval = 7 * 24 * 3600
 
@@ -1238,13 +1238,13 @@ enum ReaderCache {
             version: commentCacheVersion,
             index: index,
             paragraph: paragraph,
-            panelURLHash: hash([panelURL ?? ""])
+            panelURLHash: hash([""]) // 1.9.153：缓存键不再绑易变的面板地址
         )
         let key = panelKey(bookUrl: bookUrl, index: index, paragraph: paragraph, tab: tab, sort: sort,
                            identity: identity, panelURL: panelURL)
         rememberKey(key, cost: normalizedComments.count * 512, object: PanelBox(payload))
         let target = file([commentCacheVersion, identity, bookUrl, "panel", String(index),
-                           String(paragraph), tab, sort, hash([panelURL ?? ""])])
+                           String(paragraph), tab, sort, hash([""])])
         ioQueue.async {
             guard generationStore.isCurrent(generation, scope: scope) else { return }
             ensureFolder()
@@ -1267,7 +1267,7 @@ enum ReaderCache {
             return normalizedPanel(box.panel)
         }
         let target = file([commentCacheVersion, identity, bookUrl, "panel", String(index),
-                           String(paragraph), tab, sort, hash([panelURL ?? ""])])
+                           String(paragraph), tab, sort, hash([""])])
         guard let data = try? Data(contentsOf: target),
               let payload = try? JSONDecoder().decode(CachedDpPanel.self, from: data),
               payload.bookUrl == bookUrl,
@@ -1275,7 +1275,7 @@ enum ReaderCache {
               payload.version == commentCacheVersion,
               payload.index == index,
               payload.paragraph == paragraph,
-              payload.panelURLHash == hash([panelURL ?? ""]) else { return nil }
+              payload.panelURLHash == hash([""]) else { return nil }
         let normalized = normalizedPanel(payload)
         rememberKey(key, cost: data.count, object: PanelBox(normalized))
         return normalized
