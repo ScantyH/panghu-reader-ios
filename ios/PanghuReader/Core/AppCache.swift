@@ -56,7 +56,7 @@ enum AppCache {
     }
 
     static let limitOptions = [500, 1024, 5120, 10240, 0]
-    static let defaultLimitMB = 1024
+    static let defaultLimitMB = 0 // 1.9.155：默认不限额，缓存永久有效，只由主人手动清除
     /// 默认每 24 小时自动扫描一次缓存。
     static let scanInterval: TimeInterval = 24 * 60 * 60
     private static let scanTimestampKey = "cache.lastScanAt"
