@@ -38,25 +38,91 @@ struct APIClient {
     /// PF-23：幂等读请求的 in-flight 去重表。key = 方法 + URL + body 哈希 + token
     /// 哈希（同一设备换账号登录后不能串用旧账号的在途结果）。
     /// 只去重幂等读请求；写请求永不进表。NSLock 保证“查表-建任务”原子完成。
+    ///
+    /// 孤岛口径（抢占）：共享任务按等待者引用计数。某个等待者被取消
+    /// （如预加载被当前章抢占）只摘自己；最后一个等待者取消才 cancel
+    /// 共享 Task，真把已发出的请求停掉。还有别的等待者（当前章也在等
+    /// 同一请求）时绝不误杀。任务完成先标记 finished，后来者发新请求，
+    /// 不加入已完成任务拿旧结果；旧等待者靠 entryID 校验不误摘新登记。
     private final class InflightBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var tasks: [String: Task<(Data, Int), Error>] = [:]
+        private final class Entry {
+            let id = UUID()
+            var task: Task<(Data, Int), Error>?
+            var waiters: Set<UUID> = []
+            var finished = false
+        }
 
-        func existingOrCreate(key: String, create: () -> Task<(Data, Int), Error>)
-            -> (task: Task<(Data, Int), Error>, isCreator: Bool)
+        private let lock = NSLock()
+        private var entries: [String: Entry] = [:]
+
+        /// 加入同 key 在途任务或新建。返回任务与本等待者凭证
+        /// （entryID+waiterID），取消/收尾时凭凭证摘自己。
+        func acquire(key: String,
+                     operation: @escaping @Sendable () async throws -> (Data, Int))
+            -> (task: Task<(Data, Int), Error>, entryID: UUID, waiterID: UUID)
         {
             lock.lock()
             defer { lock.unlock() }
-            if let existing = tasks[key] { return (existing, false) }
-            let task = create()
-            tasks[key] = task
-            return (task, true)
+            if let existing = entries[key], !existing.finished, let task = existing.task {
+                let waiterID = UUID()
+                existing.waiters.insert(waiterID)
+                return (task, existing.id, waiterID)
+            }
+            let entry = Entry()
+            let waiterID = UUID()
+            entry.waiters.insert(waiterID)
+            entries[key] = entry
+            let entryID = entry.id
+            // 完成标记由共享任务自己打（返回/抛错前），不依赖某个
+            // 等待者收尾：创建者先取消时后来者也不会加入旧任务。
+            let task = Task<(Data, Int), Error> { [weak self] in
+                do {
+                    let result = try await operation()
+                    self?.markFinished(key: key, entryID: entryID)
+                    return result
+                } catch {
+                    self?.markFinished(key: key, entryID: entryID)
+                    throw error
+                }
+            }
+            entry.task = task
+            return (task, entryID, waiterID)
         }
 
-        func remove(key: String, task: Task<(Data, Int), Error>) {
+        private func markFinished(key: String, entryID: UUID) {
             lock.lock()
             defer { lock.unlock() }
-            tasks[key] = nil
+            guard let entry = entries[key], entry.id == entryID else { return }
+            entry.finished = true
+            if entry.waiters.isEmpty { entries[key] = nil }
+        }
+
+        /// 等待者取消：只摘自己；摘完再无等待者且任务未完成时
+        /// cancel 共享 Task 并摘登记，后来者发新请求。
+        func cancelWaiter(key: String, entryID: UUID, waiterID: UUID) {
+            lock.lock()
+            guard let entry = entries[key], entry.id == entryID else {
+                lock.unlock()
+                return
+            }
+            entry.waiters.remove(waiterID)
+            var taskToCancel: Task<(Data, Int), Error>?
+            if entry.waiters.isEmpty {
+                entries[key] = nil
+                if !entry.finished { taskToCancel = entry.task }
+            }
+            lock.unlock()
+            // cancel 放锁外：取消回调可能同步触达等待者收尾再进本表。
+            taskToCancel?.cancel()
+        }
+
+        /// 等待者拿到结果/错误后摘自己（与 cancelWaiter 幂等互斥）。
+        func releaseWaiter(key: String, entryID: UUID, waiterID: UUID) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = entries[key], entry.id == entryID else { return }
+            entry.waiters.remove(waiterID)
+            if entry.waiters.isEmpty { entries[key] = nil }
         }
     }
 
@@ -206,21 +272,29 @@ struct APIClient {
     }
 
     /// PF-23：去重后的原始数据获取。幂等读请求共享同一在途 Task；
-    /// 等待方被取消时只取消自己的等待，不取消共享任务（await task.value
-    /// 的取消不会传导到被等待的 Task）。
+    /// 等待者取消只摘自己（引用计数），最后一个等待者取消才 cancel
+    /// 共享任务——预加载被当前章抢占时已发出的请求真停，当前章还在
+    /// 等同一请求时不误杀（孤岛抢占口径）。
     private func performData(_ request: URLRequest, idempotent: Bool) async throws -> (Data, Int) {
         guard idempotent, let key = dedupKey(for: request) else {
             return try await fetchDataWithRetry(request, attempts: 1)
         }
-        let (task, isCreator) = APIClient.inflight.existingOrCreate(key: key) {
-            Task<(Data, Int), Error> { try await self.fetchDataWithRetry(request, attempts: 3) }
+        let (task, entryID, waiterID) = APIClient.inflight.acquire(key: key) {
+            try await self.fetchDataWithRetry(request, attempts: 3)
         }
         do {
-            let result = try await task.value
-            if isCreator { APIClient.inflight.remove(key: key, task: task) }
+            let result = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                APIClient.inflight.cancelWaiter(
+                    key: key, entryID: entryID, waiterID: waiterID)
+            }
+            APIClient.inflight.releaseWaiter(
+                key: key, entryID: entryID, waiterID: waiterID)
             return result
         } catch {
-            if isCreator { APIClient.inflight.remove(key: key, task: task) }
+            APIClient.inflight.releaseWaiter(
+                key: key, entryID: entryID, waiterID: waiterID)
             throw error
         }
     }
