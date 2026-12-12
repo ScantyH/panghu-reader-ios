@@ -1805,7 +1805,7 @@ struct ReaderView: View {
                 CurlPagerView(
                     layout: layout,
                     pages: displayPages,
-                    chapterKey: "\(book.bookUrl)#\(index)#\(flowRevision)",
+                    chapterKey: "\(book.bookUrl)#\(index)",
                     canGoPrevious: index > 0,
                     canGoNext: index + 1 < chapters.count,
                     turnMode: turnMode,
@@ -2477,18 +2477,29 @@ struct ReaderView: View {
     }
 
     /// 以当前章为中心重建驻留窗口（上屏/跳章/开关切换时）。
+    /// 1.9.168 邻章常驻：窗口内已备齐的邻章材料与装配任务保留，
+    /// 只取消窗口外任务、淘汰超窗 section，不再整窗推倒重建。
     private func resetSeamlessSections() {
-        sectionGeneration += 1
-        for task in sectionTasks.values { task.cancel() }
-        sectionTasks = [:]
         sectionOffsetsBox.values = [:]
         pendingPrependAnchor = nil
         pendingPrependOffset = nil
         guard seamlessMaterialActive, !paragraphs.isEmpty else {
+            sectionGeneration += 1
+            for task in sectionTasks.values { task.cancel() }
+            sectionTasks = [:]
             sections = []
             return
         }
-        sections = [liveSection]
+        for (chapter, task) in sectionTasks where abs(chapter - index) > 1 {
+            task.cancel()
+            sectionTasks[chapter] = nil
+        }
+        let preserved = sections.filter {
+            $0.chapterIndex != index && abs($0.chapterIndex - index) <= 1
+        }
+        sections = ReaderSectionStore.evict(
+            preserved + [liveSection], current: index,
+            keepRead: keepReadSections)
         ensureNeighborSections()
     }
 
