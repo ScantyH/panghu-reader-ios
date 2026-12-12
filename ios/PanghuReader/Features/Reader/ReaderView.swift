@@ -1056,6 +1056,8 @@ struct ReaderView: View {
             if phase != .active {
                 saveProgress(force: true)
                 flushReadingTime()
+                // 1.9.156：切后台/锁屏预加载继续跑，申请后台运行时间。
+                if preloadTask != nil { PreloadBackgroundKeeper.shared.begin() }
             } else if !stream.isRunning {
                 startProgressStream()
             }
@@ -1067,10 +1069,9 @@ struct ReaderView: View {
         .onDisappear {
             stream.stop()
             pollTask?.cancel()
-            preloadTask?.cancel()
-            preLayoutTask?.cancel() // 1.9.144 B：队列落盘，下次进书续排
-            // PF-27：退出阅读器时把本次新增的后台任务句柄一并取消。
-            preloadCommentsTask?.cancel()
+            // 1.9.156：退出阅读器预加载不取消，后台继续跑完整窗
+            // （正文+气泡+热评+本章说+卡片图+排版+面板首页）。
+            if preloadTask != nil { PreloadBackgroundKeeper.shared.begin() }
             dpFetchTask?.cancel()
             hotPrefetchTask?.cancel()
             chapterInteractionTask?.cancel()
@@ -6099,6 +6100,11 @@ struct ReaderView: View {
         // 1.9.135：只重算窗口，不取消跑着的管线（PF-27 的全取消改成
         // 下面 guard preloadTask == nil 的“已在跑就复用”）。
         preloadTargets = targets
+        // 1.9.156：待预加载窗口落盘，App 被杀后下次进书自动续跑
+        // （已缓存章快相命中跳过，只补没预完的）。
+        UserDefaults.standard.set(
+            ["bookUrl": book.bookUrl, "chapter": chapter, "count": count ?? preloadCount],
+            forKey: "reader.pendingPreload")
         guard preloadTask == nil else { return }
         preloadTask = Task(priority: .utility) {
             // 1.9.143 C：预加载纯后台低优先级，不与翻页抢帧。
@@ -6151,9 +6157,9 @@ struct ReaderView: View {
                 break
             }
             // PF-40 靠句柄是否为空判断预加载是否空闲：任务退出时清句柄。
-            // 本任务与 startPreload 同在 @MainActor 串行，清句柄与新建
-            // 任务之间没有交错，不会清掉新任务的句柄。
             preloadTask = nil
+            UserDefaults.standard.removeObject(forKey: "reader.pendingPreload")
+            PreloadBackgroundKeeper.shared.end()
         }
     }
 
@@ -7398,5 +7404,28 @@ private struct ParagraphCardList: View {
                 .scaleEffect(revealed ? 1 : 0.98)
                 .animation(.easeOut(duration: 0.25), value: revealed)
         }
+    }
+}
+
+
+/// 1.9.156：预加载后台保活——退出阅读器/切后台/锁屏时申请系统
+/// 后台运行时间，预加载整窗跑完后释放。App 被系统杀掉时下次进书
+/// 由 reader.pendingPreload 记录续跑。
+@MainActor
+final class PreloadBackgroundKeeper {
+    static let shared = PreloadBackgroundKeeper()
+    private var taskID: UIBackgroundTaskIdentifier = .invalid
+
+    func begin() {
+        guard taskID == .invalid else { return }
+        taskID = UIApplication.shared.beginBackgroundTask(withName: "panghu-preload") { [weak self] in
+            self?.end()
+        }
+    }
+
+    func end() {
+        guard taskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(taskID)
+        taskID = .invalid
     }
 }
