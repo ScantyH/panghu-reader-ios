@@ -115,6 +115,7 @@ struct BookshelfView: View {
                     palette.base
                     ReaderCSSBackgroundView(style: shelfOverallStyle)
                 }
+                .ignoresSafeArea()
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
