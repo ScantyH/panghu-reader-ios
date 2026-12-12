@@ -570,7 +570,7 @@ struct ReaderBottomBar: View {
     /// 1.9.95（第 10 条）：底部菜单项——每项单独开关，默认全开；
     /// 隐藏后剩余按钮仍等距分布（ForEach 里只在项与项之间放 Spacer）。
     private enum BottomMenuItem: CaseIterable {
-        case prevChapter, toc, appearance, settings, nextChapter
+        case prevChapter, toc, nextChapter
     }
 
     private var visibleBottomMenuItems: [BottomMenuItem] {
@@ -578,8 +578,6 @@ struct ReaderBottomBar: View {
             switch item {
             case .prevChapter: return menuShowPrevChapter
             case .toc: return menuShowTOC
-            case .appearance: return menuShowAppearance
-            case .settings: return menuShowSettings
             case .nextChapter: return menuShowNextChapter
             }
         }
@@ -602,14 +600,6 @@ struct ReaderBottomBar: View {
         case .toc:
             Button { showTOC = true } label: {
                 Label("目录", systemImage: "list.bullet")
-            }
-        case .appearance:
-            Button { showAppearance = true } label: {
-                Label("外观", systemImage: "textformat.size")
-            }
-        case .settings:
-            Button { showSettings = true } label: {
-                Label("设置", systemImage: "gearshape")
             }
         case .nextChapter:
             // 1.9.135：点按即时反馈——同步置轻量态（loadingTarget + loading，
