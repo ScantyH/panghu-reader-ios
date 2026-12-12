@@ -584,8 +584,8 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         guard let source = localSource else {
             throw LocalReaderProviderError.missingBookSource
         }
-        let oldIdentity = commentCacheIdentity
-        ReaderCache.clearAllCommentCaches(bookUrl: book.bookUrl, identity: oldIdentity)
+        // 1.9.167 阶段1：只换线路不清整书评论缓存。旧缓存按章作种子展示，
+        // 新 identity 后台刷新只增不减合并，切线不再让卡片整章消失。
         var cache = UserDefaults.standard.dictionary(forKey: "offline.cache.\(source.bookSourceUrl)") ?? [:]
         cache["qdBaseOverride"] = lineURL
         UserDefaults.standard.set(cache, forKey: "offline.cache.\(source.bookSourceUrl)")
