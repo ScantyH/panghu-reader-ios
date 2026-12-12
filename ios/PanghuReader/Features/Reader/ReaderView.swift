@@ -2736,13 +2736,15 @@ struct ReaderView: View {
         guard pagedSeamlessActive, chapter != index,
               sections.contains(where: { $0.chapterIndex == chapter && $0.state == .ready })
         else { return }
+        let forward = chapter > index
         promoteSection(chapter: chapter, paragraph: paragraph)
         guard index == chapter else { return }
-        curlPageIndex = localPage
-        chapterPage = localPage + 1
+        let landed = forward ? 0 : max(0, pageCount - 1)
+        curlPageIndex = landed
+        chapterPage = landed + 1
         if pageCount > 0 { chapterPageCount = pageCount }
         curlPageStartOffset = pageStart
-        titleScrolledOut = localPage > 0
+        titleScrolledOut = landed > 0
         titlePageSynced = true
         displayedChapterTitle = chapterTitle
         lastScrollAt = Date()
