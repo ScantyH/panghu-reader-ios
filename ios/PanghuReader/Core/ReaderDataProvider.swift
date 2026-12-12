@@ -721,52 +721,89 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             index: index, paragraphs: paragraphs, limit: limit, priority: .current)
     }
 
+    /// 401/NEED_LOGIN 单独识别：登录失效不是「真无热评」，
+    /// 失败段必须保留待重登后补拉，绝不写 complete 定稿。
+    private func isAuthError(_ error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        return apiError.statusCode == 401
+            || apiError.message == "NEED_LOGIN"
+            || apiError.message.contains("NEED_LOGIN")
+    }
+
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int,
                             priority: CommentFetchPriority) async throws -> ChapterHotCommentsResult {
-        // 1.9.167 阶段0路径熔断：后端整章批量做第一路（一次请求），
-        // 不再先在手机上逐段 qget 挤同一个 WKWebView。批量成功（含部分
-        // 失败段）直接交付，失败段由调用方退避补差集；只有批量接口
-        // 本身抛错（老后端/网络）才回退逐段直拉，且直拉并发受限流器管。
+        // 后端整章批量做第一路（一次请求），不再先在手机上逐段
+        // qget 挤同一个 WKWebView。批量超时由 APIClient 侧统一
+        // 放宽到 20–30 秒，本文件不再叠加 deadline 双层掐断。
+        // 批量空/部分/抛错都不定稿：未覆盖段（含后段）一律落到
+        // 下方逐段直拉兜底，整章并行、不熔断停住。
         var batchDiscussions: [ParagraphDiscussion] = []
         var fallbackParagraphs = paragraphs
+        var batchAuthFailed = false
         do {
             let batch = try await client.chapterHotComments(
                 book: book, index: index, paragraphs: paragraphs, limit: limit
             )
             batchDiscussions = batch.discussions
             let covered = Set(batch.discussions.map { $0.marker.paragraph })
-            // 1.9.171：批量空/只回部分段都不许定稿——未覆盖段
-            // （含后端没报失败的后段）一律走直拉兜底补齐，
-            // 这是热评只到前面几页就停的根因之一。
-            fallbackParagraphs = paragraphs.filter { !covered.contains($0) }
+            let batchFailed = Set(batch.failedParagraphs)
+            // 未覆盖段 + 后端明报失败段（即使带了不完整讨论）都
+            // 要兜底补齐，不漏后段、不把失败段当已齐。
+            fallbackParagraphs = paragraphs.filter {
+                !covered.contains($0) || batchFailed.contains($0)
+            }
             if fallbackParagraphs.isEmpty {
                 return batch
             }
         } catch {
             if Task.isCancelled { throw error }
+            if isAuthError(error) {
+                // 单独标记登录失效：仍试手机直拉（不经后端鉴权，
+                // 可能直接补齐）；补不齐的段全保留在 failedParagraphs
+                // 里，调用方 complete=false，重登后继续补拉，
+                // 不作真无热评定稿。NEED_LOGIN 通知已由 APIClient 发出。
+                batchAuthFailed = true
+                Diagnostics.shared.record(
+                    "HOT", "批量热评401/NEED_LOGIN，保留失败段待重登补拉，不定稿")
+            }
             // 落到下方逐段直拉兜底。
         }
         var markers = markersByChapter[index] ?? []
-        if markers.isEmpty,
+        let urlCovered = Set(markers.compactMap { marker -> Int? in
+            guard let url = marker.url, !url.isEmpty else { return nil }
+            return marker.paragraph
+        })
+        if fallbackParagraphs.contains(where: { !urlCovered.contains($0) }),
            let cached = await ReaderCache.loadDPAsync(
                bookUrl: book.bookUrl, index: index, identity: commentCacheIdentity) {
-            // 直拉兜底找不到 markersByChapter 时用盘上种子地址，
-            // 不许整批秒失败。
-            markers = DpMarker.normalized(cached.markers)
+            // 直拉找不到 markersByChapter、或内存 markers 缺后段/
+            // 缺 url 时，用盘上种子（章包/DP 缓存）地址合并兜底，
+            // 不许整批秒失败。合并按段取带 url 的一份。
+            var byParagraph = Dictionary(markers.map { ($0.paragraph, $0) },
+                                         uniquingKeysWith: { first, _ in first })
+            for marker in cached.markers {
+                if let existing = byParagraph[marker.paragraph],
+                   let existingURL = existing.url, !existingURL.isEmpty {
+                    continue
+                }
+                byParagraph[marker.paragraph] = marker
+            }
+            markers = DpMarker.normalized(Array(byParagraph.values))
             if !markers.isEmpty { markersByChapter[index] = markers }
         }
         let markerByParagraph = Dictionary(markers.map { ($0.paragraph, $0) },
                                            uniquingKeysWith: { first, _ in first })
         var discussions: [ParagraphDiscussion] = []
         var failed: [Int] = []
-        // 直拉兜底分批 12 段，与全局限流同量级，不再整章任务一次全开。
-        var start = 0
-        while start < fallbackParagraphs.count {
-            let chunk = Array(fallbackParagraphs[start..<min(start + 32, fallbackParagraphs.count)])
-            start += chunk.count
-            await withTaskGroup(of: (Int, DpPanelResult?).self) { group in
-            for paragraph in chunk {
-                guard let marker = markerByParagraph[paragraph], let markerURL = marker.url, !markerURL.isEmpty else {
+        // 整章一波并行：并发由 shared/qget 限流器与 hot lane
+        // 串行闸管，不再分批熔断——单段失败只记该段，不中断
+        // 后续段，后段照样推进。这里不再叠加外层 deadline：
+        // qget 内层竞速是唯一一层，外层再加短 deadline 只会
+        // 掐掉还在限流队列里排队的后段。
+        await withTaskGroup(of: (Int, ParagraphDiscussion?).self) { group in
+            for paragraph in fallbackParagraphs {
+                guard let marker = markerByParagraph[paragraph],
+                      let markerURL = marker.url, !markerURL.isEmpty else {
                     failed.append(paragraph)
                     continue
                 }
@@ -781,30 +818,37 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                         markerURL: markerURL, offset: 0, limit: limit,
                         tab: "all", sort: "hot", priority: priority, group: .hot)
                     CommentRequestLimiter.shared.release(priority: priority)
-                    return (paragraph, panel)
+                    guard let panel, !panel.comments.isEmpty else {
+                        return (paragraph, nil)
+                    }
+                    // 保留原 marker 的 url/hot/key，条数取大，
+                    // 后续认领/面板定位不丢地址。
+                    let discussion = ParagraphDiscussion(
+                        marker: DpMarker(
+                            paragraph: paragraph,
+                            count: max(marker.count, panel.total, 1),
+                            url: marker.url, hot: marker.hot, key: marker.key),
+                        comments: panel.comments)
+                    return (paragraph, discussion)
                 }
             }
-            for await (paragraph, panel) in group {
-                if let panel, !panel.comments.isEmpty {
-                    let count = max(1, panel.total)
-                    discussions.append(ParagraphDiscussion(
-                        marker: DpMarker(paragraph: paragraph, count: count),
-                        comments: panel.comments))
+            for await (paragraph, discussion) in group {
+                if let discussion {
+                    discussions.append(discussion)
                 } else {
                     failed.append(paragraph)
                 }
-            }
-            }
-            // 熔断：已试至少 12 段且一段没成，剩余段不再逐段三路试满，
-            // 记失败段走退避，后台再走批量补差集。
-            if discussions.isEmpty, batchDiscussions.isEmpty, failed.count >= 12, start < fallbackParagraphs.count {
-                failed.append(contentsOf: fallbackParagraphs[start...])
-                break
             }
         }
         let mergedDiscussions = ParagraphDiscussion.normalized(batchDiscussions + discussions)
         let coveredAll = Set(mergedDiscussions.map { $0.marker.paragraph })
         let stillMissing = paragraphs.filter { !coveredAll.contains($0) }
+        if batchAuthFailed, !stillMissing.isEmpty {
+            Diagnostics.shared.record(
+                "HOT", "登录失效后仍缺\(stillMissing.count)段热评，失败段保留待补拉")
+        }
+        // 失败段保留：直拉失败段 + 仍未覆盖段全记，空/部分结果
+        // 调用方据此 complete=false，继续退避补差集。
         return ChapterHotCommentsResult(
             discussions: mergedDiscussions,
             failedParagraphs: Array(Set(failed + stillMissing)).sorted())
@@ -844,7 +888,9 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         // 才走后端。两路都空才落下方 HTML 解析兜底。
         let client = self.client
         let book = self.book
-        // 1.9.171 真竞速：先到非空立刻返回，不等另一路跑满。
+        // 内层竞速 4 秒：调用方逐段外层 deadline 须大于内层
+        // （外 6 / 内 4），否则外层先掐、内层结果永远用不上。
+        // 先到非空立刻返回，不等另一路跑满。
         let raceOutcome = try? await TrueRace.firstAcceptable(
             seconds: 4,
             operations: [
@@ -873,10 +919,24 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         let raced: DpPanelResult? = raceOutcome?.winner ?? nil
         if let raced { return raced }
         // 后端原生拿不到时回退面板 HTML 解析（与本地模式同款）。
-        if let parsed = await localPanelComments(
-            index: index, paragraph: paragraph, url: url,
-            forceRefresh: forceRefresh, priority: priority
-        ) {
+        // 内层竞速已跑满 4 秒超时才落到这里时，HTML 兜底只给
+        // 剩余约 2 秒（外 6 / 内 4 总包络），不再串行叠加一层
+        // 长等待拖住整章；两路快速返回空时不设限，HTML 照常跑。
+        // HTML 也拿不到返回 htmlOnly，调用方记失败段继续补拉，
+        // 不作真无热评定稿（401/登录失效同理）。
+        let parsed: LocalDpPanelParser.ParsedPanel?
+        if raceOutcome?.timedOut == true {
+            parsed = (try? await TrueRace.deadline(seconds: 2) {
+                await self.localPanelComments(
+                    index: index, paragraph: paragraph, url: url,
+                    forceRefresh: forceRefresh, priority: priority)
+            }) ?? nil
+        } else {
+            parsed = await localPanelComments(
+                index: index, paragraph: paragraph, url: url,
+                forceRefresh: forceRefresh, priority: priority)
+        }
+        if let parsed {
             let filtered = applyPanelView(parsed.comments, tab: tab, sort: sort)
             let safeOffset = max(0, offset)
             let safeLimit = max(1, limit)
