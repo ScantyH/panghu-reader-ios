@@ -29,8 +29,18 @@ actor SourceHTTPCache {
         let expiresAt: Date
     }
 
+    /// 在途合并登记：共享任务 + 等待者引用计数（孤岛抢占口径）。
+    /// 多等待者时某个等待者取消只摘自己；最后一个等待者取消才
+    /// cancel 共享 Task，真把已发出的请求停掉给当前章让路。
+    private final class Flight {
+        let id = UUID()
+        var task: Task<(Data, HTTPURLResponse), Error>?
+        var waiters: Set<UUID> = []
+        var finished = false
+    }
+
     private var entries: [String: Entry] = [:]
-    private var inFlight: [String: Task<(Data, HTTPURLResponse), Error>] = [:]
+    private var inFlight: [String: Flight] = [:]
     private var totalBytes = 0
 
     /// 规范化 TTL：nil = 默认 30 秒；显式值钳到 0–300，0 表示关。
@@ -67,8 +77,10 @@ actor SourceHTTPCache {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// 带短缓存+在途合并的请求。不可缓存的请求直发，不登记、不合并。
-    /// 失败不入缓存（下一次照常发网络）；等待者取消不取消共享请求。
+    /// 带短缓存+在途合并的请求。不可缓存的请求直发，不登记、不合并
+    /// （调用方取消直接传导到 perform）。失败不入缓存（下一次照常
+    /// 发网络）。等待者取消只摘自己；最后一个等待者取消才 cancel
+    /// 共享任务（孤岛抢占：预加载已发出的请求也要能停）。
     func fetch(
         _ request: URLRequest,
         ttl: TimeInterval?,
@@ -90,24 +102,83 @@ actor SourceHTTPCache {
            ) {
             return (entry.data, response)
         }
-        if let existing = inFlight[key] {
-            return try await existing.value
-        }
-        let task = Task<(Data, HTTPURLResponse), Error> {
-            try await perform(request)
-        }
-        inFlight[key] = task
-        do {
-            let result = try await task.value
-            inFlight[key] = nil
-            // 仅 2xx 入缓存；错误状态码由调用方校验，这里不缓存错误页。
-            if (200..<300).contains(result.1.statusCode) {
-                store(key: key, data: result.0, response: result.1, ttl: ttl)
+        // 已完成但还没被等待者收尾的登记不许再加入（会拿到旧结果），
+        // 直接换新登记发新请求；旧等待者靠 flightID 校验不误摘新登记。
+        let flight: Flight
+        if let existing = inFlight[key], !existing.finished, existing.task != nil {
+            flight = existing
+        } else {
+            flight = Flight()
+            inFlight[key] = flight
+            let flightID = flight.id
+            flight.task = Task<(Data, HTTPURLResponse), Error> {
+                do {
+                    let result = try await perform(request)
+                    // 入缓存由共享任务自己做：创建者先取消、其余等待者
+                    // 还在时结果照样入短缓存，不依赖某个等待者收尾。
+                    await self.finishFlight(key: key, flightID: flightID,
+                                            result: result, ttl: ttl)
+                    return result
+                } catch {
+                    await self.finishFlight(key: key, flightID: flightID,
+                                            result: nil, ttl: ttl)
+                    throw error
+                }
             }
+        }
+        guard let task = flight.task else {
+            // 登记刚建任务必在；走到这里只可能是并发收尾竞速，直发兜底。
+            return try await perform(request)
+        }
+        let waiterID = UUID()
+        flight.waiters.insert(waiterID)
+        let flightID = flight.id
+        do {
+            let result = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                Task { await self.cancelWaiter(key: key, flightID: flightID,
+                                               waiterID: waiterID) }
+            }
+            releaseWaiter(key: key, flightID: flightID, waiterID: waiterID)
             return result
         } catch {
-            inFlight[key] = nil
+            releaseWaiter(key: key, flightID: flightID, waiterID: waiterID)
             throw error
+        }
+    }
+
+    /// 共享任务收尾：标记完成并摘登记（新请求不再加入旧任务），
+    /// 仅 2xx 入缓存；错误状态码由调用方校验，这里不缓存错误页。
+    /// 登记已被抢占取消摘除/被新任务替换时不入缓存、不动新登记。
+    private func finishFlight(key: String, flightID: UUID,
+                              result: (Data, HTTPURLResponse)?, ttl: TimeInterval) {
+        guard let flight = inFlight[key], flight.id == flightID else { return }
+        flight.finished = true
+        inFlight[key] = nil
+        if let result, (200..<300).contains(result.1.statusCode) {
+            store(key: key, data: result.0, response: result.1, ttl: ttl)
+        }
+    }
+
+    /// 等待者取消：只摘自己；摘完再无等待者且任务未完成时
+    /// cancel 共享 Task 并摘登记，后来者发新请求不加入已取消任务。
+    private func cancelWaiter(key: String, flightID: UUID, waiterID: UUID) {
+        guard let flight = inFlight[key], flight.id == flightID else { return }
+        flight.waiters.remove(waiterID)
+        if flight.waiters.isEmpty, !flight.finished {
+            inFlight[key] = nil
+            flight.task?.cancel()
+        }
+    }
+
+    /// 等待者正常拿到结果/错误后摘自己（与 cancelWaiter 幂等互斥：
+    /// 先摘到的算数，后到的因登记/等待者已不在而无操作）。
+    private func releaseWaiter(key: String, flightID: UUID, waiterID: UUID) {
+        guard let flight = inFlight[key], flight.id == flightID else { return }
+        flight.waiters.remove(waiterID)
+        if flight.waiters.isEmpty, flight.finished {
+            inFlight[key] = nil
         }
     }
 
