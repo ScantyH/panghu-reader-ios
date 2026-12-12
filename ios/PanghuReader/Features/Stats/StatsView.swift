@@ -77,7 +77,7 @@ struct StatsView: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .background(palette.base)
+            .background(palette.base.ignoresSafeArea())
             .navigationTitle("统计")
             .refreshable { await load() }
             .task { await load() }
