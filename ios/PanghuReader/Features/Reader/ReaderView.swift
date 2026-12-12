@@ -4765,7 +4765,7 @@ struct ReaderView: View {
                 failed.append(contentsOf: markers[start...].map(\.paragraph))
                 break
             }
-            let end = min(start + 8, markers.count)
+            let end = min(start + 64, markers.count)
             let chunk = Array(markers[start..<end])
             start = end
             let part: [(ParagraphDiscussion?, Int?)] = await withTaskGroup(
