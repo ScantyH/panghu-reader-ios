@@ -3,6 +3,9 @@ import UIKit
 
 enum CurlPageKind: Equatable {
     case text
+    /// 1.9.168 邻章占位页：邻章 bundle 还没备齐时先占一页原地等待，
+    /// 备齐后 rebuild 原地替换成真实页，不回退整章 loadChapter。
+    case placeholder
 }
 
 /// 一页正文。页码、字符偏移都来自整章唯一的 NSLayoutManager，
@@ -979,6 +982,20 @@ final class CurlLayoutCache {
     private var storage: [String: CurlChapterLayout] = [:]
     private var order: [String] = []
 
+    init() {
+        // 内存压力淘汰：整章 layout 全清，当前页由分页器强引用不受影响，
+        // 回翻时按磁盘页范围重建，不崩、不丢页。
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.storage.removeAll()
+                self?.order.removeAll()
+            }
+        }
+    }
+
     func get(_ key: String) -> CurlChapterLayout? {
         guard let value = storage[key] else { return nil }
         order.removeAll { $0 == key }
@@ -1631,6 +1648,12 @@ struct CurlFlowChapter {
     let pages: [CurlPage]
     /// 该章已揭示气泡段号：入流时整批置满，不重播淡入。
     let revealedBubbles: Set<Int>
+    /// 占位包：pages 只有一页 placeholder，layout 借当前章的只作底色，
+    /// 备齐后被真实包替换。title 供占位页显示章名。
+    var isPlaceholder: Bool = false
+    var title: String = ""
+    /// 材料指纹短码：邻章讨论更新但页数不变时也触发页流重组。
+    var revision: String = ""
 }
 
 struct CurlPagerView: UIViewControllerRepresentable {
@@ -1680,6 +1703,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
     var onFlowDpTap: ((Int, Int, Int) -> Void)? = nil
     var onFlowCardTap: ((Int, Int) -> Void)? = nil
     var onFlowTop3Tap: ((Int) -> Void)? = nil
+    /// 落到邻章占位页：外层立刻补备该章 bundle（不走 loadChapter）。
+    var onFlowPlaceholder: ((Int) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1812,6 +1837,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
             let layout: CurlChapterLayout
             let page: CurlPage
             let localIndex: Int
+            var isPlaceholder: Bool = false
+            var title: String = ""
         }
         private var flowList: [FlowEntry] = []
         private var pageList: [CurlPage] { flowList.map(\.page) }
@@ -1819,7 +1846,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private var flowOffset = 0
         var currentChapterPageCount = 0
         var flowRevision = ""
-        private var pageControllers: [Int: UIViewController] = [:]
+        /// 1.9.168 页控制器按章+章内页+layout 身份复用：rebuild 不再全清，
+        /// 评论到达/邻章到达/晋升换章时已建好的页直接复用，只换回调角色。
+        private var pageControllers: [String: UIViewController] = [:]
         private var current = 0
         var turning = false
         var turnStartedAt: Date?
@@ -1902,6 +1931,12 @@ struct CurlPagerView: UIViewControllerRepresentable {
         private func reportLanding(composite: Int) {
             guard flowList.indices.contains(composite) else { return }
             let entry = flowList[composite]
+            if entry.isPlaceholder {
+                // 占位页原地等待：不晋升、不改页码绑定，外层补备 bundle，
+                // 备齐后 rebuild 把占位替换成真实页并在此落点结算。
+                parent.onFlowPlaceholder?(entry.chapter)
+                return
+            }
             parent.currentIndex = entry.localIndex
             if parent.chapterIndex >= 0, entry.chapter != parent.chapterIndex,
                let onFlow = parent.onFlowPageChanged {
@@ -1924,6 +1959,13 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 return
             }
             let incomingKey = chapterKey
+            // 用户正停在邻章占位页时记住章号与方向：真实包到达后
+            // rebuild 落到该章首/末页原地替换，不把人拽回旧章。
+            let landedPlaceholder: (chapter: Int, forward: Bool)? =
+                flowList.indices.contains(current) && flowList[current].isPlaceholder
+                ? (flowList[current].chapter,
+                   flowList[current].chapter > parent.chapterIndex)
+                : nil
             let pending = pendingBoundary
             pendingBoundary = nil
             queuedTarget = nil
@@ -1944,7 +1986,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 where neighbor.chapterIndex == parent.chapterIndex - 1 && !neighbor.pages.isEmpty {
                     entries += neighbor.pages.enumerated().map {
                         FlowEntry(chapter: neighbor.chapterIndex, layout: neighbor.layout,
-                                  page: $0.element, localIndex: $0.offset)
+                                  page: $0.element, localIndex: $0.offset,
+                                  isPlaceholder: neighbor.isPlaceholder,
+                                  title: neighbor.title)
                     }
                     offset = entries.count
                     for paragraph in neighbor.revealedBubbles {
@@ -1961,7 +2005,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 where neighbor.chapterIndex == parent.chapterIndex + 1 && !neighbor.pages.isEmpty {
                     entries += neighbor.pages.enumerated().map {
                         FlowEntry(chapter: neighbor.chapterIndex, layout: neighbor.layout,
-                                  page: $0.element, localIndex: $0.offset)
+                                  page: $0.element, localIndex: $0.offset,
+                                  isPlaceholder: neighbor.isPlaceholder,
+                                  title: neighbor.title)
                     }
                     for paragraph in neighbor.revealedBubbles {
                         neighbor.layout.setBubbleReveal(paragraph, progress: 1)
@@ -1970,8 +2016,30 @@ struct CurlPagerView: UIViewControllerRepresentable {
             }
             flowList = entries
             flowOffset = offset
-            pageControllers.removeAll()
+            // 页控制器不全清：pageController(for:) 按落点 ±3 淘汰窗口外。
             guard let controller, !pages.isEmpty else { return }
+
+            if let landedPlaceholder,
+               let target = entries.indices.first(where: {
+                   entries[$0].chapter == landedPlaceholder.chapter
+                       && !entries[$0].isPlaceholder
+               }) {
+                let landed = landedPlaceholder.forward
+                    ? target
+                    : entries.indices.last(where: {
+                        entries[$0].chapter == landedPlaceholder.chapter
+                            && !entries[$0].isPlaceholder
+                      }) ?? target
+                self.current = landed
+                controller.setViewControllers(
+                    [pageController(for: landed)], direction: .forward, animated: false)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.reportLanding(composite: landed)
+                }
+                applyRevealedBubbles(parent.revealedBubbles, animated: false)
+                return
+            }
 
             if let pending {
                 // 跨章时不在旧页上做假动画：等下一章真实页面准备好，
@@ -2114,6 +2182,12 @@ struct CurlPagerView: UIViewControllerRepresentable {
         func compositeIndex(local: Int) -> Int { flowOffset + local }
 
         func sync(to index: Int, animated: Bool) {
+            // 停在占位页等待时不被常规 sync 拽回旧章末页；真实包
+            // 到达由 rebuild 原地替换并结算。
+            if flowList.indices.contains(current), flowList[current].isPlaceholder,
+               index != current {
+                return
+            }
             // 注意：这里不要清 queuedTarget——翻页动画还没结束时用户的点按
             // 已经排队在这里，updateUIViewController 的每次状态更新都会调 sync，
             // 一清就把排队中的翻页丢了。只在真正消费时清（startGo 完成回调 /
@@ -2140,13 +2214,78 @@ struct CurlPagerView: UIViewControllerRepresentable {
             }
         }
 
+        private func controllerKey(for entry: FlowEntry) -> String {
+            entry.isPlaceholder
+                ? "ph#\(entry.chapter)"
+                : "\(entry.chapter)#\(entry.localIndex)#\(ObjectIdentifier(entry.layout))"
+        }
+
+        /// 只保留当前复合下标 ±3 的页控制器，窗口外淘汰（内存上限）。
+        private func prunePageControllers(around composite: Int) {
+            let keep = Set(flowList.indices
+                .filter { abs($0 - composite) <= 3 }
+                .map { controllerKey(for: flowList[$0]) })
+            pageControllers = pageControllers.filter { keep.contains($0.key) }
+        }
+
+        private func makeTapHandler() -> (CGPoint) -> Void {
+            { [weak self] point in
+                guard let self else { return }
+                self.turnOrigin = point
+                let width = self.controller?.view.bounds.width ?? 1
+                let logical = self.queuedTarget ?? self.current
+                let action = point.x < width * 0.3 ? self.parent.tapLeftAction
+                    : (point.x > width * 0.7 ? self.parent.tapRightAction
+                       : self.parent.tapCenterAction)
+                switch action {
+                case "prev":
+                    if logical > 0 { self.go(to: logical - 1) }
+                    else { self.performBoundaryTurn(forward: false) }
+                case "next":
+                    if logical + 1 < self.pageList.count { self.go(to: logical + 1) }
+                    else { self.performBoundaryTurn(forward: true) }
+                case "menu":
+                    self.parent.onCenterTap()
+                default:
+                    break
+                }
+            }
+        }
+
         private func pageController(for index: Int) -> UIViewController {
-            if let existing = pageControllers[index] { return existing }
             let entry = flowList[index]
+            let key = controllerKey(for: entry)
+            if entry.isPlaceholder {
+                if let existing = pageControllers[key] as? CurlPlaceholderPageController {
+                    existing.onTap = makeTapHandler()
+                    return existing
+                }
+                let vc = CurlPlaceholderPageController(
+                    title: entry.title, layout: entry.layout)
+                vc.onTap = makeTapHandler()
+                pageControllers[key] = vc
+                prunePageControllers(around: index)
+                return vc
+            }
+            if let existing = pageControllers[key] as? CurlTextPageController {
+                // 复用时刷新回调角色：同一章在当前/邻章之间切换，
+                // 气泡/卡片点按必须走当前角色的入口。
+                existing.flowChapter = entry.chapter
+                wireCallbacks(existing, chapter: entry.chapter)
+                existing.onTap = makeTapHandler()
+                return existing
+            }
             let vc = CurlTextPageController(layout: entry.layout, page: entry.page)
             vc.flowChapter = entry.chapter
-            if parent.chapterIndex >= 0, entry.chapter != parent.chapterIndex {
-                let chapter = entry.chapter
+            wireCallbacks(vc, chapter: entry.chapter)
+            vc.onTap = makeTapHandler()
+            pageControllers[key] = vc
+            prunePageControllers(around: index)
+            return vc
+        }
+
+        private func wireCallbacks(_ vc: CurlTextPageController, chapter: Int) {
+            if parent.chapterIndex >= 0, chapter != parent.chapterIndex {
                 vc.onDpTap = { [weak self] count, paragraph in
                     if let onFlow = self?.parent.onFlowDpTap {
                         onFlow(chapter, count, paragraph)
@@ -2173,35 +2312,13 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 vc.onCardTap = parent.onCardTap
                 vc.onTop3Tap = parent.onTop3Tap
             }
-            vc.onTap = { [weak self] point in
-                guard let self else { return }
-                // 涟漪圆心就是点按位置；其余模式不用，留着无害。
-                self.turnOrigin = point
-                let width = self.controller?.view.bounds.width ?? 1
-                let logical = self.queuedTarget ?? self.current
-                let action = point.x < width * 0.3 ? self.parent.tapLeftAction
-                    : (point.x > width * 0.7 ? self.parent.tapRightAction
-                       : self.parent.tapCenterAction)
-                switch action {
-                case "prev":
-                    if logical > 0 { self.go(to: logical - 1) }
-                    else { self.performBoundaryTurn(forward: false) }
-                case "next":
-                    if logical + 1 < self.pageList.count { self.go(to: logical + 1) }
-                    else { self.performBoundaryTurn(forward: true) }
-                case "menu":
-                    self.parent.onCenterTap()
-                default:
-                    break // none：点按无动作
-                }
-            }
-            pageControllers[index] = vc
-            pageControllers = pageControllers.filter { abs($0.key - index) <= 2 }
-            return vc
         }
 
         private func index(of viewController: UIViewController) -> Int? {
-            if let found = pageControllers.first(where: { $0.value === viewController })?.key {
+            if let foundKey = pageControllers.first(where: { $0.value === viewController })?.key,
+               let found = flowList.indices.first(where: {
+                   controllerKey(for: flowList[$0]) == foundKey
+               }) {
                 return found
             }
             // 重建清掉页控制器缓存后，当前可见页可能不在缓存里：
@@ -2580,6 +2697,59 @@ private final class CurlTextPageView: UIView {
             context.restoreGState()
         }
         context.restoreGState()
+    }
+}
+
+/// 邻章占位页：章名 + 转圈，点按分区与正文页一致（可翻回/开菜单）。
+private final class CurlPlaceholderPageController: UIViewController {
+    var onTap: ((CGPoint) -> Void)?
+    private let chapterTitle: String
+    private let layout: CurlChapterLayout
+
+    init(title: String, layout: CurlChapterLayout) {
+        self.chapterTitle = title
+        self.layout = layout
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(layout.palette?.base ?? layout.theme.background)
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.color = UIColor(layout.palette?.text ?? layout.theme.text)
+        spinner.startAnimating()
+        let titleLabel = UILabel()
+        titleLabel.text = chapterTitle
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.textColor = UIColor(layout.palette?.text ?? layout.theme.text)
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 2
+        let hintLabel = UILabel()
+        hintLabel.text = "正在加载本章…"
+        hintLabel.font = .preferredFont(forTextStyle: .callout)
+        hintLabel.textColor = UIColor(layout.palette?.secondaryText ?? layout.theme.text)
+        hintLabel.textAlignment = .center
+        let stack = UIStackView(arrangedSubviews: [titleLabel, spinner, hintLabel])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 32),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
+        ])
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tap)
+    }
+
+    @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+        onTap?(recognizer.location(in: view))
     }
 }
 
