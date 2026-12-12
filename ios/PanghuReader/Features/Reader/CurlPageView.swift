@@ -2070,7 +2070,11 @@ struct CurlPagerView: UIViewControllerRepresentable {
             let index = flowOffset + local
             self.current = index
             let vc = pageController(for: index)
-            controller.setViewControllers([vc], direction: .forward, animated: false)
+            // 静默重心：眼前这页正是目标页（邻章到达/晋升换章）时
+            // 不 setViewControllers，用户看的页面一个字不动。
+            if controller.viewControllers?.first !== vc {
+                controller.setViewControllers([vc], direction: .forward, animated: false)
+            }
             if current < 0 {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
