@@ -7,7 +7,9 @@ import Foundation
 /// 上限从 4 放到 8（与 fetchHotFirsts 每批 8 段对齐），一章热评一批并行出。
 @MainActor
 final class CommentRequestLimiter {
-    static let shared = CommentRequestLimiter(limit: 128) // 性能拉满：并发放宽到64 // 1.9.144 C：本地逐段降级并发 8→12
+    // 1.9.167 阶段0止血：128 并发只是把同一个 WKWebView/书源队列堆满，
+    // 超时后每段再三路兜底雪崩。降回 12，靠后端整章批量+流式交付提速。
+    static let shared = CommentRequestLimiter(limit: 12)
 
     private let limit: Int
     private var active = 0
