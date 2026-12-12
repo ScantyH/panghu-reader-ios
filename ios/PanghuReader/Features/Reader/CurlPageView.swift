@@ -928,7 +928,7 @@ struct CurlPageConfig {
                     // 卡片高度已经取整到行高倍数；卡片行本身不加行距，
                     // 但与前后正文保留相同的段距，让卡片上下留白一致。
                     cardParagraph.lineSpacing = 0
-                    cardParagraph.paragraphSpacing = 0 // 热评卡下方不再叠段距留白，上方段距保留
+                    cardParagraph.paragraphSpacing = max(0, fontSize * paragraphSpacing * 0.5) // 热评卡留白收一半，不再过大
                     // 热评卡片单独占满一行，不跟正文首行缩进
                     cardParagraph.firstLineHeadIndent = 0
                     cardParagraph.alignment = .left
