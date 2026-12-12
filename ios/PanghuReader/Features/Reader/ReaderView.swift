@@ -1496,26 +1496,7 @@ struct ReaderView: View {
         renderer.scale = UIScreen.main.scale
         renderer.isOpaque = false
         guard let natural = renderer.uiImage else { return nil }
-        let font = fontName.isEmpty
-            ? UIFont.systemFont(ofSize: fontSize)
-            : (UIFont(name: fontName, size: fontSize) ?? UIFont.systemFont(ofSize: fontSize))
-        let lineUnit = max(1, font.lineHeight + max(0, fontSize * (lineHeight - 1)))
-        let rows = max(1, Int(ceil(natural.size.height / lineUnit)))
-        let targetHeight = CGFloat(rows) * lineUnit
-        let result: UIImage
-        if abs(targetHeight - natural.size.height) < 0.5 {
-            result = natural
-        } else {
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = UIScreen.main.scale
-            format.opaque = false
-            result = UIGraphicsImageRenderer(
-                size: CGSize(width: natural.size.width, height: targetHeight),
-                format: format
-            ).image { _ in
-                natural.draw(at: .zero)
-            }
-        }
+        let result = natural
         GodCommentImageCache.shared.setObject(
             result, forKey: nsKey, cost: GodCommentImageCache.cost(of: result)
         )
@@ -1541,7 +1522,7 @@ struct ReaderView: View {
         parts.append(cssResolved.geometryFingerprint)
         // artv7：四期 CSS 指纹进 artKey（artv6 为 ArtCard 背景改版），
         // 旧位图失效重渲，CSS 改色/改几何不串旧图。
-        return "artv7|" + ReaderArtIdentity.hash(parts)
+        return "artv8|" + ReaderArtIdentity.hash(parts)
     }
 
     private func avatarToken(for comment: DpComment) -> String {
@@ -2421,7 +2402,7 @@ struct ReaderView: View {
     /// cover/fold/vertical/ripple/fade/none 全覆盖）；关 seamless
     /// 回退旧边界挂起换章。
     private var pagedSeamlessActive: Bool {
-        false
+        seamlessReading && turnMode != "scroll"
     }
 
     /// 邻章材料驻留条件（三期泛化）：滚动流与分页页流共用同一份
