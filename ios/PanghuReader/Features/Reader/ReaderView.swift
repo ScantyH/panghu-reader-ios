@@ -3491,7 +3491,7 @@ struct ReaderView: View {
 
     private func pageForward() {
         Haptics.tap()
-        let snapshot = pageMode ? capturePageSnapshot() : nil
+        let snapshot: UIImage? = nil // 翻页不用快照叠层，避免重影
         let viewport = UIScreen.main.bounds.height
         let candidates = offsetsBox.values
             .filter { $0.value > viewport * 0.72 }
@@ -3506,7 +3506,7 @@ struct ReaderView: View {
 
     private func pageBackward() {
         Haptics.tap()
-        let snapshot = pageMode ? capturePageSnapshot() : nil
+        let snapshot: UIImage? = nil // 翻页不用快照叠层，避免重影
         let viewport = UIScreen.main.bounds.height
         let candidates = offsetsBox.values
             .filter { $0.value < -viewport * 0.35 }
@@ -4313,7 +4313,7 @@ struct ReaderView: View {
         let cachedDP = await ReaderCache.loadDPAsync(
             bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)
         let cacheComplete = cachedDP?.isFresh() == true && !(cachedDP?.markers.isEmpty ?? true)
-        if commentsWaitAll, !cacheComplete {
+        if false, commentsWaitAll, !cacheComplete {
             await waitForChapterInteractionGroups(chapter: next, generation: generation)
             guard generation == loadGeneration,
                   targetBookUrl == book.bookUrl,
