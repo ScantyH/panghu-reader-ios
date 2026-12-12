@@ -936,6 +936,11 @@ struct ChapterHotCommentsResult: Decodable {
         )
         failedParagraphs = (try? container.decodeIfPresent([Int].self, forKey: .failedParagraphs)) ?? []
     }
+
+    init(discussions: [ParagraphDiscussion], failedParagraphs: [Int]) {
+        self.discussions = ParagraphDiscussion.normalized(discussions)
+        self.failedParagraphs = failedParagraphs
+    }
 }
 
 struct DpComment: Identifiable, Codable, Hashable {
