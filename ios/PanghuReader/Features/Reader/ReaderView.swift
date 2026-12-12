@@ -4881,8 +4881,10 @@ struct ReaderView: View {
             snapshot.markers = DpMarker.normalized(dp.markers)
             snapshot.cards = DpCard.normalized(dp.cards)
             let fingerprint = ReaderCache.markerFingerprint(snapshot.markers)
+            // 热评永久缓存按段号对齐，指纹因直拉/后端标记 url 差异对不上
+            // 时也认缓存，不让热评卡整章消失只剩气泡。
             if let cached = ReaderCache.loadDiscussions(bookUrl: book.bookUrl, index: chapter, identity: identity),
-               cached.markerFingerprint == fingerprint {
+               !cached.discussions.isEmpty {
                 snapshot.discussions = ParagraphDiscussion.normalized(cached.discussions)
                 snapshot.top3State = Top3DiscussionState(
                     complete: cached.complete,
@@ -5319,7 +5321,7 @@ struct ReaderView: View {
             if !force, base.isEmpty || retryParagraphs.isEmpty,
                let cached = await ReaderCache.loadDiscussionsAsync(
                    bookUrl: currentBook.bookUrl, index: chapter, identity: identity
-               ), cached.markerFingerprint == fingerprint {
+               ), !cached.discussions.isEmpty {
                 guard isCurrent() else { return }
                 if base.isEmpty {
                     base = cached.discussions
