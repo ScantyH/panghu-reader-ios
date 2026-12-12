@@ -78,7 +78,8 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     // MARK: - 目录 / 正文
 
     func chapters() async throws -> [Chapter] {
-        let runtime = try await store.runtime(forBook: localBook)
+        // 目录归 content lane（孤岛主链路组），不占预加载/评论组。
+        let runtime = try await store.runtime(forBook: localBook, lane: .content)
         let rawList = try await store.chapters(for: localBook, runtime: runtime)
         guard !rawList.isEmpty else { throw LocalReaderProviderError.emptyTOC }
         // 五期模块：toc 后处理（只挂本地书源；失败回退原目录，不白屏）。
@@ -92,6 +93,14 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     }
 
     func content(index: Int, convert: String?) async throws -> String {
+        try await content(index: index, convert: convert, priority: .current)
+    }
+
+    func content(index: Int, convert: String?,
+                 priority: CommentFetchPriority) async throws -> String {
+        // 孤岛分组：当前章正文走 content lane，邻章预加载走 preload lane，
+        // 预加载的 content() 不抢当前章的 WKWebView、组内各自串行。
+        let lane: OfflineRuntimeLane = priority == .preload ? .preload : .content
         if cachedChapters.isEmpty {
             // 断网时 ReaderView 会从 ReaderCache 恢复目录，这里沿用同一份目录，
             // 不再重复请求书源。
@@ -105,15 +114,17 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             throw LocalReaderProviderError.missingChapter
         }
         var chapter = cachedChapters[index]
-        var runtime = try await store.runtime(forBook: localBook)
+        var runtime = try await store.runtime(forBook: localBook, lane: lane)
         var raw = try await runtime.content(chapterUrl: chapter.url)
         // 书源运行时第一次请求可能在密钥/登录态就绪前返回占位页；重置运行时并重试，
         // 避免第一章永远显示“请先登录书源密钥”，而第二章正常。
         if ReaderKeyPrompt.isPrompt(raw) {
             ReaderCache.clearChapter(bookUrl: book.bookUrl, index: index, identity: commentCacheIdentity)
+            // 密钥占位：重置全部 lane（各组 JS 里的登录/密钥状态一并作废），
+            // 再按原 lane 重取 runtime 重试当前章，逻辑与原来一致。
             store.resetRuntime(localBook.sourceID)
             try? await Task.sleep(nanoseconds: 500_000_000)
-            runtime = try await store.runtime(forBook: localBook)
+            runtime = try await store.runtime(forBook: localBook, lane: lane)
             if let fresh = try? await chapters(), fresh.indices.contains(index) {
                 chapter = fresh[index]
             }
@@ -260,6 +271,14 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     // MARK: - 段评
 
     func paragraphComments(index: Int) async throws -> DpCommentsResult {
+        try await paragraphComments(index: index, priority: .current)
+    }
+
+    func paragraphComments(index: Int,
+                           priority: CommentFetchPriority) async throws -> DpCommentsResult {
+        // 本地段评只读正文解析出的 markers/raw/DP 缓存，不碰 runtime，
+        // 优先级不分 lane（保持原链路）。
+        _ = priority
         // 1) 本章正文刚解析出的标记最可信（含空标记=不支持），新鲜空 DP
         //    缓存不得挡住后来正文解析出的标记。
         if let markers = markersByChapter[index] {
@@ -290,6 +309,19 @@ final class LocalReaderDataProvider: ReaderDataProvider {
                                     cacheSavedAt: cached.savedAt)
         }
         return DpCommentsResult(markers: [], cards: [])
+    }
+
+    func chapterInteraction(index: Int) async -> ChapterInteractionResult {
+        await chapterInteraction(index: index, priority: .current)
+    }
+
+    func chapterInteraction(index: Int,
+                            priority: CommentFetchPriority) async -> ChapterInteractionResult {
+        // 本章说/作者说预留 author lane（preload 走 preload lane）：
+        // 本地书源无此接口仍返回空，不碰 runtime、不阻塞整章。
+        _ = priority
+        _ = index
+        return .empty
     }
 
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
@@ -586,12 +618,14 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         }
         // 1.9.167 阶段1：只换线路不清整书评论缓存。旧缓存按章作种子展示，
         // 新 identity 后台刷新只增不减合并，切线不再让卡片整章消失。
-        var cache = UserDefaults.standard.dictionary(forKey: "offline.cache.\(source.bookSourceUrl)") ?? [:]
-        cache["qdBaseOverride"] = lineURL
-        UserDefaults.standard.set(cache, forKey: "offline.cache.\(source.bookSourceUrl)")
+        // 线路覆盖逐键写入共享 cache：多 lane 并发时不整表覆盖，
+        // 不抹掉其它 lane 刚写的 deviceID/token。
+        OfflineSourceVars.setCacheValue(lineURL, forKey: "qdBaseOverride",
+                                       sourceURL: source.bookSourceUrl)
         markersByChapter = [:]
         textByChapter = [:]
         cachedChapters = []
+        // 切线重置全部 lane：各组 JS 里的旧线路状态一并作废、按需重建。
         store.resetRuntime(source.id)
     }
 
@@ -639,6 +673,12 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             throw LocalReaderProviderError.missingSource
         }
         ReaderCache.clearAllCommentCaches(bookUrl: book.bookUrl, identity: commentCacheIdentity)
+        // 换源重置全部 lane：旧源各组 runtime 释放，新源也不继承
+        // 池中可能残留的旧 JS 状态，按需重新建。
+        store.resetRuntime(localBook.sourceID)
+        if target.sourceID != localBook.sourceID {
+            store.resetRuntime(target.sourceID)
+        }
         localBook = target
         let saved = shelf.add(target)
         cachedChapters = []
