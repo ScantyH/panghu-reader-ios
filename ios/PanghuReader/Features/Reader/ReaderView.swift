@@ -2419,10 +2419,7 @@ struct ReaderView: View {
     /// cover/fold/vertical/ripple/fade/none 全覆盖）；关 seamless
     /// 回退旧边界挂起换章。
     private var pagedSeamlessActive: Bool {
-        // 1.9.157：分页跨章落点定死——不用邻章页流，章末往后翻必落
-        // 下一章第 1 页，章首往回翻必落上一章最后一页（本章说页），
-        // 走 boundary 加载通道。滚动无缝流不受影响。
-        false
+        seamlessReading && turnMode != "scroll"
     }
 
     /// 邻章材料驻留条件（三期泛化）：滚动流与分页页流共用同一份
