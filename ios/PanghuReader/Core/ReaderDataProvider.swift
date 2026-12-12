@@ -47,6 +47,9 @@ protocol ReaderDataProvider: AnyObject {
     /// 整章热评批量拉取（后端模式）：一次请求带回全部段的热评首条。
     /// 默认实现抛错，调用方回退到逐段拉取；本地书源没有批量接口，走默认实现。
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult
+    /// 带优先级的整章批量：预加载传 .preload 分道记账，不占当前章名额。
+    func chapterHotComments(index: Int, paragraphs: [Int], limit: Int,
+                            priority: CommentFetchPriority) async throws -> ChapterHotCommentsResult
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
                                tab: String, sort: String, panelURLHint: String?,
                                forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult
@@ -87,6 +90,11 @@ extension ReaderDataProvider {
 
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult {
         throw ReaderProviderError.unsupported
+    }
+
+    func chapterHotComments(index: Int, paragraphs: [Int], limit: Int,
+                            priority: CommentFetchPriority) async throws -> ChapterHotCommentsResult {
+        try await chapterHotComments(index: index, paragraphs: paragraphs, limit: limit)
     }
 
     func chapterInteraction(index: Int) async -> ChapterInteractionResult {
@@ -279,19 +287,44 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     func paragraphComments(index: Int) async throws -> DpCommentsResult {
-        // 1.9.154 孤岛直拉优先：手机跑书源拿原始正文解析气泡，
-        // 直拉失败才回退后端解析。
-        if let direct = await directParagraphComments(index: index) {
-            return direct
+        // 1.9.168 孤岛四组并行：段评数直拉（手机跑书源解析）与后端
+        // 解析两路同发，先到非空者胜出并取消另一路，不再直拉串行
+        // 等满才发后端。两路都空/失败才抛后端错误，调用方按空重试。
+        let client = self.client
+        let book = self.book
+        return try await withThrowingTaskGroup(of: DpCommentsResult?.self) { group in
+            group.addTask { @MainActor in
+                await self.directParagraphComments(index: index)
+            }
+            group.addTask {
+                let result = try await client.paragraphComments(book: book, index: index)
+                // 1.9.129：后端图卡自带白底丢掉，只留 markers。
+                return DpCommentsResult(
+                    markers: result.markers, cards: [],
+                    cacheSavedAt: result.cacheSavedAt)
+            }
+            var backendError: Error?
+            var emptyResult: DpCommentsResult?
+            while let outcome = await group.nextResult() {
+                switch outcome {
+                case .success(let result?):
+                    if !result.markers.isEmpty {
+                        group.cancelAll()
+                        markersByChapter[index] = result.markers
+                        Task { await ensureSourceKey() }
+                        return result
+                    }
+                    emptyResult = result
+                case .success(nil):
+                    break
+                case .failure(let error):
+                    if !(error is CancellationError) { backendError = error }
+                }
+            }
+            if let emptyResult { return emptyResult }
+            if let backendError { throw backendError }
+            return DpCommentsResult(markers: [], cards: [])
         }
-        let result = try await client.paragraphComments(book: book, index: index)
-        // 1.9.129：后端图卡（DpCard）自带白底，直接丢掉，只留 markers；
-        // 像本地模式一样 cards 恒空，Top-3 成为唯一的本章说。清洗逻辑不动。
-        markersByChapter[index] = result.markers
-        // 1.9.135：markers 到手就顺手同步书源密钥（fire-and-forget，不阻塞
-        // 段评返回）——面板直拉在 markers 之后才跑，密钥到时多半已就位。
-        Task { await ensureSourceKey() }
-        return DpCommentsResult(markers: result.markers, cards: [], cacheSavedAt: result.cacheSavedAt)
     }
 
     /// 1.9.135：后端模式从后端拉一份书源密钥存 APP 本地（2.0.18 新端点
@@ -380,9 +413,35 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         return DpCommentsResult(markers: markers, cards: [])
     }
 
-    /// 直拉单段面板：marker 地址改 /qddp/api，qget 带签名直连起点接口。
+    /// 直拉在途合并表：同段同参数并发只发一次 qget（孤岛相同在途
+    /// 请求合并）；等待者取消不取消共享任务。
+    private var inflightDirectPanels: [String: Task<DpPanelResult?, Never>] = [:]
+
     private func directPanel(markerURL: String, offset: Int, limit: Int,
-                             tab: String, sort: String) async -> DpPanelResult? {
+                             tab: String, sort: String,
+                             priority: CommentFetchPriority = .current) async -> DpPanelResult? {
+        let key = "\(markerURL)|\(offset)|\(limit)|\(tab)|\(sort)"
+        if let existing = inflightDirectPanels[key] {
+            return await existing.value
+        }
+        let task = Task<DpPanelResult?, Never> { @MainActor in
+            defer { self.inflightDirectPanels[key] = nil }
+            // qget 独立闸分道：预加载直拉最多占 3，当前章恒有空位。
+            guard await CommentRequestLimiter.qget.acquire(priority: priority)
+            else { return nil }
+            let result = await self.directPanelRaw(
+                markerURL: markerURL, offset: offset, limit: limit,
+                tab: tab, sort: sort)
+            CommentRequestLimiter.qget.release(priority: priority)
+            return result
+        }
+        inflightDirectPanels[key] = task
+        return await task.value
+    }
+
+    /// 直拉单段面板：marker 地址改 /qddp/api，qget 带签名直连起点接口。
+    private func directPanelRaw(markerURL: String, offset: Int, limit: Int,
+                                tab: String, sort: String) async -> DpPanelResult? {
         guard var components = URLComponents(string: markerURL) else { return nil }
         if components.path.hasSuffix("/qddp") {
             components.path += "/api"
@@ -494,6 +553,12 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     /// 同步。批量失败（老后端无接口/网络错）由 ReaderView
     /// fetchHotFirstsBatch 回退逐段本地直拉，本地书源路径保留为降级。
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult {
+        try await chapterHotComments(
+            index: index, paragraphs: paragraphs, limit: limit, priority: .current)
+    }
+
+    func chapterHotComments(index: Int, paragraphs: [Int], limit: Int,
+                            priority: CommentFetchPriority) async throws -> ChapterHotCommentsResult {
         // 1.9.167 阶段0路径熔断：后端整章批量做第一路（一次请求），
         // 不再先在手机上逐段 qget 挤同一个 WKWebView。批量成功（含部分
         // 失败段）直接交付，失败段由调用方退避补差集；只有批量接口
@@ -527,8 +592,15 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                     continue
                 }
                 group.addTask { @MainActor in
-                    (paragraph, await self.directPanel(
-                        markerURL: markerURL, offset: 0, limit: limit, tab: "all", sort: "hot"))
+                    // 兜底直拉也进分道限流：预加载兜底最多占 3 个名额，
+                    // 当前章批量/面板永远有空位。
+                    guard await CommentRequestLimiter.shared.acquire(priority: priority)
+                    else { return (paragraph, nil) }
+                    let panel = await self.directPanel(
+                        markerURL: markerURL, offset: 0, limit: limit,
+                        tab: "all", sort: "hot", priority: priority)
+                    CommentRequestLimiter.shared.release(priority: priority)
+                    return (paragraph, panel)
                 }
             }
             for await (paragraph, panel) in group {
@@ -583,30 +655,43 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         guard dpPageURL(panelURL: url, theme: "light", background: "") != nil else {
             return DpPanelResult(limit: limit, unavailableReason: "unsupported")
         }
-        // 1.9.154 孤岛直拉优先：qget 带签名直连评论接口。
-        if let direct = await directPanel(
-            markerURL: url, offset: offset, limit: limit, tab: tab, sort: sort
-        ), !direct.comments.isEmpty {
-            return direct
+        // 1.9.168 孤岛并行：手机 qget 直拉与后端原生面板两路同发，
+        // 先到非空者胜出并取消另一路，不再每段串行等 qget 失败
+        // 才走后端。两路都空才落下方 HTML 解析兜底。
+        let client = self.client
+        let book = self.book
+        let raced: DpPanelResult? = await withTaskGroup(of: DpPanelResult?.self) { group in
+            group.addTask { @MainActor in
+                await self.directPanel(
+                    markerURL: url, offset: offset, limit: limit,
+                    tab: tab, sort: sort, priority: priority)
+            }
+            group.addTask {
+                guard let native = try? await client.paragraphCommentPanel(
+                    book: book, index: index, paragraph: paragraph,
+                    offset: offset, limit: limit, tab: tab, sort: sort
+                ), !native.comments.isEmpty else { return nil }
+                return DpPanelResult(
+                    comments: native.comments,
+                    total: max(native.total, native.comments.count),
+                    offset: offset,
+                    limit: limit,
+                    hasMore: native.hasMore,
+                    panelURL: url,
+                    counts: native.counts
+                )
+            }
+            var winner: DpPanelResult?
+            for await result in group {
+                if let result, !result.comments.isEmpty {
+                    winner = result
+                    group.cancelAll()
+                    break
+                }
+            }
+            return winner
         }
-        // 1.9.153：后端原生面板次之——后端用书源 qget() 带签名直拉
-        // /qddp/api 返回结构化评论，原生液态玻璃面板渲染并进缓存；
-        // 手机直拉面板 HTML 解析不出 __QD_BOOT__ 时会退成网页版
-        // （米色不透明、每次重拉），只留作后端失败时的兜底。
-        if let native = try? await client.paragraphCommentPanel(
-            book: book, index: index, paragraph: paragraph,
-            offset: offset, limit: limit, tab: tab, sort: sort
-        ), !native.comments.isEmpty {
-            return DpPanelResult(
-                comments: native.comments,
-                total: max(native.total, native.comments.count),
-                offset: offset,
-                limit: limit,
-                hasMore: native.hasMore,
-                panelURL: url,
-                counts: native.counts
-            )
-        }
+        if let raced { return raced }
         // 后端原生拿不到时回退面板 HTML 解析（与本地模式同款）。
         if let parsed = await localPanelComments(
             index: index, paragraph: paragraph, url: url,
