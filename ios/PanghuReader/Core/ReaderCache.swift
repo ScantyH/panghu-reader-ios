@@ -763,7 +763,8 @@ enum ReaderCache {
                     object: DPBox(entry))
         // 阶段 C：同步更新章包（identity 变了先剥旧 identity 的热评）。
         updatePack(bookUrl: bookUrl, index: index) { pack in
-            if pack.identity != identity { stripPackDiscussions(&pack) }
+            // 同书源只换地址/线路时保留已有热评，不剥离（阶段1）。
+            if !sameCommentSource(pack.identity, identity) { stripPackDiscussions(&pack) }
             pack.identity = identity
             pack.markers = markers
             pack.cards = cards.map { ChapterPackCard(paragraph: $0.paragraph, src: $0.src, alt: $0.alt) }
@@ -789,15 +790,35 @@ enum ReaderCache {
         }
     }
 
+    /// 1.9.167 阶段1：identity 只把「同书源」与「换书源」分开。
+    /// 服务器地址/线路变化不算换源：旧 ChapterPack 评论可按章作种子展示，
+    /// 后台按新 identity 刷新合并；书源 origin/sourceID 变了才不认领，
+    /// 避免切源后串旧源评论。展示认领看 (bookUrl,index)，identity 管刷新。
+    static func sameCommentSource(_ lhs: String?, _ rhs: String) -> Bool {
+        guard let lhs, !lhs.isEmpty else { return false }
+        if lhs == rhs { return true }
+        let a = lhs.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        let b = rhs.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard a.first == b.first else { return false }
+        if a.first == "server", a.count >= 4, b.count >= 4 {
+            return a[2] == b[2] && a[3] == b[3]
+        }
+        if a.first == "local-source", a.count >= 5, b.count >= 5 {
+            return a[1] == b[1] && a[2] == b[2] && a[4] == b[4]
+        }
+        return false
+    }
+
     static func loadDP(bookUrl: String, index: Int, identity: String) -> DPCacheEntry? {
         let key = dpKey(bookUrl: bookUrl, index: index, identity: identity)
         if let box = memoryCache.object(forKey: key as NSString) as? DPBox,
            box.entry.identity == identity {
             return box.entry
         }
-        // 阶段 C：先查章包（identity 匹配且段评部分已写入才命中）。
+        // 阶段 C：先查章包。阶段1：同书源换地址/线路也认领作种子，
+        // 不再因 identity 字符串变化整章无气泡。
         if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
-           pack.identity == identity, let dpSavedAt = pack.dpSavedAt {
+           sameCommentSource(pack.identity, identity), let dpSavedAt = pack.dpSavedAt {
             let entry = DPCacheEntry(
                 markers: DpMarker.normalized(pack.markers ?? []),
                 cards: DpCard.normalized(pack.dpCards),
@@ -1041,7 +1062,7 @@ enum ReaderCache {
                     cost: discussions.count * 512, object: DiscussionsBox(entry))
         // 阶段 C：同步更新章包（identity 变了先剥旧 identity 的段评）。
         updatePack(bookUrl: bookUrl, index: index) { pack in
-            if pack.identity != identity { stripPackDP(&pack) }
+            if !sameCommentSource(pack.identity, identity) { stripPackDP(&pack) }
             pack.identity = identity
             pack.discussions = discussions
             pack.discussionsSavedAt = savedAt
@@ -1073,9 +1094,9 @@ enum ReaderCache {
            box.entry.identity == identity {
             return box.entry
         }
-        // 阶段 C：先查章包（identity 匹配且热评部分已写入才命中）。
+        // 阶段 C：先查章包。阶段1同上：同书源换地址/线路认领种子。
         if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
-           pack.identity == identity, let discussionsSavedAt = pack.discussionsSavedAt,
+           sameCommentSource(pack.identity, identity), let discussionsSavedAt = pack.discussionsSavedAt,
            let fingerprint = pack.markerFingerprint {
             let entry = DiscussionsCacheEntry(
                 discussions: ParagraphDiscussion.normalized(pack.discussions ?? []),
