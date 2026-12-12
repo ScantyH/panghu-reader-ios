@@ -6123,7 +6123,7 @@ struct ReaderView: View {
             ["bookUrl": book.bookUrl, "chapter": chapter, "count": count ?? preloadCount],
             forKey: "reader.pendingPreload")
         guard preloadTask == nil else { return }
-        preloadTask = Task(priority: .utility) {
+        preloadTask = Task(priority: .userInitiated) // 性能拉满：预加载高优先级 {
             // 1.9.143 C：预加载纯后台低优先级，不与翻页抢帧。
             // 快相材料由本任务持有，慢相直接用，不重拉正文。
             var fastMaterials: [Int: (text: String, markers: [DpMarker], cards: [DpCard])] = [:]
