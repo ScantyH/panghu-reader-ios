@@ -59,6 +59,7 @@ struct BookDetailView: View {
                 Color(uiColor: .systemGroupedBackground)
                 ReaderCSSBackgroundView(style: detailOverallStyle)
             }
+            .ignoresSafeArea()
         }
         .navigationTitle(detail.name)
         .navigationBarTitleDisplayMode(.inline)
