@@ -34,6 +34,13 @@ protocol ReaderDataProvider: AnyObject {
     /// 默认实现就是 chapters()，后端模式见 BackendReaderDataProvider。
     func refreshChapters() async throws -> [Chapter]
     func content(index: Int, convert: String?) async throws -> String
+    /// 带优先级的正文（孤岛分组口径）：本地书源 preload 走 preload lane、
+    /// current/allComments 走 content lane，预加载不抢当前章的 runtime；
+    /// 后端正文走 APIClient 不占 runtime lane，优先级仅作调用方意图标记。
+    /// 旧签名默认按 .current 转发到这里，现有调用点不用改；
+    /// ReaderView 集成方后续对邻章预加载传 .preload。
+    func content(index: Int, convert: String?,
+                 priority: CommentFetchPriority) async throws -> String
     func progress() async -> Progress?
     func saveProgress(index: Int, position: Int, chapterTitle: String) async
     func saveReadingTime(seconds: Int, chapters: Int) async
@@ -44,6 +51,11 @@ protocol ReaderDataProvider: AnyObject {
     func deleteChapterNote(id: String) async throws
 
     func paragraphComments(index: Int) async throws -> DpCommentsResult
+    /// 带优先级的段评标记：后端直拉 content() 在 markers lane 跑
+    /// （preload 优先级走 preload lane），在本组 JS 内建段落 key 映射，
+    /// 不与正文/面板/热评共用 WKWebView；旧签名默认 .current。
+    func paragraphComments(index: Int,
+                           priority: CommentFetchPriority) async throws -> DpCommentsResult
     /// 整章热评批量拉取（后端模式）：一次请求带回全部段的热评首条。
     /// 默认实现抛错，调用方回退到逐段拉取；本地书源没有批量接口，走默认实现。
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult
@@ -58,6 +70,11 @@ protocol ReaderDataProvider: AnyObject {
     /// 后端新接口未到前默认实现返回空，单项失败留空、不阻塞整章；
     /// 接口到位后在具体 provider 里实现，ReaderView 不再改。
     func chapterInteraction(index: Int) async -> ChapterInteractionResult
+    /// 带优先级的本章说/作者说预留组：接口到位后 qget 走 author lane
+    /// （preload 优先级走 preload lane）；无接口时仍返回空、单项失败
+    /// 留空不阻塞整章。旧签名默认 .current。
+    func chapterInteraction(index: Int,
+                            priority: CommentFetchPriority) async -> ChapterInteractionResult
     /// 三期 本章说独立分页（孤岛 chapter 操作）：page 从 1 起，
     /// hasMore 判定顺序 hasMore→!isEnd→条数×page<total→非空
     /// （ChapterCommentsPage.hasMore 已按此口径）。后端接口未到前
@@ -84,6 +101,27 @@ enum ReaderProviderKind: Equatable {
 }
 
 extension ReaderDataProvider {
+    /// 新签名默认实现转发旧签名：只实现了旧签名的 conformer 行为不变；
+    /// 本工程两个 provider 都实现新签名并让旧签名按 .current 转发过来，
+    /// 协议 requirement 保证经协议调用时走动态派发、不落到默认实现。
+    func content(index: Int, convert: String?,
+                 priority: CommentFetchPriority) async throws -> String {
+        _ = priority
+        return try await content(index: index, convert: convert)
+    }
+
+    func paragraphComments(index: Int,
+                           priority: CommentFetchPriority) async throws -> DpCommentsResult {
+        _ = priority
+        return try await paragraphComments(index: index)
+    }
+
+    func chapterInteraction(index: Int,
+                            priority: CommentFetchPriority) async -> ChapterInteractionResult {
+        _ = priority
+        return await chapterInteraction(index: index)
+    }
+
     func refreshChapters() async throws -> [Chapter] {
         try await chapters()
     }
@@ -192,6 +230,14 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     func content(index: Int, convert: String?) async throws -> String {
+        try await content(index: index, convert: convert, priority: .current)
+    }
+
+    func content(index: Int, convert: String?,
+                 priority: CommentFetchPriority) async throws -> String {
+        // 后端正文走 APIClient，不占书源 runtime lane；priority 只标记
+        // 当前章/预加载意图（本地 provider 才按它分 content/preload lane）。
+        _ = priority
         var text = try await client.content(book: book, index: index, convert: convert)
         // 服务端可能缓存了“请先登录书源密钥”的占位正文。清掉该书缓存并重试，
         // 避免密钥已经配好、第一章仍一直显示占位提示。
@@ -287,6 +333,11 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     func paragraphComments(index: Int) async throws -> DpCommentsResult {
+        try await paragraphComments(index: index, priority: .current)
+    }
+
+    func paragraphComments(index: Int,
+                           priority: CommentFetchPriority) async throws -> DpCommentsResult {
         // 1.9.168 孤岛四组并行：段评数直拉（手机跑书源解析）与后端
         // 解析两路同发，先到非空者胜出并取消另一路，不再直拉串行
         // 等满才发后端。两路都空/失败才抛后端错误，调用方按空重试。
@@ -294,7 +345,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         let book = self.book
         return try await withThrowingTaskGroup(of: DpCommentsResult?.self) { group in
             group.addTask { @MainActor in
-                await self.directParagraphComments(index: index)
+                await self.directParagraphComments(index: index, priority: priority)
             }
             group.addTask {
                 let result = try await client.paragraphComments(book: book, index: index)
@@ -341,10 +392,12 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         let task = Task {
             guard let result = try? await client.bookSourceKey(url: origin),
                   result.hasKey, !result.key.isEmpty else { return }
-            var vars = OfflineSourceVars.load(origin)
-            vars["密钥"] = result.key
-            vars["key"] = result.key
-            OfflineSourceVars.save(origin, vars)
+            // 逐键合并写入：多 lane 并发时不拿旧快照整表覆盖，
+            // 不抹掉其它 lane 刚写的 key/token（OfflineSourceVars 口径）。
+            OfflineSourceVars.update(sourceURL: origin) { vars in
+                vars["密钥"] = result.key
+                vars["key"] = result.key
+            }
         }
         keySyncTask = task
         await task.value
@@ -354,12 +407,59 @@ final class BackendReaderDataProvider: ReaderDataProvider {
 // MARK: - 1.9.154 孤岛直拉（手机直连评论接口，后端只兜底）
 
     private var chapterURLByIndex: [Int: String] = [:]
-    private var directRuntimeTask: Task<(any OfflineBookRuntime)?, Never>?
+    /// 按 lane 分开的直拉 runtime 在途/缓存任务（孤岛分组口径）：
+    /// markers/panel/hot/author/preload 各用各的 WKWebView，组间并行、
+    /// 组内串行；共享登录/Cookie/vars/cache，JS 堆状态不跨组共享。
+    /// 用 box 包 Task 才能按身份判断「字典里还是不是我这一份」，
+    /// 切线/换源清表后旧任务完成不会误删新任务。
+    private final class DirectRuntimeTaskBox {
+        let task: Task<(any OfflineBookRuntime)?, Never>
+        init(_ task: Task<(any OfflineBookRuntime)?, Never>) { self.task = task }
+    }
+    private var directRuntimeTasks: [OfflineRuntimeLane: DirectRuntimeTaskBox] = [:]
+    /// 切线/换源代次：清表时递增，旧代次的在途取用醒后直接放弃，
+    /// 不把旧线路/旧书源的 runtime 交给新身份的调用。
+    private var directRuntimeGeneration = 0
+
+    /// 优先级 → lane：预加载一律走 preload lane，不抢当前章的组；
+    /// 其余优先级走该组自己的 lane（markers/panel/hot/author）。
+    private func directLane(group: OfflineRuntimeLane,
+                            priority: CommentFetchPriority) -> OfflineRuntimeLane {
+        priority == .preload ? .preload : group
+    }
+
+    /// 清全部 lane 的直拉任务并重置池中全部 lane（切线/换源时用）：
+    /// markers 映射只活在各 lane 的 JS 里，线路/书源一变全部作废。
+    private func resetDirectRuntimes(origin: String) {
+        directRuntimeGeneration += 1
+        directRuntimeTasks = [:]
+        inflightDirectPanels = [:]
+        markersByChapter = [:]
+        chapterURLByIndex = [:]
+        if !origin.isEmpty, !origin.hasPrefix("local://") {
+            OfflineSourceStore.shared.resetRuntime(origin)
+        }
+    }
 
     /// 在手机上起书源运行时：书源 JSON 从后端取（不含密钥），密钥走
     /// getBookSourceKey 存本地变量表，签名在书源 JS 里完成，与孤岛同路。
-    private func directRuntime() async -> (any OfflineBookRuntime)? {
-        if let task = directRuntimeTask { return await task.value }
+    /// lane 决定用哪一组的 WKWebView，同 lane 复用、不同 lane 并行。
+    private func directRuntime(lane: OfflineRuntimeLane) async -> (any OfflineBookRuntime)? {
+        let generation = directRuntimeGeneration
+        if let box = directRuntimeTasks[lane] {
+            let runtime = await box.task.value
+            // 切线/换源后旧代次结果作废，不交回调用方。
+            guard generation == directRuntimeGeneration else { return nil }
+            if let runtime, runtime.isReady, !runtime.isPoisoned {
+                return runtime
+            }
+            // 取不到/已毒化（8 秒竞速超时僵尸）不缓存：清掉自己这一份，
+            // 落到下面重建；毒化 runtime 由 Store 取用时 dispose 重建。
+            if directRuntimeTasks[lane] === box {
+                directRuntimeTasks[lane] = nil
+            }
+            if runtime == nil { return nil }
+        }
         let origin = book.origin
         guard !origin.isEmpty, !origin.hasPrefix("local://") else { return nil }
         let client = self.client
@@ -384,22 +484,30 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                 fileID: "",
                 fileName: ""
             )
-            return try? await OfflineSourceStore.shared.runtime(for: source)
+            return try? await OfflineSourceStore.shared.runtime(for: source, lane: lane)
         }
-        directRuntimeTask = task
+        let box = DirectRuntimeTaskBox(task)
+        directRuntimeTasks[lane] = box
         let runtime = await task.value
-        if runtime == nil { directRuntimeTask = nil }
+        guard generation == directRuntimeGeneration else { return nil }
+        if runtime == nil, directRuntimeTasks[lane] === box {
+            directRuntimeTasks[lane] = nil
+        }
         return runtime
     }
 
     /// 直拉整章标记：手机跑书源 content() 拿原始正文，本地解析 dp 标记。
-    private func directParagraphComments(index: Int) async -> DpCommentsResult? {
+    /// content() 在 markers lane 跑（preload 优先级走 preload lane），
+    /// 段落 key 映射建在本组 JS 内，不借正文组的 JS 堆状态。
+    private func directParagraphComments(index: Int,
+                                         priority: CommentFetchPriority = .current) async -> DpCommentsResult? {
         var chapterURL = chapterURLByIndex[index] ?? ""
         if chapterURL.isEmpty {
             _ = try? await chapters()
             chapterURL = chapterURLByIndex[index] ?? ""
         }
-        guard !chapterURL.isEmpty, let runtime = await directRuntime() else { return nil }
+        let lane = directLane(group: .markers, priority: priority)
+        guard !chapterURL.isEmpty, let runtime = await directRuntime(lane: lane) else { return nil }
         guard let raw = try? await runtime.content(chapterUrl: chapterURL),
               !raw.isEmpty else { return nil }
         let parsed = await Task.detached(priority: .utility) {
@@ -414,34 +522,66 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     /// 直拉在途合并表：同段同参数并发只发一次 qget（孤岛相同在途
-    /// 请求合并）；等待者取消不取消共享任务。
-    private var inflightDirectPanels: [String: Task<DpPanelResult?, Never>] = [:]
+    /// 请求合并）；等待者取消不取消共享任务。entry 记录等待者里
+    /// 最高的优先级：低优先级先发、高优先级后加入时可提升——
+    /// qget 的 lane 按提升后的优先级选（preload 提升到 current 后
+    /// 改走 panel/hot lane，不再占 preload 组）；但限流器排队道
+    /// 没有提升 API，已在 qget 闸排队/已发出的请求无法中途换道，
+    /// 只能共享其结果（release 仍按 acquire 时的优先级记账）。
+    private final class InflightDirectPanel {
+        var priority: CommentFetchPriority
+        var task: Task<DpPanelResult?, Never>?
+        init(priority: CommentFetchPriority) { self.priority = priority }
+    }
+    private var inflightDirectPanels: [String: InflightDirectPanel] = [:]
 
+    /// group 区分面板（.panel）与热评逐段兜底（.hot）两组，
+    /// preload 优先级统一改走 .preload lane。
     private func directPanel(markerURL: String, offset: Int, limit: Int,
                              tab: String, sort: String,
-                             priority: CommentFetchPriority = .current) async -> DpPanelResult? {
-        let key = "\(markerURL)|\(offset)|\(limit)|\(tab)|\(sort)"
-        if let existing = inflightDirectPanels[key] {
-            return await existing.value
+                             priority: CommentFetchPriority = .current,
+                             group: OfflineRuntimeLane = .panel) async -> DpPanelResult? {
+        // 去重 key 补 bookUrl 与评论缓存 identity（含书源/线路/后端地址）：
+        // 换源/切线后同 marker 地址也不与旧身份的在途请求合并；
+        // 再带 group，面板与热评兜底不跨组共用一次 qget。
+        let key = "\(commentCacheIdentity)|\(book.bookUrl)|\(group.rawValue)"
+            + "|\(markerURL)|\(offset)|\(limit)|\(tab)|\(sort)"
+        if let existing = inflightDirectPanels[key], let task = existing.task {
+            // 等待者优先级提升：只升不降，共享任务在选 lane 前会读到。
+            if priority > existing.priority { existing.priority = priority }
+            return await task.value
         }
+        let entry = InflightDirectPanel(priority: priority)
         let task = Task<DpPanelResult?, Never> { @MainActor in
-            defer { self.inflightDirectPanels[key] = nil }
+            defer {
+                if self.inflightDirectPanels[key] === entry {
+                    self.inflightDirectPanels[key] = nil
+                }
+            }
             // qget 独立闸分道：预加载直拉最多占 3，当前章恒有空位。
-            guard await CommentRequestLimiter.qget.acquire(priority: priority)
+            // acquire 优先级在入队时定死，等待者后提升不改这一道。
+            let acquirePriority = entry.priority
+            guard await CommentRequestLimiter.qget.acquire(priority: acquirePriority)
             else { return nil }
+            // 选 lane 时再读 entry.priority：排队期间被 current 等待者
+            // 提升过就走 panel/hot lane，没提升的 preload 走 preload lane。
+            let lane = self.directLane(group: group, priority: entry.priority)
             let result = await self.directPanelRaw(
                 markerURL: markerURL, offset: offset, limit: limit,
-                tab: tab, sort: sort)
-            CommentRequestLimiter.qget.release(priority: priority)
+                tab: tab, sort: sort, lane: lane)
+            CommentRequestLimiter.qget.release(priority: acquirePriority)
             return result
         }
-        inflightDirectPanels[key] = task
+        entry.task = task
+        inflightDirectPanels[key] = entry
         return await task.value
     }
 
     /// 直拉单段面板：marker 地址改 /qddp/api，qget 带签名直连起点接口。
+    /// lane 由调用方按组别/优先级定（panel/hot/preload），组内串行。
     private func directPanelRaw(markerURL: String, offset: Int, limit: Int,
-                                tab: String, sort: String) async -> DpPanelResult? {
+                                tab: String, sort: String,
+                                lane: OfflineRuntimeLane) async -> DpPanelResult? {
         guard var components = URLComponents(string: markerURL) else { return nil }
         if components.path.hasSuffix("/qddp") {
             components.path += "/api"
@@ -458,8 +598,16 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         if sort == "hot" { items.append(URLQueryItem(name: "sort", value: "1")) }
         components.queryItems = items
         guard let apiURL = components.url,
-              let runtime = await directRuntime(),
-              let text = try? await runtime.qget(apiURL.absoluteString),
+              let runtime = await directRuntime(lane: lane) else { return nil }
+        // qget 8 秒短超时竞速在 runtime 内部（取到组内串行闸后才计时，
+        // 排队等待不算超时）：超时它已 markPoisoned 隔离僵尸，这里见
+        // 已毒化再幂等确认一次，确保该 lane 下次取用时 dispose 重建、
+        // 不还池复用；不按本处耗时误杀只是排队久的正常调用。
+        let qgetText: String? = (try? await runtime.qget(apiURL.absoluteString)) ?? nil
+        if qgetText == nil, runtime.isPoisoned {
+            runtime.markPoisoned()
+        }
+        guard let text = qgetText,
               let data = text.data(using: .utf8),
               let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
@@ -547,6 +695,20 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         return components?.url ?? pageURL
     }
 
+    func chapterInteraction(index: Int) async -> ChapterInteractionResult {
+        await chapterInteraction(index: index, priority: .current)
+    }
+
+    func chapterInteraction(index: Int,
+                            priority: CommentFetchPriority) async -> ChapterInteractionResult {
+        // 本章说/作者说预留 author lane（preload 优先级走 preload lane）：
+        // 后端接口未到，无接口仍返回空、单项失败留空不阻塞整章；
+        // 接口到位后在此按 lane 取 runtime qget，ReaderView 不再改。
+        _ = directLane(group: .author, priority: priority)
+        _ = index
+        return .empty
+    }
+
     /// 1.9.144 A：恢复批量热评（主人拍板，推翻 1.9.129/130 不回退
     /// 后端口径）——一次请求取整章各段热评首条，照孤岛 hot/chapter
     /// 独立操作一次取回；结果仍只存 App 本地 ChapterPack，不与后端
@@ -596,9 +758,11 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                     // 当前章批量/面板永远有空位。
                     guard await CommentRequestLimiter.shared.acquire(priority: priority)
                     else { return (paragraph, nil) }
+                    // 热评逐段兜底 qget 走 hot lane（preload 优先级
+                    // 走 preload lane），不与面板组共用 WKWebView。
                     let panel = await self.directPanel(
                         markerURL: markerURL, offset: 0, limit: limit,
-                        tab: "all", sort: "hot", priority: priority)
+                        tab: "all", sort: "hot", priority: priority, group: .hot)
                     CommentRequestLimiter.shared.release(priority: priority)
                     return (paragraph, panel)
                 }
@@ -662,9 +826,10 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         let book = self.book
         let raced: DpPanelResult? = await withTaskGroup(of: DpPanelResult?.self) { group in
             group.addTask { @MainActor in
+                // 面板 qget 走 panel lane（preload 优先级走 preload lane）。
                 await self.directPanel(
                     markerURL: url, offset: offset, limit: limit,
-                    tab: tab, sort: sort, priority: priority)
+                    tab: tab, sort: sort, priority: priority, group: .panel)
             }
             group.addTask {
                 guard let native = try? await client.paragraphCommentPanel(
@@ -1103,14 +1268,17 @@ final class BackendReaderDataProvider: ReaderDataProvider {
 
     func sourceLines() async throws -> SourceLinesResult? {
         guard !book.origin.isEmpty, !book.origin.hasPrefix("local://") else { return nil }
-        let result = try await client.sourceLines(url: book.origin)
-        sourceLineURL = result.current
-        return result
+        // 查询只读不写 sourceLineURL：查一次线路不换评论缓存 identity，
+        // 只有真切线（setSourceLine）才写，避免打开线路页就让缓存换身份。
+        return try await client.sourceLines(url: book.origin)
     }
 
     func setSourceLine(_ lineURL: String) async throws {
         try await client.setSourceLine(url: book.origin, lineURL: lineURL)
         sourceLineURL = lineURL
+        // 真切线：全部 lane 的直拉任务/markers 作废，池中全部 lane 重置，
+        // 新线路下各组重新建 runtime，不带旧线路的 JS 状态。
+        resetDirectRuntimes(origin: book.origin)
     }
 
     func availableSources() async throws -> [SwitchCandidate] {
@@ -1123,9 +1291,12 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             newUrl: candidate.bookUrl,
             bookSourceUrl: candidate.origin
         )
+        let oldOrigin = book.origin
         book = switched
         sourceLineURL = ""
-        markersByChapter = [:]
+        // 换源：全部 lane 直拉任务/markers 作废并重置旧书源全部 lane；
+        // 新书源各 lane 按需新建，不继承旧源 JS 状态。
+        resetDirectRuntimes(origin: oldOrigin)
         return switched
     }
 
