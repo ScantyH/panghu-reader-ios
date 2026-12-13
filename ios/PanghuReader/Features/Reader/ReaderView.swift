@@ -143,7 +143,7 @@ struct ReaderView: View {
     @ObservedObject private var customThemes = CustomReaderThemeStore.shared
     /// 四期 CSS 叠加层：改 CSS 立刻进 palette/config 指纹。
     @ObservedObject private var themeOverlays = ReaderThemeOverlayStore.shared
-    @AppStorage("reader.customBackground") private var customBackground = false
+    @AppStorage("reader.customBackground") private var customBackground = ReaderSettingsDefaults.customBackground
     @State private var sourceLines: [SourceLine] = []
     @State private var currentLineURL = ""
     @State private var lineNotice: String?
@@ -218,16 +218,16 @@ struct ReaderView: View {
     @State private var chapterInteractionResult = ChapterInteractionResult.empty
     /// 「评论齐了再显示」严格交付开关（孤岛口径：默认开，正文与
     /// 气泡/热评/本章说齐了再一起上屏；关 = 先上屏、齐了只重排一次）。
-    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = ReaderDeliveryDefaults.commentsWaitAll
+    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = ReaderSettingsDefaults.commentsWaitAll
     @AppStorage("reader.commentsWaitAllVersion") private var commentsWaitAllVersion = 0
     /// 四组互动独立开关（孤岛四组口径，默认全开）：关 = 该组不拉、
     /// 不显示、不等待；commentsWaitAll 总开关只管等不等齐，
     /// 只等仍开着的组。markers=段评气泡，hot=神评卡，
     /// chapter=本章说 Top-3，author=作者说。
-    @AppStorage("reader.interaction.markers") private var interactionMarkers = true
-    @AppStorage("reader.interaction.hot") private var interactionHot = true
-    @AppStorage("reader.interaction.chapter") private var interactionChapter = true
-    @AppStorage("reader.interaction.author") private var interactionAuthor = true
+    @AppStorage("reader.interaction.markers") private var interactionMarkers = ReaderSettingsDefaults.interactionMarkers
+    @AppStorage("reader.interaction.hot") private var interactionHot = ReaderSettingsDefaults.interactionHot
+    @AppStorage("reader.interaction.chapter") private var interactionChapter = ReaderSettingsDefaults.interactionChapter
+    @AppStorage("reader.interaction.author") private var interactionAuthor = ReaderSettingsDefaults.interactionAuthor
     /// 四组开关指纹：进排版/快照指纹，开关变化必重排且不串旧包。
     private var interactionGateKey: String {
         "\(interactionMarkers)-\(interactionHot)-\(interactionChapter)-\(interactionAuthor)"
@@ -255,10 +255,13 @@ struct ReaderView: View {
     private var markersOnlyForHotOrChapter: Bool {
         !interactionMarkers && needsDiscussions
     }
-    /// 邻章/预加载提前拉到的作者说按章暂存（ReaderSection 无作者说
-    /// 字段，只改本文件故存这里）：晋升/交付时种子进 live 态，
-    /// 无缝滚动流按章号取。换源时清空，防串书。
-    @State private var authorNoteByChapter: [Int: ChapterInteractionResult] = [:]
+    /// 评论材料按章暂存的单一真相：邻章/预加载提前拉到的材料
+    /// （当前主要是作者说组，其余组落盘缓存+驻留 section 已有
+    /// 真相，不在此重复存一份）只以 ChapterCommentBundle 表达，
+    /// 不再有 authorNoteByChapter 等材料字典。晋升/交付时种子
+    /// 进 live 态，无缝滚动流按章号取 bundle；驻留 section 同步
+    /// applyBundle 同一份。换源时清空，防串书。
+    @State private var commentBundlesByChapter: [Int: ChapterCommentBundle] = [:]
     /// 头像预取句柄：当前章与预加载分开存，抢占时只取消预加载那批，
     /// 不误杀当前章正在下的头像。
     @State private var currentAvatarPrefetchHandle: AvatarImageStore.PrefetchHandle?
@@ -279,10 +282,10 @@ struct ReaderView: View {
     @State private var flowBundleRevision = 0
     /// 二期 无缝接章（孤岛 reader.seamless）：滚动模式同一流跨章不断流，
     /// 默认开；关 = 回退旧换章模型，行为与改版前一致。
-    @AppStorage("reader.seamless") private var seamlessReading = true
+    @AppStorage("reader.seamless") private var seamlessReading = ReaderSettingsDefaults.seamlessReading
     /// 二期 保留已读章节（孤岛 reader.keepReadSections）：已读 section
     /// 留在流里回看，默认开；关 = 只留当前章（+下一章预接）。
-    @AppStorage("reader.keepReadSections") private var keepReadSections = true
+    @AppStorage("reader.keepReadSections") private var keepReadSections = ReaderSettingsDefaults.keepReadSections
     /// 多章驻留窗口（当前章渲染用 live 态覆盖，其余用快照）。
     @State private var sections: [ReaderSection] = []
     @State private var sectionTasks: [Int: Task<Void, Never>] = [:]
@@ -412,6 +415,15 @@ struct ReaderView: View {
     /// 该章后台静默刷新只合并 live/落盘，不再写回快照触发重排，
     /// 不顶走正在读的页；新评论下次进章进包。
     @State private var wholeDeliveredChapter = -1
+    /// 补齐重排预算（交付口径）：正常等齐/完整缓存整包交付
+    /// 预算 0，上屏后绝不二次重排；只有超时兜底、正文先上
+    /// （关等齐）或缓存未齐时预算 1，补齐合并只重排这一次
+    /// （组齐提前、或到 snapshotReflowCapSeconds 上限慢组留空），
+    /// 预算花完后到达只合并 live/落盘，不再写快照重排，
+    /// 已上屏卡片只增不减、不消失。外观/旋转等用户主动重排
+    /// 走 curlReflowRevision 独立路径，不占此预算。
+    @State private var snapshotReflowBudgetChapter = -1
+    @State private var snapshotReflowBudgetRemaining = 0
     /// 整章交付种子：present 在上屏前把四组材料拼成一份 bundle，
     /// applyContent 消费进快照+live，同帧上屏分页一次。
     @State private var pendingBundleSeed: ChapterCommentBundle?
@@ -467,39 +479,39 @@ struct ReaderView: View {
     @State private var chapterPageCount = 1
     @State private var pageStarts: [Int] = []
     /// 1.9.129：恢复 1.9.95 的章节名 HUD 设置项（1.9.96 标题进流时删掉）。
-    @AppStorage("reader.showChapterHUD") private var showChapterHUD = true
-    @AppStorage("reader.chapterHUDAlign") private var chapterHUDAlign = "leading"
-    @AppStorage("reader.showPageHUD") private var showPageHUD = true
-    @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = "leading"
-    @AppStorage("reader.showPercentHUD") private var showPercentHUD = true
-    @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
+    @AppStorage("reader.showChapterHUD") private var showChapterHUD = ReaderSettingsDefaults.showChapterHUD
+    @AppStorage("reader.chapterHUDAlign") private var chapterHUDAlign = ReaderSettingsDefaults.chapterHUDAlign
+    @AppStorage("reader.showPageHUD") private var showPageHUD = ReaderSettingsDefaults.showPageHUD
+    @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = ReaderSettingsDefaults.pageHUDAlign
+    @AppStorage("reader.showPercentHUD") private var showPercentHUD = ReaderSettingsDefaults.showPercentHUD
+    @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = ReaderSettingsDefaults.percentHUDAlign
     /// 1.9.95：加载动画可配（第 9 条）——style pulse/none，size 0.5...2 倍，
     /// speed 0.25...3 倍；默认值就是现在的紫色三点脉冲，外观不变。
-    @AppStorage("reader.loadingStyle") private var loadingStyle = "pulse"
-    @AppStorage("reader.loadingSize") private var loadingSize = 1.0
-    @AppStorage("reader.loadingSpeed") private var loadingSpeed = 1.0
+    @AppStorage("reader.loadingStyle") private var loadingStyle = ReaderSettingsDefaults.loadingStyle
+    @AppStorage("reader.loadingSize") private var loadingSize = ReaderSettingsDefaults.loadingSize
+    @AppStorage("reader.loadingSpeed") private var loadingSpeed = ReaderSettingsDefaults.loadingSpeed
     /// 1.9.95：底部菜单可配（第 10 条）——每项单独开关，默认全开；
     /// 进度显示 book 全书 / chapter 本章 / hidden 隐藏，默认全书。
-    @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = true
-    @AppStorage("reader.menu.toc") private var menuShowTOC = true
-    @AppStorage("reader.menu.appearance") private var menuShowAppearance = true
-    @AppStorage("reader.menu.settings") private var menuShowSettings = true
-    @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = true
-    @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
+    @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = ReaderSettingsDefaults.menuShowPrevChapter
+    @AppStorage("reader.menu.toc") private var menuShowTOC = ReaderSettingsDefaults.menuShowTOC
+    @AppStorage("reader.menu.appearance") private var menuShowAppearance = ReaderSettingsDefaults.menuShowAppearance
+    @AppStorage("reader.menu.settings") private var menuShowSettings = ReaderSettingsDefaults.menuShowSettings
+    @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = ReaderSettingsDefaults.menuShowNextChapter
+    @AppStorage("reader.menu.progressMode") private var menuProgressMode = ReaderSettingsDefaults.menuProgressMode
     /// 菜单落位（设置→操作）：点击区域左/中/右动作 prev/next/menu/none，
     /// 默认与改版前一致（左上一页/中菜单/右下一页）；上滑退出默认关。
-    @AppStorage("reader.tap.leftAction") private var tapLeftAction = "prev"
-    @AppStorage("reader.tap.centerAction") private var tapCenterAction = "menu"
-    @AppStorage("reader.tap.rightAction") private var tapRightAction = "next"
-    @AppStorage("reader.gesture.swipeUpExit") private var swipeUpExit = false
+    @AppStorage("reader.tap.leftAction") private var tapLeftAction = ReaderSettingsDefaults.tapLeftAction
+    @AppStorage("reader.tap.centerAction") private var tapCenterAction = ReaderSettingsDefaults.tapCenterAction
+    @AppStorage("reader.tap.rightAction") private var tapRightAction = ReaderSettingsDefaults.tapRightAction
+    @AppStorage("reader.gesture.swipeUpExit") private var swipeUpExit = ReaderSettingsDefaults.swipeUpExit
     /// 菜单落位（外观→段评气泡/热评卡）：与 ReaderCommentStyle 同 key。
-    @AppStorage("reader.bubble.style") private var bubbleStyle = "dialogue"
-    @AppStorage("reader.bubble.numberMode") private var bubbleNumberMode = "capped"
-    @AppStorage("reader.bubble.heatMode") private var bubbleHeatMode = "off"
-    @AppStorage("reader.bubble.heatThreshold") private var bubbleHeatThreshold = 50
-    @AppStorage("reader.bubble.followTheme") private var bubbleFollowTheme = true
-    @AppStorage("reader.hotTemplate.preset") private var hotTemplatePreset = "default"
-    @AppStorage("reader.hotTemplate.customJSON") private var hotTemplateCustomJSON = ""
+    @AppStorage("reader.bubble.style") private var bubbleStyle = ReaderSettingsDefaults.bubbleStyle
+    @AppStorage("reader.bubble.numberMode") private var bubbleNumberMode = ReaderSettingsDefaults.bubbleNumberMode
+    @AppStorage("reader.bubble.heatMode") private var bubbleHeatMode = ReaderSettingsDefaults.bubbleHeatMode
+    @AppStorage("reader.bubble.heatThreshold") private var bubbleHeatThreshold = ReaderSettingsDefaults.bubbleHeatThreshold
+    @AppStorage("reader.bubble.followTheme") private var bubbleFollowTheme = ReaderSettingsDefaults.bubbleFollowTheme
+    @AppStorage("reader.hotTemplate.preset") private var hotTemplatePreset = ReaderSettingsDefaults.hotTemplatePreset
+    @AppStorage("reader.hotTemplate.customJSON") private var hotTemplateCustomJSON = ReaderSettingsDefaults.hotTemplateCustomJSON
 
     private var bubbleConfig: BubbleStyleConfig {
         BubbleStyleConfig(
@@ -554,16 +566,16 @@ struct ReaderView: View {
     @State private var avatarRevision = 0
     @State private var failedDpCardNamespaces: Set<String> = []
 
-    @AppStorage("reader.fontSize") private var fontSize = 19.0
-    @AppStorage("reader.lineHeight") private var lineHeight = 1.9
-    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
+    @AppStorage("reader.fontSize") private var fontSize = ReaderSettingsDefaults.fontSize
+    @AppStorage("reader.lineHeight") private var lineHeight = ReaderSettingsDefaults.lineHeight
+    @AppStorage("reader.theme") private var themeRaw = ReaderSettingsDefaults.themeRaw
     /// 1.9.129：夜间模式（开关在我的页-显示-主题，AppThemePickerView）。
-    @AppStorage("app.nightModeForReader") private var nightModeForReader = false
+    @AppStorage("app.nightModeForReader") private var nightModeForReader = ReaderSettingsDefaults.nightModeForReader
     /// 1.9.133 第 1 条：夜间改读 app.appearance（dark 档，或 system 档+
     /// 系统深色）&& app.nightModeForReader；口径与 AppThemePickerView /
     /// PanghuReaderApp 的 isNightActive 一致。旧 app.nightMode 由
     /// PanghuReaderApp 启动时迁移为 dark 档后退役，这里不再读它。
-    @AppStorage("app.appearance") private var appearanceRaw = "system"
+    @AppStorage("app.appearance") private var appearanceRaw = ReaderSettingsDefaults.appAppearanceRaw
     /// 夜间模式是否正作用在阅读器上：夜间档（或跟随系统且系统深色）生效，
     /// 且阅读器跟随开关开着。
     private var nightModeActive: Bool {
@@ -637,42 +649,42 @@ struct ReaderView: View {
         let after = style.afterStyle.contentText ?? ""
         return before + text + after
     }
-    @AppStorage("reader.turnMode") private var turnMode = "curl"
+    @AppStorage("reader.turnMode") private var turnMode = ReaderSettingsDefaults.turnMode
     @AppStorage("reader.turnModeVersion") private var turnModeVersion = 0
     /// 需求 4：默认主题/字体改过一次；只迁移仍停留在旧默认值（米黄/系统字体）
     /// 的设备，明确选过其他主题/字体的不动。
     @AppStorage("reader.appearanceDefaultVersion") private var appearanceDefaultVersion = 0
-    @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
-    @AppStorage("reader.textAlignment") private var textAlignment = "leading"
-    @AppStorage("reader.titleScale") private var titleScale = 1.3
-    @AppStorage("reader.fontName") private var fontName = "Songti SC"
+    @AppStorage("reader.firstLineIndent") private var firstLineIndent = ReaderSettingsDefaults.firstLineIndent
+    @AppStorage("reader.textAlignment") private var textAlignment = ReaderSettingsDefaults.textAlignment
+    @AppStorage("reader.titleScale") private var titleScale = ReaderSettingsDefaults.titleScale
+    @AppStorage("reader.fontName") private var fontName = ReaderSettingsDefaults.fontName
 
     private var pageMode: Bool { turnMode != "scroll" }
-    @AppStorage("reader.convert") private var convertMode = ""
-    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
-    @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
-    @AppStorage("reader.leftPadding") private var leftPadding = 8.0
-    @AppStorage("reader.rightPadding") private var rightPadding = 8.0
-    @AppStorage("reader.topPadding") private var topPadding = 0.0
-    @AppStorage("reader.bottomPadding") private var bottomPadding = 0.0
-    @AppStorage("reader.preloadCount") private var preloadCount = ReaderDeliveryDefaults.preloadCount
+    @AppStorage("reader.convert") private var convertMode = ReaderSettingsDefaults.convertMode
+    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = ReaderSettingsDefaults.paragraphSpacing
+    @AppStorage("reader.letterSpacing") private var letterSpacing = ReaderSettingsDefaults.letterSpacing
+    @AppStorage("reader.leftPadding") private var leftPadding = ReaderSettingsDefaults.leftPadding
+    @AppStorage("reader.rightPadding") private var rightPadding = ReaderSettingsDefaults.rightPadding
+    @AppStorage("reader.topPadding") private var topPadding = ReaderSettingsDefaults.topPadding
+    @AppStorage("reader.bottomPadding") private var bottomPadding = ReaderSettingsDefaults.bottomPadding
+    @AppStorage("reader.preloadCount") private var preloadCount = ReaderSettingsDefaults.preloadCount
     @AppStorage("reader.preloadCountVersion") private var preloadCountVersion = 0
     /// 1.9.114：预载触发阈值——读到本章该比例时触发预载管线补位
     /// （默认 75%，50% / 75% / 90% 三档）。只影响触发时机，不影响预载
     /// 章数与顺序；开章那一轮与“缓存后 20 章”手动触发不受阈值影响。
-    @AppStorage("reader.preloadThreshold") private var preloadThreshold = ReaderDeliveryDefaults.preloadThreshold
+    @AppStorage("reader.preloadThreshold") private var preloadThreshold = ReaderSettingsDefaults.preloadThreshold
 
     // MARK: - 屏幕设置（对应设置 → 屏幕）
-    @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderOrientation.system.rawValue
+    @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderSettingsDefaults.screenOrientationRaw
     /// 需求 2：背景图平均色在后台算好后 bump 一次，触发 body 重算，
     /// 滚动模式的真玻璃与下次排版的位图卡片即用取样色；该值本身不参与显示。
     @State private var glassTintRevision = 0
-    @AppStorage("reader.screen.keepAwake") private var keepScreenAwake = false
-    @AppStorage("reader.screen.hideHomeIndicator") private var hideReaderHomeIndicator = false
-    @AppStorage("reader.screen.hideStatusBar") private var hideReaderStatusBar = false
-    @AppStorage("reader.screen.showBrightness") private var showBrightnessControl = true
-    @AppStorage("reader.screen.followSystemBrightness") private var followSystemBrightness = true
-    @AppStorage("reader.screen.brightness") private var readerBrightness = 0.65
+    @AppStorage("reader.screen.keepAwake") private var keepScreenAwake = ReaderSettingsDefaults.screenKeepAwake
+    @AppStorage("reader.screen.hideHomeIndicator") private var hideReaderHomeIndicator = ReaderSettingsDefaults.screenHideHomeIndicator
+    @AppStorage("reader.screen.hideStatusBar") private var hideReaderStatusBar = ReaderSettingsDefaults.screenHideStatusBar
+    @AppStorage("reader.screen.showBrightness") private var showBrightnessControl = ReaderSettingsDefaults.screenShowBrightnessControl
+    @AppStorage("reader.screen.followSystemBrightness") private var followSystemBrightness = ReaderSettingsDefaults.screenFollowSystemBrightness
+    @AppStorage("reader.screen.brightness") private var readerBrightness = ReaderSettingsDefaults.readerBrightness
     @State private var systemBrightness: Double?
 
     /// 1.9.100：当前自定义主题（themeRaw = "custom:<id>" 时才有），
@@ -1715,10 +1727,11 @@ struct ReaderView: View {
         // 四期 CSS：卡位图含颜色+几何指纹，改 CSS 必重渲不串色。
         parts.append(cssResolved.colorFingerprint)
         parts.append(cssResolved.geometryFingerprint)
-        // artv9：卡图改后台 CoreGraphics 渲染（ReaderCardBitmapRenderer），
-        // 旧 ImageRenderer 位图高度可能与 spec measuredHeight 差几 pt，
-        // 升版失效旧图，占位同高换真图不改页数（artv8 为 CSS 指纹版）。
-        return "artv9|" + ReaderArtIdentity.hash(parts)
+        // artv10：卡图视觉对齐旧 SwiftUI 版（continuous 圆角、
+        // 三点几何、用户名换行计高、标题行截断），旧 artv9
+        // 位图高度/像素与新 spec 可能差几 pt，升版失效旧图，
+        // 占位同高换真图不改页数。
+        return "artv10|" + ReaderArtIdentity.hash(parts)
     }
 
     private func avatarToken(for comment: DpComment) -> String {
@@ -3162,7 +3175,7 @@ struct ReaderView: View {
         let authorTask: Task<ChapterInteractionResult, Never>? =
             (interactionAuthor && provider.supportsChapterInteraction
              && localFileBook == nil
-             && authorNoteByChapter[chapter] == nil)
+             && commentBundlesByChapter[chapter] == nil)
             ? Task { await provider.chapterInteraction(index: chapter, priority: .preload) }
             : nil
         var text: String?
@@ -3258,16 +3271,16 @@ struct ReaderView: View {
                 section.discussionsComplete = hot.complete
             }
         }
-        // 作者说进邻章 section bundle（字典暂存保留兼容晋升种子）。
+        // 作者说进 bundle 单一真相并同步邻章 section。
         if let authorTask {
             let authorResult = await authorTask.value
             if !Task.isCancelled {
-                authorNoteByChapter[chapter] = authorResult
+                storeAuthorResult(authorResult, chapter: chapter)
                 section.authorNote = authorResult.authorNote
                 section.authorNoteComments =
                     authorResult.authorNoteComments?.comments ?? []
             }
-        } else if let cachedAuthor = authorNoteByChapter[chapter] {
+        } else if let cachedAuthor = storedAuthorResult(chapter: chapter) {
             section.authorNote = cachedAuthor.authorNote
             section.authorNoteComments =
                 cachedAuthor.authorNoteComments?.comments ?? []
@@ -3297,8 +3310,8 @@ struct ReaderView: View {
                 authorNoteComments: section.authorNoteComments.isEmpty
                     ? nil
                     : ChapterCommentsPage(comments: section.authorNoteComments))
-            authorNoteByChapter[chapter] = chapterInteractionResult
-        } else if let authorResult = authorNoteByChapter[chapter] {
+            storeAuthorResult(chapterInteractionResult, chapter: chapter)
+        } else if let authorResult = storedAuthorResult(chapter: chapter) {
             chapterInteractionChapter = chapter
             chapterInteractionResult = authorResult
         }
@@ -3413,6 +3426,8 @@ struct ReaderView: View {
             chapter: chapter, markers: section.markers,
             discussions: section.discussions,
             completeFlag: section.discussionsComplete)
+        snapshotReflowBudgetChapter = chapter
+        snapshotReflowBudgetRemaining = bundleComplete ? 0 : 1
         if bundleComplete {
             wholeDeliveredChapter = chapter
             discussionsFetchedChapter = chapter
@@ -3818,16 +3833,16 @@ struct ReaderView: View {
                             showBubbles: interactionMarkers
                         )
                         // 作者说（无缝滚动）：section bundle 为主、
-                        // 按章暂存兜底，在该章 section 后显示。
+                        // bundle 单一真相兜底，在该章 section 后显示。
                         if interactionAuthor,
                            let authorNote = section.authorNote
-                               ?? authorNoteByChapter[section.chapterIndex]?.authorNote,
+                               ?? commentBundlesByChapter[section.chapterIndex]?.authorNote,
                            !authorNote.isEmpty {
                             AuthorNoteSection(
                                 note: authorNote,
                                 comments: section.authorNoteComments.isEmpty
-                                    ? (authorNoteByChapter[section.chapterIndex]?
-                                        .authorNoteComments?.comments ?? [])
+                                    ? (commentBundlesByChapter[section.chapterIndex]?
+                                        .authorNoteComments ?? [])
                                     : section.authorNoteComments,
                                 theme: theme, palette: palette,
                                 mediaURL: { provider?.mediaURL($0) }
@@ -5167,6 +5182,39 @@ struct ReaderView: View {
         return true
     }
 
+    /// 作者说结果进 bundle 单一真相：按章 bundle 只增不减合并，
+    /// 驻留 section 同步 applyBundle 同一份，不再字典/section
+    /// 各存一份互相对照。空结果也建条目，作「已拉过」标记，
+    /// 防邻章/预加载反复发作者说请求。
+    private func storeAuthorResult(_ result: ChapterInteractionResult, chapter: Int) {
+        var bundle = commentBundlesByChapter[chapter]
+            ?? ChapterCommentBundle(chapter: chapter)
+        if let note = result.authorNote { bundle.authorNote = note }
+        if let comments = result.authorNoteComments?.comments,
+           !comments.isEmpty {
+            bundle.authorNoteComments = comments
+        }
+        commentBundlesByChapter[chapter] = bundle
+        if let sectionIndex = sections.firstIndex(where: {
+            $0.chapterIndex == chapter
+        }) {
+            sections[sectionIndex].applyBundle(bundle)
+        }
+    }
+
+    /// 从 bundle 单一真相读作者说结果；条目存在但作者说为空
+    /// （已拉过、无数据）返回 nil，显示/种子按无作者说处理。
+    private func storedAuthorResult(chapter: Int) -> ChapterInteractionResult? {
+        guard let bundle = commentBundlesByChapter[chapter],
+              bundle.authorNote != nil || !bundle.authorNoteComments.isEmpty
+        else { return nil }
+        return ChapterInteractionResult(
+            authorNote: bundle.authorNote,
+            authorNoteComments: bundle.authorNoteComments.isEmpty
+                ? nil
+                : ChapterCommentsPage(comments: bundle.authorNoteComments))
+    }
+
     /// 正文先上屏的那一半：状态一次写完、只排一次版。
     /// 1.9.90 首屏只出正文（卷页与滚动两模式共用）；评论随后由回填与静默刷新
     /// 接进来并动画展开，不在这里写。
@@ -5301,7 +5349,7 @@ struct ReaderView: View {
         // 作者说种子进 bundle：邻章/预加载暂存优先，其次本章
         // 并行组结果；关 author 不种子。空不算未齐。
         if interactionAuthor {
-            let authorResult = authorNoteByChapter[next]
+            let authorResult = storedAuthorResult(chapter: next)
                 ?? (chapterInteractionChapter == next ? chapterInteractionResult : nil)
             seed.authorNote = authorResult?.authorNote
             seed.authorNoteComments = authorResult?.authorNoteComments?.comments ?? []
@@ -5321,6 +5369,12 @@ struct ReaderView: View {
             completeFlag: seed.discussionsComplete)
         wholeDeliveredChapter = (localFileBook != nil
             || (groupsSettled && seedHotComplete)) ? next : -1
+        // 重排预算与整包判定同帧定死（applyContent 回填前）：
+        // 整包=0 绝不二次重排；未整包（超时兜底/正文先上/
+        // 缓存未齐）=1，补齐只重排一次。
+        snapshotReflowBudgetChapter = next
+        snapshotReflowBudgetRemaining =
+            wholeDeliveredChapter == next ? 0 : 1
         let bundleCompleteness = seed.completeness(
             bubbleOn: interactionMarkers, hotOn: interactionHot,
             chapterOn: interactionChapter, authorOn: interactionAuthor,
@@ -5787,7 +5841,7 @@ struct ReaderView: View {
                     authorNoteComments: seed.authorNoteComments.isEmpty
                         ? nil
                         : ChapterCommentsPage(comments: seed.authorNoteComments))
-                authorNoteByChapter[index] = chapterInteractionResult
+                storeAuthorResult(chapterInteractionResult, chapter: index)
             }
         }
         if !layoutExtrasSnapshot.markers.isEmpty {
@@ -6075,7 +6129,7 @@ struct ReaderView: View {
                 failedParagraphs: cached.failedParagraphs
             )
         }
-        if interactionAuthor, let authorResult = authorNoteByChapter[chapter] {
+        if interactionAuthor, let authorResult = storedAuthorResult(chapter: chapter) {
             snapshot.authorNote = authorResult.authorNote
             snapshot.authorNoteComments = authorResult.authorNoteComments?.comments ?? []
         }
@@ -6127,7 +6181,7 @@ struct ReaderView: View {
         if interactionChapter { snapshot.top3Discussions = mergedDiscussions }
         if interactionAuthor {
             let authorResult = chapterInteractionChapter == chapter
-                ? chapterInteractionResult : authorNoteByChapter[chapter]
+                ? chapterInteractionResult : storedAuthorResult(chapter: chapter)
             snapshot.authorNote = authorResult?.authorNote
                 ?? layoutExtrasSnapshot.authorNote
             snapshot.authorNoteComments = authorResult?.authorNoteComments?.comments
@@ -6161,18 +6215,31 @@ struct ReaderView: View {
     /// 1.9.135：评论到达后约 0.3 秒把 live 态合并回排版快照（防抖合并，
     /// markers/热评/卡片图分批到达只触发一次重排）。滚动模式不用（live 态
     /// 已直接展示）。换章/翻走后任务取消或守卫拦住，不写别的章。
-    /// 交付口径：默认先上屏，评论组齐了只重排一次——首次到达起
-    /// 3 秒上限计时（后续到达不重置），四组全结束（热评定稿/失败
-    /// 且卡图到齐）提前一次写回；超时先到也一次写回。写回后清
-    /// 计时，后续退避补拉是新一轮，再合并一次，不连环重排。
+    /// 交付口径：正常等齐整包上屏后绝不二次重排（预算 0）；
+    /// 只有超时兜底/正文先上/缓存未齐才有一次补齐重排预算——
+    /// 首次到达起 snapshotReflowCapSeconds 上限计时（后续到达
+    /// 不重置），组齐（热评定稿/失败且卡图到齐）提前一次写回，
+    /// 到上限仍未齐也只写这一次、慢组留空。预算花完后到达
+    /// 只合并 live 数据（滚动显示/面板/落盘照常），不再写
+    /// 快照重排，不连环重排、已上屏卡片不消失。
     private func scheduleLayoutExtrasSnapshotRefresh(chapter: Int) {
         guard turnMode != "scroll" else { return }
-        // 整包冻结只冻排版不冻数据：已真齐才冻结快照不重排；
-        // 未齐（缺段/markers 未知）解冻，补拉数据合并上屏。
+        // 整包冻结只冻排版不冻数据：真齐冻结不重排；后来发现
+        // 未齐（权威刷新扩段等）也只在预算未花完时解冻补一次，
+        // 正常等齐路径预算为 0，绝不二次重排。
         if wholeDeliveredChapter == chapter {
-            guard chapter == index, currentChapterHotIncomplete() else { return }
+            guard chapter == index, currentChapterHotIncomplete(),
+                  snapshotReflowBudgetChapter != chapter
+                    || snapshotReflowBudgetRemaining > 0 else { return }
             wholeDeliveredChapter = -1
         }
+        if snapshotReflowBudgetChapter != chapter {
+            // 非 present/晋升入口（设置切换后回填等）首次补齐：
+            // 给一次预算，之后同章不再追加。
+            snapshotReflowBudgetChapter = chapter
+            snapshotReflowBudgetRemaining = 1
+        }
+        guard snapshotReflowBudgetRemaining > 0 else { return }
         let hotSettled = !needsDiscussions
             || discussionsCompleteChapter == chapter
             || discussionsFetchFailedChapter == chapter
@@ -6195,7 +6262,9 @@ struct ReaderView: View {
         layoutExtrasSnapshotRefreshTask?.cancel()
         layoutExtrasSnapshotRefreshChapter = chapter
         layoutExtrasSnapshotRefreshTask = Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(
+                ReaderSettingsDefaults.snapshotReflowCapSeconds
+                    * 1_000_000_000))
             guard !Task.isCancelled else { return }
             layoutExtrasSnapshotRefreshTask = nil
             layoutExtrasSnapshotRefreshChapter = -1
@@ -6212,6 +6281,13 @@ struct ReaderView: View {
               chapter == index, loadedIndex == chapter else { return }
         let next = liveLayoutExtrasSnapshot(chapter: chapter)
         guard snapshotFingerprint(of: next) != layoutExtrasSnapshotFingerprint else { return }
+        // 真正写回重排才花预算；指纹没变不花，补齐机会保留。
+        if snapshotReflowBudgetChapter == chapter,
+           snapshotReflowBudgetRemaining > 0 {
+            snapshotReflowBudgetRemaining -= 1
+            Diagnostics.shared.record("LOAD",
+                "第\(chapter + 1)章补齐重排一次 剩余预算=\(snapshotReflowBudgetRemaining)")
+        }
         layoutExtrasSnapshot = next
         curlLayoutPrepareBox.attemptedKey = nil
         curlReflowRevision += 1
@@ -7442,7 +7518,7 @@ struct ReaderView: View {
                       book.bookUrl == bookUrl,
                       provider.commentCacheIdentity == identity else { return }
                 chapterInteractionResult = result
-                authorNoteByChapter[chapter] = result
+                storeAuthorResult(result, chapter: chapter)
                 // 预取完成且是当前章：主动合并上屏，不等重进。
                 if chapter == index {
                     scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
@@ -8095,8 +8171,8 @@ struct ReaderView: View {
         // 超出本轮预加载范围的暂存预热直接丢弃（PF-01），避免滚动模式下
         // 尺寸一直不到、暂存越积越多。
         pendingPrewarms = pendingPrewarms.filter { targets.contains($0.key) }
-        // 作者说暂存只留当前章 ± 窗口，防整本书越积越多。
-        authorNoteByChapter = authorNoteByChapter.filter {
+        // bundle 暂存只留当前章 ± 窗口，防整本书越积越多。
+        commentBundlesByChapter = commentBundlesByChapter.filter {
             $0.key == chapter || targets.contains($0.key)
         }
         let currentBook = book
@@ -8127,9 +8203,16 @@ struct ReaderView: View {
             while !Task.isCancelled, generation == preloadGeneration {
                 let window = preloadTargets
                 if window.isEmpty { break }
-                // 快相优先：窗口里任何一章的正文+markers 没做完，都先做
-                // 快相，不让慢相堵住后面的章。
-                if let target = window.first(where: { !fastDone.contains($0) }) {
+                // 下一章整包优先：窗口首位（下一章）快相一好立刻
+                // 做慢相（热评+卡图+排版）备齐整包，不等上一章/
+                // 更远章快相扫完——读到阈值前下一章要能零等待交付。
+                // 其余章仍快相优先，不让慢相堵住后面的章。
+                let headSlowReady = window.first.map {
+                    fastDone.contains($0) && !slowDone.contains($0)
+                        && fastMaterials[$0] != nil
+                } ?? false
+                if !headSlowReady,
+                   let target = window.first(where: { !fastDone.contains($0) }) {
                     if let materials = await preloadChapterFast(
                         target,
                         provider: provider,
@@ -8284,7 +8367,7 @@ struct ReaderView: View {
         let authorTask: Task<ChapterInteractionResult, Never>? =
             (interactionAuthor && provider.supportsChapterInteraction
              && localFileBook == nil
-             && authorNoteByChapter[target] == nil)
+             && commentBundlesByChapter[target] == nil)
             ? Task { await provider.chapterInteraction(index: target, priority: .preload) }
             : nil
         // 快相 markers 为空时补读缓存种子供热评/本章说差集。
@@ -8317,7 +8400,7 @@ struct ReaderView: View {
         if let authorTask {
             let authorResult = await authorTask.value
             if !Task.isCancelled {
-                authorNoteByChapter[target] = authorResult
+                storeAuthorResult(authorResult, chapter: target)
             }
         }
         if Task.isCancelled { return }
@@ -8552,7 +8635,7 @@ struct ReaderView: View {
         guard let provider else { return }
         sourceLoading = true
         cancelPreloadPipeline()
-        authorNoteByChapter = [:]
+        commentBundlesByChapter = [:]
         markersSettledChapters = []
         markersEmptyStreak = [:]
         markersEmptyLastAt = [:]
@@ -8878,622 +8961,6 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         }
     }
 }
-
-// 1.9.141：原 private，拆阅读器后 ReaderSheets/ReaderChromeViews 跨文件引用，放宽为 internal。
-struct ChapterListView: View {
-    let chapters: [Chapter]
-    let current: Int
-    /// 1.9.135（面板统一）：当前阅读背景的调色板，面板底色 sheetFill 用，
-    /// 与外观/设置面板同一口径，随阅读主题自适应。
-    let palette: ReaderPalette
-    /// CT-B05：目录页下拉刷新回调（由阅读器接 refreshTOCUserInitiated）。
-    let onRefresh: (() async -> Void)?
-    let select: (Int) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    @State private var jump: Double = 0
-    /// 菜单落位：正倒序（持久化；只改显示序，选章仍传原始 index）。
-    @AppStorage("reader.toc.reversed") private var reversed = false
-    /// 已折叠的分卷（卷行 chapter.index 集合），默认全展开。
-    @State private var collapsedVolumes: Set<Int> = []
-    /// PF-34：目录搜索索引。filteredChapters 是按 query 缓存的结果，
-    /// 只在 query/章节变化时重算，不再每次 body 求值全量过滤；
-    /// titleCharIndex 是标题字符倒排索引（每章标题的不同字符 →
-    /// 含该字符的章），搜索时取查询串里最稀有字符的桶做候选集再过滤，
-    /// 与全量 contains 语义完全一致（命中必然含查询串的每个字符）。
-    @State private var filteredChapters: [Chapter]?
-    @State private var titleCharIndex: [Character: [Chapter]] = [:]
-
-    private var filtered: [Chapter] { filteredChapters ?? chapters }
-    private var hasVolumes: Bool { chapters.contains(where: \.isVolume) }
-
-    /// 章 → 所属卷名（卷行之后、下一卷之前的章归该卷；卷前章为 nil）。
-    private var volumeTitleByIndex: [Int: String] {
-        var result: [Int: String] = [:]
-        var currentVolume: String?
-        for chapter in chapters {
-            if chapter.isVolume {
-                currentVolume = chapter.title
-                result[chapter.index] = chapter.title
-            } else if let currentVolume {
-                result[chapter.index] = currentVolume
-            }
-        }
-        return result
-    }
-
-    /// 搜索：标题命中 / 所属卷名命中（整卷章都出）/ 章序命中
-    ///（纯数字或「第N章」按原始序号 index+1 匹配）。卷名与章序命中
-    /// 不在标题倒排索引里，单独扫卷行与数字解析后并入。
-    private func filterChapters(_ query: String, index: [Character: [Chapter]]) -> [Chapter] {
-        let key = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !key.isEmpty else { return chapters }
-        var matched = Set<Int>()
-        var candidates: [Chapter]?
-        for ch in Set(key) {
-            guard let bucket = index[ch] else { candidates = []; break }
-            if candidates == nil || bucket.count < candidates!.count { candidates = bucket }
-        }
-        for chapter in (candidates ?? chapters)
-        where chapter.title.lowercased().contains(key) {
-            matched.insert(chapter.index)
-        }
-        // 卷名搜索：卷名命中则该卷全部章（含卷行）都出。
-        let volumeTitles = volumeTitleByIndex
-        for chapter in chapters where chapter.isVolume
-            && chapter.title.lowercased().contains(key) {
-            for member in chapters where volumeTitles[member.index] == chapter.title {
-                matched.insert(member.index)
-            }
-        }
-        // 章序搜索：提取数字（「128」「第128章」），按原始序号匹配。
-        let digits = key.filter(\.isNumber)
-        if !digits.isEmpty, digits.count == key.count || key.hasPrefix("第"),
-           let number = Int(digits), number >= 1 {
-            if let chapter = chapters.first(where: { $0.index + 1 == number }) {
-                matched.insert(chapter.index)
-            }
-        }
-        return chapters.filter { matched.contains($0.index) }
-    }
-
-    private var targetIndex: Int {
-        guard chapters.count > 1 else { return 0 }
-        return min(chapters.count - 1, max(0, Int((jump * Double(chapters.count - 1)).rounded())))
-    }
-
-    /// 显示行：分卷头（含卷内章数/折叠态）或章节行。倒序时卷序与
-    /// 卷内章序都反过来，行内 chapter.index 始终是原始序号。
-    private enum Row: Identifiable {
-        case volume(Chapter, count: Int, collapsed: Bool, containsCurrent: Bool)
-        case chapter(Chapter)
-        var id: String {
-            switch self {
-            case .volume(let chapter, _, _, _): return "v-\(chapter.index)"
-            case .chapter(let chapter): return "c-\(chapter.index)"
-            }
-        }
-    }
-
-    private var rows: [Row] {
-        // 先按原始序分组：(卷行?, [章])；卷前章归无卷组。
-        var groups: [(volume: Chapter?, chapters: [Chapter])] = []
-        for chapter in filtered {
-            if chapter.isVolume {
-                groups.append((chapter, []))
-            } else if groups.isEmpty {
-                groups.append((nil, [chapter]))
-            } else {
-                groups[groups.count - 1].chapters.append(chapter)
-            }
-        }
-        // 搜索时只剩章行、无卷行：直接平铺，不硬造卷头。
-        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        var result: [Row] = []
-        let orderedGroups = reversed ? Array(groups.reversed()) : groups
-        for group in orderedGroups {
-            let orderedChapters = reversed ? Array(group.chapters.reversed()) : group.chapters
-            if let volume = group.volume {
-                let collapsed = !searching && collapsedVolumes.contains(volume.index)
-                result.append(.volume(
-                    volume, count: group.chapters.count, collapsed: collapsed,
-                    containsCurrent: group.chapters.contains(where: { $0.index == current })))
-                if !collapsed {
-                    result += orderedChapters.map(Row.chapter)
-                }
-            } else {
-                result += orderedChapters.map(Row.chapter)
-            }
-        }
-        return result
-    }
-
-    var body: some View {
-        // 六期布局容器 readerDirectory：有自定义文档时插槽放原生目录，
-        // 无文档回退原生逐字不变；解析失败回退不白屏。
-        LayoutAreaHost(
-            area: .readerDirectory,
-            slots: [LayoutSlot("directory") { nativeBody }],
-            nightOverride: palette.isDark
-        ) { nativeBody }
-    }
-
-    private var nativeBody: some View {
-        // 1.9.144 A：目录进 scaffold 同皮——自绘标题栏（标题+accent
-        // 胶囊完成）、sheetFill 实底撤玻璃、自绘搜索胶囊、进度区进
-        // artFill 卡、行 palette 色、当前章卡片式高亮（不再通栏色块）。
-        // 菜单落位：工具栏加正倒序/分卷展开收起/当前章定位，皮不变。
-        VStack(spacing: 14) {
-            ZStack {
-                Text("目录 · \(chapters.count) 章")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(palette.text)
-                HStack {
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Text("完成")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(palette.onAccent)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 9)
-                            .background(palette.accent, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.top, 18)
-            HStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(palette.secondaryText)
-                    TextField("搜索章节 / 卷名 / 章序", text: $query)
-                        .foregroundStyle(palette.text)
-                        .autocorrectionDisabled()
-                    if !query.isEmpty {
-                        Button { query = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(palette.secondaryText)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(palette.artFill, in: Capsule())
-                .overlay {
-                    Capsule().strokeBorder(
-                        palette.text.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 1
-                    )
-                }
-                toolbarButton(
-                    icon: reversed ? "arrow.up.arrow.down.circle.fill" : "arrow.up.arrow.down.circle",
-                    label: reversed ? "倒序" : "正序"
-                ) { reversed.toggle() }
-            }
-            if hasVolumes {
-                HStack(spacing: 8) {
-                    toolbarButton(icon: "rectangle.expand.vertical", label: "全部展开") {
-                        collapsedVolumes = []
-                    }
-                    toolbarButton(icon: "rectangle.compress.vertical", label: "全部收起") {
-                        collapsedVolumes = Set(chapters.filter(\.isVolume).map(\.index))
-                    }
-                    Spacer()
-                    Text(reversed ? "倒序显示，选章仍按原序号" : "正序显示")
-                        .font(.caption)
-                        .foregroundStyle(palette.secondaryText)
-                }
-            }
-            jumpHeader
-            ScrollViewReader { proxy in
-                Group {
-                    if chapters.isEmpty {
-                        emptyState(
-                            icon: "list.bullet.rectangle",
-                            title: "目录为空",
-                            message: "下拉刷新目录，或稍后再试。")
-                    } else if filtered.isEmpty {
-                        emptyState(
-                            icon: "text.magnifyingglass",
-                            title: "没有匹配的章节",
-                            message: "换个关键词，或按卷名/章序搜（如 128）。",
-                            actionTitle: "清除搜索") { query = "" }
-                    } else {
-                        List(rows) { row in
-                            rowView(row)
-                                .listRowBackground(Color.clear)
-                                .listRowSeparatorTint(palette.text.opacity(0.08))
-                                .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
-                        }
-                        .listStyle(.plain)
-                        .scrollContentBackground(.hidden)
-                        .refreshable {
-                            if let onRefresh { await onRefresh() }
-                        }
-                    }
-                }
-                .onAppear {
-                    locateCurrent(proxy: proxy)
-                }
-                .onChange(of: reversed) { _, _ in
-                    locateCurrent(proxy: proxy)
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    Button {
-                        locateCurrent(proxy: proxy)
-                    } label: {
-                        Label("定位当前章", systemImage: "scope")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.onAccent)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(palette.accent, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 4)
-                    .padding(.bottom, 8)
-                }
-            }
-            .task(id: chapters) {
-                var index: [Character: [Chapter]] = [:]
-                for chapter in chapters {
-                    for ch in Set(chapter.title.lowercased()) {
-                        index[ch, default: []].append(chapter)
-                    }
-                }
-                titleCharIndex = index
-                filteredChapters = filterChapters(query, index: index)
-            }
-            .task(id: query) {
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                guard !Task.isCancelled else { return }
-                filteredChapters = filterChapters(query, index: titleCharIndex)
-            }
-        }
-        .padding(.horizontal, 18)
-        .background { palette.sheetFill.ignoresSafeArea() }
-        .foregroundStyle(palette.text)
-        .tint(palette.accent)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .onAppear {
-            jump = chapters.count > 1 ? Double(current) / Double(chapters.count - 1) : 0
-        }
-    }
-
-    /// 当前章定位：先展开它所在的分卷（折叠时行不存在滚不到），再滚动。
-    private func locateCurrent(proxy: ScrollViewProxy) {
-        var volumeIndex: Int?
-        for chapter in chapters {
-            if chapter.isVolume { volumeIndex = chapter.index }
-            if chapter.index == current { break }
-        }
-        if let volumeIndex {
-            collapsedVolumes.remove(volumeIndex)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            proxy.scrollTo("c-\(current)", anchor: .center)
-        }
-    }
-
-    private func toolbarButton(icon: String, label: String,
-                               action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(label, systemImage: icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.text)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(palette.artFill, in: Capsule())
-                .overlay {
-                    Capsule().strokeBorder(
-                        palette.text.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 1)
-                }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func emptyState(icon: String, title: String, message: String,
-                            actionTitle: String? = nil,
-                            action: (() -> Void)? = nil) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.largeTitle)
-                .foregroundStyle(palette.secondaryText)
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(palette.text)
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(palette.secondaryText)
-                .multilineTextAlignment(.center)
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
-    }
-
-    @ViewBuilder
-    private func rowView(_ row: Row) -> some View {
-        switch row {
-        case .volume(let volume, let count, let collapsed, let containsCurrent):
-            LayoutAreaHost(
-                area: .readerVolume,
-                slots: [LayoutSlot("volume") { volumeRow(volume, count: count, collapsed: collapsed, containsCurrent: containsCurrent) }],
-                nightOverride: palette.isDark
-            ) { volumeRow(volume, count: count, collapsed: collapsed, containsCurrent: containsCurrent) }
-        case .chapter(let chapter):
-            LayoutAreaHost(
-                area: .readerChapter,
-                slots: [LayoutSlot("chapter") { chapterRow(chapter) }],
-                nightOverride: palette.isDark
-            ) { chapterRow(chapter) }
-        }
-    }
-
-    private func volumeRow(_ volume: Chapter, count: Int, collapsed: Bool, containsCurrent: Bool) -> some View {
-            Button {
-                if collapsed {
-                    collapsedVolumes.remove(volume.index)
-                } else {
-                    collapsedVolumes.insert(volume.index)
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.accent)
-                    Text(volume.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.text)
-                        .lineLimit(1)
-                    Spacer()
-                    if containsCurrent {
-                        Image(systemName: "checkmark")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.accent)
-                    }
-                    Text("\(count) 章")
-                        .font(.caption)
-                        .foregroundStyle(palette.secondaryText)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(palette.artFill,
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .id("v-\(volume.index)")
-    }
-
-    private func chapterRow(_ chapter: Chapter) -> some View {
-            Button {
-                select(chapter.index)
-            } label: {
-                HStack {
-                    Text(chapter.title)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.text)
-                        .lineLimit(1)
-                    Spacer()
-                    if chapter.index == current {
-                        Image(systemName: "checkmark")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.accent)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    chapter.index == current
-                        ? palette.accent.opacity(0.14) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .id("c-\(chapter.index)")
-    }
-
-    private var jumpHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("阅读进度").font(.caption).foregroundStyle(palette.secondaryText)
-                Spacer()
-                Text("第 \(targetIndex + 1) 章").font(.caption).foregroundStyle(palette.secondaryText)
-            }
-            Slider(value: $jump, in: 0...1) { editing in
-                if !editing {
-                    select(targetIndex)
-                }
-            }
-            .tint(palette.accent)
-        }
-        // 1.9.144 A：进度区进 artFill 卡；滑杆水平 inset 28，
-        // iOS 26 大拇指左缘不再被切（1.9.143 真机仍切，加大）。
-        .padding(.horizontal, 28)
-        .padding(.vertical, 12)
-        .background(palette.artFill, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(palette.text.opacity(palette.isDark ? 0.14 : 0.08), lineWidth: 1)
-        }
-    }
-}
-
-// ReaderChromeViews 共用，放宽为 internal（1.9.142 编译修）
-extension LabelStyle where Self == VerticalLabelStyle {
-    static var vstack: VerticalLabelStyle { VerticalLabelStyle() }
-}
-
-struct VerticalLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        VStack(spacing: 4) {
-            configuration.icon.font(.system(size: 20, weight: .medium))
-            configuration.title.font(.system(size: 11.5, weight: .medium))
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-    }
-}
-
-// 1.9.141：原 private，拆阅读器后 ReaderSheets/ReaderChromeViews 跨文件引用，放宽为 internal。
-struct ReaderSearchSheet: View {
-    let paragraphs: [String]
-    /// 1.9.144 A：与目录/外观/设置同皮。
-    let palette: ReaderPalette
-    let select: (Int) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    /// PF-34：章内搜索增量索引。lowercasedParagraphs 是段落小写副本，
-    /// 只在 paragraphs 变化时重建一次，不再每击键逐段做大小写不敏感
-    /// 匹配；matches 按 query 缓存并 150ms 防抖重算。
-    @State private var matches: [Match] = []
-    @State private var lowercasedParagraphs: [String] = []
-
-    private struct Match: Identifiable {
-        let index: Int
-        let text: String
-        var id: Int { index }
-    }
-
-    private func refreshMatches(query: String) {
-        let key = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !key.isEmpty else { matches = []; return }
-        matches = Array(lowercasedParagraphs.enumerated().compactMap { index, text -> Match? in
-            guard text.contains(key) else { return nil }
-            return Match(index: index, text: paragraphs[index])
-        }.prefix(100))
-    }
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if query.isEmpty {
-                    EmptyStateView(icon: "magnifyingglass", title: "正文查找", message: "输入关键词，匹配当前章节的段落。")
-                } else if matches.isEmpty {
-                    EmptyStateView(icon: "text.magnifyingglass", title: "没有匹配", message: "换个关键词试试。")
-                } else {
-                    List(matches) { match in
-                        Button {
-                            select(match.index)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(match.text)
-                                    .font(.subheadline)
-                                    .lineLimit(2)
-                                    .foregroundStyle(palette.text)
-                                Text("第 \(match.index + 1) 段")
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.secondaryText)
-                            }
-                        }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                }
-            }
-            .navigationTitle("正文查找")
-            .navigationBarTitleDisplayMode(.inline)
-            .background { palette.sheetFill.ignoresSafeArea() }
-            .tint(palette.accent)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索本章内容")
-            .task(id: paragraphs) {
-                lowercasedParagraphs = paragraphs.map { $0.lowercased() }
-                refreshMatches(query: query)
-            }
-            .task(id: query) {
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                guard !Task.isCancelled else { return }
-                refreshMatches(query: query)
-            }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-// 1.9.141：原 private，拆阅读器后 ReaderSheets/ReaderChromeViews 跨文件引用，放宽为 internal。
-struct SourceSwitchSheet: View {
-    let candidates: [SwitchCandidate]
-    let loading: Bool
-    /// 1.9.144 A：与目录/外观/设置同皮。
-    let palette: ReaderPalette
-    let onSelect: (SwitchCandidate) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if loading {
-                    ProgressView()
-                } else if candidates.isEmpty {
-                    EmptyStateView(icon: "arrow.left.arrow.right", title: "没有找到其它来源",
-                                   message: "其它书源里没有搜到同名书。")
-                } else {
-                    List(candidates) { candidate in
-                        Button {
-                            onSelect(candidate)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(candidate.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(palette.text)
-                                Text(candidate.originName)
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.secondaryText)
-                            }
-                        }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                }
-            }
-            .navigationTitle("换源")
-            .navigationBarTitleDisplayMode(.inline)
-            .background { palette.sheetFill.ignoresSafeArea() }
-            .tint(palette.accent)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-/// 段落图卡列表（独立 struct）：从正文大表达式里摘出来，
-/// 避免编译器对 content 整体类型检查超时。
-private struct ParagraphCardList: View {
-    let cards: [DpCard]
-    let theme: ReaderTheme
-    let provider: (any ReaderDataProvider)?
-    let tint: Color
-    let palette: ReaderPalette
-    let revealed: Bool
-    let onRetry: () -> Void
-
-    var body: some View {
-        ForEach(cards) { card in
-            DpCardView(card: card, theme: theme, provider: provider,
-                       tint: tint, palette: palette, onRetry: onRetry)
-                .opacity(revealed ? 1 : 0)
-                .scaleEffect(revealed ? 1 : 0.98)
-                .animation(.easeOut(duration: 0.25), value: revealed)
-        }
-    }
-}
-
 
 /// 1.9.156：预加载后台保活——退出阅读器/切后台/锁屏时申请系统
 /// 后台运行时间，预加载整窗跑完后释放。App 被系统杀掉时下次进书
