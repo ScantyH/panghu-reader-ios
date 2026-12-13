@@ -233,10 +233,8 @@ extension ReaderView {
             merged.discussionsComplete = bundle.discussionsComplete
             merged.failedParagraphs = bundle.failedParagraphs
         } else {
-            let fresh = Set(bundle.discussions.map { $0.marker.paragraph })
             merged.discussions = ParagraphDiscussion.normalized(
-                merged.discussions.filter { !fresh.contains($0.marker.paragraph) }
-                    + bundle.discussions)
+                merged.discussions + bundle.discussions)
             merged.discussionsComplete = merged.discussionsComplete
                 || bundle.discussionsComplete
             if merged.failedParagraphs.isEmpty {
@@ -536,11 +534,12 @@ extension ReaderView {
         topParagraph = startAtEnd
             ? max(0, paragraphs.count - 1)
             : paragraphIndex(for: offset)
+        visibleChapterIndex = next
         if turnMode != "scroll" {
-            // 分页比较的是 plain 系页首：offset 是字符偏移，要先换算成段号
-            // 再取 plain 偏移，否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
-            curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
-            lastCurlChapter = -1
+            // 下标单源（1.9.180）：新章锚点清掉，落点只认
+            // wantsLastPage（末页）/restoreTarget（段）/页下标。
+            curlAnchorChapter = -1
+            curlAnchorPageCount = 0
             // 落末页口径：startAtEnd 用 -1 哨兵（分页器认最后一页，
             // 本章说页），不再无条件写 0 被 rebuild 落到第一页并
             // 清掉章末意图；下一章/新章落第一页写 0。
@@ -575,15 +574,9 @@ extension ReaderView {
         curlReflowRevision += 1
         scheduleCurlLayoutPrepare()
         if let noticeMessage { notice = noticeMessage }
-        // 1.9.133 14C：预加载暂缓到上屏 + zoom 动画（约 0.35 秒）结束后再跑，
-        // 别和开场动画抢主线程；0.35 秒后已翻走即丢弃，不追着跑。
-        let preloadedNext = next
-        let presentedGeneration = generation
-        Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled, presentedGeneration == loadGeneration, index == preloadedNext else { return }
-            startPreload(after: preloadedNext)
-        }
+        // 邻章整包开章同帧并行备齐（1.9.180，孤岛口径）：
+        // 上一章与下一章同优先级，不再延迟 350ms 让回翻撞占位。
+        startPreload(after: next)
         return true
     }
 
