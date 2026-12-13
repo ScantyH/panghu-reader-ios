@@ -1136,9 +1136,12 @@ struct ChapterCommentsPage: Decodable {
     let hasMoreFlag: Bool?
     let isEnd: Bool?
     let cursor: String?
+    /// 后端逐段合并时失败的段号（1.9.181 接通）：部分段失败要
+    /// 显示提示并可重试，不能解码时丢弃装作整章齐全。
+    let failedParagraphs: [Int]
 
     enum CodingKeys: String, CodingKey {
-        case comments, total, page, hasMore, isEnd, cursor
+        case comments, total, page, hasMore, isEnd, cursor, failedParagraphs
     }
 
     init(from decoder: Decoder) throws {
@@ -1150,16 +1153,21 @@ struct ChapterCommentsPage: Decodable {
         hasMoreFlag = container.flexBool(.hasMore)
         isEnd = container.flexBool(.isEnd)
         cursor = container.flexString(.cursor)
+        failedParagraphs = Array(Set(
+            (try? container.decodeIfPresent([Int].self, forKey: .failedParagraphs)) ?? []
+        )).sorted()
     }
 
     init(comments: [DpComment] = [], total: Int = 0, page: Int = 1,
-         hasMore: Bool? = nil, isEnd: Bool? = nil, cursor: String? = nil) {
+         hasMore: Bool? = nil, isEnd: Bool? = nil, cursor: String? = nil,
+         failedParagraphs: [Int] = []) {
         self.comments = DpComment.normalized(comments)
         self.total = max(0, total)
         self.page = max(1, page)
         self.hasMoreFlag = hasMore
         self.isEnd = isEnd
         self.cursor = cursor
+        self.failedParagraphs = Array(Set(failedParagraphs)).sorted()
     }
 
     var hasMore: Bool {
