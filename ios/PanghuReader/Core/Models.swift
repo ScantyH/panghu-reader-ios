@@ -1565,6 +1565,12 @@ extension DpComment {
 
     var hasMedia: Bool { !images.isEmpty || !audio.isEmpty }
 
+    /// 楼中楼入口派生（单一口径）：内嵌 replies 与接口 replyCount
+    /// 取大；>0 才展示「N 条回复」入口，点开走
+    /// provider.commentReplies 分页（后端已通、本地仅内嵌）。
+    var replyEntryCount: Int { max(replyCount, replies.count) }
+    var hasReplyEntry: Bool { replyEntryCount > 0 }
+
     /// 同 ID 合并字段并保留首次出现顺序；不同段的同 ID 由调用方在
     /// 段维度上再区分（见 AllChapterCommentsSheet 的条目身份）。
     static func normalized(_ comments: [DpComment]) -> [DpComment] {
