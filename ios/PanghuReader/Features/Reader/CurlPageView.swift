@@ -2032,7 +2032,9 @@ struct CurlPagerView: UIViewControllerRepresentable {
     @Binding var currentIndex: Int
     @Binding var boundaryRequest: Int
     @Binding var cancelBoundaryRequest: Int
-    let onPageChanged: (Int, Int) -> Void
+    /// 落点回调第三参：true=用户手势/点按翻页，false=程序定位/
+    /// rebuild/重排结算。外层章末意图只认用户手势清零。
+    let onPageChanged: (Int, Int, Bool) -> Void
     let onBoundary: (Bool) -> Void
     /// 跨章翻页触发时（问题 2-1/2-3）：外层把显示标题钉在旧章并淡出，
     /// 等落点确认后（onPageChanged）再切到新章标题。
@@ -2064,7 +2066,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
     var flowRevision: String = ""
     /// 落点在邻章页时回调（章号, 章内页码, 页首偏移, 页首段号, 该章总页数）：
     /// 外层晋升该章为当前章（进度/书签/TTS 口径与二期滚动晋升一致）。
-    var onFlowPageChanged: ((Int, Int, Int, Int, Int) -> Void)? = nil
+    var onFlowPageChanged: ((Int, Int, Int, Int, Int, Bool) -> Void)? = nil
     /// 邻章页内气泡/卡片/Top-3 点按（带章号，外层先晋升再开面板）。
     var onFlowDpTap: ((Int, Int, Int) -> Void)? = nil
     var onFlowCardTap: ((Int, Int) -> Void)? = nil
@@ -2144,9 +2146,13 @@ struct CurlPagerView: UIViewControllerRepresentable {
         context.coordinator.parent = self
         // turning 卡死自愈：翻页开始超过 3 秒未结束，强制复位并重新同步画面。
         context.coordinator.recoverStuckTurn()
-        if boundaryRequest != 0 {
+        // boundaryRequest 在异步清零前 update 可能连跑多次：只派发
+        // 一次，防章首一次滑动双触发跨章加载。
+        if boundaryRequest != 0, !context.coordinator.boundaryDispatchPending {
+            context.coordinator.boundaryDispatchPending = true
             let forward = boundaryRequest > 0
             DispatchQueue.main.async {
+                context.coordinator.boundaryDispatchPending = false
                 boundaryRequest = 0
                 context.coordinator.performBoundaryTurn(forward: forward)
             }
@@ -2228,6 +2234,8 @@ struct CurlPagerView: UIViewControllerRepresentable {
         }
 
         private var boundaryTurning = false
+        /// boundaryRequest 已派发未清零标记（update 连跑防双触发）。
+        var boundaryDispatchPending = false
         private var pendingBoundary: Int?
         private var queuedTarget: Int?
         /// 涟漪过渡的圆心（1.9.101）：点按翻页用点按位置，滑动/跨章用页中心。
@@ -2294,7 +2302,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
 
         /// 落点结算统一入口：当前章页走 onPageChanged，邻章页走
         /// onFlowPageChanged（外层晋升），Binding 写章内页码。
-        private func reportLanding(composite: Int) {
+        private func reportLanding(composite: Int, isUserGesture: Bool = false) {
             guard flowList.indices.contains(composite) else { return }
             let entry = flowList[composite]
             if entry.isPlaceholder {
@@ -2307,9 +2315,10 @@ struct CurlPagerView: UIViewControllerRepresentable {
             if parent.chapterIndex >= 0, entry.chapter != parent.chapterIndex,
                let onFlow = parent.onFlowPageChanged {
                 onFlow(entry.chapter, entry.localIndex, entry.page.start, entry.page.paragraph,
-                       flowList.filter { $0.chapter == entry.chapter }.count)
+                       flowList.filter { $0.chapter == entry.chapter }.count,
+                       isUserGesture)
             } else {
-                parent.onPageChanged(entry.localIndex, entry.page.start)
+                parent.onPageChanged(entry.localIndex, entry.page.start, isUserGesture)
             }
         }
 
@@ -2530,6 +2539,14 @@ struct CurlPagerView: UIViewControllerRepresentable {
         /// 旧实现先翻当前页快照、再加载章节，会在快照和真实页之间闪一下。
         func performBoundaryTurn(forward: Bool) {
             guard forward ? parent.canGoNext : parent.canGoPrevious else { return }
+            // 页流里已有邻章页（含占位页）时跨章由页流翻页/晋升
+            // 处理，边界加载再跑一遍会双触发抢落点，直接忽略。
+            if parent.chapterIndex >= 0 {
+                let targetChapter = parent.chapterIndex + (forward ? 1 : -1)
+                if parent.flowNeighbors.contains(where: {
+                    $0.chapterIndex == targetChapter
+                }) { return }
+            }
             guard !boundaryTurning, !turning, !isWaitingForBoundary, controller != nil else { return }
             boundaryTurning = true
             pendingBoundary = forward ? 1 : -1
@@ -2924,7 +2941,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                     return
                 }
                 self.current = target
-                self.reportLanding(composite: target)
+                self.reportLanding(composite: target, isUserGesture: true)
                 let next = self.queuedTarget
                 self.queuedTarget = nil
                 self.finishTurn()
@@ -2972,7 +2989,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 return
             }
             current = index
-            reportLanding(composite: index)
+            reportLanding(composite: index, isUserGesture: true)
             // 手势翻页完成：排队中的点按目标在这里消费（startGo 的完成回调只覆盖
             // 程序翻页，手势动画不走 startGo）；只消费一次，取完就清。
             let next = queuedTarget
