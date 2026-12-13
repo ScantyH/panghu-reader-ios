@@ -4,77 +4,18 @@ import AVFoundation
 import UIKit
 import os
 
-private struct ChapterLoadRequest {
-    let target: Int
-    let restorePosition: Int?
-    let restoring: Bool
-    let startAtEnd: Bool
-    let ignoringCache: Bool
-}
-
-/// PF-01：尺寸未到时暂存的预热材料，尺寸到达后直接调 prewarmLayout 重放。
-private struct PendingPrewarm {
-    let text: String
-    let title: String
-    let markers: [DpMarker]
-    let cards: [DpCard]
-    let discussions: [ParagraphDiscussion]
-    let discussionState: Top3DiscussionState
-    let sourceImages: [String: UIImage]
-}
-
-/// 在途评论请求等待者的单次续体盒：等待者被取消时立刻以
-/// CancellationError 收尾（await Task.value 本身不响应等待者取消），
-/// 共享任务的完成与取消竞速，只允许先到的一方 resume。
-private final class OnceContinuationBox<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<T, Error>?
-    private var result: Result<T, Error>?
-    func install(_ continuation: CheckedContinuation<T, Error>) {
-        lock.lock()
-        if let result {
-            lock.unlock()
-            continuation.resume(with: result)
-        } else {
-            self.continuation = continuation
-            lock.unlock()
-        }
-    }
-    func resume(with result: Result<T, Error>) {
-        lock.lock()
-        guard self.result == nil else { lock.unlock(); return }
-        self.result = result
-        let continuation = self.continuation
-        self.continuation = nil
-        lock.unlock()
-        continuation?.resume(with: result)
-    }
-}
-
-/// PF-05：进度竞速的防重入守卫——进度任务与 300ms 超时任务竞速 resume
-/// continuation，只允许先到的一个成功；两个任务都在 @MainActor 上串行，
-/// claim 的检查与置位之间没有挂起点，不会竞态。
-private final class ProgressRaceGate: @unchecked Sendable {
-    private var done = false
-    func claim() -> Bool {
-        guard !done else { return false }
-        done = true
-        return true
-    }
-}
-
 @MainActor
 struct ReaderView: View {
-    @State private var book: Book
-    private let startChapter: Int?
-    private let startPosition: Int?
-    private let localBook: OfflineSearchBook?
-    private let localFileBook: LocalBook?
-    @State private var provider: (any ReaderDataProvider)?
-    @State private var loadedBookUrl = ""
-    @State private var loadedIndex: Int?
-    @State private var loadGeneration = 0
-    @State private var pendingChapter: ChapterLoadRequest?
+    @State var book: Book
+    let startChapter: Int?
+    let startPosition: Int?
+    let localBook: OfflineSearchBook?
+    let localFileBook: LocalBook?
+    @State var provider: (any ReaderDataProvider)?
+    @State var loadedBookUrl = ""
+    @State var loadedIndex: Int?
+    @State var loadGeneration = 0
+    @State var pendingChapter: ChapterLoadRequest?
 
     init(book: Book, startChapter: Int? = nil) {
         _book = State(initialValue: book)
@@ -102,149 +43,147 @@ struct ReaderView: View {
         self.localFileBook = localFileBook
     }
 
-    @EnvironmentObject private var session: Session
-    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var session: Session
+    @Environment(\.dismiss) var dismiss
     /// 菜单落位：上滑退出走封面缩回同路径（readerOnClose），无注入时 dismiss。
-    @Environment(\.readerOnClose) private var readerOnClose
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.readerOnClose) var readerOnClose
+    @Environment(\.scenePhase) var scenePhase
+    @Environment(\.openURL) var openURL
+    @Environment(\.colorScheme) var colorScheme
 
-    @State private var chapters: [Chapter] = []
-    @State private var index = 0
-    @State private var paragraphs: [String] = []
-    @State private var loading = true
+    @State var chapters: [Chapter] = []
+    @State var index = 0
+    @State var paragraphs: [String] = []
+    @State var loading = true
     /// 1.9.94：本次 loading 对应的加载目标章（loadChapter/loadChapters
     /// 入口处写，见 loadingTarget 赋值点）。跨章加载时旧章是否 dim
     /// 就看它——目标章不是当前章时旧章保持全亮（见 isContentDimmed）。
-    @State private var loadingTarget: Int? = nil
+    @State var loadingTarget: Int? = nil
     /// 1.9.94（问题 7 半透明冻住的根因）：loading 在任何章节加载期间都
     /// 为真，旧实现把整页（含气泡覆盖层）dim 到 0.35——跨章翻页等下一章
     /// 时，旧章在慢网络下半透明冻住数秒（1.9.93 录屏 f_100/f_110/f_131
     /// 整页发灰、气泡发白就是它）。
     /// 1.9.135：跨章加载改回轻 dim——loading 期间都 dim，但 opacity 只
     /// 到 0.9（见 body），点按上一章/下一章立刻有反馈，又不冻住观感。
-    private var isContentDimmed: Bool {
+    var isContentDimmed: Bool {
         loading
     }
     /// 1.9.90 评论动画展开：气泡/卡片按段落逐个淡入（缩放 0.6→1 + 透明度 0→1），
     /// 正文先出、评论后到；换章时由 applyContent 清掉。
-    @State private var revealedCommentParagraphs: Set<Int> = []
-    @State private var commentRevealGeneration = 0
-    @State private var commentRevealTask: Task<Void, Never>?
-    @State private var error: String?
-    @State private var showTOC = false
-    @State private var showSettings = false
-    @State private var showAppearance = false
-    @State private var styleRevision = 0
-    @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
+    @State var revealedCommentParagraphs: Set<Int> = []
+    @State var commentRevealGeneration = 0
+    @State var commentRevealTask: Task<Void, Never>?
+    @State var error: String?
+    @State var showTOC = false
+    @State var showSettings = false
+    @State var showAppearance = false
+    @State var styleRevision = 0
+    @ObservedObject var customBackgrounds = ReaderBackgroundStore.shared
     /// 1.9.100（第 15 条第一刀）：自定义主题列表——改颜色直接进 palette，
     /// themeRaw 不变也照样重算（palette.signature 变了就重排）。
-    @ObservedObject private var customThemes = CustomReaderThemeStore.shared
+    @ObservedObject var customThemes = CustomReaderThemeStore.shared
     /// 四期 CSS 叠加层：改 CSS 立刻进 palette/config 指纹。
-    @ObservedObject private var themeOverlays = ReaderThemeOverlayStore.shared
-    @AppStorage("reader.customBackground") private var customBackground = ReaderSettingsDefaults.customBackground
-    @State private var sourceLines: [SourceLine] = []
-    @State private var currentLineURL = ""
-    @State private var lineNotice: String?
-    @State private var lastDPTap = Date.distantPast
-    @State private var showSearch = false
-    @State private var showSourceSwitch = false
-    @State private var sourceCandidates: [SwitchCandidate] = []
-    @State private var sourceLoading = false
-    @State private var showDpSheet = false
-    @State private var showAllCommentsSheet = false
-    @State private var showDiscussSheet = false
-    @State private var showNotes = false
-    @State private var showQuickNote = false
-    @State private var quickQuote = ""
-    @State private var syncBanner: String?
-    @State private var bannerTask: Task<Void, Never>?
-    @State private var dpMarkers: [DpMarker] = []
+    @ObservedObject var themeOverlays = ReaderThemeOverlayStore.shared
+    @AppStorage("reader.customBackground") var customBackground = ReaderSettingsDefaults.customBackground
+    @State var sourceLines: [SourceLine] = []
+    @State var currentLineURL = ""
+    @State var lineNotice: String?
+    @State var lastDPTap = Date.distantPast
+    @State var showSearch = false
+    @State var showSourceSwitch = false
+    @State var sourceCandidates: [SwitchCandidate] = []
+    @State var sourceLoading = false
+    @State var showDpSheet = false
+    @State var showAllCommentsSheet = false
+    @State var showDiscussSheet = false
+    @State var showNotes = false
+    @State var showQuickNote = false
+    @State var quickQuote = ""
+    @State var syncBanner: String?
+    @State var bannerTask: Task<Void, Never>?
+    @State var dpMarkers: [DpMarker] = []
     /// sortedMarkers 的缓存盒子（PF-07）：盒子是引用类型，@State 只存引用，
     /// 缓存在结构体反复重建的 body 求值之间保持有效。
-    @State private var sortedMarkersBox = SortedMarkersBox()
+    @State var sortedMarkersBox = SortedMarkersBox()
     /// curlLayoutBody 的结果缓存盒子（PF-06）：盒子是引用类型，@State 只存引用。
-    @State private var layoutBodyCacheBox = LayoutBodyCacheBox()
+    @State var layoutBodyCacheBox = LayoutBodyCacheBox()
     /// 当前章节正文的内容哈希（PF-06）：applyContent 时对原始正文算一次，
     /// 供分页正文缓存指纹用；正文只在 applyContent 里变，不用每次 body 求值重算。
-    @State private var layoutBodyParagraphsHash = ""
+    @State var layoutBodyParagraphsHash = ""
     /// 当前章节正文总字数（UTF-16 计，与 plainOffset 同系，PF-06）：
     /// applyContent 时算一次，progressFraction 不再每次全章 String.count 求和。
-    @State private var cachedTotalChars = 0
-    @State private var dpCards: [DpCard] = []
-    @State private var dpCardImages: [String: UIImage] = [:]
-    @State private var dpBubbleFrames: [Int: CGRect] = [:]
-    @State private var dpFocus: Int?
-    @State private var dpPanelTarget: DpMarker?
-    @State private var dpPanelQuote = ""
-    @State private var notice: String?
-    @State private var bookmarkedPages: Set<String> = []
-    @State private var showChrome = false
-    @State private var topParagraph = 0
-    @State private var restoreTarget: Int?
+    @State var cachedTotalChars = 0
+    @State var dpCards: [DpCard] = []
+    @State var dpCardImages: [String: UIImage] = [:]
+    @State var dpBubbleFrames: [Int: CGRect] = [:]
+    @State var dpFocus: Int?
+    @State var dpPanelTarget: DpMarker?
+    @State var dpPanelQuote = ""
+    @State var notice: String?
+    @State var bookmarkedPages: Set<String> = []
+    @State var showChrome = false
+    @State var topParagraph = 0
+    @State var restoreTarget: Int?
     /// 1.9.133 13b：回翻落章末的到达时间；评论后到时凭它判断用户是否
     /// 还停在章末（未再滚动），只补滚一次，随即清掉；换章由 applyContent 清掉。
-    @State private var endArrivalAt: Date?
-    @State private var saveTask: Task<Void, Never>?
-    @State private var preloadTask: Task<Void, Never>?
+    @State var endArrivalAt: Date?
+    @State var saveTask: Task<Void, Never>?
+    @State var preloadTask: Task<Void, Never>?
     /// 1.9.144 B：全缓存章预排版队列任务（独立于预加载管线）。
-    @State private var preLayoutTask: Task<Void, Never>?
+    @State var preLayoutTask: Task<Void, Never>?
     /// PF-01：预加载代次——正文 lane 完成时只有代次仍是最新才清句柄，
     /// 避免清掉后一次 startPreload 新建的任务句柄（PF-40 靠句柄是否为空
     /// 判断正文 lane 是否空闲）。
-    @State private var preloadGeneration = 0
+    @State var preloadGeneration = 0
     /// 1.9.135：预加载当前窗口——换章时 startPreload 只重算窗口写这里，
     /// 跑着的管线每做完一章就按最新窗口继续，不取消重跑；已完成章节的
     /// 材料已在盘上，不丢。
-    @State private var preloadTargets: [Int] = []
+    @State var preloadTargets: [Int] = []
     /// 1.9.135：排版预热代次——点按换章与 loadChapter 入口各 +1；
     /// prewarmPreparedChapter 取图期间代次变了，本次预热作废，不上屏。
-    @State private var prewarmGeneration = 0
-    /// PF-01：尺寸还没到就已备好的排版材料，尺寸到达后补预热；
-    /// prewarmLayout 是 @MainActor、尺寸未知时直接跳过，首批预热常只预了
-    /// 文本、没预排版，暂存后在 onSizeChange 里重放。
-    @State private var pendingPrewarms: [Int: PendingPrewarm] = [:]
+    @State var prewarmGeneration = 0
+    /// 尺寸未到时不暂存排版材料：材料已落盘 + bundle 单一真相，
+    /// 尺寸到达后按盘上数据包重放预热（replayPrewarmsFromCache）。
     /// PF-03：loadChapter 发起正文的同时并行发出的段评请求句柄；
     /// refreshParagraphComments 优先消费它，不再等正文回来才发段评。
-    @State private var dpFetchTask: Task<DpCommentsResult?, Error>?
-    @State private var dpFetchChapter = -1
+    @State var dpFetchTask: Task<DpCommentsResult?, Error>?
+    @State var dpFetchChapter = -1
     /// 四组并行（正文∥段评数∥热评批量∥本章说/作者说预留组）：
     /// loadChapter 开头与正文同发，单项失败留空、不阻塞整章。
-    @State private var hotPrefetchTask: Task<Void, Never>?
-    @State private var hotPrefetchChapter = -1
-    @State private var chapterInteractionTask: Task<Void, Never>?
-    @State private var chapterInteractionChapter = -1
-    @State private var chapterInteractionResult = ChapterInteractionResult.empty
+    @State var hotPrefetchTask: Task<Void, Never>?
+    @State var hotPrefetchChapter = -1
+    @State var chapterInteractionTask: Task<Void, Never>?
+    /// 作者说材料只存 commentBundlesByChapter 单一真相，
+    /// 不再 chapterInteractionResult 单份暂存与 bundle 对照。
     /// 「评论齐了再显示」严格交付开关（孤岛口径：默认开，正文与
-    /// 气泡/热评/本章说齐了再一起上屏；关 = 先上屏、齐了只重排一次）。
-    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = ReaderSettingsDefaults.commentsWaitAll
-    @AppStorage("reader.commentsWaitAllVersion") private var commentsWaitAllVersion = 0
+    /// 气泡/热评/本章说齐了再一起上屏；关 = 先上屏、组结算后只写一次快照）。
+    @AppStorage("reader.commentsWaitAll") var commentsWaitAll = ReaderSettingsDefaults.commentsWaitAll
+    @AppStorage("reader.commentsWaitAllVersion") var commentsWaitAllVersion = 0
     /// 四组互动独立开关（孤岛四组口径，默认全开）：关 = 该组不拉、
     /// 不显示、不等待；commentsWaitAll 总开关只管等不等齐，
     /// 只等仍开着的组。markers=段评气泡，hot=神评卡，
     /// chapter=本章说 Top-3，author=作者说。
-    @AppStorage("reader.interaction.markers") private var interactionMarkers = ReaderSettingsDefaults.interactionMarkers
-    @AppStorage("reader.interaction.hot") private var interactionHot = ReaderSettingsDefaults.interactionHot
-    @AppStorage("reader.interaction.chapter") private var interactionChapter = ReaderSettingsDefaults.interactionChapter
-    @AppStorage("reader.interaction.author") private var interactionAuthor = ReaderSettingsDefaults.interactionAuthor
+    @AppStorage("reader.interaction.markers") var interactionMarkers = ReaderSettingsDefaults.interactionMarkers
+    @AppStorage("reader.interaction.hot") var interactionHot = ReaderSettingsDefaults.interactionHot
+    @AppStorage("reader.interaction.chapter") var interactionChapter = ReaderSettingsDefaults.interactionChapter
+    @AppStorage("reader.interaction.author") var interactionAuthor = ReaderSettingsDefaults.interactionAuthor
     /// 四组开关指纹：进排版/快照指纹，开关变化必重排且不串旧包。
-    private var interactionGateKey: String {
+    var interactionGateKey: String {
         "\(interactionMarkers)-\(interactionHot)-\(interactionChapter)-\(interactionAuthor)"
     }
     /// 取数门控统一口径：markers 是气泡/神评/本章说三组共同入参，
     /// 任一组开就要拉 markers（显示仍各认各的组）；discussions 是
     /// 神评与本章说共同数据，任一组开就要拉齐并计入整包齐判定，
     /// 只关神评、开本章说时 Top-3 不能靠缓存种子定稿。
-    private var needsMarkers: Bool {
+    var needsMarkers: Bool {
         interactionMarkers || interactionHot || interactionChapter
     }
-    private var needsDiscussions: Bool {
+    var needsDiscussions: Bool {
         interactionHot || interactionChapter
     }
     /// 预载触发阈值实际值：封顶 75%（读到 75% 前备齐下一章
     /// 整包），存量 90% 按 75% 执行，设置页同步回写。
-    private var effectivePreloadThreshold: Double {
+    var effectivePreloadThreshold: Double {
         min(preloadThreshold, ReaderDeliveryDefaults.preloadThresholdCap)
     }
     /// 关气泡开热评/本章说时 markers 最小化口径：只取段号/url/
@@ -252,7 +191,7 @@ struct ReaderView: View {
     /// 不进排版（loadDpCardImages/快照/预热均认气泡组门控），
     /// 面板预取与网页预热同样不发。后端段评接口不可拆分，
     /// 这是现有接口下最小请求面。
-    private var markersOnlyForHotOrChapter: Bool {
+    var markersOnlyForHotOrChapter: Bool {
         !interactionMarkers && needsDiscussions
     }
     /// 评论材料按章暂存的单一真相：邻章/预加载提前拉到的材料
@@ -261,335 +200,391 @@ struct ReaderView: View {
     /// 不再有 authorNoteByChapter 等材料字典。晋升/交付时种子
     /// 进 live 态，无缝滚动流按章号取 bundle；驻留 section 同步
     /// applyBundle 同一份。换源时清空，防串书。
-    @State private var commentBundlesByChapter: [Int: ChapterCommentBundle] = [:]
+    @State var commentBundlesByChapter: [Int: ChapterCommentBundle] = [:]
     /// 头像预取句柄：当前章与预加载分开存，抢占时只取消预加载那批，
     /// 不误杀当前章正在下的头像。
-    @State private var currentAvatarPrefetchHandle: AvatarImageStore.PrefetchHandle?
-    @State private var preloadAvatarPrefetchHandle: AvatarImageStore.PrefetchHandle?
+    @State var currentAvatarPrefetchHandle: AvatarImageStore.PrefetchHandle?
+    @State var preloadAvatarPrefetchHandle: AvatarImageStore.PrefetchHandle?
     /// 上一份已交付的卷页排版（孤岛口径：body 只读缓存，未命中时
     /// 旧 layout 占位、后台算完再换，不在 body 现场分页）。
     /// 改外观/字号/旋转重排期间同样靠它占位，页不闪白。
-    @State private var lastCurlLayout: CurlChapterLayout?
+    @State var lastCurlLayout: CurlChapterLayout?
     /// lastCurlLayout 属于哪一章（1.9.171）：晋升后旧章 layout
     /// 不许冒充新章页表，章号不一致只给邻章包/占位。
-    @State private var lastCurlLayoutChapter = -1
+    @State var lastCurlLayoutChapter = -1
     /// 页流晋升已定位章号：.task 同步只认明确意图，晋升落点
     /// 不被旧 curlTargetOffset 二次重算覆盖成中间页。
-    @State private var flowLandedChapter = -1
+    @State var flowLandedChapter = -1
     /// 后台排版准备的去重盒（引用类型，body 里只读/登记不写 @State）。
-    @State private var curlLayoutPrepareBox = CurlLayoutPrepareBox()
+    @State var curlLayoutPrepareBox = CurlLayoutPrepareBox()
     /// 邻章排版包备齐计数：备包完成 bump，body 重求值把占位页换成真包。
-    @State private var flowBundleRevision = 0
+    @State var flowBundleRevision = 0
     /// 二期 无缝接章（孤岛 reader.seamless）：滚动模式同一流跨章不断流，
     /// 默认开；关 = 回退旧换章模型，行为与改版前一致。
-    @AppStorage("reader.seamless") private var seamlessReading = ReaderSettingsDefaults.seamlessReading
+    @AppStorage("reader.seamless") var seamlessReading = ReaderSettingsDefaults.seamlessReading
     /// 二期 保留已读章节（孤岛 reader.keepReadSections）：已读 section
     /// 留在流里回看，默认开；关 = 只留当前章（+下一章预接）。
-    @AppStorage("reader.keepReadSections") private var keepReadSections = ReaderSettingsDefaults.keepReadSections
+    @AppStorage("reader.keepReadSections") var keepReadSections = ReaderSettingsDefaults.keepReadSections
     /// 多章驻留窗口（当前章渲染用 live 态覆盖，其余用快照）。
-    @State private var sections: [ReaderSection] = []
-    @State private var sectionTasks: [Int: Task<Void, Never>] = [:]
-    @State private var sectionGeneration = 0
-    @State private var sectionOffsetsBox = SectionOffsetsBox()
+    @State var sections: [ReaderSection] = []
+    @State var sectionTasks: [Int: Task<Void, Never>] = [:]
+    @State var sectionGeneration = 0
+    @State var sectionOffsetsBox = SectionOffsetsBox()
     /// 三期 分页真页流邻章排版包缓存盒（指纹命中复用，不逐帧重排邻章）。
-    @State private var flowLayoutBox = FlowLayoutBox()
+    @State var flowLayoutBox = FlowLayoutBox()
     /// 卡图后台渲完待刷新登记：占位卡同高进流后图到只刷新一次；
     /// 在途排版/备包没收尾时先登记，收尾钩子再触发，不被去重吞掉。
-    @State private var cardArtRefreshBox = CardArtRefreshBox()
+    @State var cardArtRefreshBox = CardArtRefreshBox()
     /// prepend 锚点补偿：插入上一章前记下当前锚点段的屏内位置，
     /// 布局更新后按位移补偿 scrollPosition，视口不跳。
-    @State private var pendingPrependAnchor: ChapterAnchor?
-    @State private var pendingPrependOffset: CGFloat?
-    @State private var pendingPrependArmedAt = Date.distantPast
+    @State var pendingPrependAnchor: ChapterAnchor?
+    @State var pendingPrependOffset: CGFloat?
+    @State var pendingPrependArmedAt = Date.distantPast
     /// 无缝流顶段更新节流（与单章 PF-36 同口径 100ms 合批）。
-    @State private var sectionTopThrottleDeadline = Date.distantPast
-    @State private var pendingSectionOffsets: [ChapterAnchor: CGFloat]?
-    @State private var sectionTopFlushTask: Task<Void, Never>?
+    @State var sectionTopThrottleDeadline = Date.distantPast
+    @State var pendingSectionOffsets: [ChapterAnchor: CGFloat]?
+    @State var sectionTopFlushTask: Task<Void, Never>?
     /// PF-27：段评刷新任务句柄，切章/重复触发时取消旧任务，
     /// 避免旧任务的 1.2s 等待空转。
-    @State private var dpRefreshTask: Task<Void, Never>?
+    @State var dpRefreshTask: Task<Void, Never>?
     /// 段评/热评重试统一走 scheduleHotRetry（1/2/3 秒三档），
     /// 不再另设段评 30 秒单次重试旧链。
     /// 1.9.95：热评/本章说拉取失败后的 30 秒延迟重试（模板口径）——
     /// 每章 + 每份 marker 指纹最多一次；换章时取消、标记重置，不串章。
-    @State private var discussionsRetryTask: Task<Void, Never>?
-    @State private var discussionsRetryDoneKey = ""
     /// 热评快速重试档位（1/2/3 秒三档真跑三次，attempt 统一管辖；
     /// 成功/换章清零，三档用完靠回前台/翻页低频兜底再触发）。
-    @State private var discussionsRetryAttempt = 0
     /// 段评请求已完成且结果为空的章（真无段评）：与「markers 没拉到」
     /// 区分——未知不算齐、不定稿，真空才算 settled 不无限等待。
     /// markers 非空本身即已拉到，不必入集；换源/切线时清空防串身份。
-    @State private var markersSettledChapters: Set<Int> = []
     /// markers 真空确认计数：单次空成功不算真空（可能是一路空、
     /// 另一路 401/超时被上层吞成空），间隔 1 秒以上的两次空成功
     /// 才记 settled；失败/超时不计数、不置 settled。
-    @State private var markersEmptyStreak: [Int: Int] = [:]
-    @State private var markersEmptyLastAt: [Int: Date] = [:]
     /// 非空缓存种子后台复核去重（书#章#身份）：同章一轮会话只
     /// 复核一次，失败清登记留重试；种子先上屏，复核结果并集。
-    @State private var markersRevalidatedKeys: Set<String> = []
     /// 段评权威刷新在途登记：热评权威写前等它落盘，保证
     /// saveDPAuthoritative 先、saveDiscussionsAuthoritative 后。
-    @State private var markersRevalidateInFlightKeys: Set<String> = []
-    @State private var discussionsRevalidatedKeys: Set<String> = []
     /// 热评低频兜底（回前台/翻页）上次触发时间，节流防连翻连打。
-    @State private var hotFallbackLastAt = Date.distantPast
+    @State var hotFallbackLastAt = Date.distantPast
     /// 邻章 section 未齐后台补拉的上次触发时间（按章节流）。
-    @State private var sectionMaterialRetryAt: [Int: Date] = [:]
     /// 滚动模式评论插入锚点（1.9.91 问题 3）：气泡/卡片在当前段上方插入时
     /// 会把正文往下顶；评论到达时记下顶段的屏内位置，布局更新后按位移量
     /// 补偿滚动，不顶走当前段。
-    @State private var scrollCommentAnchorParagraph: Int?
-    @State private var scrollCommentAnchorOffset: CGFloat?
-    @State private var scrollCommentAnchorArmedAt = Date.distantPast
+    @State var scrollCommentAnchorParagraph: Int?
+    @State var scrollCommentAnchorOffset: CGFloat?
+    @State var scrollCommentAnchorArmedAt = Date.distantPast
     /// PF-08：卡片图批量下载任务句柄，切章时取消，半成品不回填旧章。
-    @State private var dpCardImagesTask: Task<Void, Never>?
+    @State var dpCardImagesTask: Task<Void, Never>?
     /// PF-08：预加载阶段下载失败的卡片图（key 为“章#src”），本章预热不再
     /// 反复请求；只约束预加载，当前章打开时 loadDpCardImages 仍会重试一次，
     /// 避免一次偶发失败让卡片永久缺席；换书时清空。
-    @State private var failedDpCardImages: Set<String> = []
+    @State var failedDpCardImages: Set<String> = []
     /// PF-40：本章已触发过章末前预取的章节号，避免同一章内反复触发；
     /// 切章时清掉（loadChapter 里 next != index 时重置）。
-    @State private var nextChapterPrefetchChapter = -1
+    @State var nextChapterPrefetchChapter = -1
     /// PF-05：开书时后台等待远端进度的纠偏任务句柄，退出阅读器时取消。
-    @State private var openProgressTask: Task<Void, Never>?
-    @State private var pollTask: Task<Void, Never>?
-    @StateObject private var tts = TTSController()
-    @State private var showTTS = false
-    @State private var stream = ProgressStream()
-    @State private var readSeconds = 0
-    @State private var pendingChapters = 0
-    @State private var boundaryLoadTarget: Int?
-    @State private var wantsLastPage = false
-    @State private var offsetsBox = OffsetsBox()
-    @State private var lastScrollY: CGFloat = 0
-    @State private var scrollDownAccum: CGFloat = 0
-    @State private var scrollUpAccum: CGFloat = 0
-    @State private var lastScrollAt = Date.distantPast
+    @State var openProgressTask: Task<Void, Never>?
+    @State var pollTask: Task<Void, Never>?
+    @StateObject var tts = TTSController()
+    @State var showTTS = false
+    @State var stream = ProgressStream()
+    @State var readSeconds = 0
+    @State var pendingChapters = 0
+    @State var boundaryLoadTarget: Int?
+    @State var wantsLastPage = false
+    @State var offsetsBox = OffsetsBox()
+    @State var lastScrollY: CGFloat = 0
+    @State var scrollDownAccum: CGFloat = 0
+    @State var scrollUpAccum: CGFloat = 0
+    @State var lastScrollAt = Date.distantPast
     /// 滚动顶段更新的节流窗口（PF-36）：onPreferenceChange 在滚动中高频触发，
     /// 顶段 @State 写入 100ms 合批一次；段落位置盒子（不参与渲染）仍每次都写。
-    @State private var topParagraphThrottleDeadline = Date.distantPast
-    @State private var pendingTopParagraphValues: [Int: CGFloat]?
+    @State var topParagraphThrottleDeadline = Date.distantPast
+    @State var pendingTopParagraphValues: [Int: CGFloat]?
     /// 节流器里攒着的那份快照是何时收到的：评论锚点只认装配之后的上报，
     /// 布局变化前上报、装配后才送达的旧快照不能消耗锚点（见 updateTopParagraph）。
-    @State private var pendingTopParagraphReceivedAt = Date.distantPast
-    @State private var topParagraphFlushTask: Task<Void, Never>?
+    @State var pendingTopParagraphReceivedAt = Date.distantPast
+    @State var topParagraphFlushTask: Task<Void, Never>?
     /// 本地最后一次保存进度的时间戳（毫秒，与 Progress.updatedAt 同单位）：
     /// 跨设备同步只跟随比它新的进度，旧进度不能把正在读的人拉走。
-    @State private var lastLocalSaveAtMs = 0
+    @State var lastLocalSaveAtMs = 0
     /// 最后一次接受的远程同步进度的时间戳（毫秒）：已跟随过的进度不再重复跟随。
-    @State private var lastAcceptedAtMs = 0
-    @State private var loadingChapter = false
-    @State private var curlPageIndex = 0
-    @State private var curlViewSize: CGSize = .zero
+    @State var lastAcceptedAtMs = 0
+    @State var loadingChapter = false
+    @State var curlPageIndex = 0
+    @State var curlViewSize: CGSize = .zero
     /// 1.9.106：阅读器真实视口尺寸（窗口宽高，由 onReaderSizeChange 记录）。
     /// 点按分区、翻页快照动画用它，不用 UIScreen.main.bounds——分屏时
     /// 屏幕宽 ≠ 窗口宽，分区会错位、快照会超宽。
-    @State private var readerViewportSize: CGSize = .zero
+    @State var readerViewportSize: CGSize = .zero
     /// 1.9.106：视口宽（分屏/旋转后的窗口宽），没量到时退回屏幕宽；iPhone
     /// 全屏下两者相等，行为不变。
-    private var readerViewportWidth: CGFloat {
+    var readerViewportWidth: CGFloat {
         readerViewportSize.width > 1 ? readerViewportSize.width : UIScreen.main.bounds.width
     }
-    @State private var discussionsLoadedChapter = -1
-    @State private var boundaryRequest = 0
-    @State private var cancelBoundaryRequest = 0
-    @State private var curlTargetOffset = 0
-    @State private var lastCurlChapter = -1
+    @State var boundaryRequest = 0
+    @State var cancelBoundaryRequest = 0
+    @State var curlTargetOffset = 0
+    @State var lastCurlChapter = -1
     /// 当前页的真实页首偏移（正文坐标，不含标题前缀，与 curlTargetOffset 同一坐标系）。
     /// 由 onPageChanged / syncCurlPage 在每次定位后刷新，外观/设置重排时按它精确恢复本页。
-    @State private var curlPageStartOffset = 0
+    @State var curlPageStartOffset = 0
     /// 尺寸变化/段评回填等重排计数：.task 靠它重新按页首锚点定位。
-    @State private var curlReflowRevision = 0
+    @State var curlReflowRevision = 0
     /// 1.9.96：开章排版快照——开章时同步读盘上缓存拼出的一份评论/卡片
     /// 材料（段评标记/卡片、热评、Top-3 状态、卡片原图），只供分页器
     /// body 构建与 plainOffset 用。
-    /// 1.9.135：评论到达后在当前章内生效——live 态到达后经
-    /// scheduleLayoutExtrasSnapshotRefresh 防抖合并（0.3 秒）一次写回
-    /// 这份快照（见 refreshLayoutExtrasSnapshotIfChanged），卷页冷章首访
-    /// 本章也能出气泡/神评卡，不等下一访；滚动模式仍是 live 态，不走这里。
+    /// 评论组结算（齐或彻底失败）后经
+    /// scheduleLayoutExtrasSnapshotRefresh 一次写回这份快照
+    /// （见 refreshLayoutExtrasSnapshotIfChanged），不按时间
+    /// 上限先上后补；滚动模式仍是 live 态，不走这里。
     /// 快照指纹变了 body 才重算（curlLayoutBody 的盒子 key），指纹不变不重排。
-    @State private var layoutExtrasSnapshot = LayoutExtrasSnapshot()
-    /// 1.9.168 整章一次交付：已整包交付（完整缓存或四组齐了）的章号。
-    /// 该章后台静默刷新只合并 live/落盘，不再写回快照触发重排，
-    /// 不顶走正在读的页；新评论下次进章进包。
-    @State private var wholeDeliveredChapter = -1
-    /// 补齐重排预算（交付口径）：正常等齐/完整缓存整包交付
-    /// 预算 0，上屏后绝不二次重排；只有超时兜底、正文先上
-    /// （关等齐）或缓存未齐时预算 1，补齐合并只重排这一次
-    /// （组齐提前、或到 snapshotReflowCapSeconds 上限慢组留空），
-    /// 预算花完后到达只合并 live/落盘，不再写快照重排，
-    /// 已上屏卡片只增不减、不消失。外观/旋转等用户主动重排
-    /// 走 curlReflowRevision 独立路径，不占此预算。
-    @State private var snapshotReflowBudgetChapter = -1
-    @State private var snapshotReflowBudgetRemaining = 0
-    /// 整章交付种子：present 在上屏前把四组材料拼成一份 bundle，
-    /// applyContent 消费进快照+live，同帧上屏分页一次。
-    @State private var pendingBundleSeed: ChapterCommentBundle?
-    /// 1.9.135：快照刷新防抖任务——评论分批到达（markers → 热评 → 卡片图）
-    /// 时合并成一次快照写回，避免反复重排；换章时取消。
-    @State private var layoutExtrasSnapshotRefreshTask: Task<Void, Never>?
-    @State private var layoutExtrasSnapshotRefreshChapter = -1
+    @State var layoutExtrasSnapshot = LayoutExtrasSnapshot()
+    /// 交付状态单一真相（见 ReaderDeliveryState）：等待相位、
+    /// 整包交付章、交付种子与快照结算章只存这一份，不再
+    /// 重排预算/种子暂存/快照刷新任务多份对照。整包章后台
+    /// 静默刷新只合并 live/落盘，不再写快照重排顶走正在读
+    /// 的页；未整包章组齐或彻底失败结算时只写一次快照。
+    @State var deliveryState = ReaderDeliveryState()
+    var wholeDeliveredChapter: Int {
+        get { deliveryState.wholeChapter }
+        set { deliveryState.wholeChapter = newValue }
+    }
     /// 1.9.91 纯正文分页：页码/页数只由正文与排版参数决定，段评/热评/卡片图
     /// 不再进指纹——评论到了不再触发 .task 重跑与分页器重建，页码不再乱跳。
     /// 与 layoutBodyFingerprint 同一份口径（正文哈希 + 尺寸 + 主题/字体）。
-    private var dpLayoutFingerprint: String {
+    var dpLayoutFingerprint: String {
         let config = curlLayoutConfig(title: chapterTitle)
         let size = curlLayoutSize(config: config)
         return layoutBodyFingerprint(size: size)
     }
     /// 外观面板打开时的排版参数快照 key；关闭时与当前 key 比较，没变就不重排。
-    @State private var appearanceKeySnapshot: String?
+    @State var appearanceKeySnapshot: String?
     /// 外观面板打开时的背景快照 key（TH-L1）：背景变化不影响排版几何，
     /// 单独记、单独比，避免“只换背景”被当成排版变化触发无谓重排，
     /// 也避免只换背景时被当成“没变化”漏记快照。
-    @State private var appearanceBackgroundSnapshot: String?
+    @State var appearanceBackgroundSnapshot: String?
     /// 菜单落位：外观面板打开时的评论颜色指纹快照，只改色时靠它触发
     /// recolor（styleRevision 换 identity、布局缓存命中原地换色），不重排。
-    @State private var appearanceColorSnapshot: String?
+    @State var appearanceColorSnapshot: String?
     /// 外观面板打开时所在的段落，滚动模式改完外观后按它恢复位置。
-    @State private var appearanceScrollAnchor = 0
+    @State var appearanceScrollAnchor = 0
     /// 滚动模式 ScrollView 的精确滚动位置（内容坐标），随滚动实时更新（TH-M8）。
-    @State private var scrollPosition = ScrollPosition()
+    @State var scrollPosition = ScrollPosition()
     /// 旋转恢复锚点（PF-37）：旋转前顶段 + 段内 UTF-16 偏移；布局就绪后一次
     /// ScrollPosition 替换恢复，不再定时器盲等。锚点过期（2s）则丢弃。
-    @State private var rotationAnchorParagraph: Int?
-    @State private var rotationAnchorUTF16Offset = 0
-    @State private var rotationAnchorArmedAt = Date.distantPast
+    @State var rotationAnchorParagraph: Int?
+    @State var rotationAnchorUTF16Offset = 0
+    @State var rotationAnchorArmedAt = Date.distantPast
     /// 待恢复的段落目标（PF-37）：目标段未布局时不盲等定时器，等
     /// onPreferenceChange 收到该段偏移后再一次定位；2s 过期兜底。
-    @State private var pendingRestoreTarget: Int?
-    @State private var pendingRestoreTargetArmedAt = Date.distantPast
+    @State var pendingRestoreTarget: Int?
+    @State var pendingRestoreTargetArmedAt = Date.distantPast
     /// 最近一次旋转恢复已应用到的段落（PF-37）：偏好更新可能先于 onChange
     /// 到达，旋转锚点已被提前应用过；onChange 再看到同一目标时跳过段首
     /// 定位，不抵消段内偏移。2s 后过期，换章时清掉。
-    @State private var rotationAppliedParagraph: Int?
-    @State private var rotationAppliedAt = Date.distantPast
+    @State var rotationAppliedParagraph: Int?
+    @State var rotationAppliedAt = Date.distantPast
     /// 外观面板打开时的滚动位置快照；为 nil（从未滚动过）时退回段锚点恢复。
-    @State private var appearanceScrollPoint: CGPoint?
+    @State var appearanceScrollPoint: CGPoint?
     /// 设置面板打开时「会影响排版几何的屏幕设置」快照 key（方向/状态栏）。
-    @State private var screenLayoutKeySnapshot: String?
-    @State private var chapterPage = 1
+    @State var screenLayoutKeySnapshot: String?
+    @State var chapterPage = 1
     /// 1.9.129：大标题首帧门控——chapterPage 初值就是 1，续读恢复到
     /// 非第 1 页时首帧会先闪一下大标题；只在 onPageChanged /
     /// syncCurlPage 第一次按实际落点页刷新后才允许按页码判断大标题；
     /// 换章时 loadChapter 复位（与 titleScrolledOut 同一处）。
-    @State private var titlePageSynced = false
-    @State private var chapterPageCount = 1
-    @State private var pageStarts: [Int] = []
+    @State var titlePageSynced = false
+    @State var chapterPageCount = 1
+    @State var pageStarts: [Int] = []
     /// 1.9.129：恢复 1.9.95 的章节名 HUD 设置项（1.9.96 标题进流时删掉）。
-    @AppStorage("reader.showChapterHUD") private var showChapterHUD = ReaderSettingsDefaults.showChapterHUD
-    @AppStorage("reader.chapterHUDAlign") private var chapterHUDAlign = ReaderSettingsDefaults.chapterHUDAlign
-    @AppStorage("reader.showPageHUD") private var showPageHUD = ReaderSettingsDefaults.showPageHUD
-    @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = ReaderSettingsDefaults.pageHUDAlign
-    @AppStorage("reader.showPercentHUD") private var showPercentHUD = ReaderSettingsDefaults.showPercentHUD
-    @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = ReaderSettingsDefaults.percentHUDAlign
+    @AppStorage("reader.showChapterHUD") var showChapterHUD = ReaderSettingsDefaults.showChapterHUD
+    @AppStorage("reader.chapterHUDAlign") var chapterHUDAlign = ReaderSettingsDefaults.chapterHUDAlign
+    @AppStorage("reader.showPageHUD") var showPageHUD = ReaderSettingsDefaults.showPageHUD
+    @AppStorage("reader.pageHUDAlign") var pageHUDAlign = ReaderSettingsDefaults.pageHUDAlign
+    @AppStorage("reader.showPercentHUD") var showPercentHUD = ReaderSettingsDefaults.showPercentHUD
+    @AppStorage("reader.percentHUDAlign") var percentHUDAlign = ReaderSettingsDefaults.percentHUDAlign
     /// 1.9.95：加载动画可配（第 9 条）——style pulse/none，size 0.5...2 倍，
     /// speed 0.25...3 倍；默认值就是现在的紫色三点脉冲，外观不变。
-    @AppStorage("reader.loadingStyle") private var loadingStyle = ReaderSettingsDefaults.loadingStyle
-    @AppStorage("reader.loadingSize") private var loadingSize = ReaderSettingsDefaults.loadingSize
-    @AppStorage("reader.loadingSpeed") private var loadingSpeed = ReaderSettingsDefaults.loadingSpeed
+    @AppStorage("reader.loadingStyle") var loadingStyle = ReaderSettingsDefaults.loadingStyle
+    @AppStorage("reader.loadingSize") var loadingSize = ReaderSettingsDefaults.loadingSize
+    @AppStorage("reader.loadingSpeed") var loadingSpeed = ReaderSettingsDefaults.loadingSpeed
     /// 1.9.95：底部菜单可配（第 10 条）——每项单独开关，默认全开；
     /// 进度显示 book 全书 / chapter 本章 / hidden 隐藏，默认全书。
-    @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = ReaderSettingsDefaults.menuShowPrevChapter
-    @AppStorage("reader.menu.toc") private var menuShowTOC = ReaderSettingsDefaults.menuShowTOC
-    @AppStorage("reader.menu.appearance") private var menuShowAppearance = ReaderSettingsDefaults.menuShowAppearance
-    @AppStorage("reader.menu.settings") private var menuShowSettings = ReaderSettingsDefaults.menuShowSettings
-    @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = ReaderSettingsDefaults.menuShowNextChapter
-    @AppStorage("reader.menu.progressMode") private var menuProgressMode = ReaderSettingsDefaults.menuProgressMode
+    @AppStorage("reader.menu.prevChapter") var menuShowPrevChapter = ReaderSettingsDefaults.menuShowPrevChapter
+    @AppStorage("reader.menu.toc") var menuShowTOC = ReaderSettingsDefaults.menuShowTOC
+    @AppStorage("reader.menu.appearance") var menuShowAppearance = ReaderSettingsDefaults.menuShowAppearance
+    @AppStorage("reader.menu.settings") var menuShowSettings = ReaderSettingsDefaults.menuShowSettings
+    @AppStorage("reader.menu.nextChapter") var menuShowNextChapter = ReaderSettingsDefaults.menuShowNextChapter
+    @AppStorage("reader.menu.progressMode") var menuProgressMode = ReaderSettingsDefaults.menuProgressMode
     /// 菜单落位（设置→操作）：点击区域左/中/右动作 prev/next/menu/none，
     /// 默认与改版前一致（左上一页/中菜单/右下一页）；上滑退出默认关。
-    @AppStorage("reader.tap.leftAction") private var tapLeftAction = ReaderSettingsDefaults.tapLeftAction
-    @AppStorage("reader.tap.centerAction") private var tapCenterAction = ReaderSettingsDefaults.tapCenterAction
-    @AppStorage("reader.tap.rightAction") private var tapRightAction = ReaderSettingsDefaults.tapRightAction
-    @AppStorage("reader.gesture.swipeUpExit") private var swipeUpExit = ReaderSettingsDefaults.swipeUpExit
+    @AppStorage("reader.tap.leftAction") var tapLeftAction = ReaderSettingsDefaults.tapLeftAction
+    @AppStorage("reader.tap.centerAction") var tapCenterAction = ReaderSettingsDefaults.tapCenterAction
+    @AppStorage("reader.tap.rightAction") var tapRightAction = ReaderSettingsDefaults.tapRightAction
+    @AppStorage("reader.gesture.swipeUpExit") var swipeUpExit = ReaderSettingsDefaults.swipeUpExit
     /// 菜单落位（外观→段评气泡/热评卡）：与 ReaderCommentStyle 同 key。
-    @AppStorage("reader.bubble.style") private var bubbleStyle = ReaderSettingsDefaults.bubbleStyle
-    @AppStorage("reader.bubble.numberMode") private var bubbleNumberMode = ReaderSettingsDefaults.bubbleNumberMode
-    @AppStorage("reader.bubble.heatMode") private var bubbleHeatMode = ReaderSettingsDefaults.bubbleHeatMode
-    @AppStorage("reader.bubble.heatThreshold") private var bubbleHeatThreshold = ReaderSettingsDefaults.bubbleHeatThreshold
-    @AppStorage("reader.bubble.followTheme") private var bubbleFollowTheme = ReaderSettingsDefaults.bubbleFollowTheme
-    @AppStorage("reader.hotTemplate.preset") private var hotTemplatePreset = ReaderSettingsDefaults.hotTemplatePreset
-    @AppStorage("reader.hotTemplate.customJSON") private var hotTemplateCustomJSON = ReaderSettingsDefaults.hotTemplateCustomJSON
+    @AppStorage("reader.bubble.style") var bubbleStyle = ReaderSettingsDefaults.bubbleStyle
+    @AppStorage("reader.bubble.numberMode") var bubbleNumberMode = ReaderSettingsDefaults.bubbleNumberMode
+    @AppStorage("reader.bubble.heatMode") var bubbleHeatMode = ReaderSettingsDefaults.bubbleHeatMode
+    @AppStorage("reader.bubble.heatThreshold") var bubbleHeatThreshold = ReaderSettingsDefaults.bubbleHeatThreshold
+    @AppStorage("reader.bubble.followTheme") var bubbleFollowTheme = ReaderSettingsDefaults.bubbleFollowTheme
+    @AppStorage("reader.hotTemplate.preset") var hotTemplatePreset = ReaderSettingsDefaults.hotTemplatePreset
+    @AppStorage("reader.hotTemplate.customJSON") var hotTemplateCustomJSON = ReaderSettingsDefaults.hotTemplateCustomJSON
 
-    private var bubbleConfig: BubbleStyleConfig {
+    var bubbleConfig: BubbleStyleConfig {
         BubbleStyleConfig(
             style: bubbleStyle, numberMode: bubbleNumberMode,
             heatMode: bubbleHeatMode, heatThreshold: bubbleHeatThreshold,
             followTheme: bubbleFollowTheme)
     }
-    private var hotTemplate: HotCardTemplate {
+    var hotTemplate: HotCardTemplate {
         HotCardTemplateStore.effective(
             presetID: hotTemplatePreset, customJSON: hotTemplateCustomJSON)
     }
     /// 评论外观尺寸指纹（气泡+模板尺寸字段）：进排版失效键。
-    private var commentSizeKey: String {
+    var commentSizeKey: String {
         bubbleConfig.sizeKey + ";" + hotTemplate.sizeKey
     }
     /// 评论外观颜色指纹：只改色走 recolor，不重排。
-    private var commentColorKey: String {
+    var commentColorKey: String {
         bubbleConfig.colorKey + ";" + hotTemplate.fullKey + "|" + cssResolved.colorFingerprint
     }
-    @State private var showingCache = false
+    @State var showingCache = false
     /// 1.9.129：恢复 1.9.95 的浮层标题状态机（1.9.96 标题进流时删掉）。
     /// 滚动模式标题是否已滚出顶部（卷页模式不用它，看 chapterPage）。
-    @State private var titleScrolledOut = false
+    @State var titleScrolledOut = false
     /// 滚动恢复期间标题切换的暂缓窗口（问题 2-5）：restoreTarget /
     /// pendingRestoreTarget / 旋转锚点生效时，handleScroll 只记下最新 y，
     /// 不立即切换 titleScrolledOut；窗口结束后按最终 y 结算一次。
-    @State private var titleSwitchSuppressUntil = Date.distantPast
-    @State private var titleSettlePendingY: CGFloat?
-    @State private var titleSettleTask: Task<Void, Never>?
+    @State var titleSwitchSuppressUntil = Date.distantPast
+    @State var titleSettlePendingY: CGFloat?
+    @State var titleSettleTask: Task<Void, Never>?
     /// 标题行显示用的章节名（问题 2-1）：nil 时跟随 chapterTitle；跨章卷页
     /// 等待期钉住旧章标题，loadChapter 换 index 时不立即跟随，只在
     /// onPageChanged 按实际落点页结算后才切到新章。
-    @State private var displayedChapterTitle: String?
+    @State var displayedChapterTitle: String?
     /// 标题行显示标题的不透明度（问题 2-3）：跨章卷页触发时先降到 0，
     /// 落点确认后再淡回 1；只作用在标题文字上，不碰返回箭头与控制条动画。
-    @State private var displayedTitleOpacity = 1.0
-    @State private var discussions: [ParagraphDiscussion] = []
-    @State private var discussionsFetchedChapter = -1
+    @State var displayedTitleOpacity = 1.0
+    @State var discussions: [ParagraphDiscussion] = []
+    /// 评论组状态单一真相（见 ReaderCommentState）：以下同名
+    /// 转发访问器只读写这一份，不再各存一份章号/档位/登记。
+    @State var commentState = ReaderCommentState()
+    var discussionsLoadedChapter: Int {
+        get { commentState.loadedChapter }
+        set { commentState.loadedChapter = newValue }
+    }
+    var discussionsFetchedChapter: Int {
+        get { commentState.fetchedChapter }
+        set { commentState.fetchedChapter = newValue }
+    }
+    var discussionsFetchingChapter: Int {
+        get { commentState.fetchingChapter }
+        set { commentState.fetchingChapter = newValue }
+    }
+    var discussionsFetchFailedChapter: Int {
+        get { commentState.fetchFailedChapter }
+        set { commentState.fetchFailedChapter = newValue }
+    }
+    var discussionsCompleteChapter: Int {
+        get { commentState.completeChapter }
+        set { commentState.completeChapter = newValue }
+    }
+    var discussionsFailedParagraphs: [Int] {
+        get { commentState.failedParagraphs }
+        set { commentState.failedParagraphs = newValue }
+    }
+    var discussionsMarkerFingerprint: String {
+        get { commentState.markerFingerprint }
+        set { commentState.markerFingerprint = newValue }
+    }
+    var discussionsTask: Task<Void, Never>? {
+        get { commentState.discussionsTask }
+        set { commentState.discussionsTask = newValue }
+    }
+    var discussionsGeneration: Int {
+        get { commentState.discussionsGeneration }
+        set { commentState.discussionsGeneration = newValue }
+    }
+    var paragraphCommentsTask: Task<Void, Never>? {
+        get { commentState.paragraphTask }
+        set { commentState.paragraphTask = newValue }
+    }
+    var paragraphCommentsGeneration: Int {
+        get { commentState.paragraphGeneration }
+        set { commentState.paragraphGeneration = newValue }
+    }
+    var discussionsRetryTask: Task<Void, Never>? {
+        get { commentState.retryTask }
+        set { commentState.retryTask = newValue }
+    }
+    var discussionsRetryDoneKey: String {
+        get { commentState.retryDoneKey }
+        set { commentState.retryDoneKey = newValue }
+    }
+    var discussionsRetryAttempt: Int {
+        get { commentState.retryAttempt }
+        set { commentState.retryAttempt = newValue }
+    }
+    var markersSettledChapters: Set<Int> {
+        get { commentState.markersSettledChapters }
+        set { commentState.markersSettledChapters = newValue }
+    }
+    var markersEmptyStreak: [Int: Int] {
+        get { commentState.markersEmptyStreak }
+        set { commentState.markersEmptyStreak = newValue }
+    }
+    var markersEmptyLastAt: [Int: Date] {
+        get { commentState.markersEmptyLastAt }
+        set { commentState.markersEmptyLastAt = newValue }
+    }
+    var markersRevalidatedKeys: Set<String> {
+        get { commentState.markersRevalidatedKeys }
+        set { commentState.markersRevalidatedKeys = newValue }
+    }
+    var markersRevalidateInFlightKeys: Set<String> {
+        get { commentState.markersRevalidateInFlightKeys }
+        set { commentState.markersRevalidateInFlightKeys = newValue }
+    }
+    var discussionsRevalidatedKeys: Set<String> {
+        get { commentState.discussionsRevalidatedKeys }
+        set { commentState.discussionsRevalidatedKeys = newValue }
+    }
+    var sectionMaterialRetryAt: [Int: Date] {
+        get { commentState.sectionRetryAt }
+        set { commentState.sectionRetryAt = newValue }
+    }
     /// 神评拉取进行中的章节：旧实现启动前就置 discussionsFetchedChapter，
     /// 它同时当“进行中”与“已成功”用，失败后本章内不再重试。拆开后，
     /// 成功拿到非空结果才置 fetched，失败记 failed，下次触发只重试一次（RC-L5）。
-    @State private var discussionsFetchingChapter = -1
-    @State private var discussionsFetchFailedChapter = -1
     /// Top-3 是否完整、失败段集合与当前 marker 指纹：部分失败不得冒充精确。
-    @State private var discussionsCompleteChapter = -1
-    @State private var discussionsFailedParagraphs: [Int] = []
-    @State private var discussionsMarkerFingerprint = ""
-    @State private var discussionsTask: Task<Void, Never>?
-    @State private var discussionsGeneration = 0
-    @State private var paragraphCommentsTask: Task<Void, Never>?
-    @State private var paragraphCommentsGeneration = 0
-    @State private var avatarRevision = 0
-    @State private var failedDpCardNamespaces: Set<String> = []
+    @State var avatarRevision = 0
+    @State var failedDpCardNamespaces: Set<String> = []
 
-    @AppStorage("reader.fontSize") private var fontSize = ReaderSettingsDefaults.fontSize
-    @AppStorage("reader.lineHeight") private var lineHeight = ReaderSettingsDefaults.lineHeight
-    @AppStorage("reader.theme") private var themeRaw = ReaderSettingsDefaults.themeRaw
+    @AppStorage("reader.fontSize") var fontSize = ReaderSettingsDefaults.fontSize
+    @AppStorage("reader.lineHeight") var lineHeight = ReaderSettingsDefaults.lineHeight
+    @AppStorage("reader.theme") var themeRaw = ReaderSettingsDefaults.themeRaw
     /// 1.9.129：夜间模式（开关在我的页-显示-主题，AppThemePickerView）。
-    @AppStorage("app.nightModeForReader") private var nightModeForReader = ReaderSettingsDefaults.nightModeForReader
+    @AppStorage("app.nightModeForReader") var nightModeForReader = ReaderSettingsDefaults.nightModeForReader
     /// 1.9.133 第 1 条：夜间改读 app.appearance（dark 档，或 system 档+
     /// 系统深色）&& app.nightModeForReader；口径与 AppThemePickerView /
     /// PanghuReaderApp 的 isNightActive 一致。旧 app.nightMode 由
     /// PanghuReaderApp 启动时迁移为 dark 档后退役，这里不再读它。
-    @AppStorage("app.appearance") private var appearanceRaw = ReaderSettingsDefaults.appAppearanceRaw
+    @AppStorage("app.appearance") var appearanceRaw = ReaderSettingsDefaults.appAppearanceRaw
     /// 夜间模式是否正作用在阅读器上：夜间档（或跟随系统且系统深色）生效，
     /// 且阅读器跟随开关开着。
-    private var nightModeActive: Bool {
+    var nightModeActive: Bool {
         (appearanceRaw == "dark" || (appearanceRaw == "system" && colorScheme == .dark)) && nightModeForReader
     }
 
     /// 四期 CSS 叠加层解析（日夜单独样式：夜间生效且 separateNight 时
     /// 用夜间 CSS，否则日间 CSS + @dark 块）。CSS 出错回退底座。
-    private var cssResolved: ReaderCSSResolved {
+    var cssResolved: ReaderCSSResolved {
         themeOverlays.resolved(themeRaw: themeRaw, dark: nightModeActive || effectiveIsDark)
     }
-    private var cssDark: Bool { nightModeActive || effectiveIsDark }
+    var cssDark: Bool { nightModeActive || effectiveIsDark }
     /// 标题 CSS 上下文（整体/.text/伪元素/::match 共用）。
-    private var titleCSSContext: ReaderCSSContext {
+    var titleCSSContext: ReaderCSSContext {
         ReaderCSSContext(
             text: titleForDisplay,
             count: sortedMarkers.first(where: { $0.paragraph == -1 })?.count ?? 0,
@@ -599,7 +594,7 @@ struct ReaderView: View {
             pageMode: turnMode)
     }
     /// 标题 CSS 求值（整体 + .text 部分，.text 优先）。
-    private var titleCSSStyle: ReaderCSSStyle {
+    var titleCSSStyle: ReaderCSSStyle {
         let context = titleCSSContext
         var merged = cssResolved.title.resolve(part: nil, context: context, baseFontSize: fontSize)
         let textPart = cssResolved.title.resolve(part: "text", context: context, baseFontSize: fontSize)
@@ -608,7 +603,7 @@ struct ReaderView: View {
     }
     /// 标题 ::match 是否实际命中：命中时高亮标题由
     /// ReaderCSSTitleAdvancedView 绘制，原标题行文字置空防重影。
-    private var titleHasMatch: Bool {
+    var titleHasMatch: Bool {
         cssResolved.title.hasMatchRules
             && !cssResolved.title.matchStyles(
                 basePart: nil, context: titleCSSContext,
@@ -616,7 +611,7 @@ struct ReaderView: View {
     }
     /// 标题伪元素图片行高：有图才预留（样式 height 或默认 48，
     /// 失败占位同高不改页码）；无图为 0，预留与旧版一致。
-    private var titlePseudoImageHeight: CGFloat {
+    var titlePseudoImageHeight: CGFloat {
         let sheet = cssResolved.title
         guard sheet.hasPseudoRules else { return 0 }
         for pseudo in ["before", "after"] {
@@ -637,7 +632,7 @@ struct ReaderView: View {
     }
     /// 标题显示文本：CSS content 替换 + ::before/::after 文字拼接，
     /// 只改显示，不改目录/原始数据；伪元素图片走独占行 overlay。
-    private var titleDisplayText: String {
+    var titleDisplayText: String {
         let style = titleCSSStyle
         if style.isHidden { return "" }
         var text = titleForDisplay
@@ -649,80 +644,80 @@ struct ReaderView: View {
         let after = style.afterStyle.contentText ?? ""
         return before + text + after
     }
-    @AppStorage("reader.turnMode") private var turnMode = ReaderSettingsDefaults.turnMode
-    @AppStorage("reader.turnModeVersion") private var turnModeVersion = 0
+    @AppStorage("reader.turnMode") var turnMode = ReaderSettingsDefaults.turnMode
+    @AppStorage("reader.turnModeVersion") var turnModeVersion = 0
     /// 需求 4：默认主题/字体改过一次；只迁移仍停留在旧默认值（米黄/系统字体）
     /// 的设备，明确选过其他主题/字体的不动。
-    @AppStorage("reader.appearanceDefaultVersion") private var appearanceDefaultVersion = 0
-    @AppStorage("reader.firstLineIndent") private var firstLineIndent = ReaderSettingsDefaults.firstLineIndent
-    @AppStorage("reader.textAlignment") private var textAlignment = ReaderSettingsDefaults.textAlignment
-    @AppStorage("reader.titleScale") private var titleScale = ReaderSettingsDefaults.titleScale
-    @AppStorage("reader.fontName") private var fontName = ReaderSettingsDefaults.fontName
+    @AppStorage("reader.appearanceDefaultVersion") var appearanceDefaultVersion = 0
+    @AppStorage("reader.firstLineIndent") var firstLineIndent = ReaderSettingsDefaults.firstLineIndent
+    @AppStorage("reader.textAlignment") var textAlignment = ReaderSettingsDefaults.textAlignment
+    @AppStorage("reader.titleScale") var titleScale = ReaderSettingsDefaults.titleScale
+    @AppStorage("reader.fontName") var fontName = ReaderSettingsDefaults.fontName
 
-    private var pageMode: Bool { turnMode != "scroll" }
-    @AppStorage("reader.convert") private var convertMode = ReaderSettingsDefaults.convertMode
-    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = ReaderSettingsDefaults.paragraphSpacing
-    @AppStorage("reader.letterSpacing") private var letterSpacing = ReaderSettingsDefaults.letterSpacing
-    @AppStorage("reader.leftPadding") private var leftPadding = ReaderSettingsDefaults.leftPadding
-    @AppStorage("reader.rightPadding") private var rightPadding = ReaderSettingsDefaults.rightPadding
-    @AppStorage("reader.topPadding") private var topPadding = ReaderSettingsDefaults.topPadding
-    @AppStorage("reader.bottomPadding") private var bottomPadding = ReaderSettingsDefaults.bottomPadding
-    @AppStorage("reader.preloadCount") private var preloadCount = ReaderSettingsDefaults.preloadCount
-    @AppStorage("reader.preloadCountVersion") private var preloadCountVersion = 0
+    var pageMode: Bool { turnMode != "scroll" }
+    @AppStorage("reader.convert") var convertMode = ReaderSettingsDefaults.convertMode
+    @AppStorage("reader.paragraphSpacing") var paragraphSpacing = ReaderSettingsDefaults.paragraphSpacing
+    @AppStorage("reader.letterSpacing") var letterSpacing = ReaderSettingsDefaults.letterSpacing
+    @AppStorage("reader.leftPadding") var leftPadding = ReaderSettingsDefaults.leftPadding
+    @AppStorage("reader.rightPadding") var rightPadding = ReaderSettingsDefaults.rightPadding
+    @AppStorage("reader.topPadding") var topPadding = ReaderSettingsDefaults.topPadding
+    @AppStorage("reader.bottomPadding") var bottomPadding = ReaderSettingsDefaults.bottomPadding
+    @AppStorage("reader.preloadCount") var preloadCount = ReaderSettingsDefaults.preloadCount
+    @AppStorage("reader.preloadCountVersion") var preloadCountVersion = 0
     /// 1.9.114：预载触发阈值——读到本章该比例时触发预载管线补位
     /// （默认 75%，50% / 75% / 90% 三档）。只影响触发时机，不影响预载
     /// 章数与顺序；开章那一轮与“缓存后 20 章”手动触发不受阈值影响。
-    @AppStorage("reader.preloadThreshold") private var preloadThreshold = ReaderSettingsDefaults.preloadThreshold
+    @AppStorage("reader.preloadThreshold") var preloadThreshold = ReaderSettingsDefaults.preloadThreshold
 
     // MARK: - 屏幕设置（对应设置 → 屏幕）
-    @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderSettingsDefaults.screenOrientationRaw
+    @AppStorage("reader.screen.orientation") var screenOrientation = ReaderSettingsDefaults.screenOrientationRaw
     /// 需求 2：背景图平均色在后台算好后 bump 一次，触发 body 重算，
     /// 滚动模式的真玻璃与下次排版的位图卡片即用取样色；该值本身不参与显示。
-    @State private var glassTintRevision = 0
-    @AppStorage("reader.screen.keepAwake") private var keepScreenAwake = ReaderSettingsDefaults.screenKeepAwake
-    @AppStorage("reader.screen.hideHomeIndicator") private var hideReaderHomeIndicator = ReaderSettingsDefaults.screenHideHomeIndicator
-    @AppStorage("reader.screen.hideStatusBar") private var hideReaderStatusBar = ReaderSettingsDefaults.screenHideStatusBar
-    @AppStorage("reader.screen.showBrightness") private var showBrightnessControl = ReaderSettingsDefaults.screenShowBrightnessControl
-    @AppStorage("reader.screen.followSystemBrightness") private var followSystemBrightness = ReaderSettingsDefaults.screenFollowSystemBrightness
-    @AppStorage("reader.screen.brightness") private var readerBrightness = ReaderSettingsDefaults.readerBrightness
-    @State private var systemBrightness: Double?
+    @State var glassTintRevision = 0
+    @AppStorage("reader.screen.keepAwake") var keepScreenAwake = ReaderSettingsDefaults.screenKeepAwake
+    @AppStorage("reader.screen.hideHomeIndicator") var hideReaderHomeIndicator = ReaderSettingsDefaults.screenHideHomeIndicator
+    @AppStorage("reader.screen.hideStatusBar") var hideReaderStatusBar = ReaderSettingsDefaults.screenHideStatusBar
+    @AppStorage("reader.screen.showBrightness") var showBrightnessControl = ReaderSettingsDefaults.screenShowBrightnessControl
+    @AppStorage("reader.screen.followSystemBrightness") var followSystemBrightness = ReaderSettingsDefaults.screenFollowSystemBrightness
+    @AppStorage("reader.screen.brightness") var readerBrightness = ReaderSettingsDefaults.readerBrightness
+    @State var systemBrightness: Double?
 
     /// 1.9.100：当前自定义主题（themeRaw = "custom:<id>" 时才有），
     /// 被删了返回 nil，theme 回落淡紫（见下）。
-    private var customTheme: CustomReaderTheme? {
+    var customTheme: CustomReaderTheme? {
         guard let id = CustomReaderThemeStore.id(from: themeRaw) else { return nil }
         return customThemes.theme(id: id)
     }
 
     /// 自定义主题没有背景图：来源成品主题的纹理不带过来，只带六个颜色。
     /// 1.9.129：夜间模式跟随时也不带背景图（纯黑底）。
-    private var effectiveBackgroundImageName: String? {
+    var effectiveBackgroundImageName: String? {
         nightModeActive ? nil : (customTheme == nil ? theme.backgroundImage : nil)
     }
 
     /// 自定义主题的底色 / 字色 / 明暗 / hex：没自定义主题时就是成品主题的值。
     /// 1.9.129：夜间模式跟随时一律按“夜间”（.dark）取值，背景图也不带过来。
-    private var effectiveBackground: Color {
+    var effectiveBackground: Color {
         nightModeActive ? ReaderTheme.dark.background : (customTheme?.backgroundColor ?? theme.background)
     }
 
-    private var effectiveText: Color {
+    var effectiveText: Color {
         nightModeActive ? ReaderTheme.dark.text : (customTheme?.textColor ?? theme.text)
     }
 
-    private var effectiveTintBaseColor: Color {
+    var effectiveTintBaseColor: Color {
         nightModeActive ? ReaderTheme.dark.tintBaseColor : (customTheme?.backgroundColor ?? theme.tintBaseColor)
     }
 
-    private var effectiveIsDark: Bool {
+    var effectiveIsDark: Bool {
         nightModeActive ? true : (customTheme?.isDark ?? theme.isDark)
     }
 
-    private var effectiveHex: String {
+    var effectiveHex: String {
         customTheme?.background ?? theme.hex
     }
 
-    private var theme: ReaderTheme {
+    var theme: ReaderTheme {
         // 1.9.100：自定义主题只借来源成品主题的身份（纹理分支、明暗分支），
         // 六个颜色全走 palette 里的自定义值；背景图恒为空。
         if let custom = customTheme {
@@ -756,9 +751,9 @@ struct ReaderView: View {
     }
 
     /// 已记过日志的非法 themeRaw：theme 是高频计算属性，同一非法值只记一次。
-    private static var loggedInvalidThemeRaws: Set<String> = []
+    static var loggedInvalidThemeRaws: Set<String> = []
 
-    private static func logInvalidThemeRaw(_ raw: String) {
+    static func logInvalidThemeRaw(_ raw: String) {
         guard !loggedInvalidThemeRaws.contains(raw) else { return }
         loggedInvalidThemeRaws.insert(raw)
         os_log("非法的 reader.theme 值 %{public}@，已回落到淡紫", log: .default, type: .error, raw)
@@ -769,23 +764,23 @@ struct ReaderView: View {
     static func dpCountText(_ count: Int) -> String {
         BubbleStyleConfig.current().label(count: count)
     }
-    private var chapterTitle: String {
+    var chapterTitle: String {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
     }
 
     /// 标题行实际显示的章节名：跨章卷页等待期显示旧章，平时与 chapterTitle 一致。
-    private var titleForDisplay: String { displayedChapterTitle ?? chapterTitle }
+    var titleForDisplay: String { displayedChapterTitle ?? chapterTitle }
 
     /// 段评标记去重并按段落顺序排好，气泡/章末/全部段评都用它，避免重复段落导致顺序乱。
     /// PF-07：结果缓存进盒子——dpMarkers 只在段评回包/清章时变，访问却极频
     ///（curlLayoutBody、plainOffset 每段一次）。盒子用数组 == 做失效判断
     ///（DpMarker 是 Hashable，逐元素比较 O(M) 且常量极小），命中直接返回，
     /// 不再每访问一次就重建 dict + 线性扫 + 排序。
-    private var sortedMarkers: [DpMarker] { sortedMarkersBox.markers(for: dpMarkers) }
+    var sortedMarkers: [DpMarker] { sortedMarkersBox.markers(for: dpMarkers) }
 
     /// 段号 → marker / 卡片组 / 讨论：每轮循环只建一次、循环内 O(1) 查（PF-07）。
     /// 注意它们是计算属性，每次访问都重建——调用方每轮只取一次，不要每段取一次。
-    private var markerByParagraph: [Int: DpMarker] {
+    var markerByParagraph: [Int: DpMarker] {
         // sortedMarkers 已规范化；这里仍用合并构建防御任何旧缓存/异常入口，
         // 绝不因重复段号在 Dictionary(uniqueKeysWithValues:) 里 trap。
         Dictionary(
@@ -793,16 +788,16 @@ struct ReaderView: View {
             uniquingKeysWith: { first, _ in first }
         )
     }
-    private var cardsByParagraph: [Int: [DpCard]] {
+    var cardsByParagraph: [Int: [DpCard]] {
         Dictionary(grouping: DpCard.normalized(dpCards), by: \.paragraph)
     }
-    private var discussionByParagraph: [Int: ParagraphDiscussion] {
+    var discussionByParagraph: [Int: ParagraphDiscussion] {
         Dictionary(
             ParagraphDiscussion.normalized(discussions).map { ($0.marker.paragraph, $0) },
             uniquingKeysWith: { first, _ in first }
         )
     }
-    private var progressFraction: Double {
+    var progressFraction: Double {
         guard !chapters.isEmpty else { return 0 }
         // PF-06：总字数在 applyContent 时已算好存起来；已读字数用 (NSString).length
         //（UTF-16 长度，O(1)，与 plainOffset 同系），不再对全章段落做两次
@@ -1019,19 +1014,24 @@ struct ReaderView: View {
                 }
             }
 
-            if boundaryLoadTarget != nil {
-                // PF-40：边界翻页等待期给一个轻量 loading（底部进度条），
-                // 避免用户以为卡死；正文加载本身已有 loading 0.35 透明度。
-                ProgressView()
-                    .tint(palette.text.opacity(0.6))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .safeAreaPadding(.bottom, 8)
-                    .allowsHitTesting(false)
-                    .zIndex(2)
+            // 冷章绝对等齐等待占位：中间三点 + 目标章名 + 状态
+            // 文案，不空白假死；顶部不叠三点。占位不挡点按，
+            // 等待中仍可开菜单/切章（新请求抢占旧等待）。
+            if let waiting = deliveryState.waiting {
+                ReaderDeliveryPlaceholderView(
+                    title: waiting.title,
+                    status: waiting.status,
+                    tint: palette.text.opacity(0.5),
+                    textColor: palette.text,
+                    secondaryColor: palette.secondaryText,
+                    loadingSize: loadingSize,
+                    loadingSpeed: loadingSpeed,
+                    loadingStyle: loadingStyle
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+                .zIndex(2)
             }
-
-            // 顶部不再叠三点：卷页首开只留中间占位（curlLayoutPlaceholder），
-            // 滚动首开无指示，避免空白页上下两处三点。
             if let error, paragraphs.isEmpty {
                 ErrorState(message: error) { Task { await loadChapters() } }
             }
@@ -1261,9 +1261,9 @@ struct ReaderView: View {
             theme: theme,
             discussionsCompleteChapter: discussionsCompleteChapter,
             discussionsFailedParagraphs: discussionsFailedParagraphs,
-            authorNote: interactionAuthor && chapterInteractionChapter == index ? chapterInteractionResult.authorNote : nil,
-            authorNoteComments: interactionAuthor && chapterInteractionChapter == index
-                ? (chapterInteractionResult.authorNoteComments?.comments ?? []) : [],
+            authorNote: interactionAuthor ? storedAuthorResult(chapter: index)?.authorNote : nil,
+            authorNoteComments: interactionAuthor
+                ? (storedAuthorResult(chapter: index)?.authorNoteComments?.comments ?? []) : [],
             dpFocus: dpFocus,
             dpPanelQuote: dpPanelQuote,
             topParagraph: topParagraph,
@@ -1309,7 +1309,7 @@ struct ReaderView: View {
     }
 
     @MainActor
-    private func ensureProvider() {
+    func ensureProvider() {
         guard provider == nil else { return }
         if let localFileBook {
             let local = LocalFileReaderDataProvider(localBook: localFileBook)
@@ -1326,7 +1326,7 @@ struct ReaderView: View {
 
     // MARK: - 屏幕设置
 
-    private func applyScreenSettings() {
+    func applyScreenSettings() {
         ReaderScreenController.shared.applyOrientation(screenOrientation)
         ReaderScreenController.shared.setHomeIndicator(hidden: hideReaderHomeIndicator)
         UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
@@ -1336,7 +1336,7 @@ struct ReaderView: View {
     /// 屏幕设置里真正会影响排版几何的只有两项：屏幕方向（窗口尺寸变）和
     /// 状态栏显隐（状态栏占安全区顶部，分页的 topInset 取 max(上边距, 安全区顶部)）。
     /// 常亮、小横条、亮度都不参与正文排版，不纳入这个 key。
-    private var screenLayoutKey: String {
+    var screenLayoutKey: String {
         "\(screenOrientation)|\(hideReaderStatusBar)"
     }
 
@@ -1344,7 +1344,7 @@ struct ReaderView: View {
     /// 两处都调这里，靠快照 key 去重，同一组设置只重排一次。
     /// 屏幕设置本身每次都应用（方向/小横条/亮度，幂等无副作用）；
     /// 只有方向/状态栏变了才重建分页器并按页首锚点恢复，其余情况关面板位置不动。
-    private func applyScreenSettingsFromPanel() {
+    func applyScreenSettingsFromPanel() {
         applyScreenSettings()
         let key = screenLayoutKey
         guard key != screenLayoutKeySnapshot else { return }
@@ -1356,7 +1356,7 @@ struct ReaderView: View {
         resetCurlAnchorForReflow()
     }
 
-    private func applyScreenBrightness() {
+    func applyScreenBrightness() {
         if showBrightnessControl, !followSystemBrightness {
             if systemBrightness == nil { systemBrightness = UIScreen.main.brightness }
             UIScreen.main.brightness = CGFloat(min(1, max(0.01, readerBrightness)))
@@ -1366,7 +1366,7 @@ struct ReaderView: View {
         }
     }
 
-    private func restoreScreenSettings() {
+    func restoreScreenSettings() {
         ReaderScreenController.shared.restoreOrientation()
         ReaderScreenController.shared.setHomeIndicator(hidden: false)
         UIApplication.shared.isIdleTimerDisabled = false
@@ -1384,7 +1384,7 @@ struct ReaderView: View {
     /// makeAttributed 按它把标题排成粗体大字行；不再给浮层预留高度。
     /// title 参数化：正式排版传当前章标题，预热传目标章标题，两边
     /// 配置必须同一口径，预热 key 才能与正式排版对上。
-    private func curlLayoutConfig(title: String) -> CurlPageConfig {
+    func curlLayoutConfig(title: String) -> CurlPageConfig {
         // 上下左右边距全部独立，并且都是相对屏幕物理边缘的绝对值：
         // 0 = 贴边，100 = 离边 100pt。
         let topInset = max(CGFloat(topPadding), windowSafeAreaInsets.top)
@@ -1431,7 +1431,7 @@ struct ReaderView: View {
     /// 1.9.106：iPad 上正文列宽封顶 680pt——CurlChapterLayout.horizontalOffset
     /// 已把分页宽与页面实际宽的差平均分到左右，点按换算同口径，正文自动居中；
     /// iPhone 不封顶。分页键里含尺寸，iPad 首开按封顶宽重排一次。
-    private func curlLayoutSize(config: CurlPageConfig) -> CGSize {
+    func curlLayoutSize(config: CurlPageConfig) -> CGSize {
         let screen = UIScreen.main.bounds.size
         let availableWidth = (curlViewSize.width > 1 ? curlViewSize.width : screen.width) - config.textInsets.left - config.textInsets.right
         var textWidth = max(120, availableWidth)
@@ -1445,7 +1445,7 @@ struct ReaderView: View {
 
     /// 与 curlPager 完全相同的分页正文（1.9.129：标题已移出正文流）：段落文本 +
     /// CARD 标记（热评卡/图卡/章末 Top-3 的位图附件）。评论材料只来自
-    /// 排版快照（layoutExtrasSnapshot）；1.9.135 起评论到达后防抖写回快照
+    /// 排版快照（layoutExtrasSnapshot）；评论组结算后一次写回快照
     /// （refreshLayoutExtrasSnapshotIfChanged），指纹变了才重算一次。
     /// PF-06：结果缓存——指纹命中时直接返回，不再逐段拼全文、逐 UTF-16
     /// 建 paragraphMap；指纹见 layoutBodyFingerprint。
@@ -1453,12 +1453,12 @@ struct ReaderView: View {
     /// 盒子 key = 纯正文指纹 + 快照指纹：同章重开、盘上评论变了也要按
     /// 新快照重排；只用纯正文指纹会命中旧 body（旧卡片/旧 Top-3）。
     /// body 拼装结果的类型别名（peek 与 async 构建共用）。
-    private typealias CurlLayoutBody = (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, textHash: String)
+    typealias CurlLayoutBody = (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, textHash: String)
 
     /// 只读 peek（阶段2，孤岛口径）：body 求值/plainOffset/页码统计
     /// 只查已拼好的 body 缓存，未命中返回 nil 占位/近似，绝不在
     /// body 里同步拼全文、渲卡。拼装只发生在交付/备包的 async 路径。
-    private func cachedCurlLayoutBody(size: CGSize) -> CurlLayoutBody? {
+    func cachedCurlLayoutBody(size: CGSize) -> CurlLayoutBody? {
         let key = layoutBodyFingerprint(size: size) + "|" + layoutExtrasSnapshotFingerprint
         guard layoutBodyCacheBox.key == key else { return nil }
         return layoutBodyCacheBox.body
@@ -1467,7 +1467,7 @@ struct ReaderView: View {
     /// async 拼 body（交付/备包任务里跑）：逐卡预渲并 yield 让帧
     /// （见 buildChapterLayoutBodyAsync），拼好填盒子供 body 只读。
     /// 期间章节/快照变了不写盒子，防旧 body 顶掉新章缓存。
-    private func curlLayoutBodyAsync(size: CGSize) async -> CurlLayoutBody {
+    func curlLayoutBodyAsync(size: CGSize) async -> CurlLayoutBody {
         if let cached = cachedCurlLayoutBody(size: size) { return cached }
         let key = layoutBodyFingerprint(size: size) + "|" + layoutExtrasSnapshotFingerprint
         let chapter = index
@@ -1495,7 +1495,7 @@ struct ReaderView: View {
 
     /// 当前章排版准备的去重 key：正文/快照/开关/尺寸/样式任一变
     /// 都是新一轮准备；同 key 在途不重复触发（body 高频求值防抖）。
-    private func curlLayoutPrepareKey(size: CGSize) -> String {
+    func curlLayoutPrepareKey(size: CGSize) -> String {
         [book.bookUrl, String(index), layoutBodyFingerprint(size: size),
          layoutExtrasSnapshotFingerprint, interactionGateKey,
          String(styleRevision)].joined(separator: "|")
@@ -1506,7 +1506,7 @@ struct ReaderView: View {
     /// layoutOffMain 后台串行队列，算完 prepareCurrentChapterLayout
     /// 写 lastCurlLayout 并 bump reflow，body 下一帧命中缓存换真包。
     /// 同 key 已试过且仍未命中（异常兜底）不再连环触发，等指纹变化。
-    private func scheduleCurlLayoutPrepare() {
+    func scheduleCurlLayoutPrepare() {
         guard turnMode != "scroll", !paragraphs.isEmpty,
               curlViewSize.width > 1, curlViewSize.height > 1 else { return }
         let size = curlLayoutSize(config: curlLayoutConfig(title: chapterTitle))
@@ -1536,7 +1536,7 @@ struct ReaderView: View {
     /// SwiftUI body 只读 cachedLayout/lastCurlLayout。尺寸还没量到
     /// 时跳过，body 占位等尺寸到达后 scheduleCurlLayoutPrepare
     /// 后台补算，不同步兜底分页。
-    private func prepareCurrentChapterLayout() async {
+    func prepareCurrentChapterLayout() async {
         guard turnMode != "scroll", !paragraphs.isEmpty,
               curlViewSize.width > 1, curlViewSize.height > 1 else { return }
         let chapter = index
@@ -1567,7 +1567,11 @@ struct ReaderView: View {
     /// 四组开关变化的生效入口：快照按新门控重拼（绕过整包冻结，
     /// 关掉的组立刻消失）、后台重排、页码统计刷新；新打开的组
     /// 立刻补拉（段评回填/热评/作者说各走自己的组）。
-    private func handleInteractionGateChange() {
+    func handleInteractionGateChange() {
+        // 开关变化是新一轮交付：清整包/结算标记，新开的组
+        // 补齐后能写一次快照，不被旧结算挡住。
+        wholeDeliveredChapter = -1
+        deliveryState.snapshotSettledChapter = -1
         curlLayoutPrepareBox.attemptedKey = nil
         layoutExtrasSnapshot = liveLayoutExtrasSnapshot(chapter: index)
         curlReflowRevision += 1
@@ -1587,7 +1591,7 @@ struct ReaderView: View {
     /// 面板未到、401 失败、本就无热评都走这里，卡片不会直接消失。
     /// hot 必须由调用方按当前章的 discussions 传入：prewarm 用的是目标章
     /// 的 discussions，不得用本章 state。滚动/卷页/prewarm/plainOffset 共用。
-    private func shouldShowHot(paragraph: Int, cards: [DpCard], hot: DpComment?) -> Bool {
+    func shouldShowHot(paragraph: Int, cards: [DpCard], hot: DpComment?) -> Bool {
         if hot != nil { return true }
         if cards.isEmpty { return true }
         return cards.allSatisfy {
@@ -1604,7 +1608,7 @@ struct ReaderView: View {
     /// -1 的卡本来就不进版（滚动/卷页/prewarm/plainOffset 四处循环都只走
     /// 0..<段数），这里防的是挂在真实段号（末段）上的那张。
     /// 插图/段级神评图卡不受影响：插图没有绿徽标，神评是红徽标。
-    private func isChapterDiscussionCard(_ card: DpCard) -> Bool {
+    func isChapterDiscussionCard(_ card: DpCard) -> Bool {
         if card.alt.localizedCaseInsensitiveContains("本章讨论") { return true }
         let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
         return DpCardImageStore.shared.isChapterDiscussionCard(namespace: namespace) ?? false
@@ -1613,12 +1617,12 @@ struct ReaderView: View {
     /// 去掉章节级讨论图卡后的段卡片：滚动模式段后图卡/热评卡共用同一口径；
     /// shouldShowHot 也必须传过滤后的卡片，否则只剩章节卡的段会被当成
     /// “有图卡兜底”，本地热评卡出不来。
-    private func visibleCards(for paragraph: Int, from cards: [DpCard]? = nil) -> [DpCard] {
+    func visibleCards(for paragraph: Int, from cards: [DpCard]? = nil) -> [DpCard] {
         let all = cards ?? (cardsByParagraph[paragraph] ?? [])
         return all.filter { !isChapterDiscussionCard($0) }
     }
 
-    private func layoutBodyFingerprint(size: CGSize) -> String {
+    func layoutBodyFingerprint(size: CGSize) -> String {
         // 排版指纹（1.9.91 起）：只覆盖正文与排版参数——正文（内容哈希，
         // applyContent 时算好）、章节、尺寸、主题/背景、字号/行距/字体。
         // 段评标记、卡片、讨论、卡片图一律不进指纹：评论到了正文与分页
@@ -1651,7 +1655,7 @@ struct ReaderView: View {
     }
 
     /// 当前章 Top-3 的讨论完成度：滚动/卷页/空态共用同一口径。
-    private var currentTop3State: Top3DiscussionState {
+    var currentTop3State: Top3DiscussionState {
         Top3DiscussionState(
             complete: discussionsCompleteChapter == index,
             failedParagraphs: discussionsFailedParagraphs
@@ -1660,7 +1664,7 @@ struct ReaderView: View {
 
     /// 本章说 Top-3：拍平全部 discussions（含标题段、纯图片/纯音频/空正文），
     /// 按 agree 倒序取前 3——与 ChapterCommentsSection.items 同一口径。
-    private func top3Items(discussions: [ParagraphDiscussion]) -> [(marker: DpMarker, comment: DpComment)] {
+    func top3Items(discussions: [ParagraphDiscussion]) -> [(marker: DpMarker, comment: DpComment)] {
         // 本章说独立组派生收敛到 bundle 一处，不再另算一份。
         ChapterCommentBundle(chapter: index, discussions: discussions).top3Items
     }
@@ -1670,7 +1674,7 @@ struct ReaderView: View {
     /// 重排，所以 curlLayoutBody 的盒子 key 要加这一份；评论到达不改
     /// 快照，到达本身不触发重算（第 4 条）。头像就绪与否不进指纹——
     /// 头像到了不重排，位图仍用占位头像，下次开章再换（与模板口径一致）。
-    private var layoutExtrasSnapshotFingerprint: String {
+    var layoutExtrasSnapshotFingerprint: String {
         snapshotFingerprint(of: layoutExtrasSnapshot)
     }
 
@@ -1680,7 +1684,7 @@ struct ReaderView: View {
     /// 也会写回快照（refreshLayoutExtrasSnapshotIfChanged），到达本身
     /// 只在指纹变了时触发一次重算（第 6 条）。头像就绪与否不进指纹——
     /// 头像到了不重排，位图仍用占位头像，下次开章再换（与模板口径一致）。
-    private func snapshotFingerprint(of snap: LayoutExtrasSnapshot) -> String {
+    func snapshotFingerprint(of snap: LayoutExtrasSnapshot) -> String {
         let markers = DpMarker.normalized(snap.markers)
             .map { "\($0.paragraph)|\($0.count)" }.joined(separator: ",")
         let cards = DpCard.normalized(snap.cards)
@@ -1701,17 +1705,17 @@ struct ReaderView: View {
         ].joined(separator: ";"))
     }
 
-    private var cardArtFill: Color { hotTemplate.backgroundColor(palette: palette) }
+    var cardArtFill: Color { hotTemplate.backgroundColor(palette: palette) }
 
     /// 卡图缓存 peek（目标2）：只查后台渲染器内存层，命中贴图、
     /// 未命中返回 nil 由占位/后台渲处理；主线程不再 ImageRenderer
     /// 现渲、也不再同步读盘解码 PNG（盘命中由后台 image() 载入内存）。
-    private func cachedArtImage(key: String) -> UIImage? {
+    func cachedArtImage(key: String) -> UIImage? {
         ReaderCardBitmapRenderer.memoryCachedImage(
             key: key, scale: UIScreen.main.scale)
     }
 
-    private func artKey(_ fields: [String], width: CGFloat) -> String {
+    func artKey(_ fields: [String], width: CGFloat) -> String {
         var parts: [String] = fields
         parts.append(String(Int((width * 100).rounded())))
         parts.append(theme.rawValue)
@@ -1727,14 +1731,13 @@ struct ReaderView: View {
         // 四期 CSS：卡位图含颜色+几何指纹，改 CSS 必重渲不串色。
         parts.append(cssResolved.colorFingerprint)
         parts.append(cssResolved.geometryFingerprint)
-        // artv10：卡图视觉对齐旧 SwiftUI 版（continuous 圆角、
-        // 三点几何、用户名换行计高、标题行截断），旧 artv9
+        // artv11：用户名弹性截断、三点脉冲动图、胶囊 continuous，旧 artv10
         // 位图高度/像素与新 spec 可能差几 pt，升版失效旧图，
         // 占位同高换真图不改页数。
-        return "artv10|" + ReaderArtIdentity.hash(parts)
+        return "artv11|" + ReaderArtIdentity.hash(parts)
     }
 
-    private func avatarToken(for comment: DpComment) -> String {
+    func avatarToken(for comment: DpComment) -> String {
         guard let provider, !comment.avatar.isEmpty,
               let url = provider.mediaURL(comment.avatar) else { return "none" }
         return AvatarImageStore.shared.image(for: url) == nil
@@ -1744,7 +1747,7 @@ struct ReaderView: View {
 
     /// 卡片原图就绪状态：images 是调用方传入的已就绪原图集（快照或
     /// 预热数据），不是 live 态——排版只认这一份。
-    private func cardImageToken(_ card: DpCard, images: [String: UIImage]) -> String {
+    func cardImageToken(_ card: DpCard, images: [String: UIImage]) -> String {
         let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
         if images[card.src] != nil { return "ready:\(namespace)" }
         if failedDpCardNamespaces.contains(namespace) { return "failed:\(namespace)" }
@@ -1753,13 +1756,13 @@ struct ReaderView: View {
 
     // MARK: 卡图 key/spec 共用（后台渲与 cacheOnly 贴图同一口径）
 
-    private func godArtKey(_ comment: DpComment, width: CGFloat) -> String {
+    func godArtKey(_ comment: DpComment, width: CGFloat) -> String {
         artKey([
             ReaderArtIdentity.comment(comment, avatarToken: avatarToken(for: comment))
         ], width: width)
     }
 
-    private func godCardJob(
+    func godCardJob(
         _ comment: DpComment, width: CGFloat
     ) -> (key: String, job: ReaderCardBitmapRenderer.Job) {
         (godArtKey(comment, width: width),
@@ -1770,7 +1773,7 @@ struct ReaderView: View {
             template: hotTemplate)))
     }
 
-    private func inlineArtKey(
+    func inlineArtKey(
         _ cards: [DpCard], width: CGFloat, images: [String: UIImage]
     ) -> String {
         artKey(
@@ -1782,7 +1785,7 @@ struct ReaderView: View {
         )
     }
 
-    private func inlineCardJob(
+    func inlineCardJob(
         _ cards: [DpCard], width: CGFloat, images: [String: UIImage]
     ) -> (key: String, job: ReaderCardBitmapRenderer.Job)? {
         let normalized = DpCard.normalized(cards)
@@ -1797,7 +1800,7 @@ struct ReaderView: View {
 
     /// Top-3 内容签名：id + 点赞数 + 内容前缀，三者任一变了卡片图都必须重渲、
     /// 分页必须失效；只拼 hot.id 会漏掉第 2、3 名的 agree 变化。
-    private func top3Signature(discussions: [ParagraphDiscussion]) -> String {
+    func top3Signature(discussions: [ParagraphDiscussion]) -> String {
         ReaderArtIdentity.hash(top3Items(discussions: discussions).map {
             "\($0.marker.paragraph)|" + ReaderArtIdentity.comment(
                 $0.comment, avatarToken: avatarToken(for: $0.comment)
@@ -1805,7 +1808,7 @@ struct ReaderView: View {
         })
     }
 
-    private func top3ArtKey(
+    func top3ArtKey(
         discussions: [ParagraphDiscussion], markers: [DpMarker],
         width: CGFloat, chapter: Int, state: Top3DiscussionState
     ) -> String {
@@ -1817,7 +1820,7 @@ struct ReaderView: View {
         ], width: width)
     }
 
-    private func top3CardJob(
+    func top3CardJob(
         discussions: [ParagraphDiscussion], markers: [DpMarker],
         width: CGFloat, chapter: Int, state: Top3DiscussionState
     ) -> (key: String, job: ReaderCardBitmapRenderer.Job)? {
@@ -1838,7 +1841,7 @@ struct ReaderView: View {
     }
 
     /// cacheOnly 贴图：只查内存，未命中 nil（占位/后台渲另走）。
-    private func inlineDpCardImage(_ cards: [DpCard], width: CGFloat, images: [String: UIImage]) -> UIImage? {
+    func inlineDpCardImage(_ cards: [DpCard], width: CGFloat, images: [String: UIImage]) -> UIImage? {
         let normalized = DpCard.normalized(cards)
         guard width > 0, !normalized.isEmpty,
               normalized.allSatisfy({ images[$0.src] != nil }) else { return nil }
@@ -1846,7 +1849,7 @@ struct ReaderView: View {
             key: inlineArtKey(normalized, width: width, images: images))
     }
 
-    private func godCommentImage(_ comment: DpComment, width: CGFloat) -> UIImage? {
+    func godCommentImage(_ comment: DpComment, width: CGFloat) -> UIImage? {
         guard width > 0 else { return nil }
         return cachedArtImage(key: godArtKey(comment, width: width))
     }
@@ -1855,7 +1858,7 @@ struct ReaderView: View {
     /// 传入——当前章用快照的 top3State，预热用目标章的
     /// discussionState，不得用本章 state 猜目标章。空态进 artKey，
     /// 状态变了位图必重渲，不会复用旧的空态图。
-    private func top3CommentsImage(discussions: [ParagraphDiscussion], markers: [DpMarker], width: CGFloat, chapter: Int, state: Top3DiscussionState) -> UIImage? {
+    func top3CommentsImage(discussions: [ParagraphDiscussion], markers: [DpMarker], width: CGFloat, chapter: Int, state: Top3DiscussionState) -> UIImage? {
         guard width > 0, !markers.isEmpty else { return nil }
         return cachedArtImage(key: top3ArtKey(
             discussions: discussions, markers: markers, width: width,
@@ -1865,7 +1868,7 @@ struct ReaderView: View {
     /// 占位卡图：与 spec 同宽同高（measuredHeight），只填卡底色；
     /// scale=1 省内存，附件 bounds 按 point 尺寸算、与真图同高，
     /// 图到后同高替换不改页数。cardsPending 标记防占位版落盘分页。
-    private func placeholderCardImage(width: CGFloat, height: CGFloat) -> UIImage? {
+    func placeholderCardImage(width: CGFloat, height: CGFloat) -> UIImage? {
         guard width > 0, height > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -1879,7 +1882,7 @@ struct ReaderView: View {
         }
     }
 
-    private func cachedAvatarImage(for comment: DpComment) -> UIImage? {
+    func cachedAvatarImage(for comment: DpComment) -> UIImage? {
         guard let provider, !comment.avatar.isEmpty,
               let url = provider.mediaURL(comment.avatar) else { return nil }
         return AvatarImageStore.shared.image(for: url)
@@ -1899,7 +1902,7 @@ struct ReaderView: View {
     /// placeholderCardImages 同高占位进流（图到后同高替换）。
     /// 作者说不进卷页分页（现有分页无作者说卡位）：数据进 bundle
     /// 种子 + 滚动显示，卷页不占位、不造假卡。
-    private func buildChapterLayoutBody(
+    func buildChapterLayoutBody(
         paragraphs: [String],
         title: String,
         markers: [DpMarker],
@@ -2031,7 +2034,7 @@ struct ReaderView: View {
     /// 进流先排版，图到后触发一次同高替换刷新（不改页数）；
     /// 邻章备包/预排本就在后台，等后台渲齐再拼装，邻章包
     /// 不带空白占位卡。选卡口径与拼装完全一致。
-    private func buildChapterLayoutBodyAsync(
+    func buildChapterLayoutBodyAsync(
         paragraphs: [String],
         title: String,
         markers: [DpMarker],
@@ -2115,7 +2118,7 @@ struct ReaderView: View {
     /// 渲完（或失败收尾）只触发一次；至少一张真图进内存才
     /// 刷新，全失败不连环重排（下次进章/材料变化再试）。
     /// 排版任务在途时登记 pending，收尾钩子补触发。
-    private func scheduleCardArtRefresh(
+    func scheduleCardArtRefresh(
         chapter: Int,
         missing: [(paragraph: Int, key: String,
                    job: ReaderCardBitmapRenderer.Job)],
@@ -2161,7 +2164,7 @@ struct ReaderView: View {
     /// 四组门控后的排版输入（预热/邻章包共用）：气泡组关 markers/
     /// cards 清空，神评组关 discussions 清空，本章说组关 top3 输入
     /// 清空；各组互不连带（关气泡 Top-3 仍可派生）。
-    private func gatedLayoutInputs(
+    func gatedLayoutInputs(
         markers: [DpMarker], cards: [DpCard],
         discussions: [ParagraphDiscussion]
     ) -> (markers: [DpMarker], cards: [DpCard], discussions: [ParagraphDiscussion], top3Markers: [DpMarker], top3Discussions: [ParagraphDiscussion]) {
@@ -2179,7 +2182,7 @@ struct ReaderView: View {
     /// 排一次版（PF-02）、预热才能命中。
     /// top3Paragraph 是 Top-3 CARD 标记的段号（= 该章段数，恒越界）：
     /// 正式排版传当前章段数，预热传目标章段数，不能混用。
-    private func configWithCards(_ config: CurlPageConfig, cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, top3Paragraph: Int) -> CurlPageConfig {
+    func configWithCards(_ config: CurlPageConfig, cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, top3Paragraph: Int) -> CurlPageConfig {
         var config = config
         config.inlineCardImages = cardImages
         config.inlineCardWidth = cardWidth
@@ -2192,7 +2195,7 @@ struct ReaderView: View {
     /// 卷页尺寸上报（分页器 onSizeChange 与占位页 GeometryReader
     /// 共用）：尺寸变了按页首锚点重定位、清准备尝试标记、补预热
     /// 暂存章，并触发后台准备当前章排版。
-    private func updateCurlViewSize(_ size: CGSize) {
+    func updateCurlViewSize(_ size: CGSize) {
         guard size.width > 1, size.height > 1 else { return }
         if abs(size.width - curlViewSize.width) > 1 || abs(size.height - curlViewSize.height) > 1 {
             curlViewSize = size
@@ -2202,15 +2205,33 @@ struct ReaderView: View {
             curlReflowRevision += 1
             curlLayoutPrepareBox.attemptedKey = nil
             // PF-01：尺寸到达后补预热之前因尺寸未知而暂存的章节。
-            replayPendingPrewarms()
+            replayPrewarmsFromCache()
             scheduleCurlLayoutPrepare()
         }
     }
 
     /// 首开/无旧 layout 时的占位页：只量尺寸上报，等尺寸 + 后台
     /// 算完再换真页，不同步兜底分页（孤岛口径）。
-    private var curlLayoutPlaceholder: some View {
-        ThreeDotPulse(tint: palette.text.opacity(0.5), size: loadingSize, speed: loadingSpeed, style: loadingStyle)
+    var curlLayoutPlaceholder: some View {
+        // 等待交付期中间占位由 body 的 deliveryState.waiting
+        // 统一出（三点+章名+状态），这里只量尺寸不双份三点；
+        // 交付后排版准备期同样给中间三点+章名+状态。
+        Group {
+            if deliveryState.waiting == nil {
+                ReaderDeliveryPlaceholderView(
+                    title: chapterTitle,
+                    status: "正在排版…",
+                    tint: palette.text.opacity(0.5),
+                    textColor: palette.text,
+                    secondaryColor: palette.secondaryText,
+                    loadingSize: loadingSize,
+                    loadingSpeed: loadingSpeed,
+                    loadingStyle: loadingStyle
+                )
+            } else {
+                Color.clear
+            }
+        }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
                 GeometryReader { geometry in
@@ -2223,7 +2244,7 @@ struct ReaderView: View {
             )
     }
 
-    private var curlPager: some View {
+    var curlPager: some View {
         // 阶段2 body 只读（孤岛口径）：只 peek 已拼 body + 内存
         // layout，未命中用旧 layout 占位并触发后台准备，绝不在
         // body 同步拼全文/渲卡/分页。首开尺寸未知/无旧 layout
@@ -2257,7 +2278,7 @@ struct ReaderView: View {
             .map { "\($0.chapterIndex):\($0.pages.count):\($0.isPlaceholder ? "ph" : $0.revision)" }
             .joined(separator: ",") + "|\(flowBundleRevision)"
         // displayPages 恒等于 layout.pages：页数只由排版快照与排版参数决定，
-        // 评论到达后快照防抖写回、指纹变了才重排一次。
+        // 评论组结算后快照一次写回、指纹变了才重排一次。
         let displayPages = layout?.pages ?? []
         return Group {
             if let layout, !displayPages.isEmpty {
@@ -2490,7 +2511,7 @@ struct ReaderView: View {
         .ignoresSafeArea()
     }
 
-    private func loadDpCardImages() {
+    func loadDpCardImages() {
         // 段评组关：图卡不拉不显示（已下到的图留缓存，重开即用）。
         guard interactionMarkers else { return }
         let cards = DpCard.normalized(dpCards)
@@ -2543,14 +2564,14 @@ struct ReaderView: View {
             failedDpCardNamespaces = failed
             if !filled.isEmpty {
                 dpCardImages.merge(filled) { _, new in new }
-                // 1.9.135：卡片图到了也写回排版快照（防抖合并），冷章首访
-                // 本章就能出图卡，不等下一访。
-                scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
             }
+            // 卡图结算（到齐或失败留空）触发快照结算判定，
+            // 全失败也不悬着不写。
+            scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
         }
     }
 
-    private func loadDpCardImage(_ card: DpCard) async -> UIImage? {
+    func loadDpCardImage(_ card: DpCard) async -> UIImage? {
         await DpCardImageLoader.load(
             card: card, provider: provider,
             reference: UIColor(palette.hotCardFill),
@@ -2559,7 +2580,7 @@ struct ReaderView: View {
     }
 
 
-    private func prefetchHotAvatars() {
+    func prefetchHotAvatars() {
         guard let provider, interactionHot || interactionChapter else { return }
         var comments: [DpComment] = []
         if interactionHot {
@@ -2581,7 +2602,7 @@ struct ReaderView: View {
         }
     }
 
-    private func syncCurlPage(_ pages: [CurlPage]) {
+    func syncCurlPage(_ pages: [CurlPage]) {
         guard lastCurlChapter != index, !pages.isEmpty else { return }
         lastCurlChapter = index
         // curlTargetOffset 与 page.start 同为 body 坐标（CARD 标记都已计入），直接比对。
@@ -2607,7 +2628,7 @@ struct ReaderView: View {
     }
 
     // 正文段落子视图拆分（防 content 大表达式类型检查超时）。
-    @ViewBuilder private func justifiedParagraph(offset: Int, paragraph: String, markerCount: Int) -> some View {
+    @ViewBuilder func justifiedParagraph(offset: Int, paragraph: String, markerCount: Int) -> some View {
             JustifiedParagraphView(
                 text: indented(paragraph),
                 fontName: fontName,
@@ -2631,7 +2652,7 @@ struct ReaderView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private func paragraphBubble(offset: Int, paragraph: String, marker: DpMarker) -> some View {
+    @ViewBuilder func paragraphBubble(offset: Int, paragraph: String, marker: DpMarker) -> some View {
                 Button {
                     lastDPTap = Date()
                     dpPanelQuote = paragraph
@@ -2656,7 +2677,7 @@ struct ReaderView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
-    @ViewBuilder private func hotCommentCard(offset: Int, discussion: ParagraphDiscussion, hot: DpComment) -> some View {
+    @ViewBuilder func hotCommentCard(offset: Int, discussion: ParagraphDiscussion, hot: DpComment) -> some View {
                 GodCommentCard(comment: hot, theme: theme, tint: glassTint, palette: palette, template: hotTemplate, css: cssResolved, cssDark: cssDark, provider: provider) {
                     openDpPanel(discussion.marker)
                 }
@@ -2670,7 +2691,7 @@ struct ReaderView: View {
 
     // MARK: - 正文
 
-    private var content: some View {
+    var content: some View {
         // PF-36：段评查表每轮只建一次（复用 PF-07 的字典），滚动行里不再每段
         // first(where:)/filter 线性扫。
         // 显示层门控（滚动）：关组不显示——气泡/图卡认 markers 组，
@@ -2770,12 +2791,12 @@ struct ReaderView: View {
                             }
                         }
                     }
-                    if interactionAuthor, chapterInteractionChapter == index,
-                       let authorNote = chapterInteractionResult.authorNote,
+                    if interactionAuthor,
+                       let authorNote = storedAuthorResult(chapter: index)?.authorNote,
                        !authorNote.isEmpty {
                         AuthorNoteSection(
                             note: authorNote,
-                            comments: chapterInteractionResult.authorNoteComments?.comments ?? [],
+                            comments: storedAuthorResult(chapter: index)?.authorNoteComments?.comments ?? [],
                             theme: theme, palette: palette,
                             mediaURL: { provider?.mediaURL($0) }
                         )
@@ -2923,23 +2944,23 @@ struct ReaderView: View {
     // MARK: - 二期 无缝接章·滚动
 
     /// 无缝滚动流生效条件：开关开 + 滚动模式（二期）。
-    private var seamlessActive: Bool {
+    var seamlessActive: Bool {
         seamlessReading && turnMode == "scroll"
     }
 
     /// 三期 分页真页流生效条件：开关开 + 分页类模式（curl/slide/
     /// cover/fold/vertical/ripple/fade/none 全覆盖）；关 seamless
     /// 回退旧边界挂起换章。
-    private var pagedSeamlessActive: Bool {
+    var pagedSeamlessActive: Bool {
         seamlessReading && turnMode != "scroll"
     }
 
     /// 邻章材料驻留条件（三期泛化）：滚动流与分页页流共用同一份
     /// sections 材料（正文+段评+热评+本章说种子），模式切换不重拉。
-    private var seamlessMaterialActive: Bool { seamlessReading }
+    var seamlessMaterialActive: Bool { seamlessReading }
 
     /// 当前章 live 态拼成的 section（渲染覆盖快照，评论回填实时可见）。
-    private var liveSection: ReaderSection {
+    var liveSection: ReaderSection {
         ReaderSection(
             chapterIndex: index,
             title: chapterTitle,
@@ -2950,17 +2971,15 @@ struct ReaderView: View {
             discussionsComplete: discussionsCompleteChapter == index,
             failedParagraphs: discussionsFailedParagraphs,
             authorNote: interactionAuthor
-                && chapterInteractionChapter == index
-                ? chapterInteractionResult.authorNote : nil,
+                ? storedAuthorResult(chapter: index)?.authorNote : nil,
             authorNoteComments: interactionAuthor
-                && chapterInteractionChapter == index
-                ? (chapterInteractionResult.authorNoteComments?.comments ?? [])
+                ? (storedAuthorResult(chapter: index)?.authorNoteComments?.comments ?? [])
                 : [],
             state: .ready
         )
     }
 
-    private var sectionStyle: ReaderSectionStyle {
+    var sectionStyle: ReaderSectionStyle {
         ReaderSectionStyle(
             fontName: fontName, fontSize: fontSize, lineHeight: lineHeight,
             letterSpacing: letterSpacing, textAlignment: textAlignment,
@@ -2974,7 +2993,7 @@ struct ReaderView: View {
     /// 以当前章为中心重建驻留窗口（上屏/跳章/开关切换时）。
     /// 1.9.168 邻章常驻：窗口内已备齐的邻章材料与装配任务保留，
     /// 只取消窗口外任务、淘汰超窗 section，不再整窗推倒重建。
-    private func resetSeamlessSections() {
+    func resetSeamlessSections() {
         sectionOffsetsBox.values = [:]
         pendingPrependAnchor = nil
         pendingPrependOffset = nil
@@ -3000,7 +3019,7 @@ struct ReaderView: View {
 
     /// 卸载上方 section 前钉住锚点，布局后由 handleSectionOffsets
     /// 同量补偿 scrollPosition，视口不跳（与 prepend 共用机制）。
-    private func armScrollCompensation() {
+    func armScrollCompensation() {
         // 分页页流没有滚动补偿概念，晋升/淘汰不钉锚点。
         guard seamlessActive, pendingPrependAnchor == nil else { return }
         let anchor = ChapterAnchor(chapter: index, paragraph: topParagraph)
@@ -3011,7 +3030,7 @@ struct ReaderView: View {
 
     /// 补齐相邻章：下一章恒预接；上一章 keepRead 开或分页页流时恒备
     /// （1.9.168 回翻高频，上一章现成页面常驻、切章只换页面）。
-    private func ensureNeighborSections() {
+    func ensureNeighborSections() {
         guard seamlessMaterialActive else { return }
         if index + 1 < chapters.count {
             loadSectionIfNeeded(chapter: index + 1)
@@ -3039,22 +3058,17 @@ struct ReaderView: View {
 
     /// 邻章材料是否未齐：markers 未知空、或热评未覆盖全部段。
     /// 真无段评（settled）与关掉的组不算未齐。
-    private func sectionMaterialIncomplete(_ section: ReaderSection) -> Bool {
+    func sectionMaterialIncomplete(_ section: ReaderSection) -> Bool {
         guard localFileBook == nil else { return false }
-        if needsMarkers, section.markers.isEmpty,
-           !markersSettledChapters.contains(section.chapterIndex) {
-            return true
-        }
-        if needsDiscussions, !section.markers.isEmpty,
-           !(section.discussionsComplete
-             && hotCoverageComplete(markers: section.markers,
-                                    discussions: section.discussions)) {
-            return true
-        }
-        return false
+        // 完整性一处表达：与交付/晋升同一 bundle 判定。
+        return !completeness(
+            chapter: section.chapterIndex, markers: section.markers,
+            discussions: section.discussions,
+            completeFlag: section.discussionsComplete
+        ).all
     }
 
-    private func loadSectionIfNeeded(chapter: Int, force: Bool = false) {
+    func loadSectionIfNeeded(chapter: Int, force: Bool = false) {
         guard seamlessMaterialActive, chapters.indices.contains(chapter), chapter != index else { return }
         if let existing = sections.first(where: { $0.chapterIndex == chapter }) {
             if existing.state == .ready {
@@ -3095,7 +3109,7 @@ struct ReaderView: View {
 
     /// 邻章材料装配任务（首装与未齐补拉共用）：完成 upsert 材料
     /// 并后台重备排版包；期间已晋升为当前章则转差集补拉上屏。
-    private func startSectionMaterialTask(chapter: Int, title: String) {
+    func startSectionMaterialTask(chapter: Int, title: String) {
         sectionTasks[chapter]?.cancel()
         let generation = sectionGeneration
         let bookUrl = book.bookUrl
@@ -3165,7 +3179,7 @@ struct ReaderView: View {
     /// 邻章材料装配：正文先查缓存（ChapterPack/旧缓存同口径）再拉取，
     /// 评论先用数据包种子、缺了后台补段评+热评批量；失败降级为
     /// failed 占位可重试，绝不阻塞当前章阅读。
-    private func fetchSectionMaterial(chapter: Int, title: String) async -> ReaderSection {
+    func fetchSectionMaterial(chapter: Int, title: String) async -> ReaderSection {
         guard let provider else {
             return ReaderSection(chapterIndex: chapter, title: title,
                                  state: .failed("本章加载失败，请重试"))
@@ -3259,9 +3273,17 @@ struct ReaderView: View {
              && hotCoverageComplete(markers: section.markers,
                                     discussions: section.discussions)),
            localFileBook == nil {
-            let hot = await fetchHotData(
+            var hot = await fetchHotData(
                 markers: section.markers, chapter: chapter,
                 provider: provider, bookUrl: book.bookUrl, priority: .preload)
+            if !hot.complete {
+                // 种子未齐不靠后台复核拖到晋升后：邻章装配期
+                // 直拉差集备齐，失败段留空记失败。
+                hot = await fetchHotDirect(
+                    markers: section.markers, chapter: chapter,
+                    provider: provider, bookUrl: book.bookUrl,
+                    priority: .preload)
+            }
             if !hot.discussions.isEmpty || hot.complete {
                 // 只增不减合并种子，空结果不覆盖已有讨论。
                 let fresh = Set(hot.discussions.map { $0.marker.paragraph })
@@ -3285,13 +3307,17 @@ struct ReaderView: View {
             section.authorNoteComments =
                 cachedAuthor.authorNoteComments?.comments ?? []
         }
+        // 邻章材料进 bundle 单一真相，晋升/交付种子同读一份。
+        if section.state == .ready {
+            storeCommentBundle(section.bundle)
+        }
         return section
     }
 
     /// 滚进邻章时晋升为当前章：旧章 live 态先落快照，新章材料直接
     /// 上 live 态（不走 loadChapter、不重载、不清评论），随后单路回填
     /// 补齐评论、预加载补位、进度按复合锚点结算（格式不变）。
-    private func promoteSection(chapter: Int, paragraph: Int) {
+    func promoteSection(chapter: Int, paragraph: Int) {
         guard chapter != index,
               let section = sections.first(where: { $0.chapterIndex == chapter }),
               section.state == .ready else { return }
@@ -3304,17 +3330,15 @@ struct ReaderView: View {
         dpCards = interactionMarkers ? section.cards : []
         discussions = needsDiscussions ? section.discussions : []
         if section.authorNote != nil || !section.authorNoteComments.isEmpty {
-            chapterInteractionChapter = chapter
-            chapterInteractionResult = ChapterInteractionResult(
-                authorNote: section.authorNote,
-                authorNoteComments: section.authorNoteComments.isEmpty
-                    ? nil
-                    : ChapterCommentsPage(comments: section.authorNoteComments))
-            storeAuthorResult(chapterInteractionResult, chapter: chapter)
-        } else if let authorResult = storedAuthorResult(chapter: chapter) {
-            chapterInteractionChapter = chapter
-            chapterInteractionResult = authorResult
+            storeAuthorResult(
+                ChapterInteractionResult(
+                    authorNote: section.authorNote,
+                    authorNoteComments: section.authorNoteComments.isEmpty
+                        ? nil
+                        : ChapterCommentsPage(comments: section.authorNoteComments)),
+                chapter: chapter)
         }
+        storeCommentBundle(section.bundle)
         discussionsCompleteChapter = discussionsGroupComplete(
             chapter: chapter, markers: section.markers,
             discussions: section.discussions,
@@ -3426,8 +3450,8 @@ struct ReaderView: View {
             chapter: chapter, markers: section.markers,
             discussions: section.discussions,
             completeFlag: section.discussionsComplete)
-        snapshotReflowBudgetChapter = chapter
-        snapshotReflowBudgetRemaining = bundleComplete ? 0 : 1
+        deliveryState.snapshotSettledChapter = -1
+        deliveryState.phase = .delivered(chapter: chapter, whole: bundleComplete)
         if bundleComplete {
             wholeDeliveredChapter = chapter
             discussionsFetchedChapter = chapter
@@ -3457,7 +3481,7 @@ struct ReaderView: View {
     /// （loadSectionIfNeeded），body 只读指纹盒现成包。上一章与
     /// 下一章恒入流；没备齐的邻章放一页占位原地等待替换，
     /// 不回退整章 loadChapter（1.9.168 孤岛邻章常驻）。
-    private func flowNeighborChapters(
+    func flowNeighborChapters(
         size: CGSize, placeholderLayout: CurlChapterLayout
     ) -> [CurlFlowChapter] {
         guard pagedSeamlessActive else { return [] }
@@ -3492,7 +3516,7 @@ struct ReaderView: View {
     }
 
     /// 已清洗卡图（内存 live 图优先，缺的读盘清洗图），邻章包与快照共用口径。
-    private func cleanedCardImages(for cards: [DpCard]) -> [String: UIImage] {
+    func cleanedCardImages(for cards: [DpCard]) -> [String: UIImage] {
         var images: [String: UIImage] = [:]
         let reference = UIColor(palette.hotCardFill)
         let accent = UIColor(palette.accent)
@@ -3513,7 +3537,7 @@ struct ReaderView: View {
 
     /// 邻章包指纹：内容（段号+条数、卡 src、热评 id+agree）+
     /// 尺寸/样式/四组开关，任一变了旧包不复用。
-    private func flowChapterBundleFingerprint(section: ReaderSection, size: CGSize) -> String {
+    func flowChapterBundleFingerprint(section: ReaderSection, size: CGSize) -> String {
         let markerKey = DpMarker.normalized(section.markers)
             .map { "\($0.paragraph):\($0.count)" }.joined(separator: ",")
         let cardKey = DpCard.normalized(section.cards)
@@ -3533,7 +3557,7 @@ struct ReaderView: View {
 
     /// 邻章包 peek（body 只读）：指纹命中返回现成包，未命中 nil
     /// 给占位页，绝不在 body 拼全文/渲卡/分页。
-    private func flowChapterBundlePeek(section: ReaderSection, size: CGSize) -> CurlFlowChapter? {
+    func flowChapterBundlePeek(section: ReaderSection, size: CGSize) -> CurlFlowChapter? {
         let fingerprint = flowChapterBundleFingerprint(section: section, size: size)
         guard let cached = flowLayoutBox.bundles[section.chapterIndex],
               cached.fingerprint == fingerprint else { return nil }
@@ -3543,7 +3567,7 @@ struct ReaderView: View {
     /// 触发邻章备包任务（body miss 时登记盒子去重，不写 @State）：
     /// 备包在任务里 async 拼 body/逐卡 yield/layoutOffMain 后台
     /// 分页，备齐 bump flowBundleRevision 换掉占位页。
-    private func scheduleFlowChapterBundlePrepare(section: ReaderSection, size: CGSize) {
+    func scheduleFlowChapterBundlePrepare(section: ReaderSection, size: CGSize) {
         let fingerprint = flowChapterBundleFingerprint(section: section, size: size)
         guard flowLayoutBox.prepareKeys[section.chapterIndex] != fingerprint else { return }
         flowLayoutBox.prepareKeys[section.chapterIndex] = fingerprint
@@ -3561,7 +3585,7 @@ struct ReaderView: View {
     /// 指纹盒供 body peek。作者说不进卷页分页（无卡位），只进
     /// bundle 暂存 + 滚动显示。
     @discardableResult
-    private func prepareFlowChapterBundle(section: ReaderSection, size: CGSize) async -> CurlFlowChapter? {
+    func prepareFlowChapterBundle(section: ReaderSection, size: CGSize) async -> CurlFlowChapter? {
         let fingerprint = flowChapterBundleFingerprint(section: section, size: size)
         if let cached = flowLayoutBox.bundles[section.chapterIndex],
            cached.fingerprint == fingerprint {
@@ -3624,7 +3648,7 @@ struct ReaderView: View {
     /// live 态换材料、评论单路回填、预加载补位、进度复合锚点结算），
     /// 再按落点页结算页码/标题/HUD。窗口随后静默重心到新当前章，
     /// 画面停在同一页不动画、不闪。
-    private func promotePagedChapter(chapter: Int, localPage: Int, paragraph: Int, pageCount: Int = 0, pageStart: Int = 0, atChapterEnd: Bool) {
+    func promotePagedChapter(chapter: Int, localPage: Int, paragraph: Int, pageCount: Int = 0, pageStart: Int = 0, atChapterEnd: Bool) {
         guard pagedSeamlessActive, chapter != index,
               sections.contains(where: { $0.chapterIndex == chapter && $0.state == .ready })
         else { return }
@@ -3661,7 +3685,7 @@ struct ReaderView: View {
 
     /// 无缝流偏移上报（节流合批）：prepend 补偿、顶段锚点结算、
     /// 跨章晋升、接章触发、进度保存。
-    private func handleSectionOffsetsThrottled(_ values: [ChapterAnchor: CGFloat]) {
+    func handleSectionOffsetsThrottled(_ values: [ChapterAnchor: CGFloat]) {
         sectionOffsetsBox.values = values
         let now = Date()
         guard now >= sectionTopThrottleDeadline else {
@@ -3681,7 +3705,7 @@ struct ReaderView: View {
         handleSectionOffsets(values)
     }
 
-    private func handleSectionOffsets(_ values: [ChapterAnchor: CGFloat]) {
+    func handleSectionOffsets(_ values: [ChapterAnchor: CGFloat]) {
         sectionOffsetsBox.values = values
         // prepend 补偿：锚点段被新插入的上一章顶下去多少，滚动同量
         // 下移多少，正在看的段回到原屏内位置；2 秒过期不补偿。
@@ -3736,7 +3760,7 @@ struct ReaderView: View {
         }
     }
 
-    private func openSectionBubble(anchor: ChapterAnchor, marker: DpMarker, quote: String) {
+    func openSectionBubble(anchor: ChapterAnchor, marker: DpMarker, quote: String) {
         lastDPTap = Date()
         // 面板按当前章取数：邻章气泡先晋升该章再开面板，不串章。
         if anchor.chapter != index {
@@ -3746,7 +3770,7 @@ struct ReaderView: View {
         dpPanelTarget = marker
     }
 
-    private func openSectionHot(anchor: ChapterAnchor, marker: DpMarker) {
+    func openSectionHot(anchor: ChapterAnchor, marker: DpMarker) {
         if anchor.chapter != index {
             promoteSection(chapter: anchor.chapter, paragraph: max(0, anchor.paragraph))
         }
@@ -3757,7 +3781,7 @@ struct ReaderView: View {
     /// showBubbles 隐藏气泡按钮，markers 保留供本章说组
     /// （旧口径清 markers 会连带让章末本章说消失）；
     /// 神评/本章说都关才清 discussions。
-    private func gatedSection(_ section: ReaderSection, live: ReaderSection) -> ReaderSection {
+    func gatedSection(_ section: ReaderSection, live: ReaderSection) -> ReaderSection {
         var copy = section.chapterIndex == index ? live : section
         if !interactionMarkers { copy.cards = [] }
         if !interactionHot && !interactionChapter { copy.discussions = [] }
@@ -3770,7 +3794,7 @@ struct ReaderView: View {
 
     /// 无缝流正文：同一 LazyVStack 多 section，大标题进流，
     /// 「下一章 →」按钮删除（流自然接续），关开关回退单章 content。
-    private var seamlessContent: some View {
+    var seamlessContent: some View {
         let style = sectionStyle
         let live = liveSection
         return ScrollViewReader { proxy in
@@ -3922,7 +3946,7 @@ struct ReaderView: View {
         }
     }
 
-    private func pageForwardSeamless(proxy: ScrollViewProxy) {
+    func pageForwardSeamless(proxy: ScrollViewProxy) {
         Haptics.tap()
         let viewport = UIScreen.main.bounds.height
         let candidates = sectionOffsetsBox.values
@@ -3935,7 +3959,7 @@ struct ReaderView: View {
         }
     }
 
-    private func pageBackwardSeamless(proxy: ScrollViewProxy) {
+    func pageBackwardSeamless(proxy: ScrollViewProxy) {
         Haptics.tap()
         let viewport = UIScreen.main.bounds.height
         let candidates = sectionOffsetsBox.values
@@ -3950,7 +3974,7 @@ struct ReaderView: View {
 
     // MARK: - 覆盖控制条
 
-    private var scrollHUDReservedBottom: CGFloat {
+    var scrollHUDReservedBottom: CGFloat {
         guard turnMode == "scroll", showPercentHUD || showPageHUD, !showChrome else { return 0 }
         return 24
     }
@@ -3961,7 +3985,7 @@ struct ReaderView: View {
     /// 有无全系在页码/滚动状态上；重排、同步、开屏初值任一环节页码
     /// 没跟上，标题就时有时无（1.9.93 录屏 f_032/f_036/f_040/f_050/
     /// f_100/f_110）。标题只跟章节走，不跟页码走。
-    private var smallChapterTitleVisible: Bool {
+    var smallChapterTitleVisible: Bool {
         true
     }
 
@@ -3969,7 +3993,7 @@ struct ReaderView: View {
     /// 不跟随新 index；落点确认后由 settleDisplayedTitle() 切到新章。
     /// 触发时 index 仍是旧章，chapterTitle 就是旧章标题，直接钉住即可。
     /// 同时把显示标题先淡出（turnMode == "none" 时跨章是瞬切，无动画可配合，不淡出）。
-    private func beginBoundaryTitleTransition() {
+    func beginBoundaryTitleTransition() {
         displayedChapterTitle = chapterTitle
         guard turnMode != "none" else { return }
         withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 0 }
@@ -3978,7 +4002,7 @@ struct ReaderView: View {
     /// 以实际落点页结算显示标题（问题 2-1）：onPageChanged 在翻页动画完成后
     /// 才调到，此时 index 已是落点章节；章内翻页时标题不变，这行是空操作。
     /// 落点确认后把淡出的标题淡回（问题 2-3）；未淡出时不产生多余动画事务。
-    private func settleDisplayedTitle() {
+    func settleDisplayedTitle() {
         displayedChapterTitle = chapterTitle
         guard displayedTitleOpacity < 1 else { return }
         withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 1 }
@@ -3986,7 +4010,7 @@ struct ReaderView: View {
 
     /// 跨章加载失败/取消（问题 2-1）：显示标题回到跟随当前章节，
     /// 不残留新章标题；若触发时已淡出，一并淡回（问题 2-3）。
-    private func restoreDisplayedTitleAfterCancelledBoundary() {
+    func restoreDisplayedTitleAfterCancelledBoundary() {
         displayedChapterTitle = nil
         guard displayedTitleOpacity < 1 else { return }
         withAnimation(.easeInOut(duration: 0.2)) { displayedTitleOpacity = 1 }
@@ -3995,7 +4019,7 @@ struct ReaderView: View {
     /// 滚动标题收起/展开的双阈值回滞（问题 2-4）：向下越过
     /// -bigTitleReserve - 6 才收起，向上回到 -bigTitleReserve + 6 才展开，
     /// 阈值附近来回晃不再反复横跳。2-5 的恢复期结算也复用它。
-    private func applyTitleScrollHysteresis(y: CGFloat) {
+    func applyTitleScrollHysteresis(y: CGFloat) {
         if titleScrolledOut {
             if y > -bigTitleReserve + 6 { titleScrolledOut = false }
         } else if y < -bigTitleReserve - 6 {
@@ -4006,7 +4030,7 @@ struct ReaderView: View {
     /// 暂缓标题切换（问题 2-5）：恢复/旋转引发的滚动复位期间，标题不跟随
     /// 中间位置反复横跳；0.35s 后按抑制期内最后一次 y 结算一次。
     /// 只暂缓标题，控制条自动收起/展开不受影响。
-    private func suppressTitleSwitch() {
+    func suppressTitleSwitch() {
         titleSwitchSuppressUntil = Date().addingTimeInterval(0.35)
         titleSettleTask?.cancel()
         titleSettleTask = Task {
@@ -4019,7 +4043,7 @@ struct ReaderView: View {
 
     /// 恢复期结束：按抑制期内最后一次滚动位置结算标题（问题 2-5）。
     /// 期间没有收到滚动位置时不做任何事，标题保持原状。
-    private func settleTitleSwitch() {
+    func settleTitleSwitch() {
         guard let y = titleSettlePendingY else { return }
         titleSettlePendingY = nil
         applyTitleScrollHysteresis(y: y)
@@ -4027,18 +4051,18 @@ struct ReaderView: View {
 
     /// 左上角标题行当前是否有标题可显示：大标题优先，其次小章节名 HUD；
     /// 两者都没有时标题行只剩返回箭头。
-    private var chapterTitleRowHasTitle: Bool {
+    var chapterTitleRowHasTitle: Bool {
         bigChapterTitleVisible || (showChapterHUD && smallChapterTitleVisible)
     }
 
     /// 标题行在 body 浮层块里的对齐：有标题时跟随 chapterHUDAlign（与此前标题浮层一致）；
     /// 只有箭头时固定左上（与旧返回按钮一致）。
-    private var chapterTitleRowAlignment: Alignment {
+    var chapterTitleRowAlignment: Alignment {
         chapterTitleRowHasTitle ? hudAlignment(chapterHUDAlign) : .topLeading
     }
 
     /// 浮层标题的留白统一按它算，保证分页预留、滚动占位与实际绘制的标题同高。
-    private var bigTitleLineHeight: CGFloat {
+    var bigTitleLineHeight: CGFloat {
         let size = CGFloat(fontSize * titleScale)
         let font = fontName.isEmpty
             ? UIFont.boldSystemFont(ofSize: size)
@@ -4049,7 +4073,7 @@ struct ReaderView: View {
     /// 大标题预留高度（单点定义）：标题行高 + 浮层上下内边距 4 + 与正文的间隔 6。
     /// 分页预留、滚动占位、滚动收起阈值三处共用，改一处即三处一致；
     /// 以前滚动用行高 + 6、分页用 ceil(行高) + 10，两端差约 4pt（RC-L6）。
-    private var bigTitleReserve: CGFloat {
+    var bigTitleReserve: CGFloat {
         // 五期：标题伪元素图片独占行计入预留（分页/滚动占位同口径，
         // 图片失败占位同高，不改页码）；无图时与旧版一致。
         let imageHeight = titlePseudoImageHeight
@@ -4063,7 +4087,7 @@ struct ReaderView: View {
     /// 的“大标题取消”（当时为修开屏 chapterPage 初值 1 导致大标题
     /// 先闪到非第 1 页上的 d_013 而硬关）；小标题恒显（1.9.95 的做法）
     /// 仍保留，大小切换只跟章节/页码走。
-    private var bigChapterTitleVisible: Bool {
+    var bigChapterTitleVisible: Bool {
         guard !chapterTitle.isEmpty else { return false }
         if turnMode == "scroll" { return !seamlessActive && !titleScrolledOut }
         // 首帧未同步：chapterPage 还是初值 1 / 旧章页码，不按它判断，
@@ -4072,7 +4096,7 @@ struct ReaderView: View {
         return chapterPage == 1
     }
 
-    private func hudAlignment(_ value: String) -> Alignment {
+    func hudAlignment(_ value: String) -> Alignment {
         switch value {
         case "center": return .top
         case "trailing": return .topTrailing
@@ -4080,7 +4104,7 @@ struct ReaderView: View {
         }
     }
 
-    private var pageHUDText: String {
+    var pageHUDText: String {
         if turnMode == "scroll" {
             guard !paragraphs.isEmpty else { return "第 1 段/共 1 段" }
             return "第 \(min(topParagraph + 1, paragraphs.count)) 段/共 \(paragraphs.count) 段"
@@ -4093,7 +4117,7 @@ struct ReaderView: View {
     /// 含段间 "\n"）；顶段段内偏移按 PF-37 口径换算（顶段在视口内的已滚过
     /// 比例 × 段长）。topParagraph 每 100ms 节流刷新，数字滚动时约每秒
     /// 变 10 次，连续感够用，不另起高频状态。
-    private var scrollCharPositionText: String {
+    var scrollCharPositionText: String {
         let total = plainOffset(ofParagraph: paragraphs.count)
         guard total > 0 else { return "0/0" }
         var current = plainOffset(ofParagraph: topParagraph)
@@ -4110,7 +4134,7 @@ struct ReaderView: View {
 
     /// 1.9.95（第 10 条）：本章进度——与 progressFraction 同一套已读字数
     /// 算法（topParagraph 之前各段 UTF-16 长度之和），只去掉全书章数折算。
-    private var chapterProgressFraction: Double {
+    var chapterProgressFraction: Double {
         let chars = cachedTotalChars
         guard chars > 0 else { return 0 }
         var read = 0
@@ -4124,7 +4148,7 @@ struct ReaderView: View {
     /// 成 0%，全程 0% 不动就是这么来的——分数本身一直在动，只是显示截断了。
     /// 1.9.92：<10% 显示两位小数（0.54%），章内翻页时百分比也会动，
     /// 接近模板连续位置感；>=10% 仍显示整数，避免小数点后无意义抖动。
-    private var progressPercentText: String {
+    var progressPercentText: String {
         // 1.9.95（第 10 条）：进度显示模式——book 全书（默认）、chapter 本章；
         // hidden 时返回空串：底栏整段进度隐藏，百分比 HUD 同样不显示数字
         // （HUD 自身的 showPercentHUD 开关仍独立生效）。
@@ -4137,7 +4161,7 @@ struct ReaderView: View {
         return "\(Int(percent))%"
     }
 
-    private func hudBottomAlignment(_ value: String) -> Alignment {
+    func hudBottomAlignment(_ value: String) -> Alignment {
         switch value {
         case "center": return .bottom
         case "trailing": return .bottomTrailing
@@ -4145,7 +4169,7 @@ struct ReaderView: View {
         }
     }
 
-    private var displayedPage: Int {
+    var displayedPage: Int {
         // 1.9.91：卷页模式的页码直接取分页器自身持有的可见页（curlPageIndex），
         // 与屏幕上实际显示的页同一份来源——旧的 chapterPage 由 onPageChanged /
         // syncCurlPage / refreshPageStats 三处钳制写入，与 Coordinator 的
@@ -4170,7 +4194,7 @@ struct ReaderView: View {
     /// 页码统计（阶段2）：只读 cachedLayout 命中直接更新；未命中
     /// 触发后台任务 async 拼 body + layoutOffMain 算完再更新页数，
     /// 不在 applyContent/body 同步分页。期间旧页数占位。
-    private func refreshPageStats() {
+    func refreshPageStats() {
         guard !paragraphs.isEmpty else {
             pageStarts = []
             chapterPageCount = 1
@@ -4231,7 +4255,7 @@ struct ReaderView: View {
     /// 1.9.133 15：线路检测静默用最快线——测完、切线都不弹；只在全部线路
     /// 不可用时弹一次（自动/手动同一条），其余失败只在手动点检测时提示。
     /// manual=true 只影响“接口抛错 / 不支持”两条手动提示，不影响选线。
-    private func refreshSourceLines(manual: Bool = false) async {
+    func refreshSourceLines(manual: Bool = false) async {
         guard let provider, provider.supportsSourceLines else {
             if manual { notice = "本地书源没有线路检测" }
             return
@@ -4271,13 +4295,13 @@ struct ReaderView: View {
         refreshParagraphComments()
     }
 
-    private func lineTitle(_ line: SourceLine) -> String {
+    func lineTitle(_ line: SourceLine) -> String {
         let latency = line.ok ? "\(line.latency)ms" : "超时"
         let mark = line.url == currentLineURL ? " ✓" : ""
         return "\(line.name) · \(latency)\(mark)"
     }
 
-    private func switchLine(_ line: SourceLine) async {
+    func switchLine(_ line: SourceLine) async {
         guard let provider, provider.supportsSourceLines else { return }
         do {
             // 阶段1：手动切线同样不清缓存（同书源只换线路）。
@@ -4294,7 +4318,7 @@ struct ReaderView: View {
     }
 
     /// 本地线路会影响目录/正文的地址解析，切完重新拉一次目录和当前章。
-    private func reloadAfterLocalLineChange() async {
+    func reloadAfterLocalLineChange() async {
         guard let provider, provider.kind == .local else { return }
         cancelPreloadPipeline()
         pendingChapter = nil
@@ -4321,7 +4345,7 @@ struct ReaderView: View {
 
     // MARK: - 行为
 
-    private func handleTap(at point: CGPoint) {
+    func handleTap(at point: CGPoint) {
         // 气泡、热评卡片、「下一章」都是正文里的按钮，和 ScrollView 的同步手势
         // 谁先响应并不确定。延后一小会儿再判断：按钮动作会先设置 lastDPTap，
         // 命中就直接放弃翻页/呼出菜单（气泡命中优先，菜单落位后保留）。
@@ -4343,7 +4367,7 @@ struct ReaderView: View {
     /// 点击区域动作（滚动模式）：prev/next 在分页模式翻页、滚动模式换章
     ///（回翻落上一章最后一页，与手势回翻一致）；menu 呼出/收起控制条；
     /// none 无动作。卷页模式的同名动作在 CurlPagerView Coordinator 里执行。
-    private func performTapAction(_ action: String) {
+    func performTapAction(_ action: String) {
         switch action {
         case "prev":
             if pageMode {
@@ -4366,7 +4390,7 @@ struct ReaderView: View {
 
     /// 上滑退出（菜单落位，默认关）：走 readerOnClose 封面缩回同路径；
     /// 有面板打开/跨章加载中不退，避免退出与 sheet/边界翻页打架。
-    private func exitReaderBySwipeUp() {
+    func exitReaderBySwipeUp() {
         guard !showTOC, !showSettings, !showAppearance, !showDpSheet,
               !showDiscussSheet, !showAllCommentsSheet, dpPanelTarget == nil,
               boundaryLoadTarget == nil else { return }
@@ -4374,16 +4398,16 @@ struct ReaderView: View {
     }
 
     /// 按页翻动：把视口下方最近的段落顶到顶部，约等于翻一页。
-    private func bodyFont(size: Double) -> Font {
+    func bodyFont(size: Double) -> Font {
         fontName.isEmpty ? .system(size: size) : .custom(fontName, size: size)
     }
 
-    private func indented(_ paragraph: String) -> String {
+    func indented(_ paragraph: String) -> String {
         let count = max(0, min(2, Int(firstLineIndent.rounded())))
         return String(repeating: "　", count: count) + paragraph
     }
 
-    private func pageForward() {
+    func pageForward() {
         Haptics.tap()
         let viewport = UIScreen.main.bounds.height
         let candidates = offsetsBox.values
@@ -4396,7 +4420,7 @@ struct ReaderView: View {
         }
     }
 
-    private func pageBackward() {
+    func pageBackward() {
         Haptics.tap()
         let viewport = UIScreen.main.bounds.height
         let candidates = offsetsBox.values
@@ -4413,7 +4437,7 @@ struct ReaderView: View {
     /// 滚动时段落位置偏好的节流入口（PF-36）：offsetsBox 立即写（不参与渲染，
     /// 无 body 求值）；顶段计算与 @State 写入 100ms 合批——窗口内只记最新值，
     /// 窗口结束时补处理一次，避免滚动每帧都触发 body 求值与全章扫描。
-    private func updateTopParagraphThrottled(_ values: [Int: CGFloat]) {
+    func updateTopParagraphThrottled(_ values: [Int: CGFloat]) {
         offsetsBox.values = values
         let now = Date()
         guard now < topParagraphThrottleDeadline else {
@@ -4435,7 +4459,7 @@ struct ReaderView: View {
         }
     }
 
-    private func updateTopParagraph(_ values: [Int: CGFloat], receivedAt: Date = Date()) {
+    func updateTopParagraph(_ values: [Int: CGFloat], receivedAt: Date = Date()) {
         // 段落位置只存进不参与渲染的盒子：每次滚动都写 @State 会让整个正文重新求值
         offsetsBox.values = values
         // PF-37：待恢复分支——布局就绪后一次定位。放在顶段守卫之前：
@@ -4506,7 +4530,7 @@ struct ReaderView: View {
     /// 锚点段顶（当前滚动偏移 + 视口相对位置）+ 段内点数。
     /// 锚点段未布局、段高算不出或锚点过期时返回 false，调用方等下一次
     /// 偏好更新再试；过期时清掉锚点，待恢复分支退回段首定位。
-    private func applyRotationAnchor() -> Bool {
+    func applyRotationAnchor() -> Bool {
         guard let anchor = rotationAnchorParagraph else { return false }
         guard Date().timeIntervalSince(rotationAnchorArmedAt) <= 2 else {
             rotationAnchorParagraph = nil
@@ -4527,7 +4551,7 @@ struct ReaderView: View {
         return true
     }
 
-    private func scheduleSave() {
+    func scheduleSave() {
         saveTask?.cancel()
         saveTask = Task {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
@@ -4541,14 +4565,14 @@ struct ReaderView: View {
     /// 所以还要和本地最后一次保存/接受同步的时间戳取最大。
     /// 注意：updatedAt 是服务端毫秒时间戳，本地时间戳是设备时间；设备时钟
     /// 落后服务端时水位偏低，仍可能跟随一份旧进度（见 CT-B01 的时钟问题）。
-    private var remoteProgressWatermarkMs: Int {
+    var remoteProgressWatermarkMs: Int {
         max(book.durChapterTime, lastLocalSaveAtMs, lastAcceptedAtMs)
     }
 
     /// force = 立即保存（切后台/退出时用）：取消 1.2 秒防抖等待，马上发出去，
     /// 并用后台任务兜底——切后台后系统随时可能挂起进程，裸 Task 的网络保存
     /// 可能没发出去就被中断。普通防抖保存不需要后台任务。
-    private func saveProgress(force: Bool = false) {
+    func saveProgress(force: Bool = false) {
         guard let provider,
               !chapters.isEmpty,
               !paragraphs.isEmpty,
@@ -4587,14 +4611,14 @@ struct ReaderView: View {
         }
     }
 
-    private var windowSafeAreaInsets: UIEdgeInsets {
+    var windowSafeAreaInsets: UIEdgeInsets {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
             .first(where: { $0.isKeyWindow })?.safeAreaInsets ?? .zero
     }
 
-    private var readerBackgroundImage: UIImage? {
+    var readerBackgroundImage: UIImage? {
         if customBackground, let image = customBackgrounds.image {
             return downsampledBackground(image, identity: customBackgrounds.stableKey)
         }
@@ -4608,7 +4632,7 @@ struct ReaderView: View {
 
     /// 背景位图（PF-35）：缓存命中用下采样位图，draw 时直接复用已解码的位图，
     /// 不再每页重新解码/缩放；未命中返回原图保证正确，同时后台预热进缓存。
-    private func downsampledBackground(_ image: UIImage, identity: String) -> UIImage {
+    func downsampledBackground(_ image: UIImage, identity: String) -> UIImage {
         let target = UIScreen.main.bounds.size
         if let cached = ReaderBackgroundBitmapCache.bitmap(for: image, identity: identity, targetPoints: target) {
             return cached
@@ -4619,11 +4643,11 @@ struct ReaderView: View {
 
     /// 后台预热当前背景的下采样位图（PF-35）：出现/切换时即预热，
     /// 后续排版直接取位图；首帧仍用原图，不等解码。
-    private func warmCurrentBackgroundBitmap() {
+    func warmCurrentBackgroundBitmap() {
         _ = readerBackgroundImage
     }
 
-    private var backgroundSampleMode: ReaderBackgroundStore.SampleMode {
+    var backgroundSampleMode: ReaderBackgroundStore.SampleMode {
         if customBackground, customBackgrounds.image != nil { return .aspectFill }
         // 1.9.100：自定义主题没有背景图，恒按纯色走 stretch 分支。
         if customTheme != nil { return .stretch }
@@ -4634,7 +4658,7 @@ struct ReaderView: View {
         return .stretch
     }
 
-    private var paletteSampleKey: String {
+    var paletteSampleKey: String {
         let aspect = UIScreen.main.bounds.width / max(1, UIScreen.main.bounds.height)
         let aspectBucket = Int((aspect * 10).rounded())
         return "palette-v1|\(readerBackgroundKey)|\(backgroundSampleMode.rawValue)|\(aspectBucket)|\(themeRaw)"
@@ -4646,7 +4670,7 @@ struct ReaderView: View {
     /// 1.9.100：自定义主题的底色/字色/明暗走 effective*，标题/热评卡/
     /// 气泡/页脚四色经 make(custom:) 进 palette；自定义背景图在时，
     /// 底色与字色仍按采样走（与成品主题同一口径），四色仍用自定义值。
-    private var palette: ReaderPalette {
+    var palette: ReaderPalette {
         _ = glassTintRevision
         // 1.9.129：夜间模式跟随开时（nightModeActive：app.appearance
         // 夜间档、或跟随系统且系统深色，且 app.nightModeForReader 开），
@@ -4688,7 +4712,7 @@ struct ReaderView: View {
     /// 四期 CSS 颜色覆盖 palette：正文 color/background、标题 color、
     /// 热评 background、本章说 background、气泡 color。只改颜色类，
     /// 几何类走 layoutKey；CSS 为空原样返回。
-    private func applyingCSS(to palette: ReaderPalette) -> ReaderPalette {
+    func applyingCSS(to palette: ReaderPalette) -> ReaderPalette {
         let css = cssResolved
         if css.isEmpty { return palette }
         let context = ReaderCSSContext(
@@ -4719,11 +4743,11 @@ struct ReaderView: View {
             footerText: chapter.swiftUIColor("color") ?? palette.footerText)
     }
 
-    private var readerBackgroundDim: Double {
+    var readerBackgroundDim: Double {
         palette.scrimOpacity
     }
 
-    private var readerBackgroundKey: String {
+    var readerBackgroundKey: String {
         if customBackground, customBackgrounds.image != nil {
             return customBackgrounds.stableKey
         }
@@ -4734,7 +4758,7 @@ struct ReaderView: View {
         return "color-\(theme.rawValue)"
     }
 
-    private var glassTint: Color {
+    var glassTint: Color {
         palette.glassTint
     }
 
@@ -4750,7 +4774,7 @@ struct ReaderView: View {
     /// 注意：这不是纯正文偏移——plainOffset 与 page.start、curlTargetOffset、
     /// curlPageStartOffset 同为 body 坐标；纯正文（进度）换算另走
     /// paragraphIndex(for:) / cachedTotalChars。
-    private func plainOffset(ofParagraph paragraph: Int) -> Int {
+    func plainOffset(ofParagraph paragraph: Int) -> Int {
         let p = max(0, min(paragraph, paragraphs.count))
         guard !paragraphs.isEmpty else { return 0 }
         let config = curlLayoutConfig(title: chapterTitle)
@@ -4776,7 +4800,7 @@ struct ReaderView: View {
 
     /// 旋转/分屏导致阅读区尺寸变化：滚动模式按顶段恢复（分页模式走分页器的
     /// onSizeChange 回调，这里不重复处理，避免两次重定位）。
-    private func onReaderSizeChange(from oldSize: CGSize, to newSize: CGSize) {
+    func onReaderSizeChange(from oldSize: CGSize, to newSize: CGSize) {
         // 1.9.106：先记视口尺寸（两种模式都要，分屏/旋转后点按分区与
         // 翻页快照动画靠它）；再走滚动模式的旋转恢复。
         if newSize.width > 1, newSize.height > 1 { readerViewportSize = newSize }
@@ -4818,7 +4842,7 @@ struct ReaderView: View {
     /// 外观/字号变化后重新分页时，按当前页的真实页首重新定位，而不是沿用旧的页码数字。
     /// 锚点用 onPageChanged / syncCurlPage 记录的页首偏移：旧实现用「当前页首段的段首」，
     /// 页从段落中间开始时段首在上一页，重排恢复必然回翻一页。
-    private func resetCurlAnchorForReflow() {
+    func resetCurlAnchorForReflow() {
         guard turnMode != "scroll" else { return }
         lastCurlChapter = -1
         // 锚点可能来自上一章而过期：超过本章 body 总长时改用滚动顶段定位，
@@ -4831,7 +4855,7 @@ struct ReaderView: View {
 
     /// 外观面板里所有会影响排版的值拼成的 key：打开面板时存快照，
     /// 关闭时比较，没变就说明这次开/关不该触发任何重排。
-    private var appearanceLayoutKey: String {
+    var appearanceLayoutKey: String {
         let numbers = [fontSize, lineHeight, paragraphSpacing, letterSpacing, firstLineIndent,
                        leftPadding, rightPadding, topPadding, bottomPadding, titleScale]
             .map { String(format: "%.3f", $0) }
@@ -4851,7 +4875,7 @@ struct ReaderView: View {
     /// TH-L1：背景（customBackground / 背景图）不影响排版几何，单独比对：
     /// 只有背景变了时只更新快照就返回，不重排——背景视图靠 .id（themeBackground、
     /// curl 分页器）自己换新；排版值变了才走下面的重排。
-    private func applyAppearanceIfChanged() {
+    func applyAppearanceIfChanged() {
         let key = appearanceLayoutKey
         let backgroundKey = readerBackgroundKey
         let layoutChanged = key != appearanceKeySnapshot
@@ -4901,7 +4925,7 @@ struct ReaderView: View {
         }
     }
 
-    private func paragraphIndex(for offset: Int) -> Int {
+    func paragraphIndex(for offset: Int) -> Int {
         guard offset > 0 else { return 0 }
         var accumulated = 0
         for (i, paragraph) in paragraphs.enumerated() {
@@ -4914,7 +4938,7 @@ struct ReaderView: View {
 
     /// PF-05：等进度回包最多 300ms；超时返回 nil，但进度任务继续在后台跑，
     /// 调用方随后用它的回包做静默纠偏。
-    private func raceProgress(_ task: Task<Progress?, Never>) async -> Progress? {
+    func raceProgress(_ task: Task<Progress?, Never>) async -> Progress? {
         await withCheckedContinuation { continuation in
             let gate = ProgressRaceGate()
             Task {
@@ -4931,7 +4955,7 @@ struct ReaderView: View {
     /// 打开时的本地基准进度：书架快照与手机本地快照取较新的那个
     /// （按 updatedAt 比）。手机快照是 saveProgress 双写的那份，服务端
     /// 保存失败/被拒时仍能回到上次那章；服务端更新时再以服务端为准。
-    private func localBaseProgress() -> (index: Int, position: Int, updatedAt: Int) {
+    func localBaseProgress() -> (index: Int, position: Int, updatedAt: Int) {
         let fallback = (
             index: min(max(0, book.durChapterIndex), max(0, chapters.count - 1)),
             position: book.durChapterPos,
@@ -4946,15 +4970,16 @@ struct ReaderView: View {
         )
     }
 
-    private func loadChapters() async {
+    func loadChapters() async {
         guard let provider else { return }
         loading = true
         loadingTarget = nil
         error = nil
-        // 开章绝对上限：目录+进度+正文+评论组共用 5 秒预算，
-        // 从进阅读器起算；缓存目录/正文命中零等待直接上屏，
-        // 冷章超时正文先上、评论后台补。
-        let openDeadline = Date().addingTimeInterval(5)
+        // 开章无时间上限：目录/正文/评论组等各自结算（成功或
+        // 彻底失败），不再 5 秒兜底正文先上后补；缓存目录/
+        // 正文命中零等待直接上屏。等待期中间占位明确。
+        deliveryState.beginWaiting(
+            chapter: -1, title: book.name, status: "正在加载目录…")
         var usedCachedTOC = false
         do {
             // 目录缓存优先（后端与本地书源同口径）：有缓存先开章，
@@ -4964,17 +4989,10 @@ struct ReaderView: View {
                 chapters = cached
                 usedCachedTOC = true
             } else {
-                let remaining = max(0.05, openDeadline.timeIntervalSinceNow)
-                guard let fresh = try await TrueRace.deadline(seconds: remaining, operation: {
-                    try await provider.chapters()
-                }) else {
-                    self.error = "目录加载超时，请重试"
-                    loading = false
-                    return
-                }
-                chapters = fresh
+                chapters = try await provider.chapters()
                 guard !chapters.isEmpty else {
                     self.error = "这本书的目录是空的，书源可能暂时不可用"
+                    deliveryState.finishWaiting(chapter: -1)
                     loading = false
                     return
                 }
@@ -4982,7 +5000,7 @@ struct ReaderView: View {
             }
             var target = min(max(0, startChapter ?? book.durChapterIndex), max(0, chapters.count - 1))
             if startChapter != nil {
-                await loadChapter(target, restorePosition: startPosition ?? 0, restoring: false, deadline: openDeadline)
+                await loadChapter(target, restorePosition: startPosition ?? 0, restoring: false)
             } else {
                 // PF-05：进度与正文并行竞速——进度 300ms 内回包仍按远端进度定位；
                 // 超时则先按本地进度开章，远端进度随后在后台静默纠偏。
@@ -4999,12 +5017,12 @@ struct ReaderView: View {
                     // 打开时先以最新进度为准（另一台设备可能刚读过）
                     lastAcceptedAtMs = latest.updatedAt
                     target = lowestPaced(latest.index, chapters.count)
-                    await loadChapter(target, restorePosition: latest.position, restoring: true, deadline: openDeadline)
+                    await loadChapter(target, restorePosition: latest.position, restoring: true)
                     if latest.index != book.durChapterIndex {
                         showSyncBanner("已跟随最新进度：第 \(target + 1) 章")
                     }
                 } else {
-                    await loadChapter(localTarget, restorePosition: localPosition, restoring: true, deadline: openDeadline)
+                    await loadChapter(localTarget, restorePosition: localPosition, restoring: true)
                     // 进度随后回包：只在位置确实不同、且用户停手 3 秒以上时才静默纠偏。
                     // 跨章用 loadChapter 跳变，同章只改 restoreTarget、不重载正文；
                     // 还要过远程进度水位，避免一份比本地还旧的进度把人拉回去。
@@ -5042,11 +5060,12 @@ struct ReaderView: View {
                 showingCache = true
                 notice = "网络不可用，已使用本地缓存的目录"
                 let base = localBaseProgress()
-                await loadChapter(base.index, restorePosition: base.position, restoring: true, deadline: openDeadline)
+                await loadChapter(base.index, restorePosition: base.position, restoring: true)
                 startPolling()
                 Task { await refreshServerTOCIfNeeded() }
             } else {
                 self.error = error.localizedDescription
+                deliveryState.finishWaiting(chapter: -1)
                 loading = false
             }
         }
@@ -5060,7 +5079,7 @@ struct ReaderView: View {
     /// CT-B05：后台复核目录时用 refreshChapters() 绕过后端缓存，否则书源端目录
     /// 改名/增删章节后，后端永远返回旧缓存，复核等于白做。手动下拉刷新时
     /// announceIfUnchanged 为真，目录无变化也给一句“已是最新”，避免用户以为没反应。
-    private func refreshServerTOCIfNeeded(announceIfUnchanged: Bool = false) async {
+    func refreshServerTOCIfNeeded(announceIfUnchanged: Bool = false) async {
         // 后端与本地书源共用后台目录复核：refreshChapters 本地
         // 默认走 chapters()，采纳规则（前缀保护/小差异重定位）一致。
         guard let provider else { return }
@@ -5119,7 +5138,7 @@ struct ReaderView: View {
 
     /// CT-B05：目录页下拉刷新的入口。后端模式走 refreshServerTOCIfNeeded（带 refresh），
     /// 本地模式本来每次都现拉目录，直接重拉一次即可。
-    private func refreshTOCUserInitiated() async {
+    func refreshTOCUserInitiated() async {
         guard let provider else { return }
         if provider.kind == .server {
             await refreshServerTOCIfNeeded(announceIfUnchanged: true)
@@ -5134,330 +5153,12 @@ struct ReaderView: View {
         notice = "目录已刷新，共 \(fresh.count) 章"
     }
 
-    private func lowestPaced(_ value: Int, _ count: Int) -> Int {
+    func lowestPaced(_ value: Int, _ count: Int) -> Int {
         min(max(0, value), max(0, count - 1))
     }
 
-    /// 网络正文拿不到时的缓存兜底：有缓存就上屏+提示，返回 true；没有缓存
-    /// 返回 false，调用方再报错。密钥占位缓存会清掉并返回 false。
-    private func presentCacheFallback(
-        next: Int,
-        generation: Int,
-        expectedTitle: String,
-        targetBookUrl: String,
-        targetProviderBookUrl: String,
-        startAtEnd: Bool,
-        restorePosition: Int?,
-        restoring: Bool,
-        provider: any ReaderDataProvider,
-        noticeMessage: String,
-        deadline: Date
-    ) async -> Bool {
-        guard localFileBook == nil,
-              let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next, convert: convertMode),
-              cached.title.isEmpty || cached.title == expectedTitle else { return false }
-        guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
-            loading = false
-            return true
-        }
-        Diagnostics.shared.record("CACHE", "第 \(next + 1) 章使用本地缓存")
-        let cachedText = (provider.kind == .local
-            && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
-            ? LocalDpParser.parse(cached.text).text
-            : cached.text
-        if ReaderKeyPrompt.isPrompt(cachedText) {
-            ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)
-            return false
-        }
-        // 缓存回退也直接上屏（定位仍按本次 restorePosition 重算，
-        // 不能沿用旧 restoreTarget，见 RC-L6）。
-        let presented = await presentChapterWithExtras(
-            text: cachedText, next: next, generation: generation,
-            targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
-            startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-            cacheFallback: true, noticeMessage: noticeMessage,
-            textFromCache: true, deadline: deadline
-        )
-        if presented { loadDpCardImages() }
-        return true
-    }
-
-    /// 作者说结果进 bundle 单一真相：按章 bundle 只增不减合并，
-    /// 驻留 section 同步 applyBundle 同一份，不再字典/section
-    /// 各存一份互相对照。空结果也建条目，作「已拉过」标记，
-    /// 防邻章/预加载反复发作者说请求。
-    private func storeAuthorResult(_ result: ChapterInteractionResult, chapter: Int) {
-        var bundle = commentBundlesByChapter[chapter]
-            ?? ChapterCommentBundle(chapter: chapter)
-        if let note = result.authorNote { bundle.authorNote = note }
-        if let comments = result.authorNoteComments?.comments,
-           !comments.isEmpty {
-            bundle.authorNoteComments = comments
-        }
-        commentBundlesByChapter[chapter] = bundle
-        if let sectionIndex = sections.firstIndex(where: {
-            $0.chapterIndex == chapter
-        }) {
-            sections[sectionIndex].applyBundle(bundle)
-        }
-    }
-
-    /// 从 bundle 单一真相读作者说结果；条目存在但作者说为空
-    /// （已拉过、无数据）返回 nil，显示/种子按无作者说处理。
-    private func storedAuthorResult(chapter: Int) -> ChapterInteractionResult? {
-        guard let bundle = commentBundlesByChapter[chapter],
-              bundle.authorNote != nil || !bundle.authorNoteComments.isEmpty
-        else { return nil }
-        return ChapterInteractionResult(
-            authorNote: bundle.authorNote,
-            authorNoteComments: bundle.authorNoteComments.isEmpty
-                ? nil
-                : ChapterCommentsPage(comments: bundle.authorNoteComments))
-    }
-
-    /// 正文先上屏的那一半：状态一次写完、只排一次版。
-    /// 1.9.90 首屏只出正文（卷页与滚动两模式共用）；评论随后由回填与静默刷新
-    /// 接进来并动画展开，不在这里写。
-    private func presentChapterWithExtras(
-        text: String,
-        next: Int,
-        generation: Int,
-        targetBookUrl: String,
-        targetProviderBookUrl: String,
-        startAtEnd: Bool,
-        restorePosition: Int?,
-        restoring: Bool,
-        cacheFallback: Bool,
-        noticeMessage: String? = nil,
-        textFromCache: Bool = false,
-        deadline: Date
-    ) async -> Bool {
-        guard let provider else { return false }
-        guard generation == loadGeneration,
-              targetBookUrl == book.bookUrl,
-              provider.book.bookUrl == targetProviderBookUrl else {
-            loading = false
-            return false
-        }
-        // 交付口径：正文缓存命中零等待同帧上屏，不等评论组/目录
-        // 网络，缺的组后台补齐合并；只有冷章（正文现拉）才走严格
-        // 等待，且从 loadChapter 开章起算绝对 5 秒总上限（含目录/
-        // 正文已耗时间），超时正文先上。种子只同步读盘拼装，
-        // 不再 await 异步读盘拖住上屏帧。
-        let identity = provider.commentCacheIdentity
-        let cachedDP = ReaderCache.loadDP(
-            bookUrl: book.bookUrl, index: next, identity: identity)
-        let cachedDiscussions = ReaderCache.loadDiscussions(
-            bookUrl: book.bookUrl, index: next, identity: identity)
-        let resident = sections.first {
-            $0.chapterIndex == next && $0.state == .ready
-        }
-        // 完整缓存判定按组门控：关掉的组不算未齐，作者说空
-        // 永不算未齐（无接口恒空不占等待）。markers 为空只有
-        // 已 settled 真空才算齐，没拉到的未知空不算齐。
-        // 完整判定按组门控且不要求非空：markers 真空 settled、
-        // discussions 覆盖全部 markers 段（含真空）即齐；未知空
-        // 不算齐。关掉的组、作者说空永不算未齐。
-        let seedMarkersForJudge = DpMarker.normalized(
-            (cachedDP?.markers ?? []) + (resident?.markers ?? []))
-        let seedDiscussionsForJudge = ParagraphDiscussion.normalized(
-            (cachedDiscussions?.discussions ?? []) + (resident?.discussions ?? []))
-        let cacheComplete = localFileBook != nil
-            || discussionsGroupComplete(
-                chapter: next, markers: seedMarkersForJudge,
-                discussions: seedDiscussionsForJudge,
-                completeFlag: (cachedDiscussions?.complete ?? false)
-                    || (resident?.discussionsComplete ?? false))
-        var groupsSettled = cacheComplete
-        var waitedGroups = false
-        // 严格等待只冷章：缓存正文命中直接上屏；冷章也只等到
-        // 绝对上限剩余时间，上限已过不等、正文先上。
-        if commentsWaitAll, !textFromCache, !cacheComplete, needsMarkers,
-           deadline.timeIntervalSinceNow > 0 {
-            waitedGroups = true
-            // 本地书源 markers 依赖正文 raw 解析：正文到手后热评组
-            // 才有入参，此时重发一组（后端组已在并行跑，不重发）。
-            if provider.kind == .local {
-                startChapterInteractionPrefetch(for: next)
-            }
-            groupsSettled = await waitForChapterInteractionGroups(
-                chapter: next, generation: generation, deadline: deadline)
-            guard generation == loadGeneration,
-                  targetBookUrl == book.bookUrl,
-                  provider.book.bookUrl == targetProviderBookUrl else {
-                loading = false
-                return false
-            }
-        }
-        // 上屏前拼整章 bundle 种子：四组材料一次交给 applyContent，
-        // 快照+live 同帧就位，分页只算一次，不再正文先上屏后回填重排。
-        var seed = ChapterCommentBundle(chapter: next)
-        if let cachedDP, !cachedDP.markers.isEmpty {
-            seed.markers = DpMarker.normalized(cachedDP.markers)
-            // 关气泡：cards 不进种子/排版/下载，markers 只作
-            // 热评/本章说最小入参（见 markersOnlyForHotOrChapter）。
-            seed.cards = interactionMarkers && provider.kind == .server
-                ? DpCard.normalized(cachedDP.cards) : []
-        }
-        if seed.markers.isEmpty, waitedGroups,
-           deadline.timeIntervalSinceNow > 0,
-           let task = dpFetchTask, dpFetchChapter == next,
-           let result = (try? await TrueRace.deadline(
-               seconds: min(1, max(0.05, deadline.timeIntervalSinceNow))) {
-               try await task.value
-           }) ?? nil {
-            noteMarkersResult(chapter: next, markers: result.markers)
-            seed.markers = DpMarker.normalized(result.markers)
-            seed.cards = provider.kind == .server
-                ? DpCard.normalized(result.cards) : []
-        }
-        if needsMarkers, seed.markers.isEmpty, !textFromCache,
-           provider.kind == .local, localFileBook == nil,
-           deadline.timeIntervalSinceNow > 0,
-           let result = (try? await TrueRace.deadline(
-               seconds: min(2, max(0.05, deadline.timeIntervalSinceNow))) {
-               try await provider.paragraphComments(index: next, priority: .current)
-           }) ?? nil {
-            noteMarkersResult(chapter: next, markers: result.markers)
-            seed.markers = DpMarker.normalized(result.markers)
-        }
-        if let resident {
-            // 种子与驻留材料并集，只增不减，不互相覆盖丢段。
-            seed.markers = DpMarker.normalized(seed.markers + resident.markers)
-            seed.cards = DpCard.normalized(seed.cards + resident.cards)
-            seed.discussions = ParagraphDiscussion.normalized(
-                seed.discussions + resident.discussions)
-            seed.discussionsComplete = seed.discussionsComplete
-                || resident.discussionsComplete
-            if seed.failedParagraphs.isEmpty {
-                seed.failedParagraphs = resident.failedParagraphs
-            }
-        }
-        let freshDiscussions = ReaderCache.loadDiscussions(
-            bookUrl: book.bookUrl, index: next, identity: identity)
-        if let freshDiscussions, !freshDiscussions.discussions.isEmpty {
-            let fresh = Set(freshDiscussions.discussions.map { $0.marker.paragraph })
-            let kept = seed.discussions.filter { !fresh.contains($0.marker.paragraph) }
-            seed.discussions = ParagraphDiscussion.normalized(
-                kept + freshDiscussions.discussions)
-            seed.discussionsComplete = seed.discussionsComplete
-                || freshDiscussions.complete
-            if seed.failedParagraphs.isEmpty {
-                seed.failedParagraphs = freshDiscussions.failedParagraphs
-            }
-        }
-        // 作者说种子进 bundle：邻章/预加载暂存优先，其次本章
-        // 并行组结果；关 author 不种子。空不算未齐。
-        if interactionAuthor {
-            let authorResult = storedAuthorResult(chapter: next)
-                ?? (chapterInteractionChapter == next ? chapterInteractionResult : nil)
-            seed.authorNote = authorResult?.authorNote
-            seed.authorNoteComments = authorResult?.authorNoteComments?.comments ?? []
-        }
-        pendingBundleSeed = seed
-        // 整包定稿判定：组已齐且（真无段评或热评完整）才冻结快照；
-        // 超时/部分失败允许后台补齐后只重排一次。关掉的组与
-        // 作者说空都不算未齐。
-        // 1.9.171：热评只覆盖部分段不许整包定稿冻结，后段必须补齐。
-        // 整包定稿纳入本章说组：神评/本章说任一组开，discussions
-        // 未覆盖全部段就不定稿冻结，后台补齐后重排一次落末页。
-        // 缓存章零等待上屏时 groupsSettled 只认实际齐判定，
-        // 未齐不定稿、后台补；真空 settled 齐了才定稿。
-        let seedHotComplete = discussionsGroupComplete(
-            chapter: next, markers: seed.markers,
-            discussions: seed.discussions,
-            completeFlag: seed.discussionsComplete)
-        wholeDeliveredChapter = (localFileBook != nil
-            || (groupsSettled && seedHotComplete)) ? next : -1
-        // 重排预算与整包判定同帧定死（applyContent 回填前）：
-        // 整包=0 绝不二次重排；未整包（超时兜底/正文先上/
-        // 缓存未齐）=1，补齐只重排一次。
-        snapshotReflowBudgetChapter = next
-        snapshotReflowBudgetRemaining =
-            wholeDeliveredChapter == next ? 0 : 1
-        let bundleCompleteness = seed.completeness(
-            bubbleOn: interactionMarkers, hotOn: interactionHot,
-            chapterOn: interactionChapter, authorOn: interactionAuthor,
-            markersSettled: markersSettledChapters.contains(next))
-        Diagnostics.shared.record("LOAD",
-            "第\(next + 1)章交付 来源=\(textFromCache ? "缓存零等待" : "冷章等齐") settled=\(groupsSettled) 气泡=\(seed.markers.count)/\(bundleCompleteness.bubble) 热评=\(seed.discussions.count)/\(bundleCompleteness.hot) 本章说Top3=\(seed.top3Items.count)/\(bundleCompleteness.chapter) 作者说=\(seed.authorNoteComments.count)/\(bundleCompleteness.author) 完整=\(seedHotComplete) markers最小化=\(markersOnlyForHotOrChapter)")
-        index = next
-        if boundaryLoadTarget == nil { displayedChapterTitle = chapterTitle }
-        wantsLastPage = startAtEnd && turnMode != "scroll"
-        showingCache = cacheFallback
-        titleScrolledOut = false
-        // 1.9.129：换章复位大标题首帧门控——chapterPage 还是旧章页码，
-        // 首帧不按它判断，等本章 syncCurlPage / onPageChanged 刷新后再定。
-        titlePageSynced = false
-        applyContent(text)
-        // 1.9.90 首屏只出正文：这里不再写段评/热评/卡片图（也不标 discussions
-        // 已定稿，否则回填会早退）；applyContent 已触发回填，评论随后接进来
-        // 并动画展开（见 revealNewCommentsAnimated）。
-        loadedBookUrl = book.bookUrl
-        loadedIndex = next
-        // 二期：无缝滚动以本章为中心重建驻留窗口（目录跳章/底栏换章
-        // 都走这里）；关开关时清窗口回退旧换章行为。
-        resetSeamlessSections()
-        // 正文已上屏就关 loading，落点立刻结算；排版后台准备，
-        // 不 await 分页拖住交付（缓存章空白三点的一段来源）。
-        loading = false
-        let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
-        topParagraph = startAtEnd
-            ? max(0, paragraphs.count - 1)
-            : paragraphIndex(for: offset)
-        if turnMode != "scroll" {
-            // 分页比较的是 plain 系页首：offset 是字符偏移，要先换算成段号
-            // 再取 plain 偏移，否则长章节会偏早整页；章尾仍用 Int.max/4 走 wantsLastPage。
-            curlTargetOffset = startAtEnd ? offset : plainOffset(ofParagraph: paragraphIndex(for: offset))
-            lastCurlChapter = -1
-            // 落末页口径：startAtEnd 用 -1 哨兵（分页器认最后一页，
-            // 本章说页），不再无条件写 0 被 rebuild 落到第一页并
-            // 清掉章末意图；下一章/新章落第一页写 0。
-            curlPageIndex = startAtEnd ? -1 : 0
-            if startAtEnd { chapterPage = max(1, chapterPageCount) }
-        }
-        if startAtEnd {
-            if turnMode == "scroll" {
-                // 1.9.133 13b：回翻落上一章最后一页；有 Top-3 时落本章说
-                // 锚点，否则落末段。开章瞬间评论尚未回填，这里通常走末段，
-                // 评论后到由 fetchChapterComments 补滚一次。
-                restoreTarget = (interactionChapter && !sortedMarkers.isEmpty && !discussions.isEmpty)
-                    ? paragraphs.count // 哨兵：onChange 见 >= count 即 scrollTo("chapter-end")
-                    : max(0, paragraphs.count - 1)
-                endArrivalAt = Date()
-            } else {
-                restoreTarget = nil
-            }
-        } else if offset > 0 {
-            // 先还原到上次位置；如果还在第一段，就保留大章节标题，
-            // 否则开头只剩正文、章节名被滚出屏幕。
-            let paragraph = paragraphIndex(for: offset)
-            restoreTarget = paragraph > 0 ? paragraph : -1
-        } else {
-            // 新章节必须回到顶部（连章节标题一起），否则会停在上一章的滚动位置
-            restoreTarget = -1
-            if !cacheFallback { saveProgress(force: true) }
-        }
-        // target 结算后 bump reflow，分页器 task 必按新锚点重定位；
-        // 排版后台准备，算完 bump reflow 换真页并按 wantsLastPage
-        // 落本章说最后一页。
-        curlReflowRevision += 1
-        scheduleCurlLayoutPrepare()
-        if let noticeMessage { notice = noticeMessage }
-        // 1.9.133 14C：预加载暂缓到上屏 + zoom 动画（约 0.35 秒）结束后再跑，
-        // 别和开场动画抢主线程；0.35 秒后已翻走即丢弃，不追着跑。
-        let preloadedNext = next
-        let presentedGeneration = generation
-        Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled, presentedGeneration == loadGeneration, index == preloadedNext else { return }
-            startPreload(after: preloadedNext)
-        }
-        return true
-    }
-
     /// 评论是否已展开到可见（气泡/卡片按段落逐个淡入的开关）。
-    private func isCommentRevealed(_ paragraph: Int) -> Bool {
+    func isCommentRevealed(_ paragraph: Int) -> Bool {
         // 1.9.167 阶段1：可见性由数据派生，不再由揭示名单决定。
         // 有气泡/热评/本章说数据就可见，动画只做增量淡入；名单清零
         // 或时序错位不再让已排版的卡片变透明消失。
@@ -5479,7 +5180,7 @@ struct ReaderView: View {
     /// 附件，淡入由分页器 Coordinator 做（改附件透明度、不重排），滚动
     /// 模式仍是 SwiftUI 视图透明度/缩放动画。已展开过的不重播；
     /// 换章由 applyContent 清掉状态。
-    private func revealNewCommentsAnimated() {
+    func revealNewCommentsAnimated() {
         let chapter = index
         let bookUrl = book.bookUrl
         commentRevealGeneration += 1
@@ -5536,183 +5237,7 @@ struct ReaderView: View {
         }
     }
 
-    /// deadline：开章绝对上限（目录/正文/评论组共用 5 秒），
-    /// loadChapters 传入含目录耗时；章间切换不传、从本次开章起算。
-    private func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false, ignoringCache: Bool = false, deadline: Date? = nil) async {
-        let deadline = deadline ?? Date().addingTimeInterval(
-            ReaderDeliveryDefaults.coldChapterDeadlineSeconds)
-        guard let provider, !chapters.isEmpty else { return }
-        // 1.9.89 抢占：新请求不等旧请求跑完。旧请求代次作废，在下一个
-        // 有界等待后遇到守卫即收尾，defer 接上最新请求；先清遮罩，不让
-        // 旧章的半透明+转圈继续挂着（回翻无缓存章再切回来也卡住的根因）。
-        guard !loadingChapter else {
-            loadGeneration += 1
-            pendingChapter = ChapterLoadRequest(
-                target: target,
-                restorePosition: restorePosition,
-                restoring: restoring,
-                startAtEnd: startAtEnd,
-                ignoringCache: ignoringCache
-            )
-            return
-        }
-        loadingChapter = true
-        loadGeneration += 1
-        let generation = loadGeneration
-        // PF-27：切章时取消旧章的段评刷新/卡片图后台任务，避免旧任务继续
-        // 占带宽与主线程；段评预取任务由下面的 startDpPrefetch 接管取消+重建。
-        // 1.9.91：延迟重试任务也随切章取消（新章的重试由 applyContent 重置后重排）。
-        dpRefreshTask?.cancel()
-        dpCardImagesTask?.cancel()
-        // 1.9.135：快照刷新防抖任务随切章取消，不写新章。
-        layoutExtrasSnapshotRefreshTask?.cancel()
-        layoutExtrasSnapshotRefreshTask = nil
-        layoutExtrasSnapshotRefreshChapter = -1
-        // 1.9.95：热评 30 秒重试任务也随切章取消（新章的重试由 applyContent 重置后重排）。
-        discussionsRetryTask?.cancel()
-        discussionsRetryTask = nil
-        // 1.9.135：换章让路——正在跑的排版预热作废（prewarmPreparedChapter
-        // 取图回来后见代次变了就不上屏），不让预热分页抢换章的主线程。
-        prewarmGeneration += 1
-        let targetBookUrl = book.bookUrl
-        let targetProviderBookUrl = provider.book.bookUrl
-        defer {
-            loadingChapter = false
-            if let pending = pendingChapter {
-                pendingChapter = nil
-                Task {
-                    await loadChapter(
-                        pending.target,
-                        restorePosition: pending.restorePosition,
-                        restoring: pending.restoring,
-                        startAtEnd: pending.startAtEnd,
-                        ignoringCache: pending.ignoringCache
-                    )
-                }
-            }
-        }
-        let next = lowestPaced(target, chapters.count)
-        // 预加载可取消：目标章不在预加载窗口时取消旧管线，
-        // 不让它与当前章整组交付抢名额；材料已落盘不丢，
-        // 上屏后 startPreload 按新窗口重启。
-        if preloadTask != nil, !preloadTargets.contains(next) {
-            cancelPreloadPipeline()
-        }
-        if next != index {
-            tts.stop()
-            // PF-40：切章后允许新章再次触发章末前预取。
-            nextChapterPrefetchChapter = -1
-        }
-        if !restoring, next != index { pendingChapters += 1 }
-        loading = true
-        loadingTarget = next
-        // PF-03：段评请求与正文并行发出（仅服务端书源；本地书源的段评
-        // 是本地解析、依赖缓存正文，不并行）。
-        // 1.9.94：预取必须在第一个缓存正文检查之前启动——旧位置在第一个
-        // 缓存分支之后，走 presentChapterWithExtras 快路的有缓存章根本没
-        // 预取，段评只能等上屏后现拉，气泡比正文晚约 2 秒（1.9.93 录屏）。
-        startDpPrefetch(for: next)
-        // 四组同发：段评数（上）∥ 热评批量 ∥ 本章说/作者说预留组，
-        // 与正文拉取并行；热评入参先用盘上 markers，没有则等段评数
-        // 到达后立刻批量（仍在正文上屏前/同时跑），失败留空。
-        startChapterInteractionPrefetch(for: next)
-        let expectedTitle = chapters.indices.contains(next) ? chapters[next].title : ""
-        // 1.9.90 秒开只认正文：盘上有正文就直接上屏，不等段评/热评/卡片图；
-        // 评论由回填与静默刷新随后接进来并动画展开。
-        // 没缓存、是密钥占位、或被强制忽略缓存时，继续走下面。
-        if !ignoringCache, localFileBook == nil,
-           let cached = ReaderCache.loadChapter(bookUrl: book.bookUrl, index: next, convert: convertMode),
-           cached.title.isEmpty || cached.title == expectedTitle {
-            guard generation == loadGeneration, targetBookUrl == book.bookUrl else {
-                loading = false
-                return
-            }
-            let cachedText = (provider.kind == .local
-                && (cached.text.hasPrefix("@html:") || cached.text.contains("<")))
-                ? LocalDpParser.parse(cached.text).text
-                : cached.text
-            if ReaderKeyPrompt.isPrompt(cachedText) {
-                // 旧缓存里是密钥占位：删掉这一章，继续走网络重试。
-                ReaderCache.clearChapter(bookUrl: book.bookUrl, index: next, identity: provider.commentCacheIdentity)
-            } else {
-                // 正文缓存命中零等待同帧上屏：不等评论组，缺的
-                // 后台补齐合并（applyContent 回填链）。
-                let presented = await presentChapterWithExtras(
-                    text: cachedText, next: next, generation: generation,
-                    targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
-                    startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-                    cacheFallback: false, textFromCache: true, deadline: deadline
-                )
-                if presented {
-                    loadDpCardImages()
-                    refreshChapterTextSilentlyIfStale(chapter: next, provider: provider, bookUrl: book.bookUrl)
-                }
-                return
-            }
-        }
-        // 冷章正文拉取只用总上限剩余时间：到手后评论组也只等到
-        // 上限，超时正文先上；正文超时/失败用缓存兜底，没有就
-        // 报错+重试，任何路径都不许一直空白转圈。
-        switch await fetchContentWithTimeout(
-            index: next, convert: convertMode.isEmpty ? nil : convertMode,
-            provider: provider,
-            seconds: max(0.05, deadline.timeIntervalSinceNow)) {
-        case .success(let text):
-            guard generation == loadGeneration,
-                  targetBookUrl == book.bookUrl,
-                  provider.book.bookUrl == targetProviderBookUrl else {
-                loading = false
-                return
-            }
-            if ReaderKeyPrompt.isPrompt(text) {
-                loading = false
-                self.error = "这个书源需要密钥，请到书源管理填写后再阅读"
-                notice = self.error
-                return
-            }
-            let title = chapters.indices.contains(next) ? chapters[next].title : ""
-            // PF-01：转换后文本按转换 key 单独缓存，简体与繁体互不串味。
-            ReaderCache.saveChapter(bookUrl: book.bookUrl, index: next, title: title, text: text, convert: convertMode)
-            let presented = await presentChapterWithExtras(
-                text: text, next: next, generation: generation,
-                targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
-                startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-                cacheFallback: false, textFromCache: false, deadline: deadline
-            )
-            if presented { loadDpCardImages() }
-            return
-        case .failure(let error):
-            if await presentCacheFallback(
-                next: next, generation: generation, expectedTitle: expectedTitle,
-                targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
-                startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-                provider: provider, noticeMessage: "网络不可用，已显示本地缓存的本章",
-                deadline: deadline
-            ) { return }
-            if paragraphs.isEmpty {
-                self.error = error.localizedDescription
-            } else {
-                notice = "本章加载失败：\(error.localizedDescription)"
-            }
-            loading = false
-        case nil:
-            if await presentCacheFallback(
-                next: next, generation: generation, expectedTitle: expectedTitle,
-                targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
-                startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-                provider: provider, noticeMessage: "网络较慢，已显示本地缓存的本章",
-                deadline: deadline
-            ) { return }
-            if paragraphs.isEmpty {
-                self.error = "本章加载超时，请重试"
-            } else {
-                notice = "本章加载超时，请重试"
-            }
-            loading = false
-        }
-    }
-
-    private func applyContent(_ text: String) {
+    func applyContent(_ text: String) {
         paragraphs = text.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -5746,10 +5271,6 @@ struct ReaderView: View {
         revealedCommentParagraphs = []
         commentRevealTask?.cancel()
         commentRevealGeneration += 1
-        // 1.9.135：快照刷新防抖任务随换章取消，不写新章。
-        layoutExtrasSnapshotRefreshTask?.cancel()
-        layoutExtrasSnapshotRefreshTask = nil
-        layoutExtrasSnapshotRefreshChapter = -1
         // 热评快速重试档位随换章清零重跑。
         resetHotRetry()
         scrollCommentAnchorParagraph = nil
@@ -5759,91 +5280,43 @@ struct ReaderView: View {
         // refreshPageStats / curlLayoutBody 用的评论材料只来自这份快照，
         // live 态已清掉，排版不读 live 态。快照只在开章时刷新一次。
         layoutExtrasSnapshot = takeLayoutExtrasSnapshot(chapter: index)
-        // 阶段1：驻留 section 材料与盘上快照合并为同一种子（只增不减），
-        // 来回切章不因读盘时序/identity 把已显示的卡清掉。
+        // 驻留 section 与交付种子材料并入快照（只增不减，一处
+        // merge 口径）：来回切章不因读盘时序/identity 把已
+        // 显示的卡清掉；冷章等齐材料还没落盘也同帧进排版，
+        // 不等回填写回快照重排。
         if let section = sections.first(where: { $0.chapterIndex == index && $0.state == .ready }) {
-            if interactionMarkers, layoutExtrasSnapshot.markers.isEmpty { layoutExtrasSnapshot.markers = section.markers }
-            if interactionMarkers, layoutExtrasSnapshot.cards.isEmpty { layoutExtrasSnapshot.cards = section.cards }
-            if interactionChapter, layoutExtrasSnapshot.top3Markers.isEmpty {
-                layoutExtrasSnapshot.top3Markers = section.markers
-            }
-            let seedParagraphs = Set(layoutExtrasSnapshot.discussions.map { $0.marker.paragraph })
-            let extra = section.discussions.filter { !seedParagraphs.contains($0.marker.paragraph) }
-            if interactionHot, !extra.isEmpty {
-                layoutExtrasSnapshot.discussions = ParagraphDiscussion.normalized(
-                    layoutExtrasSnapshot.discussions + extra)
-            }
-            if interactionChapter {
-                let top3Paragraphs = Set(layoutExtrasSnapshot.top3Discussions.map { $0.marker.paragraph })
-                let top3Extra = section.discussions.filter { !top3Paragraphs.contains($0.marker.paragraph) }
-                if !top3Extra.isEmpty {
-                    layoutExtrasSnapshot.top3Discussions = ParagraphDiscussion.normalized(
-                        layoutExtrasSnapshot.top3Discussions + top3Extra)
-                }
+            layoutExtrasSnapshot.merge(
+                bundle: section.bundle,
+                markersOn: interactionMarkers, hotOn: interactionHot,
+                chapterOn: interactionChapter, authorOn: interactionAuthor,
+                markersSettled: markersSettledChapters.contains(index))
+        }
+        if let seed = deliveryState.seed, seed.chapter == index {
+            deliveryState.seed = nil
+            layoutExtrasSnapshot.merge(
+                bundle: seed,
+                markersOn: interactionMarkers, hotOn: interactionHot,
+                chapterOn: interactionChapter, authorOn: interactionAuthor,
+                markersSettled: markersSettledChapters.contains(index))
+            // 冷章等齐备好的卡片原图随种子进快照，首帧分页
+            // 即带图卡，不等图后到再重排。
+            layoutExtrasSnapshot.cardImages.merge(
+                deliveryState.seedCardImages) { _, new in new }
+            deliveryState.seedCardImages = [:]
+            // 作者说进 bundle 单一真相：滚动/sheet 同读一份。
+            if interactionAuthor,
+               seed.authorNote != nil || !seed.authorNoteComments.isEmpty {
+                storeAuthorResult(
+                    ChapterInteractionResult(
+                        authorNote: seed.authorNote,
+                        authorNoteComments: seed.authorNoteComments.isEmpty
+                            ? nil
+                            : ChapterCommentsPage(comments: seed.authorNoteComments)),
+                    chapter: index)
             }
         }
-        // 1.9.168 整章 bundle 种子并入快照（只增不减）：冷章四组
-        // 材料还没落盘时也同帧进排版，不等回填写回快照重排。
-        if let seed = pendingBundleSeed, seed.chapter == index {
-            pendingBundleSeed = nil
-            if interactionMarkers, layoutExtrasSnapshot.markers.isEmpty {
-                layoutExtrasSnapshot.markers = seed.markers
-            }
-            if interactionMarkers, layoutExtrasSnapshot.cards.isEmpty {
-                layoutExtrasSnapshot.cards = seed.cards
-            }
-            if interactionChapter, layoutExtrasSnapshot.top3Markers.isEmpty {
-                layoutExtrasSnapshot.top3Markers = seed.markers
-            }
-            let seedParagraphs = Set(
-                layoutExtrasSnapshot.discussions.map { $0.marker.paragraph })
-            let extra = seed.discussions.filter {
-                !seedParagraphs.contains($0.marker.paragraph)
-            }
-            if interactionHot, !extra.isEmpty {
-                layoutExtrasSnapshot.discussions = ParagraphDiscussion.normalized(
-                    layoutExtrasSnapshot.discussions + extra)
-            }
-            if interactionChapter {
-                let top3Paragraphs = Set(
-                    layoutExtrasSnapshot.top3Discussions.map { $0.marker.paragraph })
-                let top3Extra = seed.discussions.filter {
-                    !top3Paragraphs.contains($0.marker.paragraph)
-                }
-                if !top3Extra.isEmpty {
-                    layoutExtrasSnapshot.top3Discussions = ParagraphDiscussion.normalized(
-                        layoutExtrasSnapshot.top3Discussions + top3Extra)
-                }
-            }
-            if layoutExtrasSnapshot.discussions.isEmpty
-                && layoutExtrasSnapshot.top3Discussions.isEmpty
-                || seed.discussionsComplete {
-                layoutExtrasSnapshot.top3State = Top3DiscussionState(
-                    complete: seed.discussionsComplete
-                        && markersKnown(chapter: index, markers: seed.markers)
-                        && hotCoverageComplete(
-                            markers: seed.markers,
-                            discussions: layoutExtrasSnapshot.discussions
-                                + layoutExtrasSnapshot.top3Discussions),
-                    failedParagraphs: seed.failedParagraphs)
-            }
-            // 作者说种子 live：滚动显示与 sheet 直接读 live 态。
-            if interactionAuthor, seed.authorNote != nil
-                || !seed.authorNoteComments.isEmpty {
-                layoutExtrasSnapshot.authorNote = seed.authorNote
-                layoutExtrasSnapshot.authorNoteComments = seed.authorNoteComments
-                let existingChapterPage = chapterInteractionChapter == index
-                    ? chapterInteractionResult.chapterPage : nil
-                chapterInteractionChapter = index
-                chapterInteractionResult = ChapterInteractionResult(
-                    chapterPage: existingChapterPage,
-                    authorNote: seed.authorNote,
-                    authorNoteComments: seed.authorNoteComments.isEmpty
-                        ? nil
-                        : ChapterCommentsPage(comments: seed.authorNoteComments))
-                storeAuthorResult(chapterInteractionResult, chapter: index)
-            }
-        }
+        // 卡图按 src 合并保留，回切邻章不重下、不闪没。
+        dpCardImages.merge(layoutExtrasSnapshot.cardImages) { _, new in new }
         if !layoutExtrasSnapshot.markers.isEmpty {
             dpMarkers = layoutExtrasSnapshot.markers
         } else if needsMarkers, !layoutExtrasSnapshot.top3Markers.isEmpty {
@@ -5870,8 +5343,6 @@ struct ReaderView: View {
                                    discussions: snapshotDiscussions) {
                 discussionsCompleteChapter = index
             }
-            // 卡图按 src 合并保留，回切邻章不重下、不闪没。
-            dpCardImages.merge(layoutExtrasSnapshot.cardImages) { _, new in new }
         }
         // 1.9.152 孤岛口径：快照种子里的气泡/热评/本章说与正文同帧
         // 揭示，不等回填再动画展开（回填只补缺、不负责首帧可见）。
@@ -5890,16 +5361,16 @@ struct ReaderView: View {
         // 1.9.171：整包章也要核对热评覆盖——有气泡段缺热评卡
         // 就补拉差集，不许零回填把后段热评挡住。
         let hotMarkers = !dpMarkers.isEmpty ? dpMarkers : layoutExtrasSnapshot.top3Markers
-        let hotCovered = Set(discussions.map { $0.marker.paragraph })
-        // 神评/本章说任一组开，缺段都算未齐要补拉。
-        let hotMissing = needsDiscussions && hotMarkers.contains {
-            !hotCovered.contains($0.paragraph)
-        }
+        // 完整性一处表达：与交付判定同一 bundle 口径。
+        let liveCompleteness = completeness(
+            chapter: index, markers: hotMarkers,
+            discussions: discussions,
+            completeFlag: discussionsCompleteChapter == index)
         // markers 未知空不算整包齐：必须回填段评，不能零回填定稿。
         let markersUnknown = needsMarkers && hotMarkers.isEmpty
             && !markersSettledChapters.contains(index)
             && localFileBook == nil
-        if wholeDeliveredChapter != index || hotMissing || markersUnknown {
+        if wholeDeliveredChapter != index || !liveCompleteness.all {
             if markersUnknown || (needsMarkers && hotMarkers.isEmpty) {
                 refreshParagraphComments()
             } else if needsDiscussions, !hotMarkers.isEmpty {
@@ -5915,7 +5386,7 @@ struct ReaderView: View {
         }
     }
 
-    private func openDpPanel(_ marker: DpMarker) {
+    func openDpPanel(_ marker: DpMarker) {
         lastDPTap = Date()
         if marker.paragraph < 0 {
             dpPanelQuote = chapterTitle
@@ -5929,7 +5400,7 @@ struct ReaderView: View {
 
     /// 需求 1：后端书照旧；本地书源书的段评来自面板 HTML 解析，也进讨论链路；
     /// 本地文件书没有段评数据（localFileBook != nil），保持空态。
-    private func supportsChapterDiscussions(_ provider: any ReaderDataProvider) -> Bool {
+    func supportsChapterDiscussions(_ provider: any ReaderDataProvider) -> Bool {
         provider.hasNativeComments || (provider.kind == .local && localFileBook == nil)
     }
 
@@ -5944,7 +5415,7 @@ struct ReaderView: View {
     /// 功能，不适用，不新造。
     /// 本地书源书走面板 HTML 解析链路（需求 1），hot 是首屏内最热、
     /// 不是全段最热；绝不调后端接口。
-    private struct HotFirstsResult {
+    struct HotFirstsResult {
         let discussions: [ParagraphDiscussion]
         let failedParagraphs: [Int]
         var complete: Bool { failedParagraphs.isEmpty }
@@ -5954,7 +5425,7 @@ struct ReaderView: View {
     /// 传 marker.url 作 panelURLHint；纯图片/纯音频/空正文保留。
     /// 单段失败、html-only、不支持、过期缓存都记入 failedParagraphs，
     /// 与“真无评论”区分，部分结果不得冒充完整精确结果。
-    private func fetchHotFirsts(
+    func fetchHotFirsts(
         markers rawMarkers: [DpMarker],
         chapter: Int,
         provider: any ReaderDataProvider,
@@ -6005,28 +5476,24 @@ struct ReaderView: View {
                             // dedupedCommentRequest）。key 只含段号与身份：热评
                             // 路径固定 offset 0 / limit 1 / tab all / sort hot，
                             // 点气泡的面板（forceRefresh/其他参数）不走这里。
-                            // 阶段0单段 5 秒 deadline：超时记失败段走退避，
-                            // 不让一段三路兜底拖住整组神评/本章说。
-                            // 逐段外层 deadline 6 秒，大于内层单段请求上限：
-                            // 内层先收尾记失败段，外层只兜底不抢先截断。
-                            guard let racedPanel = try await TrueRace.deadline(seconds: 6, operation: {
-                                try await dedupedCommentRequest(
-                                    key: "panel#\(provider.book.bookUrl)#\(chapter)#\(marker.paragraph)#\(provider.commentCacheIdentity)"
-                                ) {
-                                    try await provider.paragraphCommentPanel(
-                                        index: chapter,
-                                        paragraph: marker.paragraph,
-                                        offset: 0,
-                                        limit: limit,
-                                        tab: "all",
-                                        sort: "hot",
-                                        panelURLHint: marker.url,
-                                        forceRefresh: false,
-                                        priority: priority
-                                    )
-                                }
-                            }) else { throw CancellationError() }
-                            panel = racedPanel
+                            // 单段等请求自身结算（底层超时/失败
+                            // 记失败段走重试），不设外层秒数上限
+                            // 截断慢段，慢组等齐再交付。
+                            panel = try await dedupedCommentRequest(
+                                key: "panel#\(provider.book.bookUrl)#\(chapter)#\(marker.paragraph)#\(provider.commentCacheIdentity)"
+                            ) {
+                                try await provider.paragraphCommentPanel(
+                                    index: chapter,
+                                    paragraph: marker.paragraph,
+                                    offset: 0,
+                                    limit: limit,
+                                    tab: "all",
+                                    sort: "hot",
+                                    panelURLHint: marker.url,
+                                    forceRefresh: false,
+                                    priority: priority
+                                )
+                            }
                         } catch {
                             await lease.release()
                             return (nil, marker.paragraph)
@@ -6074,234 +5541,13 @@ struct ReaderView: View {
         )
     }
 
-    /// 开章排版快照（见 layoutExtrasSnapshot）：只在 applyContent 开章时
-    /// 从盘上缓存同步拼出，本章内只读不写。buildChapterLayoutBody 与
-    /// plainOffset 只用这一份，不用 live 态——评论到达不改排版。
-    /// 整章交付 bundle 种子即 ChapterCommentBundle（单一真相，
-    /// 见 ReaderSectionStore）；作者说空不算未齐、卷页无作者说
-    /// 卡位，只进种子/live + 滚动显示。
-    /// 排版快照（快照拼装处按四组开关过滤）：markers/cards 认
-    /// 气泡组，discussions 认神评组，top3* 认本章说组，
-    /// authorNote* 认作者说组，各组互不连带。
-    private struct LayoutExtrasSnapshot {
-        var markers: [DpMarker] = []
-        var cards: [DpCard] = []
-        var discussions: [ParagraphDiscussion] = []
-        var top3Markers: [DpMarker] = []
-        var top3Discussions: [ParagraphDiscussion] = []
-        var top3State = Top3DiscussionState()
-        var cardImages: [String: UIImage] = [:]
-        var authorNote: AuthorNote?
-        var authorNoteComments: [DpComment] = []
-    }
-
-    /// 开章时同步读盘上缓存拼排版快照（1.9.96，第 4 条的落地点）：
-    /// 段评标记/卡片走 DP 缓存，热评走讨论缓存（指纹对不上就按空算，
-    /// 不拿旧章的 Top-3 冒充），卡片原图只取已清洗的在盘图（没到的
-    /// 不等——卡片位图缺了本章就不进流，下次开章再拼）。
-    /// 本地文件书没有段评/热评缓存，快照恒为空。
-    private func takeLayoutExtrasSnapshot(chapter: Int) -> LayoutExtrasSnapshot {
-        var snapshot = LayoutExtrasSnapshot()
-        guard localFileBook == nil, let provider else { return snapshot }
-        let identity = provider.commentCacheIdentity
-        // 快照拼装处四组过滤：关组材料不进快照、不拼气泡/卡。
-        var rawMarkers: [DpMarker] = []
-        if let dp = ReaderCache.loadDP(bookUrl: book.bookUrl, index: chapter, identity: identity) {
-            rawMarkers = DpMarker.normalized(dp.markers)
-            if interactionMarkers {
-                snapshot.markers = rawMarkers
-                snapshot.cards = DpCard.normalized(dp.cards)
-            }
-            if interactionChapter {
-                snapshot.top3Markers = rawMarkers
-            }
-        }
-        // 阶段1单一真相：热评认领不依赖 DP 是否命中。DP 为空/identity
-        // 变化时 discussions 缓存仍作种子，整章不因一处缺失全无卡。
-        // 指纹只判补差集，永不作展示门控。
-        if let cached = ReaderCache.loadDiscussions(bookUrl: book.bookUrl, index: chapter, identity: identity),
-           !cached.discussions.isEmpty {
-            let normalized = ParagraphDiscussion.normalized(cached.discussions)
-            if interactionHot { snapshot.discussions = normalized }
-            if interactionChapter { snapshot.top3Discussions = normalized }
-            snapshot.top3State = Top3DiscussionState(
-                complete: cached.complete,
-                failedParagraphs: cached.failedParagraphs
-            )
-        }
-        if interactionAuthor, let authorResult = storedAuthorResult(chapter: chapter) {
-            snapshot.authorNote = authorResult.authorNote
-            snapshot.authorNoteComments = authorResult.authorNoteComments?.comments ?? []
-        }
-        let reference = UIColor(palette.hotCardFill)
-        let accent = UIColor(palette.accent)
-        for card in snapshot.cards {
-            let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
-            if let image = DpCardImageStore.shared.cleanedImage(
-                namespace: namespace, reference: reference, accent: accent
-            ) {
-                snapshot.cardImages[card.src] = image
-            }
-        }
-        return snapshot
-    }
-
-    /// 1.9.135：用当前 live 态拼一份排版快照（与 takeLayoutExtrasSnapshot
-    /// 同一份形状，供评论到达后写回 layoutExtrasSnapshot）。
-    /// 盘上缓存可能还没写盘（刚到的 markers/discussions 先在内存里），
-    /// 所以不用读盘；discussions 只认与当前 markers 指纹一致的 live 讨论，
-    /// 指纹对不上（旧章/旧标记的残留）不进快照；卡片原图优先用已清洗好的
-    /// live 图，缺的从盘上补。
-    private func liveLayoutExtrasSnapshot(chapter: Int) -> LayoutExtrasSnapshot {
-        var snapshot = LayoutExtrasSnapshot()
-        guard localFileBook == nil, let provider else { return snapshot }
-        // 阶段1：指纹永不作展示门控；live 与已有快照只增不减合并，
-        // 空永不覆盖非空。直拉/后端 markers 指纹差异不再丢种子热评。
-        // 快照拼装处四组过滤（同 take 口径）。
-        let rawMarkers = DpMarker.normalized(
-            !dpMarkers.isEmpty ? dpMarkers
-                : (!layoutExtrasSnapshot.markers.isEmpty
-                   ? layoutExtrasSnapshot.markers
-                   : layoutExtrasSnapshot.top3Markers))
-        if interactionMarkers {
-            snapshot.markers = rawMarkers
-            snapshot.cards = DpCard.normalized(
-                dpCards.isEmpty ? layoutExtrasSnapshot.cards : dpCards)
-        }
-        if interactionChapter {
-            snapshot.top3Markers = rawMarkers
-        }
-        let liveParagraphs = Set(discussions.map { $0.marker.paragraph })
-        let keptSeed = (layoutExtrasSnapshot.discussions
-                        + layoutExtrasSnapshot.top3Discussions).filter {
-            !liveParagraphs.contains($0.marker.paragraph)
-        }
-        let mergedDiscussions = ParagraphDiscussion.normalized(keptSeed + discussions)
-        if interactionHot { snapshot.discussions = mergedDiscussions }
-        if interactionChapter { snapshot.top3Discussions = mergedDiscussions }
-        if interactionAuthor {
-            let authorResult = chapterInteractionChapter == chapter
-                ? chapterInteractionResult : storedAuthorResult(chapter: chapter)
-            snapshot.authorNote = authorResult?.authorNote
-                ?? layoutExtrasSnapshot.authorNote
-            snapshot.authorNoteComments = authorResult?.authorNoteComments?.comments
-                ?? layoutExtrasSnapshot.authorNoteComments
-        }
-        snapshot.top3State = Top3DiscussionState(
-            // complete 只认当前 live 定稿，不再 OR 旧快照——
-            // 旧 complete 会把未齐误报齐、挡住差集补拉。
-            complete: discussionsCompleteChapter == chapter,
-            failedParagraphs: discussionsFailedParagraphs.isEmpty
-                ? layoutExtrasSnapshot.top3State.failedParagraphs
-                : discussionsFailedParagraphs
-        )
-        let reference = UIColor(palette.hotCardFill)
-        let accent = UIColor(palette.accent)
-        for card in snapshot.cards {
-            if let image = dpCardImages[card.src] {
-                snapshot.cardImages[card.src] = image
-                continue
-            }
-            let namespace = DpCardImageLoader.namespace(card: card, provider: provider)
-            if let image = DpCardImageStore.shared.cleanedImage(
-                namespace: namespace, reference: reference, accent: accent
-            ) {
-                snapshot.cardImages[card.src] = image
-            }
-        }
-        return snapshot
-    }
-
-    /// 1.9.135：评论到达后约 0.3 秒把 live 态合并回排版快照（防抖合并，
-    /// markers/热评/卡片图分批到达只触发一次重排）。滚动模式不用（live 态
-    /// 已直接展示）。换章/翻走后任务取消或守卫拦住，不写别的章。
-    /// 交付口径：正常等齐整包上屏后绝不二次重排（预算 0）；
-    /// 只有超时兜底/正文先上/缓存未齐才有一次补齐重排预算——
-    /// 首次到达起 snapshotReflowCapSeconds 上限计时（后续到达
-    /// 不重置），组齐（热评定稿/失败且卡图到齐）提前一次写回，
-    /// 到上限仍未齐也只写这一次、慢组留空。预算花完后到达
-    /// 只合并 live 数据（滚动显示/面板/落盘照常），不再写
-    /// 快照重排，不连环重排、已上屏卡片不消失。
-    private func scheduleLayoutExtrasSnapshotRefresh(chapter: Int) {
-        guard turnMode != "scroll" else { return }
-        // 整包冻结只冻排版不冻数据：真齐冻结不重排；后来发现
-        // 未齐（权威刷新扩段等）也只在预算未花完时解冻补一次，
-        // 正常等齐路径预算为 0，绝不二次重排。
-        if wholeDeliveredChapter == chapter {
-            guard chapter == index, currentChapterHotIncomplete(),
-                  snapshotReflowBudgetChapter != chapter
-                    || snapshotReflowBudgetRemaining > 0 else { return }
-            wholeDeliveredChapter = -1
-        }
-        if snapshotReflowBudgetChapter != chapter {
-            // 非 present/晋升入口（设置切换后回填等）首次补齐：
-            // 给一次预算，之后同章不再追加。
-            snapshotReflowBudgetChapter = chapter
-            snapshotReflowBudgetRemaining = 1
-        }
-        guard snapshotReflowBudgetRemaining > 0 else { return }
-        let hotSettled = !needsDiscussions
-            || discussionsCompleteChapter == chapter
-            || discussionsFetchFailedChapter == chapter
-            || (discussionsLoadedChapter == chapter
-                && markersKnown(chapter: chapter, markers: currentHotMarkers)
-                && currentHotMarkers.isEmpty)
-        let cardsSettled = !interactionMarkers
-            || dpCards.allSatisfy { dpCardImages[$0.src] != nil }
-        if hotSettled && cardsSettled {
-            layoutExtrasSnapshotRefreshTask?.cancel()
-            layoutExtrasSnapshotRefreshTask = nil
-            layoutExtrasSnapshotRefreshChapter = -1
-            refreshLayoutExtrasSnapshotIfChanged(chapter: chapter)
-            return
-        }
-        if layoutExtrasSnapshotRefreshTask != nil,
-           layoutExtrasSnapshotRefreshChapter == chapter {
-            return // 已在等齐/等超时，不重置上限
-        }
-        layoutExtrasSnapshotRefreshTask?.cancel()
-        layoutExtrasSnapshotRefreshChapter = chapter
-        layoutExtrasSnapshotRefreshTask = Task {
-            try? await Task.sleep(nanoseconds: UInt64(
-                ReaderSettingsDefaults.snapshotReflowCapSeconds
-                    * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            layoutExtrasSnapshotRefreshTask = nil
-            layoutExtrasSnapshotRefreshChapter = -1
-            refreshLayoutExtrasSnapshotIfChanged(chapter: chapter)
-        }
-    }
-
-    /// 快照写回唯一入口：live 态拼出的快照指纹与当前快照一致就不碰；
-    /// 变了才一次写回，并 bump curlReflowRevision 让分页器按当前页首
-    /// 锚点重定位（.task 重跑 resetCurlAnchorForReflow + syncCurlPage），
-    /// 正在读的那页不动、不顶走。
-    private func refreshLayoutExtrasSnapshotIfChanged(chapter: Int) {
-        guard turnMode != "scroll", localFileBook == nil,
-              chapter == index, loadedIndex == chapter else { return }
-        let next = liveLayoutExtrasSnapshot(chapter: chapter)
-        guard snapshotFingerprint(of: next) != layoutExtrasSnapshotFingerprint else { return }
-        // 真正写回重排才花预算；指纹没变不花，补齐机会保留。
-        if snapshotReflowBudgetChapter == chapter,
-           snapshotReflowBudgetRemaining > 0 {
-            snapshotReflowBudgetRemaining -= 1
-            Diagnostics.shared.record("LOAD",
-                "第\(chapter + 1)章补齐重排一次 剩余预算=\(snapshotReflowBudgetRemaining)")
-        }
-        layoutExtrasSnapshot = next
-        curlLayoutPrepareBox.attemptedKey = nil
-        curlReflowRevision += 1
-        // 快照变了后台重排，期间旧 layout 占位，不在 body 现排。
-        scheduleCurlLayoutPrepare()
-    }
-
     // 1.9.143 A：buildChapterExtras/refreshChapterExtrasSilently 已删——进章只走
     // refreshParagraphComments 一条回填路，消除双路竞态互盖。
 
     /// 后台静默刷新正文：盘上正文种子过期（chapterTTL 7 天，
     /// chapterFreshness 统一判定）才拉一次，只写盘、不碰正在
     /// 读的正文，下次打开用新文；拉不到或密钥占位保留旧缓存。
-    private func refreshChapterTextSilentlyIfStale(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) {
+    func refreshChapterTextSilentlyIfStale(chapter: Int, provider: any ReaderDataProvider, bookUrl: String) {
         guard localFileBook == nil else { return }
         let freshness = ReaderCache.chapterFreshness(
             bookUrl: bookUrl, index: chapter, convert: convertMode)
@@ -6325,7 +5571,7 @@ struct ReaderView: View {
     /// 失败/超时/401 不 settled，当前章统一 scheduleHotRetry。
     /// skipEmptyRetry（预加载）：空不原地等 1.2 秒，记一次确认
     /// 后返回，下一路补拉再确认，不拖住预加载队列。
-    private func fetchDPData(chapter: Int, provider: any ReaderDataProvider, bookUrl: String, skipEmptyRetry: Bool = false, priority: CommentFetchPriority = .current) async -> (markers: [DpMarker], cards: [DpCard]) {
+    func fetchDPData(chapter: Int, provider: any ReaderDataProvider, bookUrl: String, skipEmptyRetry: Bool = false, priority: CommentFetchPriority = .current) async -> (markers: [DpMarker], cards: [DpCard]) {
         guard needsMarkers else { return ([], []) }
         let identity = provider.commentCacheIdentity
         let cached = await ReaderCache.loadDPAsync(bookUrl: bookUrl, index: chapter, identity: identity)
@@ -6345,11 +5591,8 @@ struct ReaderView: View {
         }
         var result: DpCommentsResult?
         if let task = dpFetchTask, dpFetchChapter == chapter {
-            do {
-                result = (try await TrueRace.deadline(seconds: 5) {
-                    try await task.value
-                }) ?? nil
-            } catch { result = nil }
+            // 等段评组自身结算，不设秒数上限截断慢组。
+            result = (try? await task.value) ?? nil
             dpFetchTask = nil
             dpFetchChapter = -1
         }
@@ -6425,7 +5668,7 @@ struct ReaderView: View {
     /// 每段热评：新鲜缓存直接用，否则批量拉（后端模式一次请求整章，
     /// 老后端/本地书源回退逐段拉）；失败段只记失败，不拖垮整章。
     /// priority（1.9.113）：预加载传 .preload，不与当前章抢请求。
-    private func fetchHotData(markers rawMarkers: [DpMarker], chapter: Int, provider: any ReaderDataProvider, bookUrl: String, priority: CommentFetchPriority = .current) async -> (discussions: [ParagraphDiscussion], complete: Bool, failedParagraphs: [Int]) {
+    func fetchHotData(markers rawMarkers: [DpMarker], chapter: Int, provider: any ReaderDataProvider, bookUrl: String, priority: CommentFetchPriority = .current) async -> (discussions: [ParagraphDiscussion], complete: Bool, failedParagraphs: [Int]) {
         let markers = DpMarker.normalized(rawMarkers)
         guard supportsChapterDiscussions(provider) else { return ([], true, []) }
         // markers 空：真空 settled 才 complete，没拉到的未知空不算齐。
@@ -6521,7 +5764,7 @@ struct ReaderView: View {
     /// 批量优先：后端模式一次请求带回整章各段热评首条；批量接口不存在
     /// （老后端）或本地书源时回退到逐段拉取。段号 -1（标题段）批量
     /// 接口不收，单独走逐段拉。
-    private func fetchHotFirstsBatch(markers rawMarkers: [DpMarker], chapter: Int, provider: any ReaderDataProvider, priority: CommentFetchPriority = .current, onBatch: (@MainActor ([ParagraphDiscussion], [Int]) -> Void)? = nil) async -> HotFirstsResult {
+    func fetchHotFirstsBatch(markers rawMarkers: [DpMarker], chapter: Int, provider: any ReaderDataProvider, priority: CommentFetchPriority = .current, onBatch: (@MainActor ([ParagraphDiscussion], [Int]) -> Void)? = nil) async -> HotFirstsResult {
         let markers = DpMarker.normalized(rawMarkers)
         // 1.9.167 阶段0：恢复后端整章批量为第一路（删逐段直拉短路，
         // 批量代码不再是死代码）。本地书源 provider 批量抛 unsupported，
@@ -6606,7 +5849,7 @@ struct ReaderView: View {
 
     /// 卡片图：先取已清洗的缓存图，缺的并行下载。图到齐才开读，
     /// 否则图卡段会先无卡、后有卡，分页再跳一次。
-    private func fetchCardImages(cards: [DpCard], provider: any ReaderDataProvider) async -> (images: [String: UIImage], failed: Set<String>) {
+    func fetchCardImages(cards: [DpCard], provider: any ReaderDataProvider) async -> (images: [String: UIImage], failed: Set<String>) {
         let normalized = DpCard.normalized(cards)
         guard !normalized.isEmpty else { return ([:], []) }
         let stored = await fetchCardImagesFromStoreOnly(cards: normalized, provider: provider)
@@ -6634,8 +5877,8 @@ struct ReaderView: View {
         return (images, failed)
     }
 
-    /// 只读已清洗的缓存图（不下载）：超时兜底和预热共用。
-    private func fetchCardImagesFromStoreOnly(cards: [DpCard], provider: any ReaderDataProvider) async -> (images: [String: UIImage], failed: Set<String>) {
+    /// 只读已清洗的缓存图（不下载）：预热与种子拼装共用。
+    func fetchCardImagesFromStoreOnly(cards: [DpCard], provider: any ReaderDataProvider) async -> (images: [String: UIImage], failed: Set<String>) {
         let normalized = DpCard.normalized(cards)
         var images: [String: UIImage] = [:]
         let failed: Set<String> = []
@@ -6658,7 +5901,7 @@ struct ReaderView: View {
     /// 未再滚动），补滚到本章说锚点；只补一次（endArrivalAt 随即清掉）。
     /// 门控：落章末后的程序化复位滚动会刷 lastScrollAt，容忍 1 秒内的
     /// 这一次；之后用户再滚，lastScrollAt 就会晚于它，补滚不再触发。
-    private func scrollToChapterEndIfArrived() {
+    func scrollToChapterEndIfArrived() {
         guard turnMode == "scroll", let arrivedAt = endArrivalAt,
               !discussions.isEmpty, !paragraphs.isEmpty else { return }
         endArrivalAt = nil
@@ -6666,426 +5909,7 @@ struct ReaderView: View {
         restoreTarget = paragraphs.count // 哨兵：onChange 见 >= count 即 scrollTo("chapter-end")
     }
 
-    /// markers 结果三态登记：非空清真空计数；空成功间隔 1 秒
-    /// 以上两次才记 settled 真空（并行同请求多路消费只算一次）；
-    /// 失败/超时/401 调用方不调这里，永不 settled。
-    private func noteMarkersResult(chapter: Int, markers: [DpMarker]) {
-        if !markers.isEmpty {
-            markersEmptyStreak[chapter] = nil
-            markersEmptyLastAt[chapter] = nil
-            markersSettledChapters.remove(chapter)
-            return
-        }
-        let now = Date()
-        if let last = markersEmptyLastAt[chapter],
-           now.timeIntervalSince(last) < 1 {
-            return
-        }
-        markersEmptyLastAt[chapter] = now
-        let streak = (markersEmptyStreak[chapter] ?? 0) + 1
-        markersEmptyStreak[chapter] = streak
-        if streak >= 2 {
-            markersSettledChapters.insert(chapter)
-        }
-    }
-
-    /// 整包/整组齐判定统一口径：气泡/神评/本章说任一组开，
-    /// markers 未知空不算齐；神评/本章说任一组开，discussions
-    /// 须 complete 且覆盖全部 markers 段；真空 settled 算齐，
-    /// 不要求段评/热评非空。关掉的组不算未齐。
-    private func discussionsGroupComplete(
-        chapter: Int, markers: [DpMarker],
-        discussions: [ParagraphDiscussion], completeFlag: Bool
-    ) -> Bool {
-        // 完整性一处表达：委托 bundle 四组判定，关组恒齐、
-        // markers 未知空不算齐、作者说空不占等待。
-        ChapterCommentBundle(
-            chapter: chapter, markers: markers,
-            discussions: discussions,
-            discussionsComplete: completeFlag
-        ).completeness(
-            bubbleOn: interactionMarkers, hotOn: interactionHot,
-            chapterOn: interactionChapter, authorOn: interactionAuthor,
-            markersSettled: markersSettledChapters.contains(chapter)
-        ).all
-    }
-
-    /// 预取/复核/邻章材料完成时进当前章 live 态并上屏：
-    /// 默认并集只增不减、空不覆盖非空；authoritative* 为真时
-    /// 整份替换（后台权威刷新结果，删除/变少如实上屏）。
-    /// 齐了定稿，未齐清定稿留差集补拉。
-    private func mergeCommentMaterialIntoCurrent(
-        chapter: Int, markers: [DpMarker], cards: [DpCard],
-        discussions newDiscussions: [ParagraphDiscussion],
-        discussionsComplete: Bool, failedParagraphs: [Int],
-        authoritativeMarkers: Bool = false,
-        authoritativeDiscussions: Bool = false
-    ) {
-        guard chapter == index else { return }
-        if authoritativeMarkers {
-            dpMarkers = DpMarker.normalized(markers)
-            dpCards = DpCard.normalized(cards)
-            noteMarkersResult(chapter: chapter, markers: dpMarkers)
-            if !dpCards.isEmpty { loadDpCardImages() }
-        } else {
-            if !markers.isEmpty {
-                dpMarkers = DpMarker.normalized(dpMarkers + markers)
-                noteMarkersResult(chapter: chapter, markers: dpMarkers)
-            }
-            if !cards.isEmpty {
-                dpCards = DpCard.normalized(dpCards + cards)
-                loadDpCardImages()
-            }
-        }
-        if authoritativeDiscussions {
-            discussions = ParagraphDiscussion.normalized(newDiscussions)
-            discussionsLoadedChapter = chapter
-            discussionsFailedParagraphs = failedParagraphs
-        } else {
-            if !newDiscussions.isEmpty {
-                discussions = ParagraphDiscussion.normalized(
-                    discussions + newDiscussions)
-                discussionsLoadedChapter = chapter
-            }
-            if !failedParagraphs.isEmpty {
-                discussionsFailedParagraphs = failedParagraphs
-            }
-        }
-        let mergedMarkers = currentHotMarkers
-        if discussionsGroupComplete(
-            chapter: chapter, markers: mergedMarkers,
-            discussions: discussions,
-            completeFlag: discussionsComplete
-                || discussionsCompleteChapter == chapter) {
-            if needsDiscussions, !mergedMarkers.isEmpty {
-                discussionsCompleteChapter = chapter
-                discussionsFetchedChapter = chapter
-            }
-        } else if needsDiscussions {
-            discussionsCompleteChapter = -1
-            discussionsFetchedChapter = -1
-            if wholeDeliveredChapter == chapter {
-                wholeDeliveredChapter = -1
-            }
-        }
-        revealNewCommentsAnimated()
-        scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
-        scrollToChapterEndIfArrived()
-    }
-
-    /// 热评权威写前等段评权威写落盘（顺序门）：段评复核在途
-    /// 时最多等 25 秒，超时/取消照常写热评不死等。
-    private func waitForMarkersAuthoritativeWrite(
-        bookUrl: String, chapter: Int, identity: String
-    ) async {
-        let key = "\(bookUrl)#\(chapter)#\(identity)"
-        var waited = 0
-        while markersRevalidateInFlightKeys.contains(key), waited < 250 {
-            if Task.isCancelled { return }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-            waited += 1
-        }
-    }
-
-    /// markers 种子后台权威刷新：同章一轮会话一次，整章结果
-    /// saveDPAuthoritative 整份替换（先于热评权威写）；当前章
-    /// 替换上屏+补热评，邻章替换驻留材料并重备排版包。
-    /// 单次空成功未确证真空不权威清种子，失败清登记排重试。
-    private func revalidateMarkersInBackground(
-        chapter: Int, provider: any ReaderDataProvider, bookUrl: String,
-        seedMarkers: [DpMarker], seedCards: [DpCard],
-        priority: CommentFetchPriority
-    ) {
-        guard needsMarkers else { return }
-        let identity = provider.commentCacheIdentity
-        let key = "\(bookUrl)#\(chapter)#\(identity)"
-        guard !markersRevalidatedKeys.contains(key) else { return }
-        markersRevalidatedKeys.insert(key)
-        markersRevalidateInFlightKeys.insert(key)
-        Task {
-            defer { markersRevalidateInFlightKeys.remove(key) }
-            let result = await fetchParagraphCommentsDirect(
-                index: chapter, provider: provider, priority: priority)
-            guard book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else { return }
-            guard let result else {
-                markersRevalidatedKeys.remove(key)
-                if chapter == index {
-                    scheduleHotRetry(chapter: chapter, markers: seedMarkers,
-                                     forceMarkers: true)
-                }
-                return
-            }
-            noteMarkersResult(chapter: chapter, markers: result.markers)
-            let freshMarkers = DpMarker.normalized(result.markers)
-            let freshCards = provider.kind == .server
-                ? DpCard.normalized(result.cards) : seedCards
-            // 权威口径：整章直拉成功且非空（或两次空确证真空）
-            // 才整份替换；缓存回包/单次空不删种子。
-            let authoritative = result.cacheSavedAt == nil
-                && (!freshMarkers.isEmpty || !freshCards.isEmpty
-                    || markersSettledChapters.contains(chapter))
-            let mergedMarkers = authoritative ? freshMarkers
-                : DpMarker.normalized(seedMarkers + result.markers)
-            let mergedCards = authoritative ? freshCards
-                : (provider.kind == .server
-                    ? DpCard.normalized(seedCards + result.cards) : seedCards)
-            if authoritative {
-                ReaderCache.saveDPAuthoritative(
-                    bookUrl: bookUrl, index: chapter,
-                    markers: freshMarkers, cards: freshCards,
-                    identity: identity)
-            } else if result.markers.isEmpty && result.cards.isEmpty {
-                // 单次空未确证：清复核登记，统一重试再确认。
-                markersRevalidatedKeys.remove(key)
-                if chapter == index {
-                    scheduleHotRetry(chapter: chapter, markers: seedMarkers,
-                                     forceMarkers: true)
-                }
-            }
-            if chapter == index {
-                mergeCommentMaterialIntoCurrent(
-                    chapter: chapter, markers: mergedMarkers,
-                    cards: mergedCards, discussions: [],
-                    discussionsComplete: false,
-                    failedParagraphs: discussionsFailedParagraphs,
-                    authoritativeMarkers: authoritative)
-                if needsDiscussions, !mergedMarkers.isEmpty {
-                    fetchChapterComments(mergedMarkers)
-                }
-            } else if let offset = sections.firstIndex(where: {
-                $0.chapterIndex == chapter && $0.state == .ready
-            }) {
-                sections[offset].markers = authoritative ? mergedMarkers
-                    : DpMarker.normalized(
-                        sections[offset].markers + mergedMarkers)
-                sections[offset].cards = authoritative ? mergedCards
-                    : DpCard.normalized(
-                        sections[offset].cards + mergedCards)
-                if pagedSeamlessActive, curlViewSize.width > 1,
-                   curlViewSize.height > 1 {
-                    let section = sections[offset]
-                    let size = curlLayoutSize(
-                        config: curlLayoutConfig(title: section.title))
-                    scheduleFlowChapterBundlePrepare(section: section, size: size)
-                }
-            }
-        }
-    }
-
-    /// discussions 种子后台权威刷新：整章批量再拉，整份覆盖
-    /// 成功才 saveDiscussionsAuthoritative 替换（段评权威写
-    /// 之后）；部分结果并集保种子、清登记留重试补齐。
-    private func revalidateDiscussionsInBackground(
-        chapter: Int, markers: [DpMarker],
-        provider: any ReaderDataProvider, bookUrl: String,
-        seed: [ParagraphDiscussion], priority: CommentFetchPriority
-    ) {
-        guard needsDiscussions, !markers.isEmpty else { return }
-        let identity = provider.commentCacheIdentity
-        let fingerprint = ReaderCache.markerFingerprint(markers)
-        let key = "\(bookUrl)#\(chapter)#\(identity)#\(fingerprint)"
-        guard !discussionsRevalidatedKeys.contains(key) else { return }
-        discussionsRevalidatedKeys.insert(key)
-        Task {
-            let result = await fetchHotFirstsBatch(
-                markers: markers, chapter: chapter,
-                provider: provider, priority: priority)
-            guard book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else { return }
-            let resultCovered = Set(result.discussions.map { $0.marker.paragraph })
-            let resultComplete = !result.discussions.isEmpty
-                && result.failedParagraphs.isEmpty
-                && markers.allSatisfy { resultCovered.contains($0.paragraph) }
-            let merged = resultComplete
-                ? ParagraphDiscussion.normalized(result.discussions)
-                : ParagraphDiscussion.normalized(seed + result.discussions)
-            let covered = Set(merged.map { $0.marker.paragraph })
-            let missing = markers.map(\.paragraph).filter {
-                !covered.contains($0)
-            }
-            let complete = resultComplete
-                || (missing.isEmpty && !merged.isEmpty
-                    && result.failedParagraphs.isEmpty)
-            let failed = resultComplete ? []
-                : Array(Set(result.failedParagraphs + missing)).sorted()
-            // 顺序门：段评权威写先落盘，热评权威写后。
-            await waitForMarkersAuthoritativeWrite(
-                bookUrl: bookUrl, chapter: chapter, identity: identity)
-            guard book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else { return }
-            ReaderCache.saveDiscussionsAuthoritative(
-                bookUrl: bookUrl, index: chapter, discussions: merged,
-                identity: identity, markerFingerprint: fingerprint,
-                complete: resultComplete, failedParagraphs: failed)
-            if !resultComplete {
-                // 部分结果不清种子，但允许统一重试再复核补齐。
-                discussionsRevalidatedKeys.remove(key)
-            }
-            if chapter == index {
-                mergeCommentMaterialIntoCurrent(
-                    chapter: chapter, markers: markers, cards: [],
-                    discussions: merged, discussionsComplete: complete,
-                    failedParagraphs: failed,
-                    authoritativeDiscussions: resultComplete)
-                if !complete {
-                    scheduleHotRetry(chapter: chapter, markers: markers)
-                }
-            } else if let offset = sections.firstIndex(where: {
-                $0.chapterIndex == chapter && $0.state == .ready
-            }) {
-                sections[offset].discussions = resultComplete ? merged
-                    : ParagraphDiscussion.normalized(
-                        sections[offset].discussions + merged)
-                sections[offset].discussionsComplete = complete
-                sections[offset].failedParagraphs = failed
-                if pagedSeamlessActive, curlViewSize.width > 1,
-                   curlViewSize.height > 1 {
-                    let section = sections[offset]
-                    let size = curlLayoutSize(
-                        config: curlLayoutConfig(title: section.title))
-                    scheduleFlowChapterBundlePrepare(section: section, size: size)
-                }
-            }
-        }
-    }
-
-    /// markers 是否已知：非空即已拉到；为空只有真空确认
-    /// （markersSettledChapters）或三组全关才算已知，没拉到
-    /// （失败/超时/401/未发）是未知，未知不算齐、不定稿。
-    private func markersKnown(chapter: Int, markers: [DpMarker]) -> Bool {
-        !needsMarkers || !markers.isEmpty
-            || markersSettledChapters.contains(chapter)
-    }
-
-    /// 热评是否覆盖全部 markers 段（空 markers 真空时真空成立，
-    /// 调用方须先用 markersKnown 排除未知空）。
-    private func hotCoverageComplete(markers: [DpMarker],
-                                     discussions: [ParagraphDiscussion]) -> Bool {
-        let covered = Set(discussions.map { $0.marker.paragraph })
-        return markers.allSatisfy { covered.contains($0.paragraph) }
-    }
-
-    /// 当前章热评入参 markers（live 优先，快照 Top-3 兜底）。
-    private var currentHotMarkers: [DpMarker] {
-        DpMarker.normalized(!dpMarkers.isEmpty ? dpMarkers
-                            : layoutExtrasSnapshot.top3Markers)
-    }
-
-    /// 当前章是否未齐：markers 未知、或有段缺热评、或未定稿。
-    private func currentChapterHotIncomplete() -> Bool {
-        guard localFileBook == nil, provider != nil else { return false }
-        let markers = currentHotMarkers
-        if markers.isEmpty {
-            return needsMarkers && !markersSettledChapters.contains(index)
-        }
-        guard needsDiscussions else { return false }
-        return discussionsCompleteChapter != index
-            || !hotCoverageComplete(markers: markers, discussions: discussions)
-    }
-
-    /// 快速重试档位清零（成功/换章/重登/手动重试共用）。
-    private func resetHotRetry() {
-        discussionsRetryTask?.cancel()
-        discussionsRetryTask = nil
-        discussionsRetryDoneKey = ""
-        discussionsRetryAttempt = 0
-    }
-
-    /// 段评/热评/本章说重试统一排程：所有未齐出口都走这里，
-    /// 1/2/3 秒三档真跑三次，attempt 管辖，不再有早退不排重试
-    /// 的门控；markers 未知空也排（forceMarkers 强制复核段评）。
-    /// 三档用完停快速重试，留回前台/翻页低频兜底。
-    private func scheduleHotRetry(chapter: Int, markers: [DpMarker],
-                                  forceMarkers: Bool = false) {
-        guard chapter == index, needsMarkers else { return }
-        if markers.isEmpty, markersSettledChapters.contains(chapter),
-           !forceMarkers {
-            return
-        }
-        let fingerprint = ReaderCache.markerFingerprint(markers)
-        let retryKey = "\(chapter)#\(fingerprint)#\(forceMarkers)"
-        if discussionsRetryDoneKey != retryKey {
-            discussionsRetryTask?.cancel()
-            discussionsRetryTask = nil
-            discussionsRetryDoneKey = retryKey
-            discussionsRetryAttempt = 0
-        }
-        guard discussionsRetryAttempt < 3, discussionsRetryTask == nil else { return }
-        let delays: [UInt64] = [1, 2, 3]
-        let delay = delays[discussionsRetryAttempt]
-        discussionsRetryAttempt += 1
-        discussionsRetryTask = Task {
-            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
-            discussionsRetryTask = nil
-            guard !Task.isCancelled, chapter == index else { return }
-            if forceMarkers {
-                if paragraphCommentsTask == nil {
-                    refreshParagraphComments(forceRefresh: true)
-                } else {
-                    scheduleHotRetry(chapter: chapter, markers: markers,
-                                     forceMarkers: true)
-                }
-                return
-            }
-            guard currentChapterHotIncomplete() else { return }
-            retriggerCurrentChapterHotDiff()
-        }
-    }
-
-    /// 当前章未齐时重触发差集补拉并合并上屏：markers 未知先回填
-    /// 段评（到达后自动差集），markers 已知只补缺段。在途不重复发；
-    /// 旧定稿标记与实际覆盖不一致时先清定稿，防早退门控挡补拉。
-    private func retriggerCurrentChapterHotDiff(resetRetry: Bool = false,
-                                                forceMarkers: Bool = false) {
-        if resetRetry { resetHotRetry() }
-        let markers = currentHotMarkers
-        if forceMarkers {
-            // 重登/复核失败后强制复核段评，到达后自动差集补热评。
-            if paragraphCommentsTask == nil {
-                refreshParagraphComments(forceRefresh: true)
-            } else {
-                scheduleHotRetry(chapter: index, markers: markers,
-                                 forceMarkers: true)
-            }
-            return
-        }
-        guard currentChapterHotIncomplete() else { return }
-        if markers.isEmpty {
-            if paragraphCommentsTask == nil {
-                refreshParagraphComments()
-            } else {
-                scheduleHotRetry(chapter: index, markers: [])
-            }
-            return
-        }
-        if discussionsFetchingChapter == index {
-            scheduleHotRetry(chapter: index, markers: markers)
-            return
-        }
-        if !hotCoverageComplete(markers: markers, discussions: discussions) {
-            discussionsCompleteChapter = -1
-            discussionsFetchedChapter = -1
-            if wholeDeliveredChapter == index { wholeDeliveredChapter = -1 }
-        }
-        fetchChapterComments(markers)
-    }
-
-    /// 低频兜底：快速重试用完（或从未排程）且当前章未齐时，
-    /// 回前台/翻页节流触发一次差集补拉；失败不再排快速重试
-    /// （attempt 已满），下次回前台/翻页再兜底，不连打。
-    private func maybeHotFallback(minInterval: TimeInterval) {
-        guard discussionsRetryTask == nil,
-              discussionsFetchingChapter != index,
-              paragraphCommentsTask == nil,
-              currentChapterHotIncomplete(),
-              Date().timeIntervalSince(hotFallbackLastAt) >= minInterval
-        else { return }
-        hotFallbackLastAt = Date()
-        retriggerCurrentChapterHotDiff()
-    }
-
-    private func fetchChapterComments(_ rawMarkers: [DpMarker], force: Bool = false) {
+    func fetchChapterComments(_ rawMarkers: [DpMarker], force: Bool = false) {
         // 神评/本章说都关不拉 discussions；定稿标记置齐，
         // Top-3 不停在加载中空态。只开本章说照常拉齐。
         guard needsDiscussions else {
@@ -7105,8 +5929,13 @@ struct ReaderView: View {
         let identity = provider.commentCacheIdentity
         let markers = DpMarker.normalized(rawMarkers)
         let fingerprint = ReaderCache.markerFingerprint(markers)
-        // 手动重试（点 Top-3/重试入口）快速档位清零重跑。
-        if force { resetHotRetry() }
+        // 手动重试（点 Top-3/重试入口）快速档位清零重跑，
+        // 并开启新一轮快照结算（旧彻底失败结算不挡补齐）。
+        if force {
+            resetHotRetry()
+            wholeDeliveredChapter = -1
+            deliveryState.snapshotSettledChapter = -1
+        }
         guard supportsChapterDiscussions(provider) else {
             if discussionsLoadedChapter != chapter { discussions = [] }
             discussionsLoadedChapter = chapter
@@ -7227,8 +6056,8 @@ struct ReaderView: View {
             // 四组并行里热评组可能已在跑（loadChapter 同发）：先等它
             // 定稿落盘，避免当前章再发一份批量；它失败/为空再走下面补差集。
             if !force, hotPrefetchChapter == chapter, let hotTask = hotPrefetchTask {
-                // 1.9.171 真 deadline：热评预取慢不挡补差集排程。
-                _ = try? await TrueRace.deadline(seconds: 5) { await hotTask.value }
+                // 等热评组自身结算再认领落盘结果，不设秒数上限。
+                await hotTask.value
                 guard isCurrent() else { return }
                 if let cached = await ReaderCache.loadDiscussionsAsync(
                     bookUrl: currentBook.bookUrl, index: chapter, identity: identity
@@ -7367,7 +6196,7 @@ struct ReaderView: View {
     }
 
     /// 向下滚动累积到一定距离就收起控制条，往上滑再出现；点屏幕中间也能手动切换。
-    private func handleScroll(_ y: CGFloat) {
+    func handleScroll(_ y: CGFloat) {
         defer { lastScrollY = y }
         lastScrollAt = Date()
         // 滚过标题占位高度（与流内占位、分页预留共用 bigTitleReserve）就算标题滚出：
@@ -7401,320 +6230,13 @@ struct ReaderView: View {
         }
     }
 
-    /// PF-03：loadChapter 发起正文的同时，并行发出本章段评请求。
-    /// 只对服务端书源（hasNativeComments）：段评入参只有 bookUrl + index，
-    /// 不依赖正文内容；本地书源的段评是本地解析（读缓存正文），不并行。
-    /// 缓存命中时不发网络，由 refreshParagraphComments 同步回填。
-    /// 1.9.95：在途评论请求登记表（第 8 条）——预加载 lane、当前章 lane、
-    /// 静默刷新可能同时拉同一份评论数据；同一 key 只发一次网络请求，
-    /// 后到的直接等同一份结果。key 带类型前缀 + 书地址 + 章 + 段 +
-    /// 评论缓存身份，换源/换线路后身份变，旧请求不串新身份。请求完成
-    /// （成功/失败/取消）后登记自清；等待者手里已有任务引用，不受清理影响。
-    /// 调用方取消等待不取消共享任务——一个 lane 超时取消不拖垮另一个 lane。
-    /// 在途共享请求登记：任务 + 等待者引用计数。等待者取消只摘
-    /// 自己，最后一个等待者取消才 cancel 共享任务（抢占口径）；
-    /// 还有别的 lane 在等时请求保活，不误杀当前章。
-    private final class InflightCommentRequest {
-        var task: Task<Any, Error>!
-        var waiters = 0
-    }
-    private static var inflightCommentRequests: [String: InflightCommentRequest] = [:]
-
-    /// 在途合并：key 已有在途任务时等它，不重复发请求；没有时建一个。
-    /// 只接非 Optional 的结果类型（段评/批量热评/单段面板三者都是），
-    /// 避免 Any 与 Optional 互转的歧义。整个 ReaderView 在
-    /// @MainActor 上串行，登记表的查、建、计数、清都是原子的；
-    /// 等待者取消经 OnceContinuationBox 立刻收尾并递减计数。
-    private func dedupedCommentRequest<T>(key: String, work: @escaping () async throws -> T) async throws -> T {
-        let entry: InflightCommentRequest
-        if let existing = Self.inflightCommentRequests[key] {
-            entry = existing
-        } else {
-            let created = InflightCommentRequest()
-            created.task = Task<Any, Error> {
-                defer {
-                    if Self.inflightCommentRequests[key] === created {
-                        Self.inflightCommentRequests[key] = nil
-                    }
-                }
-                return try await work() as Any
-            }
-            Self.inflightCommentRequests[key] = created
-            entry = created
-        }
-        entry.waiters += 1
-        let box = OnceContinuationBox<Any>()
-        Task {
-            do {
-                box.resume(with: .success(try await entry.task.value))
-            } catch {
-                box.resume(with: .failure(error))
-            }
-        }
-        do {
-            let value = try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    box.install(continuation)
-                }
-            } onCancel: {
-                box.resume(with: .failure(CancellationError()))
-            }
-            entry.waiters -= 1
-            if entry.waiters <= 0,
-               Self.inflightCommentRequests[key] === entry {
-                Self.inflightCommentRequests[key] = nil
-            }
-            guard let result = value as? T else {
-                throw NSError(domain: "ReaderView", code: 2, userInfo: [NSLocalizedDescriptionKey: "评论请求返回类型异常"])
-            }
-            return result
-        } catch {
-            entry.waiters -= 1
-            if entry.waiters <= 0 {
-                // 最后一个等待者离开：真取消共享请求并摘登记，
-                // 底层 APIClient/SourceHTTP 引用计数随之抢占。
-                entry.task.cancel()
-                if Self.inflightCommentRequests[key] === entry {
-                    Self.inflightCommentRequests[key] = nil
-                }
-            }
-            throw error
-        }
-    }
-
-    /// 四组并行之热评组+本章说/作者说预留组：loadChapter 开头与
-    /// 正文、段评数同发。热评入参先用盘上 markers；没有则等段评数
-    /// 组到达后立刻批量（markers 后到只补差集由 fetchChapterComments
-    /// 负责）。单项失败留空，绝不阻塞正文（严格开关除外，见
-    /// waitForChapterInteractionGroups 的 3 秒上限）。
-    private func startChapterInteractionPrefetch(for chapter: Int) {
-        hotPrefetchTask?.cancel()
-        chapterInteractionTask?.cancel()
-        hotPrefetchChapter = chapter
-        chapterInteractionChapter = chapter
-        chapterInteractionResult = .empty
-        guard let provider, localFileBook == nil else {
-            hotPrefetchTask = nil
-            chapterInteractionTask = nil
-            return
-        }
-        let bookUrl = book.bookUrl
-        let identity = provider.commentCacheIdentity
-        let groupsStartedAt = Date()
-        DiagnosticsLog.shared.log(.load,
-            "第\(chapter + 1)章四组并行启动 气泡=\(interactionMarkers) 神评=\(interactionHot) 本章说=\(interactionChapter) 作者说=\(interactionAuthor)/接口=\(provider.supportsChapterInteraction) markers最小化=\(markersOnlyForHotOrChapter)")
-        Diagnostics.shared.record("LOAD",
-            "第\(chapter + 1)章四组并行启动 气泡=\(interactionMarkers) 神评=\(interactionHot) 本章说=\(interactionChapter) 作者说=\(interactionAuthor)/接口=\(provider.supportsChapterInteraction) markers最小化=\(markersOnlyForHotOrChapter)")
-        if interactionAuthor, !provider.supportsChapterInteraction {
-            Diagnostics.shared.record("AUTHOR",
-                "第\(chapter + 1)章作者说后端缺接口，不发请求不占等待")
-        }
-        // 作者说组：关 author 不发 chapterInteraction；无接口
-        // 返回空不造假、不占 UI，空不算未齐。当前章传 .current。
-        if interactionAuthor, provider.supportsChapterInteraction {
-            chapterInteractionTask = Task {
-                let result = await provider.chapterInteraction(index: chapter, priority: .current)
-                guard !Task.isCancelled, chapterInteractionChapter == chapter,
-                      book.bookUrl == bookUrl,
-                      provider.commentCacheIdentity == identity else { return }
-                chapterInteractionResult = result
-                storeAuthorResult(result, chapter: chapter)
-                // 预取完成且是当前章：主动合并上屏，不等重进。
-                if chapter == index {
-                    scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
-                }
-            }
-        } else {
-            chapterInteractionTask = nil
-        }
-        // 神评/本章说组：任一组开都拉 discussions；都关不拉。
-        guard needsDiscussions, supportsChapterDiscussions(provider) else {
-            hotPrefetchTask = nil
-            return
-        }
-        hotPrefetchTask = Task {
-            var markers: [DpMarker] = []
-            if let cached = ReaderCache.loadDP(bookUrl: bookUrl, index: chapter, identity: identity) {
-                markers = DpMarker.normalized(cached.markers)
-            }
-            if markers.isEmpty, let dpTask = dpFetchTask, dpFetchChapter == chapter {
-                // 1.9.171：热评组不等段评组跑满，真 deadline 3 秒，
-                // 超时靠交付后回填补差集，不串行拖住整章。
-                if let result = (try? await TrueRace.deadline(seconds: 3) {
-                    try await dpTask.value
-                }) ?? nil {
-                    noteMarkersResult(chapter: chapter, markers: result.markers)
-                    markers = DpMarker.normalized(result.markers)
-                }
-            }
-            if markers.isEmpty,
-               let cached = await ReaderCache.loadDPAsync(
-                   bookUrl: bookUrl, index: chapter, identity: identity) {
-                markers = DpMarker.normalized(cached.markers)
-            }
-            if markers.isEmpty, needsMarkers {
-                // 本地书源 markers 来自正文 raw 解析、后端无缓存时
-                // 来自段评数组：与段评组同 key 在途合并，只发一次。
-                if let result = (try? await TrueRace.deadline(seconds: 3) {
-                    try await dedupedCommentRequest(
-                        key: "dp#\(bookUrl)#\(chapter)#\(identity)"
-                    ) { try await provider.paragraphComments(index: chapter, priority: .current) }
-                }) ?? nil {
-                    noteMarkersResult(chapter: chapter, markers: result.markers)
-                    markers = DpMarker.normalized(result.markers)
-                }
-            }
-            guard !Task.isCancelled, book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else { return }
-            if markers.isEmpty {
-                // markers 未知空/真空未确认：当前章排统一重试补拉，
-                // 不定稿、不停在无气泡无本章说。
-                if chapter == index, !markersSettledChapters.contains(chapter) {
-                    scheduleHotRetry(chapter: chapter, markers: [])
-                }
-                return
-            }
-            _ = await fetchHotData(
-                markers: markers, chapter: chapter,
-                provider: provider, bookUrl: bookUrl, priority: .current
-            )
-            DiagnosticsLog.shared.log(.hot,
-                "第\(chapter + 1)章热评/本章说组结束",
-                ms: Date().timeIntervalSince(groupsStartedAt) * 1000,
-                total: markers.count)
-            Diagnostics.shared.record("HOT",
-                "第\(chapter + 1)章热评/本章说组耗时 \(Int(Date().timeIntervalSince(groupsStartedAt) * 1000))ms markers=\(markers.count)")
-            // 预取完成（只落盘）后当前章 live 未齐：主动差集补拉
-            // 合并上屏，不等翻页/重进；在途回填会自行收尾不重复发。
-            if chapter == index, !Task.isCancelled {
-                retriggerCurrentChapterHotDiff()
-            }
-        }
-    }
-
-    /// 严格交付等待（只冷章调用）：等段评/神评/本章说组结束，
-    /// 只等开章绝对上限的剩余时间；单项失败已在各组内留空，
-    /// 这里不抛错、不无限等。作者说空组不占等待。
-    /// 返回 true = 上限内组任务结束；false = 上限超时正文先上。
-    private func waitForChapterInteractionGroups(chapter: Int, generation: Int, deadline: Date) async -> Bool {
-        let dpTask = needsMarkers && dpFetchChapter == chapter ? dpFetchTask : nil
-        let hotTask = needsDiscussions && hotPrefetchChapter == chapter ? hotPrefetchTask : nil
-        guard dpTask != nil || hotTask != nil else { return true }
-        let remaining = deadline.timeIntervalSinceNow
-        guard remaining > 0 else { return false }
-        let started = Date()
-        let settled = (try? await TrueRace.deadline(seconds: remaining) {
-            if let dpTask { _ = try? await dpTask.value }
-            if let hotTask { await hotTask.value }
-            return true
-        }) != nil
-        Diagnostics.shared.record("LOAD",
-            "第\(chapter + 1)章互动组等待 \(Int(Date().timeIntervalSince(started) * 1000))ms settled=\(settled)")
-        _ = generation
-        return settled
-    }
-
-    private func startDpPrefetch(for chapter: Int) {
-        dpFetchTask?.cancel()
-        dpFetchChapter = -1
-        // 气泡/神评/本章说任一组开都要 markers。
-        guard needsMarkers, let provider, provider.hasNativeComments else { return }
-        let bookUrl = book.bookUrl
-        let identity = provider.commentCacheIdentity
-        dpFetchChapter = chapter
-        let task = Task<DpCommentsResult?, Error> {
-            if let cached = await ReaderCache.loadDPAsync(
-                bookUrl: bookUrl, index: chapter, identity: identity
-            ), cached.isUsableAsSeed {
-                // 过期/不完整种子也先上屏：预取不发前台网络，
-                // 后台权威刷新补齐（无 url 旧 markers 同样复核）。
-                revalidateMarkersInBackground(
-                    chapter: chapter, provider: provider, bookUrl: bookUrl,
-                    seedMarkers: DpMarker.normalized(cached.markers),
-                    seedCards: provider.kind == .server
-                        ? DpCard.normalized(cached.cards) : [],
-                    priority: .current)
-                return nil
-            }
-            guard !Task.isCancelled else { return nil }
-            // 在途合并——预加载与当前章/静默刷新可能同时拉同一章，
-            // 只发一次请求（见 dedupedCommentRequest）。
-            return try await dedupedCommentRequest(
-                key: "dp#\(bookUrl)#\(chapter)#\(identity)"
-            ) { try await provider.paragraphComments(index: chapter, priority: .current) }
-        }
-        dpFetchTask = task
-        // 预取完成主动合并：整包零回填/回填已早退时，迟到 markers
-        // 也并集上屏并补热评差集，不等翻页/重进。
-        Task {
-            let result = (try? await task.value) ?? nil
-            guard let result, chapter == index, book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else {
-                if result == nil, chapter == index,
-                   !markersRevalidateInFlightKeys.contains(
-                    "\(bookUrl)#\(chapter)#\(identity)") {
-                    // 预取失败清登记，统一重试可再复核；后台
-                    // 权威刷新在途时不清它的去重登记。
-                    markersRevalidatedKeys.remove("\(bookUrl)#\(chapter)#\(identity)")
-                }
-                return
-            }
-            noteMarkersResult(chapter: chapter, markers: result.markers)
-            if result.markers.isEmpty {
-                if !markersSettledChapters.contains(chapter) {
-                    scheduleHotRetry(chapter: chapter, markers: [])
-                }
-                return
-            }
-            if result.cacheSavedAt == nil {
-                ReaderCache.saveDPAuthoritative(
-                    bookUrl: bookUrl, index: chapter,
-                    markers: DpMarker.normalized(result.markers),
-                    cards: provider.kind == .server
-                        ? DpCard.normalized(result.cards) : [],
-                    identity: identity)
-            }
-            mergeCommentMaterialIntoCurrent(
-                chapter: chapter, markers: result.markers,
-                cards: provider.kind == .server ? result.cards : [],
-                discussions: [], discussionsComplete: false,
-                failedParagraphs: discussionsFailedParagraphs,
-                authoritativeMarkers: result.cacheSavedAt == nil)
-            if needsDiscussions {
-                fetchChapterComments(currentHotMarkers)
-            }
-        }
-    }
-
-
-    /// 1.9.135：评论直拉不再做 8 秒竞速分层（孤岛口径：单次调用 HTTP 20 秒
-    /// 超时，见 APIClient.paragraphComments 的 timeout: 20；正文 8 秒竞速
-    /// fetchContentWithTimeout 保留，正文不等评论）。直拉只等这一次调用，
-    /// 失败/超时返回 nil，调用方按空结果走 30 秒重试。
-    /// 1.9.95：在途合并——直拉与预取/静默刷新可能同时拉同一章，
-    /// 只发一次请求（见 dedupedCommentRequest）；调用方取消只取消等待，
-    /// 不取消共享请求。
-    private func fetchParagraphCommentsDirect(index: Int, provider: any ReaderDataProvider, priority: CommentFetchPriority = .current) async -> DpCommentsResult? {
-        let key = "dp#\(provider.book.bookUrl)#\(index)#\(provider.commentCacheIdentity)"
-        return try? await dedupedCommentRequest(key: key) {
-            try await provider.paragraphComments(index: index, priority: priority)
-        }
-    }
-
-    /// 正文拉取竞速：当前章传开章总上限剩余秒数，预加载/静默
-    /// 刷新默认 8 秒。超时返回 nil，失败把错误带回调用方兜底。
-    private func fetchContentWithTimeout(index: Int, convert: String?, provider: any ReaderDataProvider, priority: CommentFetchPriority = .current, seconds: Double = 8) async -> Result<String, Error>? {
-        do {
-            return try await TrueRace.deadline(seconds: max(0.05, seconds)) {
-                try await provider.content(index: index, convert: convert, priority: priority)
-            }.map { .success($0) }
-        } catch {
-            return .failure(error)
-        }
-    }
-    private func refreshParagraphComments(forceRefresh: Bool = false) {
+    func refreshParagraphComments(forceRefresh: Bool = false) {
         // 气泡/神评/本章说任一组开都要 markers；全关不回填。
         guard needsMarkers else { return }
+        if forceRefresh {
+            wholeDeliveredChapter = -1
+            deliveryState.snapshotSettledChapter = -1
+        }
         guard let provider else {
             discussionsLoadedChapter = index
             scheduleHotRetry(chapter: index, markers: currentHotMarkers,
@@ -7786,11 +6308,7 @@ struct ReaderView: View {
             }
             var result: DpCommentsResult?
             if let task = dpFetchTask, dpFetchChapter == chapter {
-                do {
-                    result = (try await TrueRace.deadline(seconds: 5) {
-                        try await task.value
-                    }) ?? nil
-                } catch { result = nil }
+                result = (try? await task.value) ?? nil
                 if dpFetchChapter == chapter {
                     dpFetchTask = nil
                     dpFetchChapter = -1
@@ -7862,7 +6380,7 @@ struct ReaderView: View {
         dpRefreshTask = paragraphCommentsTask
     }
 
-    private func startPolling() {
+    func startPolling() {
         pollTask?.cancel()
         guard let provider, provider.supportsRemoteProgress else { return }
         pollTask = Task {
@@ -7885,14 +6403,14 @@ struct ReaderView: View {
     }
 
     /// 实时进度推送：网页端写入后立即跟到同一章。
-    private func startProgressStream() {
+    func startProgressStream() {
         guard provider?.supportsRemoteProgress == true, let base = session.baseURL else { return }
         stream.start(baseURL: base, token: session.token) { progress in
             handleRemote(progress)
         }
     }
 
-    private func handleRemote(_ progress: Progress) {
+    func handleRemote(_ progress: Progress) {
         guard progress.bookUrl == book.bookUrl else { return }
         guard progress.device != "app:ios" else { return }
         // 只跟随比本地水位新的进度：SSE 重连/轮询重发旧进度时不再把人拉走。
@@ -7918,7 +6436,7 @@ struct ReaderView: View {
 
     /// 服务端拒写了本次进度（本机时钟比服务端慢、或别处已有更新进度）：
     /// 直接采用回包里的服务端权威位置。同一章且位置没变时不做任何事，避免反复重载。
-    private func applyRejectedProgress(_ progress: Progress) {
+    func applyRejectedProgress(_ progress: Progress) {
         if progress.index == index {
             let target = paragraphIndex(for: progress.position)
             guard target != topParagraph else { return }
@@ -7930,7 +6448,7 @@ struct ReaderView: View {
         Task { await loadChapter(progress.index, restorePosition: progress.position, restoring: true) }
     }
 
-    private func showSyncBanner(_ text: String) {
+    func showSyncBanner(_ text: String) {
         bannerTask?.cancel()
         withAnimation(.easeInOut(duration: 0.2)) { syncBanner = text }
         bannerTask = Task {
@@ -7940,7 +6458,7 @@ struct ReaderView: View {
         }
     }
 
-    private func flushReadingTime() {
+    func flushReadingTime() {
         guard let provider, readSeconds >= 60, !chapters.isEmpty else { return }
         let seconds = readSeconds
         let chaptersRead = pendingChapters
@@ -7951,7 +6469,7 @@ struct ReaderView: View {
         }
     }
 
-    private func startTTS() {
+    func startTTS() {
         let remaining = Array(paragraphs.dropFirst(max(0, topParagraph)))
         guard !remaining.isEmpty else { return }
         // startingAt 传绝对段号，跟读高亮靠它对齐本章段落。
@@ -7959,7 +6477,7 @@ struct ReaderView: View {
         showTTS = true
     }
 
-    private func addBookmark() async {
+    func addBookmark() async {
         guard let provider else { return }
         let excerpt = paragraphs.indices.contains(topParagraph)
             ? String(paragraphs[topParagraph].prefix(48))
@@ -7986,636 +6504,12 @@ struct ReaderView: View {
     @MainActor
     /// 后台按真实正文 + 段评气泡 + 神评卡片预先完成分页。
     /// 打开章节时 CurlPaginator 会命中同一份 layout cache，不再现场重新分页。
-    private func prewarmLayout(index target: Int, text: String, title: String,
-                               markers: [DpMarker], cards: [DpCard],
-                               discussions: [ParagraphDiscussion],
-                               discussionState: Top3DiscussionState,
-                               sourceImages: [String: UIImage]) async {
-        // 1.9.96：预热与正式排版共用同一份 body 构建逻辑（段落文本 + CARD
-        // 标记）与同一份配置口径，预热 key 才能与进章时的正式排版对上、
-        // 预热才有效；否则预热布局与正式布局 key 不一致，预热白做。
-        // 评论材料用预热时拉到的那份数据（目标章），不是本章 live 态。
-        guard curlViewSize.width > 1, curlViewSize.height > 1 else { return }
-        let baseConfig = curlLayoutConfig(title: title)
-        let size = curlLayoutSize(config: baseConfig)
-        let paragraphs = text.components(separatedBy: "\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        // 预热走 async 拼装（逐卡预渲 yield）+ layoutOffMain
-        // 后台分页，不继承 MainActor 做分页计算；四组门控输入
-        // 与进章快照同口径，key 才对得上。
-        let gated = gatedLayoutInputs(
-            markers: markers, cards: cards, discussions: discussions)
-        let built = await buildChapterLayoutBodyAsync(
-            paragraphs: paragraphs,
-            title: title,
-            markers: gated.markers,
-            cards: gated.cards,
-            discussions: gated.discussions,
-            top3Markers: gated.top3Markers,
-            top3Discussions: gated.top3Discussions,
-            top3State: discussionState,
-            sourceImages: sourceImages,
-            cardWidth: max(140, size.width),
-            chapter: target
-        )
-        guard !Task.isCancelled else { return }
-        let config = configWithCards(
-            baseConfig,
-            cardImages: built.cardImages, cardWidth: built.cardWidth,
-            cardIdentities: built.cardIdentities, cardsPending: built.cardsPending,
-            top3Paragraph: paragraphs.count
-        )
-        _ = await CurlPaginator.layoutOffMain(
-            text: built.text, size: size, config: config,
-            paragraphMap: built.paragraphMap,
-            textHash: CurlLayoutDiskCache.sha256Hex(built.text)
-        )
-    }
-
-    /// PF-01：尺寸到达后补预热暂存的章节。只重放仍在预加载范围内的章；
-    /// 布局缓存按内容 key，旧章的布局不会被当成新章的，取消后的半成品
-    /// 不污染新章；超出范围的暂存直接丢弃。
-    private func replayPendingPrewarms() {
-        guard !pendingPrewarms.isEmpty,
-              curlViewSize.width > 1, curlViewSize.height > 1 else { return }
-        let pending = pendingPrewarms
-        pendingPrewarms.removeAll()
-        let low = max(0, index - 1)
-        let high = min(chapters.count - 1, index + preloadCount)
-        let replay = pending.filter { $0.key >= low && $0.key <= high }
-        Task(priority: .utility) {
-            for (chapter, payload) in replay {
-                if Task.isCancelled { break }
-                await prewarmLayout(
-                    index: chapter,
-                    text: payload.text,
-                    title: payload.title,
-                    markers: payload.markers,
-                    cards: payload.cards,
-                    discussions: payload.discussions,
-                    discussionState: payload.discussionState,
-                    sourceImages: payload.sourceImages
-                )
-                await Task.yield()
-            }
-        }
-    }
-
-    /// 1.9.144 B：全缓存章预排版——本书全部有数据缓存的章入持久化
-    /// 队列，后台低优先级逐章取数据包材料预排（与进章同一材料口径，
-    /// key 对得上），产物落盘后翻章只读零计算。逐章 yield 让帧，
-    /// 不与翻页动画抢主线程；杀进程后队列落盘续排。
-    private func startPreLayoutQueue() {
-        guard provider != nil, !chapters.isEmpty else { return }
-        let bookUrl = book.bookUrl
-        let current = index
-        let window = fullAssemblyTargets(after: current)
-        let fingerprint = appearanceLayoutKey + "|\(Int(curlViewSize.width))x\(Int(curlViewSize.height))"
-        Task.detached(priority: .utility) {
-            let cached = ReaderCache.cachedChapterIndexes(bookUrl: bookUrl)
-            ReaderPreLayoutQueue.shared.enqueueAllCached(
-                bookUrl: bookUrl, cachedIndexes: cached,
-                current: current, window: window,
-                geometryFingerprint: fingerprint
-            )
-        }
-        guard preLayoutTask == nil else { return }
-        preLayoutTask = Task(priority: .utility) {
-            defer { preLayoutTask = nil }
-            var emptyWaits = 0
-            while !Task.isCancelled {
-                guard let job = ReaderPreLayoutQueue.shared.nextJob(bookUrl: bookUrl) else {
-                    // 入队在 detached 任务里扫盘，排空先到时等几轮再退。
-                    emptyWaits += 1
-                    if emptyWaits > 10 { break }
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    continue
-                }
-                emptyWaits = 0
-                // 预加载窗口内的章由预加载管线慢相排，队列只补窗口外
-                // 的已读/离线/手动缓存章，避免两路重复排同一章。
-                if preloadTargets.contains(job.index), preloadTask != nil {
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                    continue
-                }
-                await preLayoutChapter(job.index, bookUrl: bookUrl)
-                ReaderPreLayoutQueue.shared.markDone(job)
-                await Task.yield()
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
-        }
-    }
-
-    /// 预排单章：材料全走 ChapterPack（正文+markers+cards+discussions
-    /// 定稿版），卡图只读盘上已清洗图不下载；包缺正文直接跳过。
-    private func preLayoutChapter(_ target: Int, bookUrl: String) async {
-        guard let provider, book.bookUrl == bookUrl,
-              curlViewSize.width > 1, curlViewSize.height > 1,
-              let pack = ReaderCache.loadChapterPack(bookUrl: bookUrl, index: target),
-              let text = pack.text, !text.isEmpty else { return }
-        let title = pack.title
-            ?? (chapters.indices.contains(target) ? chapters[target].title : "")
-        let markers = DpMarker.normalized(pack.markers ?? [])
-        let cards = provider.kind == .server ? DpCard.normalized(pack.dpCards) : []
-        let discussions = ParagraphDiscussion.normalized(pack.discussions ?? [])
-        let stored = await fetchCardImagesFromStoreOnly(cards: cards, provider: provider)
-        guard !Task.isCancelled, book.bookUrl == bookUrl else { return }
-        CurlLayoutDiskCache.ownerBookUrl = bookUrl
-        await prewarmLayout(
-            index: target, text: text, title: title,
-            markers: markers, cards: cards,
-            discussions: discussions,
-            discussionState: Top3DiscussionState(
-                complete: pack.discussionsComplete,
-                failedParagraphs: pack.failedParagraphs
-            ),
-            sourceImages: stored.images
-        )
-    }
-
-    /// 1.9.113：恢复预加载管线（1.9.96 删定义时整条管线被删，调用点
-    /// startPreload(after:) 成了孤儿调用，预加载根本不跑）。
-    /// 1.9.135：两段管线——快相（正文+markers）先扫完整个窗口，慢相
-    /// （热评+卡片图+排版预热+面板首页预取）再逐章补；上一章的正文+
-    /// markers 不再排在下一章的慢尾巴之后。换章只重算窗口写
-    /// preloadTargets，不取消跑着的任务：管线每做完一章就按最新窗口
-    /// 继续，已做完章节的材料已在盘上，不丢。取数走当前章同一条路径
-    /// （fetchDPData / fetchHotData / fetchCardImages），不另起一套——
-    /// 缓存口径、去重、TTL 与当前章一致，预热好的章进章时直接走秒开快路。
-    /// 预加载抢占取消（孤岛口径）：真取消管线任务，并连带取消
-    /// 网页快照预热、预加载头像批次，给限流器活跃预加载 lease
-    /// 打抢占标记（检查点感知后主动让路）。代次 +1 使旧管线
-    /// 收尾不清新管线句柄。材料已落盘不丢。
-    private func cancelPreloadPipeline() {
-        preloadGeneration += 1
-        preloadTask?.cancel()
-        preloadTask = nil
-        DpWebPrefetcher.shared.cancelPrefetch()
-        preloadAvatarPrefetchHandle?.cancel()
-        preloadAvatarPrefetchHandle = nil
-        CommentRequestLimiter.shared.cancelActive(priority: .preload)
-        CommentRequestLimiter.qget.cancelActive(priority: .preload)
-    }
-
-    private func startPreload(after chapter: Int, count: Int? = nil) {
-        guard let provider, !chapters.isEmpty else { return }
-        CurlLayoutDiskCache.ownerBookUrl = book.bookUrl
-        startPreLayoutQueue()
-        let targets = fullAssemblyTargets(after: chapter, count: count)
-        guard !targets.isEmpty else {
-            if preloadTask != nil { cancelPreloadPipeline() }
-            preloadTargets = []
-            return
-        }
-        // 超出本轮预加载范围的暂存预热直接丢弃（PF-01），避免滚动模式下
-        // 尺寸一直不到、暂存越积越多。
-        pendingPrewarms = pendingPrewarms.filter { targets.contains($0.key) }
-        // bundle 暂存只留当前章 ± 窗口，防整本书越积越多。
-        commentBundlesByChapter = commentBundlesByChapter.filter {
-            $0.key == chapter || targets.contains($0.key)
-        }
-        let currentBook = book
-        let titles = chapters
-        let providerBookUrl = provider.book.bookUrl
-        let convert = convertMode
-        // 同窗口管线在跑直接复用；切章窗口变了真取消旧管线
-        // （抢占口径，见 cancelPreloadPipeline），按新窗口重启，
-        // 已落盘材料快相命中跳过，不重拉。
-        if preloadTask != nil, targets == preloadTargets { return }
-        if preloadTask != nil { cancelPreloadPipeline() }
-        preloadGeneration += 1
-        let generation = preloadGeneration
-        preloadTargets = targets
-        // 1.9.156：待预加载窗口落盘，App 被杀后下次进书自动续跑
-        // （已缓存章快相命中跳过，只补没预完的）。
-        UserDefaults.standard.set(
-            ["bookUrl": book.bookUrl, "chapter": chapter, "count": count ?? preloadCount],
-            forKey: "reader.pendingPreload")
-        // 阶段0：预加载真降为 utility，不再以 userInitiated 抢当前章。
-        preloadTask = Task(priority: .utility) {
-            // 1.9.143 C：预加载纯后台低优先级，不与翻页抢帧。
-            // 快相材料由本任务持有，慢相直接用，不重拉正文。
-            var fastMaterials: [Int: (text: String, markers: [DpMarker], cards: [DpCard])] = [:]
-            var fastDone: Set<Int> = []
-            var slowDone: Set<Int> = []
-            var fastAttempts: [Int: Int] = [:]
-            while !Task.isCancelled, generation == preloadGeneration {
-                let window = preloadTargets
-                if window.isEmpty { break }
-                // 下一章整包优先：窗口首位（下一章）快相一好立刻
-                // 做慢相（热评+卡图+排版）备齐整包，不等上一章/
-                // 更远章快相扫完——读到阈值前下一章要能零等待交付。
-                // 其余章仍快相优先，不让慢相堵住后面的章。
-                let headSlowReady = window.first.map {
-                    fastDone.contains($0) && !slowDone.contains($0)
-                        && fastMaterials[$0] != nil
-                } ?? false
-                if !headSlowReady,
-                   let target = window.first(where: { !fastDone.contains($0) }) {
-                    if let materials = await preloadChapterFast(
-                        target,
-                        provider: provider,
-                        currentBook: currentBook,
-                        titles: titles,
-                        providerBookUrl: providerBookUrl,
-                        convert: convert
-                    ) {
-                        fastMaterials[target] = materials
-                        fastDone.insert(target)
-                    } else {
-                        // 1.9.143 C：失败不标 done 弃置——窗口内重试至多 2 次，
-                        // 窗口变化后新管线还会再补。
-                        fastAttempts[target, default: 0] += 1
-                        if fastAttempts[target, default: 0] >= 2 { fastDone.insert(target) }
-                    }
-                    await Task.yield()
-                    continue
-                }
-                if let target = window.first(where: { !slowDone.contains($0) }) {
-                    // 切章后不在新窗口内的章跳过慢相，不占通道（阶段0）。
-                    if preloadTargets.contains(target), let materials = fastMaterials[target] {
-                        await preloadChapterSlow(
-                            target,
-                            text: materials.text,
-                            markers: materials.markers,
-                            cards: materials.cards,
-                            provider: provider,
-                            currentBook: currentBook,
-                            titles: titles,
-                            providerBookUrl: providerBookUrl
-                        )
-                    }
-                    slowDone.insert(target)
-                    continue
-                }
-                break
-            }
-            // 收尾查代次再清句柄：旧管线被抢占取消后不清新管线
-            // 的句柄/落盘窗口（PF-40 靠句柄判空闲）。
-            guard generation == preloadGeneration else { return }
-            preloadTask = nil
-            UserDefaults.standard.removeObject(forKey: "reader.pendingPreload")
-            PreloadBackgroundKeeper.shared.end()
-        }
-    }
-
-    /// 后台全量组装的顺序：下一章永远首位，上一章第二，其后按远近排，
-    /// 一直到 count 章（默认用户预设的 preloadCount，另加上一章）。
-    private func fullAssemblyTargets(after chapter: Int, count: Int? = nil) -> [Int] {
-        // 阶段0：日常窗口封顶 2 章（下+上）；手动「缓存后20章」显式
-        // 传 count 不受封顶。存量设置 5 已在 onAppear 一次性迁移。
-        let planned = count ?? min(preloadCount, ReaderDeliveryDefaults.preloadCountCap)
-        guard planned > 0, !chapters.isEmpty else { return [] }
-        var targets: [Int] = []
-        if chapter + 1 < chapters.count { targets.append(chapter + 1) }
-        if chapter > 0 { targets.append(chapter - 1) }
-        var next = chapter + 2
-        while next < min(chapters.count, chapter + 1 + planned) {
-            targets.append(next)
-            next += 1
-        }
-        return targets
-    }
-
-    /// PF-40：读到本章阈值比例（reader.preloadThreshold，默认 75%）
-    /// 时，确保下一章正文已开始预取。1.9.114：触发点从“章末前 2–3 页/
-    /// 最后 3 段”改成按本章进度阈值（卷页与滚动都走 chapterProgressFraction，
-    /// 与底栏本章进度同一口径）；只改触发时机，不改预载章数与顺序。
-    /// startPreload 开章即跑，通常已覆盖；这里只补“预加载没跑完/失败/
-    /// 被取消”的缺口，不重复发请求：下一章正文已有缓存、或本章已触发过、
-    /// 或预加载管线正在跑，就不再触发。本地文件书正文在内存里，无需预取；
-    /// preloadCount == 0 表示用户关了预加载，同样不触发。
-    /// 1.9.113：旧实现复用的是已删的两 lane 正文库（startPreloadContent），
-    /// 现直接复用单条管线 startPreload——管线空闲时才重跑整窗，不打断正在跑的。
-    private func ensureNextChapterPrefetched() {
-        guard preloadCount > 0, localFileBook == nil else { return }
-        guard index + 1 < chapters.count else { return }
-        guard nextChapterPrefetchChapter != index else { return }
-        // 1.9.168 读到约 50%~75% 备齐下一章整包：正文有缓存不算备齐，
-        // 段评/热评/排版包都要齐。邻章材料装配恒触发，预加载管线
-        // 空闲时补跑整窗；在途请求靠去重合并，不重复发。
-        nextChapterPrefetchChapter = index
-        DiagnosticsLog.shared.log(.preload,
-            "第\(index + 1)章读到\(Int(effectivePreloadThreshold * 100))%触发下一章整包预备 在途管线=\(preloadTask != nil)")
-        Diagnostics.shared.record("LOAD",
-            "第\(index + 1)章读到\(Int(effectivePreloadThreshold * 100))%触发下一章整包预备 在途管线=\(preloadTask != nil)")
-        ensureNeighborSections()
-        if preloadTask == nil {
-            startPreload(after: index)
-        }
-    }
-
-    /// 1.9.135：预加载快相——正文 + 段评先行（快）。每一步都是缓存优先、
-    /// 缺了直接拉（不等别的 lane）；无缓存的章走书源网络拉取。返回慢相
-    /// 要用的材料（正文+markers+cards）；失败/取消返回 nil，慢相跳过该章。
-    private func preloadChapterFast(
-        _ target: Int,
-        provider: any ReaderDataProvider,
-        currentBook: Book,
-        titles: [Chapter],
-        providerBookUrl: String,
-        convert: String
-    ) async -> (text: String, markers: [DpMarker], cards: [DpCard])? {
-        if Task.isCancelled { return nil }
-        let isLocalFile = localFileBook != nil
-        // 1) 正文：缓存优先，缺了再拉（8 秒竞速，不让一章慢章拖住整条队列）。
-        var resolvedText: String?
-        if !isLocalFile,
-           let cached = ReaderCache.loadChapter(bookUrl: currentBook.bookUrl, index: target, convert: convert) {
-            resolvedText = cached.text
-        }
-        if resolvedText == nil {
-            guard case .success(let text) = await fetchContentWithTimeout(index: target, convert: convert.isEmpty ? nil : convert, provider: provider, priority: .preload),
-                  !Task.isCancelled,
-                  provider.book.bookUrl == providerBookUrl else { return nil }
-            let title = titles.indices.contains(target) ? titles[target].title : ""
-            if !isLocalFile {
-                ReaderCache.saveChapter(bookUrl: currentBook.bookUrl, index: target, title: title, text: text, convert: convert)
-            }
-            resolvedText = text
-        }
-        guard let text = resolvedText, !text.isEmpty, !Task.isCancelled else { return nil }
-        // 2) 段评：走当前章同一条取数路径（fetchDPData：新鲜缓存→预取
-        // 竞速→直拉→写缓存）；空结果不重试、不等 1.2 秒，不拖住队列。
-        // 三组全关不发段评预取，传 .preload 分道不抢当前章。
-        let (markers, cards) = needsMarkers
-            ? await fetchDPData(chapter: target, provider: provider, bookUrl: currentBook.bookUrl, skipEmptyRetry: true, priority: .preload)
-            : ([], [])
-        if Task.isCancelled { return nil }
-        guard provider.book.bookUrl == providerBookUrl else { return nil }
-        return (text: text, markers: markers, cards: cards)
-    }
-
-    /// 1.9.135：预加载慢相——热评 + 卡片图 + 排版预热 + 面板首页预取
-    /// 后行（慢）。正文+markers 用快相已备好的材料，不重拉。写盘口径与
-    /// 当前章一致，预热好的章进章时直接走秒开快路（正文 + 段评 + 热评 +
-    /// 本章说 + 卡片图齐了直接上屏，见 loadChapter 的缓存分支）。
-    private func preloadChapterSlow(
-        _ target: Int,
-        text: String,
-        markers: [DpMarker],
-        cards: [DpCard],
-        provider: any ReaderDataProvider,
-        currentBook: Book,
-        titles: [Chapter],
-        providerBookUrl: String
-    ) async {
-        if Task.isCancelled { return }
-        // 作者说组与热评并行（预加载传 .preload）：关 author 不发，
-        // 无接口空不造假，进 bundle 暂存供晋升/交付种子。
-        let authorTask: Task<ChapterInteractionResult, Never>? =
-            (interactionAuthor && provider.supportsChapterInteraction
-             && localFileBook == nil
-             && commentBundlesByChapter[target] == nil)
-            ? Task { await provider.chapterInteraction(index: target, priority: .preload) }
-            : nil
-        // 快相 markers 为空时补读缓存种子供热评/本章说差集。
-        var effectiveMarkers = markers
-        if effectiveMarkers.isEmpty, needsDiscussions,
-           let cached = await ReaderCache.loadDPAsync(
-               bookUrl: currentBook.bookUrl, index: target,
-               identity: provider.commentCacheIdentity) {
-            effectiveMarkers = DpMarker.normalized(cached.markers)
-        }
-        // 3) 热评：走当前章同一条取数路径（fetchHotData）；预载优先级
-        // 最低，不与当前章抢请求；失败段只记失败，不拖垮整章。
-        // 神评/本章说都关时 fetchHotData 只回缓存种子，不发网络。
-        let hot = await fetchHotData(markers: effectiveMarkers, chapter: target, provider: provider, bookUrl: currentBook.bookUrl, priority: .preload)
-        if target == index {
-            // 预加载拉的已是当前章：材料主动合并上屏，再差集补拉。
-            mergeCommentMaterialIntoCurrent(
-                chapter: target, markers: effectiveMarkers, cards: cards,
-                discussions: hot.discussions,
-                discussionsComplete: hot.complete,
-                failedParagraphs: hot.failedParagraphs)
-            retriggerCurrentChapterHotDiff()
-        } else if !hot.complete, abs(target - index) <= 1,
-                  sections.contains(where: {
-                      $0.chapterIndex == target && $0.state == .ready
-                  }) {
-            // 邻章未齐：后台补拉重备包（节流在 loadSectionIfNeeded）。
-            loadSectionIfNeeded(chapter: target)
-        }
-        if let authorTask {
-            let authorResult = await authorTask.value
-            if !Task.isCancelled {
-                storeAuthorResult(authorResult, chapter: target)
-            }
-        }
-        if Task.isCancelled { return }
-        guard provider.book.bookUrl == providerBookUrl else { return }
-        // 4) 卡片图 + 排版预热：一次做齐（prewarmPreparedChapter 内含下载缺图）。
-        let title = titles.indices.contains(target) ? titles[target].title : ""
-        await prewarmPreparedChapter(
-            index: target, text: text, title: title,
-            markers: effectiveMarkers, cards: cards,
-            discussions: hot.discussions,
-            discussionState: Top3DiscussionState(complete: hot.complete, failedParagraphs: hot.failedParagraphs),
-            provider: provider
-        )
-        if Task.isCancelled { return }
-        // 4.5) 头像预取进永久缓存：热评 + 本章说 Top-3 头像随预加载
-        // 一起下，翻到那章直接出图，不再现拉灰占位。
-        var avatarComments: [DpComment] = interactionHot
-            ? hot.discussions.compactMap(\.hot) : []
-        if interactionChapter {
-            avatarComments.append(contentsOf: top3Items(discussions: hot.discussions).map(\.comment))
-        }
-        let avatarURLs = avatarComments.compactMap { comment -> URL? in
-            guard !comment.avatar.isEmpty else { return nil }
-            return provider.mediaURL(comment.avatar)
-        }
-        if !avatarURLs.isEmpty {
-            preloadAvatarPrefetchHandle?.cancel()
-            preloadAvatarPrefetchHandle = AvatarImageStore.shared.prefetch(urls: avatarURLs) {}
-        }
-        // 5) 面板首页预取：只给邻章（±1），远章不预取面板抢当前章；
-        // 关 markers 不预取段评面板。
-        if interactionMarkers, abs(target - index) <= 1 {
-        await preloadCommentPanels(
-            chapter: target, markers: effectiveMarkers,
-            provider: provider, currentBook: currentBook
-        )
-        }
-        if provider.kind == .local, !effectiveMarkers.isEmpty {
-            prefetchDpWebPages(for: effectiveMarkers, provider: provider)
-        }
-    }
-
-    /// 卡片图 + 排版预热：先取已清洗的在盘图，缺的下载；尺寸没到先把
-    /// 已备好的材料暂存 pendingPrewarms，尺寸到达后 replayPendingPrewarms
-    /// 重放。清洗口径与当前章一致（hotCardFill，1.9.96 后改的口径；
-    /// 旧代码的 artFill 已不对，预热图会命中不上开章时的查找）。
-    private func prewarmPreparedChapter(
-        index: Int,
-        text: String,
-        title: String,
-        markers: [DpMarker],
-        cards: [DpCard],
-        discussions: [ParagraphDiscussion],
-        discussionState: Top3DiscussionState,
-        provider: any ReaderDataProvider
-    ) async {
-        guard !text.isEmpty, !Task.isCancelled else { return }
-        // 1.9.135：换章让路——取图期间用户点了换章（prewarmGeneration 变了），
-        // 本次预热作废，不调 prewarmLayout、不暂存，换章优先。
-        let prewarmGenerationAtStart = prewarmGeneration
-        // 关 markers 图卡不下载不预热。
-        let normalizedCards = interactionMarkers ? DpCard.normalized(cards) : []
-        // PF-08：预加载阶段下载失败的卡片图，本章预热不再反复请求。
-        let pending = normalizedCards.filter {
-            !failedDpCardImages.contains("\(index)#\(DpCardImageLoader.namespace(card: $0, provider: provider))")
-        }
-        let fetched = await fetchCardImages(cards: pending, provider: provider)
-        for namespace in fetched.failed {
-            failedDpCardImages.insert("\(index)#\(namespace)")
-        }
-        if Task.isCancelled { return }
-        guard prewarmGenerationAtStart == prewarmGeneration else { return }
-        if curlViewSize.width <= 1 || curlViewSize.height <= 1 {
-            // PF-01：尺寸还没到，先把已备好的排版材料暂存，尺寸到达后补预热；
-            // 不丢弃，避免首批预热只预了文本、没预排版。
-            pendingPrewarms[index] = PendingPrewarm(
-                text: text,
-                title: title,
-                markers: markers,
-                cards: cards,
-                discussions: discussions,
-                discussionState: discussionState,
-                sourceImages: fetched.images
-            )
-            return
-        }
-        await prewarmLayout(
-            index: index,
-            text: text,
-            title: title,
-            markers: markers,
-            cards: cards,
-            discussions: discussions,
-            discussionState: discussionState,
-            sourceImages: fetched.images
-        )
-    }
-
-    /// 预取段评详情第一页（10 条），打开面板时先显示缓存的引用原文和评论。
-    private func preloadCommentPanels(
-        chapter: Int,
-        markers: [DpMarker],
-        provider: any ReaderDataProvider,
-        currentBook: Book
-    ) async {
-        guard interactionMarkers else { return }
-        // 阶段0：当前章热评未定稿时暂停面板预取，先让当前章交付；
-        // 只预取评论数最高的 12 段，不再整章每段与热评重复请求。
-        guard discussionsFetchingChapter != index else { return }
-        let identity = provider.commentCacheIdentity
-        let targets = Array(DpMarker.normalized(markers)
-            .sorted { $0.count > $1.count }
-            .prefix(12))
-        var missing: [DpMarker] = []
-        for marker in targets {
-            let cached = await ReaderCache.loadDpPanelAsync(
-                bookUrl: currentBook.bookUrl, index: chapter,
-                paragraph: marker.paragraph, tab: "all", sort: "default",
-                identity: identity, panelURL: marker.url
-            )
-            if cached?.isFresh(tab: "all") != true {
-                missing.append(marker)
-            }
-        }
-        guard !missing.isEmpty else { return }
-        let fetched: [(DpMarker, DpPanelResult)] = await withTaskGroup(
-            of: (DpMarker, DpPanelResult)?.self
-        ) { group in
-            for marker in missing {
-                group.addTask {
-                    guard !Task.isCancelled else { return nil }
-                    // 预加载面板走 lease：抢占标记检查点感知让路。
-                    guard let lease = await CommentRequestLimiter.shared.acquireLease(priority: .preload) else {
-                        return nil
-                    }
-                    if await lease.isCancelled {
-                        await lease.release()
-                        return nil
-                    }
-                    let panel = try? await provider.paragraphCommentPanel(
-                        index: chapter, paragraph: marker.paragraph, offset: 0, limit: 10,
-                        tab: "all", sort: "default", panelURLHint: marker.url,
-                        forceRefresh: false, priority: .preload
-                    )
-                    let leaseCancelled = await lease.isCancelled
-                    await lease.release()
-                    guard !leaseCancelled, let panel, !panel.comments.isEmpty,
-                          !panel.isStaleCache else { return nil }
-                    return (marker, panel)
-                }
-            }
-            var collected: [(DpMarker, DpPanelResult)] = []
-            for await item in group {
-                if let item { collected.append(item) }
-            }
-            return collected
-        }
-        for (marker, panel) in fetched {
-            ReaderCache.saveDpPanelAuthoritative(
-                bookUrl: currentBook.bookUrl, index: chapter,
-                paragraph: marker.paragraph, tab: "all", sort: "default",
-                comments: panel.comments, total: panel.total, counts: panel.counts,
-                hasMore: panel.hasMore, identity: identity, panelURL: marker.url
-            )
-        }
-    }
-
-    /// 本地书源的段评是 qddp 网页：只静默预热阅读器会展示的前 3 段，
-    /// 不截取所有段落，避免预加载变慢和流量过大。
-    private func prefetchDpWebPages(for markers: [DpMarker], provider: any ReaderDataProvider) {
-        guard interactionMarkers else { return }
-        // 1.9.133 13a：后端模式也预热前 3 段面板（2.0.17 起 markers 带 url，
-        // 与本地同款直拉链路；原来只放本地）。
-        let themed = markers
-            .filter { ($0.url ?? "").isEmpty == false }
-            .sorted { $0.count > $1.count }
-            .prefix(3)
-        let urls = themed.compactMap { marker -> URL? in
-            guard let panelURL = marker.url else { return nil }
-            return provider.dpPageURL(
-                panelURL: panelURL,
-                theme: effectiveIsDark ? "dark" : "light",
-                background: effectiveHex
-            )
-        }
-        guard !urls.isEmpty else { return }
-        DpWebPrefetcher.shared.prefetch(urls)
-    }
-
-
-    /// 三点菜单里的「缓存后 20 章」：走预加载管线全量做齐（正文+段评+
-    /// 热评+卡片图+排版预热），不只是下正文；目标 20 章。管线在后台跑，
-    /// 本函数等本轮跑完再报完成；中途翻章会取消本轮、改跑阅读窗口，
-    /// 已做完的章仍留在盘上，不重复报完成。
-    private func cacheNextChapters(count: Int = 20) async {
-        guard provider != nil, !chapters.isEmpty else { return }
-        let start = index
-        let end = min(chapters.count, start + count)
-        guard end > start else { return }
-        showSyncBanner("正在缓存后 \(end - start) 章…")
-        startPreload(after: start, count: count)
-        guard let task = preloadTask else { return }
-        let generation = preloadGeneration
-        await task.value
-        guard generation == preloadGeneration else { return }
-        notice = "已缓存后 \(end - start) 章（正文+评论+排版），断网也能读"
-        Diagnostics.shared.record("CACHE", "缓存后 \(end - start) 章（第 \(start + 1) 章起，全量预载）")
-    }
-
-    private func openWebReader() {
+    func openWebReader() {
         guard let provider, let url = provider.readerWebURL() else { return }
         openURL(url)
     }
 
-    private func findSources() async {
+    func findSources() async {
         guard let provider else { return }
         sourceCandidates = []
         showSourceSwitch = true
@@ -8631,11 +6525,12 @@ struct ReaderView: View {
         sourceLoading = false
     }
 
-    private func switchTo(_ candidate: SwitchCandidate) async {
+    func switchTo(_ candidate: SwitchCandidate) async {
         guard let provider else { return }
         sourceLoading = true
         cancelPreloadPipeline()
         commentBundlesByChapter = [:]
+        deliveryState = ReaderDeliveryState()
         markersSettledChapters = []
         markersEmptyStreak = [:]
         markersEmptyLastAt = [:]
@@ -8699,287 +6594,9 @@ struct ReaderView: View {
         sourceLoading = false
     }
 
-    private func toggleConvert() {
+    func toggleConvert() {
         let position = paragraphs.prefix(topParagraph).reduce(0) { $0 + $1.count }
         convertMode = convertMode == "tw" ? "cn" : "tw"
         Task { await loadChapter(index, restorePosition: position, restoring: false) }
-    }
-}
-
-private final class OffsetsBox {
-    var values: [Int: CGFloat] = [:]
-}
-
-/// curlLayoutBody 的结果缓存（PF-06）：只在指纹变化时重算。
-/// 三期 分页真页流邻章排版包缓存盒：按章号存指纹+包，窗口滑动
-/// 只留当前章 ±1；指纹含材料计数/尺寸/样式，材料变了才重排邻章。
-private final class FlowLayoutBox {
-    var bundles: [Int: (fingerprint: String, bundle: CurlFlowChapter)] = [:]
-    /// 邻章备包在途登记（指纹去重 + 任务句柄，窗口外可取消）。
-    var prepareKeys: [Int: String] = [:]
-    var prepareTasks: [Int: Task<Void, Never>] = [:]
-}
-
-/// 当前章后台排版准备/页码统计的去重盒：body 求值只登记盒子，
-/// 不写 @State，避免求值期改状态。
-private final class CurlLayoutPrepareBox {
-    var inFlightKey: String?
-    var attemptedKey: String?
-    var task: Task<Void, Never>?
-    var statsKey: String?
-    var statsTask: Task<Void, Never>?
-}
-
-private final class LayoutBodyCacheBox {
-    var key: String?
-    var body: (text: String, paragraphMap: [Int], cardImages: [Int: UIImage], cardWidth: CGFloat, cardIdentities: [Int: String], cardsPending: Bool, textHash: String)?
-}
-
-/// 占位卡图后台渲完待刷新登记（目标2）：当前章排版在途时
-/// 先登记章号，scheduleCurlLayoutPrepare 收尾钩子补触发一次
-/// 同高替换刷新；只在 MainActor 上读写。
-private final class CardArtRefreshBox {
-    var pendingChapters: Set<Int> = []
-    /// 同章占位刷新单飞：排版多路调用不重复登记/重排。
-    var inFlightChapters: Set<Int> = []
-}
-
-/// sortedMarkers 的缓存盒子（PF-07）：重建逻辑与旧计算属性完全一致
-///（去重计数 + 取每段第一个 marker 的 url + 按段号排序），只是重建时机
-/// 从“每次访问”改为“dpMarkers 变化时”。
-private final class SortedMarkersBox {
-    private var source: [DpMarker] = []
-    private var result: [DpMarker] = []
-    private var valid = false
-
-    func markers(for dpMarkers: [DpMarker]) -> [DpMarker] {
-        if valid, source == dpMarkers { return result }
-        // 精确重复不重复计数；同段同 URL 取最大值，多个不同面板才相加。
-        let built = DpMarker.normalized(dpMarkers)
-        source = dpMarkers
-        result = built
-        valid = true
-        return built
-    }
-}
-
-private struct ScrollOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
-private struct ParagraphOffsetKey: PreferenceKey {
-    static var defaultValue: [Int: CGFloat] = [:]
-    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { $1 })
-    }
-}
-
-// 1.9.141：原 private，拆阅读器后 ReaderSheets/ReaderChromeViews 跨文件引用，放宽为 internal。
-struct DPBubbleFrameKey: PreferenceKey {
-    static var defaultValue: [Int: CGRect] = [:]
-    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { $1 })
-    }
-}
-
-/// 轻量三点脉冲加载态（竞品录屏同款体感）：阅读器底色上的三个圆点依次明暗，
-/// 只在正文还没出来时出现，绝不盖住正文。
-/// 1.9.95（第 9 条）：样式/大小/速度可配——style pulse（默认，三点脉冲）
-/// / none（不显示）；size 为直径倍数（1 = 8pt，与原来一致）；speed 为
-/// 相位速度倍数（1 = 原来速度）。默认值外观不变。
-/// 1.9.129：改 internal——Top-3 空态（ReaderExtras）也用它，不再各写一套。
-struct ThreeDotPulse: View {
-    var tint: Color
-    var size: Double = 1
-    var speed: Double = 1
-    var style: String = "pulse"
-
-    var body: some View {
-        if style != "none" {
-            TimelineView(.animation) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                HStack(spacing: 8 * size) {
-                    ForEach(0..<3) { i in
-                        let phase = (t * 1.1 * speed + Double(i) / 3.0).truncatingRemainder(dividingBy: 1.0)
-                        let glow = 0.5 - 0.5 * cos(phase * 2 * Double.pi)
-                        Circle()
-                            .fill(tint)
-                            .frame(width: 8 * size, height: 8 * size)
-                            .opacity(0.35 + 0.65 * glow)
-                            .scaleEffect(0.8 + 0.2 * glow)
-                    }
-                }
-            }
-        }
-    }
-}
-
-enum ReaderTheme: String, CaseIterable, Identifiable {
-    case white, landscape, linen, green, gray, mist, plum, leaf, paper, paper1, lilac, jade, paper2, inkwash, flax, parchment, kraft, blackboard, dark
-    var id: String { rawValue }
-    var name: String {
-        switch self {
-        case .paper: return "米黄"
-        case .paper1: return "旧纸"
-        case .paper2: return "牛皮纸"
-        case .mist: return "远山"
-        case .leaf: return "疏枝"
-        case .white: return "白纸"
-        case .green: return "浅绿"
-        case .gray: return "灰调"
-        case .lilac: return "淡紫"
-        case .dark: return "夜间"
-        case .parchment: return "羊皮纸"
-        case .flax: return "亚麻"
-        case .landscape: return "山水"
-        case .inkwash: return "水墨"
-        case .blackboard: return "黑板报"
-        // kraft 是从起点读书提取的信封色（TH-M6：曾叫“起点牛皮纸”，与 paper2 的“牛皮纸”重名，改名“信封”区分）。
-        case .kraft: return "信封"
-        case .jade: return "玉色"
-        case .linen: return "亚麻色"
-        case .plum: return "梅红"
-        }
-    }
-    var background: Color {
-        switch self {
-        case .paper: return Color(red: 0.953, green: 0.914, blue: 0.824)
-        case .paper1: return Color(red: 0.949, green: 0.914, blue: 0.835)
-        case .paper2: return Color(red: 0.906, green: 0.863, blue: 0.753)
-        case .mist: return Color(red: 0.898, green: 0.922, blue: 0.937)
-        case .leaf: return Color(red: 0.914, green: 0.922, blue: 0.875)
-        case .white: return .white
-        case .green: return Color(red: 0.902, green: 0.941, blue: 0.886)
-        case .gray: return Color(red: 0.925, green: 0.925, blue: 0.925)
-        case .lilac: return Color(red: 0.93, green: 0.88, blue: 0.95)
-        case .dark: return Color(red: 0.055, green: 0.055, blue: 0.062)
-        case .parchment: return Color(red: 0.875, green: 0.769, blue: 0.592)
-        case .flax: return Color(red: 0.835, green: 0.792, blue: 0.725)
-        case .landscape: return Color(red: 0.969, green: 0.965, blue: 0.969)
-        case .inkwash: return Color(red: 0.871, green: 0.855, blue: 0.827)
-        case .blackboard: return Color(red: 0.102, green: 0.102, blue: 0.102)
-        case .kraft: return Color(red: 0.788, green: 0.698, blue: 0.510)
-        case .jade: return Color(red: 0.824, green: 0.894, blue: 0.824)
-        case .linen: return Color(red: 0.980, green: 0.941, blue: 0.902)
-        case .plum: return Color(red: 1.0, green: 0.894, blue: 0.882)
-        }
-    }
-    var backgroundImage: String? {
-        switch self {
-        case .paper1: return "ReaderPaper1"
-        case .paper2: return "ReaderPaper2"
-        case .mist: return "ReaderMist"
-        case .leaf: return "ReaderLeaf"
-        case .parchment: return "ReaderParchment"
-        case .flax: return "ReaderFlax"
-        case .landscape: return "ReaderLandscape"
-        case .inkwash: return "ReaderInkwash"
-        case .blackboard: return "ReaderBlackboard"
-        case .kraft: return "ReaderKraft"
-        default: return nil
-        }
-    }
-
-    var isDark: Bool { self == .dark || self == .blackboard }
-
-    /// 玻璃 tint 的底色来源：图片主题用背景图平均色（GlassTintCache 后台算好，
-    /// 未算好时用 theme.background 兜底），纯色主题直接用 theme.background。
-    /// 19 个主题共用这一处派生，任何卡片都不写死颜色。
-    var tintBaseColor: Color {
-        if let name = backgroundImage,
-           let avg = GlassTintCache.averageColor(forKey: "theme-\(name)") {
-            return avg
-        }
-        return background
-    }
-
-    /// 真玻璃的 tint：跟随当前阅读背景自适应（紫色就紫色、淡黄就淡黄、
-    /// 羊皮纸就羊皮纸、蓝色就蓝色）；深色主题返回 nil，靠 .regular 玻璃
-    /// 自适应变暗，不用亮 tint 糊底。具体不透明度（0.35）需真机调。
-    var glassTint: Color? {
-        guard !isDark else { return nil }
-        return tintBaseColor.opacity(0.35)
-    }
-
-    /// 标题/徽标色一律走 ReaderPalette.accent（从当前背景派生），
-    /// 不再保留写死紫色的 legacy fallback。
-
-    /// 卷页位图卡片的近似底色（不是真玻璃）：取样色/主题底色朝文字色
-    /// 混 6%（淡紫约加深 3–5%）；深色主题朝浅色字混 10% 微微提亮。
-    /// 发白修复选方案 ①：卡片内填这个不透明底色，不依赖 alpha 合成。
-    var artCardFill: Color {
-        tintBaseColor.mixed(toward: text, amount: isDark ? 0.10 : 0.06)
-    }
-
-    var hex: String {
-        switch self {
-        case .paper: return "#F3E9D2"
-        case .paper1: return "#F2E9D5"
-        case .paper2: return "#E7DCC0"
-        case .mist: return "#E5EBEF"
-        case .leaf: return "#E9EBDF"
-        case .white: return "#FFFFFF"
-        case .green: return "#E6F0E2"
-        case .gray: return "#ECECEC"
-        case .lilac: return "#EDE0F2"
-        case .dark: return "#0E0E10"
-        case .parchment: return "#DFC497"
-        case .flax: return "#D5CAB9"
-        case .landscape: return "#F7F6F7"
-        case .inkwash: return "#DEDAD3"
-        case .blackboard: return "#1A1A1A"
-        case .kraft: return "#C9B282"
-        case .jade: return "#D2E4D2"
-        case .linen: return "#FAF0E6"
-        case .plum: return "#FFE4E1"
-        }
-    }
-    var text: Color {
-        switch self {
-        case .paper: return Color(red: 0.231, green: 0.184, blue: 0.141)
-        case .paper1: return Color(red: 0.243, green: 0.196, blue: 0.149)
-        case .paper2: return Color(red: 0.255, green: 0.204, blue: 0.149)
-        case .mist: return Color(red: 0.243, green: 0.290, blue: 0.322)
-        case .leaf: return Color(red: 0.227, green: 0.247, blue: 0.208)
-        case .white: return Color(red: 0.14, green: 0.14, blue: 0.14)
-        case .green: return Color(red: 0.17, green: 0.23, blue: 0.16)
-        case .gray: return Color(red: 0.17, green: 0.17, blue: 0.17)
-        case .lilac: return Color(red: 0.24, green: 0.17, blue: 0.25)
-        case .dark: return Color(red: 0.85, green: 0.83, blue: 0.79)
-        case .parchment: return Color(red: 0.188, green: 0.137, blue: 0.012)
-        case .flax: return Color(red: 0.188, green: 0.137, blue: 0.012)
-        case .landscape: return Color(red: 0.184, green: 0.231, blue: 0.231)
-        case .inkwash: return Color(red: 0.169, green: 0.169, blue: 0.169)
-        case .blackboard: return Color(red: 0.929, green: 0.922, blue: 0.890)
-        case .kraft: return Color(red: 0.188, green: 0.137, blue: 0.012)
-        case .jade: return Color(red: 0.075, green: 0.125, blue: 0.075)
-        case .linen: return Color(red: 0.188, green: 0.137, blue: 0.012)
-        case .plum: return Color(red: 0.2, green: 0.02, blue: 0.0)
-        }
-    }
-}
-
-/// 1.9.156：预加载后台保活——退出阅读器/切后台/锁屏时申请系统
-/// 后台运行时间，预加载整窗跑完后释放。App 被系统杀掉时下次进书
-/// 由 reader.pendingPreload 记录续跑。
-@MainActor
-final class PreloadBackgroundKeeper {
-    static let shared = PreloadBackgroundKeeper()
-    private var taskID: UIBackgroundTaskIdentifier = .invalid
-
-    func begin() {
-        guard taskID == .invalid else { return }
-        taskID = UIApplication.shared.beginBackgroundTask(withName: "panghu-preload") { [weak self] in
-            self?.end()
-        }
-    }
-
-    func end() {
-        guard taskID != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(taskID)
-        taskID = .invalid
     }
 }
