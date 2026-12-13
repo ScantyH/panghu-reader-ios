@@ -48,11 +48,139 @@ struct ReaderSection: Identifiable {
     var discussions: [ParagraphDiscussion] = []
     var discussionsComplete: Bool = false
     var failedParagraphs: [Int] = []
+    /// 作者说组材料随 section 驻留（与 bundle 同一份，不再只靠
+    /// ReaderView 按章字典暂存）；后端无接口恒空。
+    var authorNote: AuthorNote?
+    var authorNoteComments: [DpComment] = []
     var state: ReaderSectionState = .loading
 
     var id: Int { chapterIndex }
     var charCount: Int { paragraphs.reduce(0) { $0 + ($1 as NSString).length } }
     var sortedMarkers: [DpMarker] { DpMarker.normalized(markers) }
+
+    /// 本章评论材料 bundle 视图（单一真相的读出口）。
+    var bundle: ChapterCommentBundle {
+        ChapterCommentBundle(
+            chapter: chapterIndex, markers: markers, cards: cards,
+            discussions: discussions,
+            discussionsComplete: discussionsComplete,
+            failedParagraphs: failedParagraphs,
+            authorNote: authorNote,
+            authorNoteComments: authorNoteComments)
+    }
+
+    /// bundle 只增不减写回 section。
+    mutating func applyBundle(_ bundle: ChapterCommentBundle) {
+        var merged = self.bundle
+        merged.merge(bundle)
+        markers = merged.markers
+        cards = merged.cards
+        discussions = merged.discussions
+        discussionsComplete = merged.discussionsComplete
+        failedParagraphs = merged.failedParagraphs
+        authorNote = merged.authorNote
+        authorNoteComments = merged.authorNoteComments
+    }
+}
+
+/// 整章交付/预载默认值单一真相：ReaderView 与设置页共用，
+/// 不再各写一份（曾出现预载默认 2/5、严格交付默认开/关并存）。
+enum ReaderDeliveryDefaults {
+    /// 日常预载向后章数默认与封顶（另加上一章常驻）；
+    /// 手动「缓存后 20 章」显式传 count，不受封顶。
+    static let preloadCount = 2
+    static let preloadCountCap = 2
+    /// 读到本章该比例前备齐下一章整包；封顶 75%，
+    /// 存量 90% 一律按 75% 执行并在设置页回写。
+    static let preloadThreshold = 0.75
+    static let preloadThresholdCap = 0.75
+    /// 整章齐了才上屏（孤岛口径）默认开。
+    static let commentsWaitAll = true
+    /// 冷章绝对上限（目录+正文+四组共用）：正常等齐，
+    /// 超时正文先上、缺组后台补齐只重排一次。
+    static let coldChapterDeadlineSeconds = 5.0
+}
+
+/// 评论材料单一 bundle 真相：正文之外的四组材料只用这一份表达。
+/// markers=段评气泡组入参（关气泡开热评/本章说时仍需其段号/url
+/// 做热评最小入参，但 cards/气泡展示数据不进 bundle 展示路）；
+/// discussions 同时供神评组与本章说组，top3Items 为本章说独立组
+/// 派生（不另存一份）；authorNote* 为作者说组（后端无接口恒空）。
+struct ChapterCommentBundle {
+    var chapter: Int
+    var markers: [DpMarker] = []
+    var cards: [DpCard] = []
+    var discussions: [ParagraphDiscussion] = []
+    var discussionsComplete = false
+    var failedParagraphs: [Int] = []
+    var authorNote: AuthorNote?
+    var authorNoteComments: [DpComment] = []
+
+    /// 本章说独立组：拍平全部 discussions 按 agree 倒序取前 3，
+    /// 与 ChapterCommentsSection / ReaderView.top3Items 同一口径。
+    var top3Items: [(marker: DpMarker, comment: DpComment)] {
+        var seen = Set<String>()
+        var list: [(marker: DpMarker, comment: DpComment)] = []
+        for discussion in ParagraphDiscussion.normalized(discussions) {
+            for comment in discussion.comments {
+                let key = "\(discussion.marker.paragraph)|\(comment.id)"
+                guard seen.insert(key).inserted else { continue }
+                list.append((discussion.marker, comment))
+            }
+        }
+        return list.sorted {
+            if $0.comment.agree != $1.comment.agree { return $0.comment.agree > $1.comment.agree }
+            if $0.comment.time != $1.comment.time { return $0.comment.time > $1.comment.time }
+            if $0.marker.paragraph != $1.marker.paragraph {
+                return $0.marker.paragraph < $1.marker.paragraph
+            }
+            return $0.comment.id < $1.comment.id
+        }.prefix(3).map { $0 }
+    }
+
+    /// 四组完整性一处表达：关掉的组恒齐（不拉/不显示/不等待）；
+    /// markers 未知空不算齐（真空 settled 才算）；神评/本章说
+    /// 任一组开，discussions 须 complete 且覆盖全部 markers 段；
+    /// 作者说空不算未齐（后端恒空不占等待）。
+    struct Completeness {
+        var bubble: Bool
+        var hot: Bool
+        var chapter: Bool
+        var author: Bool
+        var all: Bool { bubble && hot && chapter && author }
+    }
+
+    func completeness(bubbleOn: Bool, hotOn: Bool, chapterOn: Bool,
+                      authorOn: Bool, markersSettled: Bool) -> Completeness {
+        let markersKnown = !(bubbleOn || hotOn || chapterOn)
+            || !markers.isEmpty || markersSettled
+        let covered = Set(discussions.map { $0.marker.paragraph })
+        let discussionsDone = markers.isEmpty
+            ? markersKnown
+            : (discussionsComplete
+               && markers.allSatisfy { covered.contains($0.paragraph) })
+        return Completeness(
+            bubble: !bubbleOn || markersKnown,
+            hot: !hotOn || discussionsDone,
+            chapter: !chapterOn || discussionsDone,
+            author: true)
+    }
+
+    /// 只增不减并集：空永不覆盖非空，卡片永不因迟到空结果消失。
+    mutating func merge(_ other: ChapterCommentBundle) {
+        markers = DpMarker.normalized(markers + other.markers)
+        cards = DpCard.normalized(cards + other.cards)
+        let fresh = Set(other.discussions.map { $0.marker.paragraph })
+        discussions = ParagraphDiscussion.normalized(
+            discussions.filter { !fresh.contains($0.marker.paragraph) }
+                + other.discussions)
+        discussionsComplete = discussionsComplete || other.discussionsComplete
+        if failedParagraphs.isEmpty { failedParagraphs = other.failedParagraphs }
+        if authorNote == nil { authorNote = other.authorNote }
+        if authorNoteComments.isEmpty {
+            authorNoteComments = other.authorNoteComments
+        }
+    }
 }
 
 /// 驻留窗口策略（纯逻辑，可单测口径）：上限 7 章 + 总字数软顶，
@@ -164,6 +292,7 @@ struct ReaderSectionView: View {
     let ttsHighlightParagraph: Int?
     let visibleCards: (Int, [DpCard]) -> [DpCard]
     let shouldShowHot: (Int, [DpCard], DpComment?) -> Bool
+    var showBubble: Bool = true
     let onBubble: (ChapterAnchor, DpMarker, String) -> Void
     let onHot: (ChapterAnchor, DpMarker) -> Void
     let onOpenAll: (Int) -> Void
@@ -173,6 +302,9 @@ struct ReaderSectionView: View {
     /// 本章说独立开关（孤岛 chapter 组）：关=章末区不显示，
     /// 与段评气泡开关互不影响。默认开兼容旧调用。
     var showChapterComments: Bool = true
+    /// 气泡独立开关：关气泡开本章说时 markers 仍保留供章末组，
+    /// 只隐藏气泡按钮，不连带清掉本章说。默认开兼容旧调用。
+    var showBubbles: Bool = true
 
     private var markerMap: [Int: DpMarker] {
         Dictionary(DpMarker.normalized(section.markers).map { ($0.paragraph, $0) },
@@ -197,7 +329,7 @@ struct ReaderSectionView: View {
                         .font(style.titleFont)
                         .foregroundStyle(style.palette.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if let titleMarker = markers[-1] {
+                    if showBubbles, let titleMarker = markers[-1] {
                         Button {
                             onBubble(ChapterAnchor(chapter: section.chapterIndex, paragraph: -1),
                                      titleMarker, section.title)
@@ -256,6 +388,7 @@ struct ReaderSectionView: View {
                         revealed: revealed(offset),
                         highlighted: isCurrent && ttsHighlightParagraph == offset,
                         shouldShowHot: shouldShowHot,
+                        showBubble: showBubbles,
                         onBubble: onBubble,
                         onHot: onHot,
                         onRetryComments: { onRetryComments(section.chapterIndex) },
@@ -335,7 +468,7 @@ struct ReaderSectionParagraphRow: View {
                     baseFontSize: style.fontSize)
             )
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let marker {
+            if showBubble, let marker {
                 Button {
                     onBubble(anchor, marker, paragraph)
                 } label: {
