@@ -868,9 +868,9 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             of: Set(fullMarkers.map(\.paragraph))) else { return }
         let existing = await ReaderCache.loadDiscussionsAsync(
             bookUrl: bookUrl, index: index, identity: identity)
-        let existingCovered = Set(
-            (existing?.discussions ?? []).map { $0.marker.paragraph })
-        let batchCovered = Set(result.discussions.map { $0.marker.paragraph })
+        let existingCovered = ParagraphDiscussion.hotCoveredParagraphs(
+            existing?.discussions ?? [])
+        let batchCovered = ParagraphDiscussion.hotCoveredParagraphs(result.discussions)
         let effectiveFailed = result.failedParagraphs.filter {
             !existingCovered.contains($0) && !batchCovered.contains($0)
         }
@@ -900,7 +900,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
 
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int,
                             priority: CommentFetchPriority) async throws -> ChapterHotCommentsResult {
-        // 一层兜底口径：批量只短等（当前章 2 秒/预加载 3 秒），
+        // 一层兜底口径：批量短等（当前章 4 秒/预加载 6 秒），
         // 空/部分/超时/抛错立刻整章一波并行逐段直拉（单层 HTML
         // 直拉，见 localPanelComments allowWK=false），不再串行等
         // 批量跑满 25 秒、也不再叠 qget/后端面板/WK 三路慢兜底。
@@ -943,12 +943,12 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         let batchBox = startHotBatch(
             index: index, paragraphs: requested, limit: limit, markers: markers)
         do {
-            let waitSeconds = priority == .preload ? 3.0 : 2.0
+            let waitSeconds = priority == .preload ? 6.0 : 4.0
             if let batch = try await TrueRace.deadline(seconds: waitSeconds, operation: {
                 try await batchBox.task.value
             }) {
                 batchDiscussions = batch.discussions
-                let covered = Set(batch.discussions.map { $0.marker.paragraph })
+                let covered = ParagraphDiscussion.hotCoveredParagraphs(batch.discussions)
                 let batchFailed = Set(batch.failedParagraphs)
                 // 未覆盖段 + 后端明报失败段立刻兜底，不漏后段。
                 fallbackParagraphs = requested.filter {
@@ -982,13 +982,11 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                     await self.ensureSourceKey()
                 }
             }
-            // 整章一波并行：并发只由 shared 限流器管（当前章 12、
-            // 预加载 3），单段 deadline = 本波剩余预算（当前章
-            // 2.8 秒/预加载 3.5 秒），排队耗尽预算的段直接记失败
-            // 待重试，不串行拖长整波。单层 HTML 直拉，不进 qget
-            // 单 lane 串行队列、不叠 WK 慢兜底。
-            let waveDeadline = Date().addingTimeInterval(
-                priority == .preload ? 3.5 : 2.8)
+            // 整章一波并行（1.9.180 按段结算）：并发只由 shared
+            // 限流器管（当前章 12、预加载 3），单段 deadline 从
+            // 拿到 lease 起算（当前章 4 秒/预加载 6 秒）——排队
+            // 的后段不再被共享波次预算提前判失败，前段偏置消除。
+            let perParagraphSeconds = priority == .preload ? 6.0 : 4.0
             await withTaskGroup(
                 of: (Int, ParagraphDiscussion?, Bool).self
             ) { group in
@@ -1003,11 +1001,11 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                             .acquireLease(priority: priority) else {
                             return (paragraph, nil, false)
                         }
-                        let remaining = waveDeadline.timeIntervalSinceNow
-                        guard remaining > 0.3, !lease.isCancelled else {
+                        guard !lease.isCancelled else {
                             lease.release()
                             return (paragraph, nil, false)
                         }
+                        let remaining = perParagraphSeconds
                         let parsed = await self.localPanelComments(
                             index: index, paragraph: paragraph, url: markerURL,
                             forceRefresh: false, priority: priority,
@@ -1043,7 +1041,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         }
         let mergedDiscussions = ParagraphDiscussion.normalized(
             batchDiscussions + discussions)
-        let coveredAll = Set(mergedDiscussions.map { $0.marker.paragraph })
+        let coveredAll = ParagraphDiscussion.hotCoveredParagraphs(mergedDiscussions)
         let stillMissing = requested.filter { !coveredAll.contains($0) }
         // 失败段保留：直拉失败 + 仍未覆盖 + 过期种子段全记；
         // 登录失效时全段记失败，补齐展示也不定稿 complete。
