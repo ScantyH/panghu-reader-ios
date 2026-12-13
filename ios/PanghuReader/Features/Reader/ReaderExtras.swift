@@ -488,8 +488,9 @@ struct ChapterCommentsSection: View {
         switch emptyState {
         case .loading:
             HStack(spacing: 8) {
-                ProgressView()
-                    .tint(resolvedPalette.secondaryText)
+                // 与卷页卡图/旧 ArtCard 同款三点脉冲（直径 8、间距 8），
+                // 不再用系统转圈，滚动与卷页加载态一致。
+                ThreeDotPulse(tint: resolvedPalette.secondaryText)
                 Text("段评加载中…")
                     .font(.caption)
                     .foregroundStyle(resolvedPalette.secondaryText)
@@ -1282,9 +1283,18 @@ struct GodCommentCard: View {
 ///   定格 callout16/footnote13/caption12/caption2 11，
 ///   行高按 HIG leading（21/18/16/13，标题14→17）排，
 ///   保证卡高与 SwiftUI 版一致、占位同高、换图不改页数。
-///   已知近似：热评卡用户名/正文宽度分配（旧 HStack 弹性
-///   截断无确定公式，现用户名过长最多占剩余40%保正文），
-///   三点脉冲动画定格为静态实心点（几何同旧版）。
+///   热评卡用户名/正文弹性分配（artv11）：可用宽先扣头像/
+///     标签与间距 8；两者理想宽放得下全显，放不下时正文
+///     预留 min(正文理想宽, 可用宽 60%)，用户名取其余
+///     （正文短则用户名多占、两者都长则用户名占 40%），
+///     两边都按实测宽精确尾截断加省略号，不溢出不重叠；
+///   三点脉冲（artv11）：加载中 Top-3 后台渲 9 帧整卡
+///     动图（周期 1/1.1 秒，相位/透明度/缩放同
+///     ThreeDotPulse 公式），CurlPageView 的
+///     PulseCardAttachment 按墙钟轮播帧、可见页 10fps
+///     轻量重绘，不逐帧重渲整卡；落盘 PNG 只存首帧，
+///     读盘命中静态图时 image() 对加载中任务后台重渲
+///     动图，不让动画在重启后退化成静态点。
 /// - 缓存：内存（CurlLayoutDiskCache 内存层）→ 盘（同 artKey
 ///   落盘）→ 后台渲。artKey 与 ReaderView 现有口径共用，
 ///   预渲写进同一份缓存后，现有 renderArtImage 查盘/查内存
@@ -1534,14 +1544,16 @@ enum ReaderCardBitmapRenderer {
             let likesText = SharedNumberFormatters.likes(row.comment.agree)
             let likesWidth = (likesIcon?.size.width ?? 11) + 3
                 + singleLineWidth(likesText, font: likesFont)
+            // 列宽钳到真实可用宽（极窄时不侵入点赞区）；
+            // 正常卡宽下与旧公式一致。
             let columnWidth = max(
-                40,
+                0,
                 width - padH * 2
                     - (template.showAvatar ? 36 : 0)
                     - likesWidth - 8)
             let textHeight = measuredTextHeight(
                 row.comment.displayText, font: footnoteFont,
-                leading: footnoteLeading, width: columnWidth,
+                leading: footnoteLeading, width: max(1, columnWidth),
                 maxLines: lineLimit)
             // 用户名旧 SwiftUI 版无 lineLimit：长名换行计高，
             // 不单行截断（作者胶囊占宽先扣）。
@@ -1550,7 +1562,7 @@ enum ReaderCardBitmapRenderer {
             let userHeight = measuredTextHeight(
                 row.comment.user, font: caption2SemiboldFont,
                 leading: caption2Leading,
-                width: max(20, columnWidth - badgeWidth),
+                width: max(1, columnWidth - badgeWidth),
                 maxLines: 10)
             let columnHeight = max(caption2Leading, userHeight)
                 + 3 + textHeight
@@ -1657,6 +1669,12 @@ enum ReaderCardBitmapRenderer {
         CurlLayoutDiskCache.memoryCardImage(forKey: key, scale: scale)
     }
 
+    /// 该任务是否带三点脉冲（仅 Top-3 加载中空态）。
+    private static func needsPulse(_ job: Job) -> Bool {
+        if case .top3(let spec) = job { return spec.emptyKind == 1 }
+        return false
+    }
+
     /// 取一张卡图：内存命中立即返回；否则进后台队列
     /// （先查盘、再 CoreGraphics 绘制、写回内存+盘），
     /// 主线程只等现成图。key 必须传 ReaderView 现有 artKey，
@@ -1665,15 +1683,19 @@ enum ReaderCardBitmapRenderer {
         key: String, job: Job, scale: CGFloat,
         priority: Operation.QueuePriority = .normal
     ) async -> UIImage? {
-        if let cached = memoryCachedImage(key: key, scale: scale) {
+        // 脉冲卡只认动图缓存：落盘 PNG 只有首帧，静态图命中
+        // 时落到后台重渲 9 帧动图，动画不因重启退化。
+        if let cached = memoryCachedImage(key: key, scale: scale),
+           !needsPulse(job) || (cached.images?.count ?? 0) > 1 {
             return cached
         }
         return await ReaderCardRenderQueue.shared.run(
             key: key, priority: priority
         ) {
-            if let disk = CurlLayoutDiskCache.cardImage(
+            if !needsPulse(job),
+               let disk = CurlLayoutDiskCache.cardImage(
                 forKey: key, scale: scale
-            ) {
+               ) {
                 return disk
             }
             guard let rendered = render(job, scale: scale) else {
@@ -1715,6 +1737,18 @@ enum ReaderCardBitmapRenderer {
         format.scale = scale > 0 ? scale : 1
         format.opaque = false
         let size = CGSize(width: job.width, height: job.measuredHeight)
+        // 加载中 Top-3：后台一次渲 9 帧整卡动图（仅三点
+        // 相位不同），周期与 ThreeDotPulse 一致（1/1.1 秒）；
+        // 附件层按墙钟轮播，主线程不逐帧重渲。
+        if case .top3(let spec) = job, spec.emptyKind == 1 {
+            let frames = (0..<9).map { frame in
+                UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    drawTop3(spec, pulseCycle: Double(frame) / 9)
+                }
+            }
+            return UIImage.animatedImage(
+                with: frames, duration: 1.0 / 1.1) ?? frames.first
+        }
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in
             switch job {
             case .god(let spec): drawGod(spec)
@@ -1726,9 +1760,6 @@ enum ReaderCardBitmapRenderer {
 
     // MARK: 绘制（后台执行，只读规格快照）
 
-    /// ArtCardBackground 等效绘制：实色底 + 顶部白色高光渐变
-    /// （0.10 → 0，上半）+ accent 系描边。圆角用普通圆弧
-    /// 近似 SwiftUI continuous 圆角，肉眼差异可忽略。
     /// SwiftUI RoundedRectangle(.continuous) 的精确路径，
     /// 不用普通圆弧近似（圆角曲率与旧版一致）。
     private static func continuousPath(
@@ -1789,23 +1820,35 @@ enum ReaderCardBitmapRenderer {
             x += 24 + 8
         }
         if let label = spec.label {
-            let labelWidth = singleLineWidth(label, font: labelFont) + 14
+            // 标签胶囊钳到右内边距内，极窄时标签文字尾截断，
+            // 不溢出卡边（旧 HStack 压缩标签同口径）。
+            let labelWidth = min(
+                singleLineWidth(label, font: labelFont) + 14,
+                max(0, rightEdge - x))
             let labelHeight = labelFont.lineHeight + 4
-            drawCapsule(
-                text: label, font: labelFont, textColor: style.accent,
-                background: style.accent.withAlphaComponent(0.16),
-                rect: CGRect(
-                    x: x, y: (spec.height - labelHeight) / 2,
-                    width: labelWidth, height: labelHeight))
-            x += labelWidth + 8
+            if labelWidth > 0 {
+                drawCapsule(
+                    text: label, font: labelFont, textColor: style.accent,
+                    background: style.accent.withAlphaComponent(0.16),
+                    rect: CGRect(
+                        x: x, y: (spec.height - labelHeight) / 2,
+                        width: labelWidth, height: labelHeight),
+                    textInset: 7)
+                x += labelWidth + 8
+            }
         }
         if let user = spec.user {
-            let remaining = max(0, rightEdge - x)
-            let ideal = singleLineWidth(user, font: caption2SemiboldFont)
-            // 用户名优先取理想宽；过长时最多占剩余 40%，
-            // 正文保底不被挤没（与 HStack 截断口径近似）。
-            let userWidth = ideal + 8 + 40 <= remaining
-                ? ideal : remaining * 0.4
+            // 弹性分配：可用宽扣掉用户名与正文间距 8；正文
+            // 预留 min(正文理想宽, 可用宽 60%)，用户名占其余。
+            // 正文短→用户名多占甚至全显；两者都长→用户名
+            // 40%、正文 60%；用户名短→全显、正文占剩余。
+            // 两边实测宽精确截断加省略号，不溢出不重叠。
+            let available = max(0, rightEdge - x - 8)
+            let userIdeal = singleLineWidth(
+                user, font: caption2SemiboldFont)
+            let bodyIdeal = singleLineWidth(spec.text, font: calloutFont)
+            let bodyReserve = min(bodyIdeal, available * 0.6)
+            let userWidth = min(userIdeal, max(0, available - bodyReserve))
             if userWidth > 0 {
                 drawSingleLine(
                     user, font: caption2SemiboldFont,
@@ -1827,7 +1870,7 @@ enum ReaderCardBitmapRenderer {
         }
     }
 
-    private static func drawTop3(_ spec: Top3Spec) {
+    private static func drawTop3(_ spec: Top3Spec, pulseCycle: Double = 0) {
         let style = spec.style
         drawBackground(
             rect: CGRect(x: 0, y: 0, width: spec.width, height: spec.height),
@@ -1839,8 +1882,12 @@ enum ReaderCardBitmapRenderer {
         // 标题行：本章说 + 总数 + 部分未加载，右侧查看全部。
         // 旧版 Spacer 弹性压缩左部：左部总宽不得侵入右侧
         // 「查看全部」区，超出逐项尾截断，不重叠绘制。
-        let moreWidth0 = singleLineWidth(spec.moreText, font: caption2Font)
         let chevronWidth0 = spec.chevronIcon?.size.width ?? 6
+        // 查看全部区钳到卡内：极窄时先截断它，左部再让位，
+        // 两边都不溢出、不重叠。
+        let moreWidth0 = min(
+            singleLineWidth(spec.moreText, font: caption2Font),
+            max(0, rightEdge - padH - chevronWidth0 - 2))
         let leftLimit = rightEdge - chevronWidth0 - 2 - moreWidth0 - 6
         var x = padH
         let headerY = padV + (headerHeight - headerFont.lineHeight) / 2
@@ -1878,8 +1925,8 @@ enum ReaderCardBitmapRenderer {
                     y: padV + (headerHeight - caption2Font.lineHeight) / 2,
                     width: width, height: caption2Font.lineHeight))
         }
-        let moreWidth = singleLineWidth(spec.moreText, font: caption2Font)
-        let chevronWidth = spec.chevronIcon?.size.width ?? 6
+        let moreWidth = moreWidth0
+        let chevronWidth = chevronWidth0
         let moreX = rightEdge - chevronWidth - 2 - moreWidth
         drawSingleLine(
             spec.moreText, font: caption2Font, color: style.secondaryText,
@@ -1896,7 +1943,9 @@ enum ReaderCardBitmapRenderer {
 
         var y = padV + headerHeight + 12
         if spec.emptyKind != 0 {
-            drawTop3Empty(spec, x: padH, y: y)
+            drawTop3Empty(
+                spec, x: padH, y: y, rightEdge: rightEdge,
+                pulseCycle: pulseCycle)
             return
         }
         for row in spec.rows {
@@ -1905,18 +1954,29 @@ enum ReaderCardBitmapRenderer {
         }
     }
 
-    private static func drawTop3Empty(_ spec: Top3Spec, x: CGFloat, y: CGFloat) {
+    private static func drawTop3Empty(
+        _ spec: Top3Spec, x: CGFloat, y: CGFloat,
+        rightEdge: CGFloat, pulseCycle: Double
+    ) {
         let style = spec.style
         switch spec.emptyKind {
         case 1:
-            // 加载中：三点静态占位（与位图版 ThreeDotPulse 同意，
-            // 后台不跑动画）+ 文案。
-            style.secondaryText.setFill()
+            // 加载中三点脉冲帧：几何同 ThreeDotPulse（直径 8、
+            // 间距 8、总宽 40，文案在 +48），相位公式同源：
+            // phase=frac(cycle+i/3)，glow=0.5-0.5cos(2π·phase)，
+            // 透明度 0.35+0.65glow、直径 8×(0.8+0.2glow) 居中。
             for index in 0..<3 {
+                let phase = (pulseCycle + Double(index) / 3)
+                    .truncatingRemainder(dividingBy: 1)
+                let glow = 0.5 - 0.5 * cos(phase * 2 * Double.pi)
+                let diameter = 8 * (0.8 + 0.2 * glow)
+                style.secondaryText
+                    .withAlphaComponent(CGFloat(0.35 + 0.65 * glow))
+                    .setFill()
                 UIBezierPath(ovalIn: CGRect(
-                    x: x + CGFloat(index) * 16,
-                    y: y + (captionLeading - 8) / 2,
-                    width: 8, height: 8)).fill()
+                    x: x + CGFloat(index) * 16 + (8 - diameter) / 2,
+                    y: y + (captionLeading - diameter) / 2,
+                    width: diameter, height: diameter)).fill()
             }
             drawSingleLine(
                 "段评加载中…", font: captionFont,
@@ -1924,7 +1984,8 @@ enum ReaderCardBitmapRenderer {
                 rect: CGRect(
                     x: x + 48,
                     y: y + (captionLeading - captionFont.lineHeight) / 2,
-                    width: 120, height: captionFont.lineHeight))
+                    width: max(0, rightEdge - x - 48),
+                    height: captionFont.lineHeight))
         default:
             let message = spec.emptyKind == 2
                 ? "本章还没有段评" : "部分段的段评没能加载"
@@ -1932,14 +1993,16 @@ enum ReaderCardBitmapRenderer {
                 message, font: captionFont, color: style.secondaryText,
                 rect: CGRect(
                     x: x, y: y + (captionLeading - captionFont.lineHeight) / 2,
-                    width: 240, height: captionFont.lineHeight))
+                    width: max(0, rightEdge - x),
+                    height: captionFont.lineHeight))
             drawSingleLine(
                 "重试", font: captionSemiboldFont, color: style.accent,
                 rect: CGRect(
                     x: x,
                     y: y + captionLeading + 6
                         + (captionLeading - captionSemiboldFont.lineHeight) / 2,
-                    width: 60, height: captionSemiboldFont.lineHeight))
+                    width: max(0, rightEdge - x),
+                    height: captionSemiboldFont.lineHeight))
         }
     }
 
@@ -1956,7 +2019,7 @@ enum ReaderCardBitmapRenderer {
             columnX += 36
         }
         let columnWidth = max(
-            40, rightEdge - columnX - row.likesWidth - 8)
+            0, rightEdge - columnX - row.likesWidth - 8)
         // 用户名行：用户名 + 作者胶囊。
         var userX = columnX
         let badgeWidth = row.isAuthor
@@ -1974,6 +2037,8 @@ enum ReaderCardBitmapRenderer {
                 width: userWidth, height: row.userHeight))
         if row.isAuthor {
             let badgeHeight = badgeFont.lineHeight + 2
+            // 内层 HStack 默认居中对齐：用户名换行时胶囊对
+            // 用户名整块垂直居中（单行时与首行居中一致）。
             drawCapsule(
                 text: "作者", font: badgeFont, textColor: style.accent,
                 background: style.accent.withAlphaComponent(0.16),
@@ -1982,8 +2047,9 @@ enum ReaderCardBitmapRenderer {
                         singleLineWidth(
                             row.user, font: caption2SemiboldFont),
                         userWidth) + 5,
-                    y: y + (caption2Leading - badgeHeight) / 2,
-                    width: badgeWidth, height: badgeHeight))
+                    y: y + (row.userHeight - badgeHeight) / 2,
+                    width: badgeWidth, height: badgeHeight),
+                textInset: 5)
         }
         // 正文：最多 lineLimit 行，末行省略号截断。
         drawMultiline(
@@ -2071,12 +2137,14 @@ enum ReaderCardBitmapRenderer {
 
     private static func drawCapsule(
         text: String, font: UIFont, textColor: UIColor,
-        background: UIColor, rect: CGRect
+        background: UIColor, rect: CGRect, textInset: CGFloat = 0
     ) {
         background.setFill()
-        UIBezierPath(
-            roundedRect: rect, cornerRadius: rect.height / 2).fill()
-        let width = singleLineWidth(text, font: font)
+        // SwiftUI Capsule 是 continuous 圆角，半径取半高。
+        continuousPath(rect: rect, cornerRadius: rect.height / 2).fill()
+        let width = min(
+            singleLineWidth(text, font: font),
+            max(0, rect.width - textInset * 2))
         drawSingleLine(
             text, font: font, color: textColor,
             rect: CGRect(
@@ -2089,15 +2157,64 @@ enum ReaderCardBitmapRenderer {
         (text as NSString).size(withAttributes: [.font: font]).width
     }
 
+    /// 按实测宽精确尾截断：放得下原样返回；放不下二分找
+    /// 最长字素前缀（去尾空白）+ 省略号，结果宽恒 ≤ maxWidth。
+    /// 不依赖 NSString 截断模式的内部取舍，省略号必出现
+    /// （maxWidth 连省略号都放不下时返回空，不溢出）。
+    private static func truncatedText(
+        _ text: String, font: UIFont, maxWidth: CGFloat
+    ) -> String {
+        guard maxWidth > 0, !text.isEmpty else { return "" }
+        if singleLineWidth(text, font: font) <= maxWidth { return text }
+        let ellipsis = "…"
+        guard singleLineWidth(ellipsis, font: font) <= maxWidth else {
+            return ""
+        }
+        let characters = Array(text)
+        func candidate(_ count: Int) -> String {
+            var prefix = String(characters.prefix(count))
+            while let last = prefix.last, last.isWhitespace {
+                prefix.removeLast()
+            }
+            return prefix + ellipsis
+        }
+        var low = 0
+        var high = characters.count
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if singleLineWidth(candidate(mid), font: font) <= maxWidth {
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        var result = candidate(low)
+        // 连字/字距可能让宽度非严格单调，最后逐字兜底收紧：
+        // 每轮先剥省略号、再删一个字素、去尾空白后加回，
+        // 前缀严格变短，必然终止。
+        while result.count > 1,
+              singleLineWidth(result, font: font) > maxWidth {
+            var core = String(result.dropLast())
+            if !core.isEmpty { core.removeLast() }
+            while let last = core.last, last.isWhitespace {
+                core.removeLast()
+            }
+            result = core + ellipsis
+        }
+        return result
+    }
+
     private static func drawSingleLine(
         _ text: String, font: UIFont, color: UIColor, rect: CGRect
     ) {
         guard rect.width > 0, !text.isEmpty else { return }
+        let fitted = truncatedText(text, font: font, maxWidth: rect.width)
+        guard !fitted.isEmpty else { return }
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        (text as NSString).draw(
+        paragraph.lineBreakMode = .byClipping
+        (fitted as NSString).draw(
             with: rect,
-            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            options: [.usesLineFragmentOrigin],
             attributes: [
                 .font: font, .foregroundColor: color,
                 .paragraphStyle: paragraph,
@@ -2112,7 +2229,9 @@ enum ReaderCardBitmapRenderer {
         guard rect.width > 0, rect.height > 0, !text.isEmpty else { return }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = max(0, leading - font.lineHeight)
-        paragraph.lineBreakMode = .byTruncatingTail
+        // 与 measuredTextHeight 同口径换行，末行由
+        // truncatesLastVisibleLine 加省略号，量高与绘制一致。
+        paragraph.lineBreakMode = .byWordWrapping
         (text as NSString).draw(
             with: rect,
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
