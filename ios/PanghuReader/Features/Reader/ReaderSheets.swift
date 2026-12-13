@@ -55,39 +55,39 @@ struct ReaderSheetsModifier: ViewModifier {
     let onRetryDiscuss: () -> Void
 
     // 屏幕设置面板（与 ReaderView 同 key）
-    @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderOrientation.system.rawValue
-    @AppStorage("reader.screen.keepAwake") private var keepScreenAwake = false
-    @AppStorage("reader.screen.hideHomeIndicator") private var hideReaderHomeIndicator = false
-    @AppStorage("reader.screen.hideStatusBar") private var hideReaderStatusBar = false
-    @AppStorage("reader.screen.showBrightness") private var showBrightnessControl = true
-    @AppStorage("reader.screen.followSystemBrightness") private var followSystemBrightness = true
-    @AppStorage("reader.screen.brightness") private var readerBrightness = 0.65
+    @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderSettingsDefaults.screenOrientationRaw
+    @AppStorage("reader.screen.keepAwake") private var keepScreenAwake = ReaderSettingsDefaults.screenKeepAwake
+    @AppStorage("reader.screen.hideHomeIndicator") private var hideReaderHomeIndicator = ReaderSettingsDefaults.screenHideHomeIndicator
+    @AppStorage("reader.screen.hideStatusBar") private var hideReaderStatusBar = ReaderSettingsDefaults.screenHideStatusBar
+    @AppStorage("reader.screen.showBrightness") private var showBrightnessControl = ReaderSettingsDefaults.screenShowBrightnessControl
+    @AppStorage("reader.screen.followSystemBrightness") private var followSystemBrightness = ReaderSettingsDefaults.screenFollowSystemBrightness
+    @AppStorage("reader.screen.brightness") private var readerBrightness = ReaderSettingsDefaults.readerBrightness
 
     // 外观面板（与 ReaderView 同 key）
-    @AppStorage("reader.fontSize") private var fontSize = 19.0
-    @AppStorage("reader.lineHeight") private var lineHeight = 1.9
-    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
-    @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
-    @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
-    @AppStorage("reader.textAlignment") private var textAlignment = "leading"
-    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
-    @AppStorage("reader.turnMode") private var turnMode = "curl"
-    @AppStorage("reader.leftPadding") private var leftPadding = 8.0
-    @AppStorage("reader.rightPadding") private var rightPadding = 8.0
-    @AppStorage("reader.topPadding") private var topPadding = 0.0
-    @AppStorage("reader.bottomPadding") private var bottomPadding = 0.0
-    @AppStorage("reader.titleScale") private var titleScale = 1.3
-    @AppStorage("reader.fontName") private var fontName = "Songti SC"
-    @AppStorage("reader.convert") private var convertMode = ""
-    @AppStorage("reader.showPageHUD") private var showPageHUD = true
-    @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = "leading"
-    @AppStorage("reader.showPercentHUD") private var showPercentHUD = true
-    @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
-    @AppStorage("reader.showChapterHUD") private var showChapterHUD = true
-    @AppStorage("reader.chapterHUDAlign") private var chapterHUDAlign = "leading"
-    @AppStorage("reader.loadingStyle") private var loadingStyle = "pulse"
-    @AppStorage("reader.loadingSize") private var loadingSize = 1.0
-    @AppStorage("reader.loadingSpeed") private var loadingSpeed = 1.0
+    @AppStorage("reader.fontSize") private var fontSize = ReaderSettingsDefaults.fontSize
+    @AppStorage("reader.lineHeight") private var lineHeight = ReaderSettingsDefaults.lineHeight
+    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = ReaderSettingsDefaults.paragraphSpacing
+    @AppStorage("reader.letterSpacing") private var letterSpacing = ReaderSettingsDefaults.letterSpacing
+    @AppStorage("reader.firstLineIndent") private var firstLineIndent = ReaderSettingsDefaults.firstLineIndent
+    @AppStorage("reader.textAlignment") private var textAlignment = ReaderSettingsDefaults.textAlignment
+    @AppStorage("reader.theme") private var themeRaw = ReaderSettingsDefaults.themeRaw
+    @AppStorage("reader.turnMode") private var turnMode = ReaderSettingsDefaults.turnMode
+    @AppStorage("reader.leftPadding") private var leftPadding = ReaderSettingsDefaults.leftPadding
+    @AppStorage("reader.rightPadding") private var rightPadding = ReaderSettingsDefaults.rightPadding
+    @AppStorage("reader.topPadding") private var topPadding = ReaderSettingsDefaults.topPadding
+    @AppStorage("reader.bottomPadding") private var bottomPadding = ReaderSettingsDefaults.bottomPadding
+    @AppStorage("reader.titleScale") private var titleScale = ReaderSettingsDefaults.titleScale
+    @AppStorage("reader.fontName") private var fontName = ReaderSettingsDefaults.fontName
+    @AppStorage("reader.convert") private var convertMode = ReaderSettingsDefaults.convertMode
+    @AppStorage("reader.showPageHUD") private var showPageHUD = ReaderSettingsDefaults.showPageHUD
+    @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = ReaderSettingsDefaults.pageHUDAlign
+    @AppStorage("reader.showPercentHUD") private var showPercentHUD = ReaderSettingsDefaults.showPercentHUD
+    @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = ReaderSettingsDefaults.percentHUDAlign
+    @AppStorage("reader.showChapterHUD") private var showChapterHUD = ReaderSettingsDefaults.showChapterHUD
+    @AppStorage("reader.chapterHUDAlign") private var chapterHUDAlign = ReaderSettingsDefaults.chapterHUDAlign
+    @AppStorage("reader.loadingStyle") private var loadingStyle = ReaderSettingsDefaults.loadingStyle
+    @AppStorage("reader.loadingSize") private var loadingSize = ReaderSettingsDefaults.loadingSize
+    @AppStorage("reader.loadingSpeed") private var loadingSpeed = ReaderSettingsDefaults.loadingSpeed
 
     func body(content: Content) -> some View {
         content
