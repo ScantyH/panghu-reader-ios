@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 struct DpSheet: View {
@@ -1565,5 +1566,850 @@ struct Top3CommentsArtCard: View {
         .background(ArtCardBackground(
             fill: fill ?? template.backgroundColor(palette: resolvedPalette),
             palette: resolvedPalette, template: template))
+    }
+}
+
+/// 卡图后台渲染（目标2，孤岛口径）：热评卡/本章说 Top-3/段后图卡
+/// 不再在主线程逐张 ImageRenderer 渲 SwiftUI 视图，改用
+/// UIGraphicsImageRenderer + CoreGraphics 在后台队列绘制等效卡图，
+/// 主线程只贴现成 UIImage。
+/// - 规格快照（Spec）在主线程由工厂方法组装：颜色/字体/图标/
+///   头像/模板尺寸/CSS 解析结果全部定格成值类型，绘制阶段
+///   不碰 SwiftUI、不碰 UIScreen、不读任何全局状态，
+///   因此可安全在后台并发执行（Spec 标 @unchecked Sendable，
+///   内部 UIImage/UIColor/UIFont 均为不可变对象）。
+/// - 视觉口径与 GodCommentArtCard / Top3CommentsArtCard /
+///   InlineDpCardStack 逐项对齐：尺寸、圆角、内边距、字号、
+///   颜色都取同一份 template/palette 常量；字号按
+///   ImageRenderer 默认环境（Dynamic Type Large）定格
+///   callout 16/footnote 13/caption 12/caption2 11，
+///   行高按 HIG leading（21/18/16/13）排，保证卡高与
+///   SwiftUI 版一致、占位高度固定、换图不改页数。
+/// - 缓存：内存（CurlLayoutDiskCache 内存层）→ 盘（同 artKey
+///   落盘）→ 后台渲。artKey 与 ReaderView 现有口径共用，
+///   预渲写进同一份缓存后，现有 renderArtImage 查盘/查内存
+///   直接命中、零渲染；整章预渲走 prewarm 并行分批，
+///   当前章 high、邻章 normal、其余 low。
+enum ReaderCardBitmapRenderer {
+    // MARK: 字体/行高常量（与 ArtCard 的 SwiftUI 文本样式对应）
+
+    private static let calloutFont = UIFont.systemFont(ofSize: 16)
+    private static let footnoteFont = UIFont.systemFont(ofSize: 13)
+    private static let captionFont = UIFont.systemFont(ofSize: 12)
+    private static let captionSemiboldFont = UIFont.systemFont(ofSize: 12, weight: .semibold)
+    private static let caption2Font = UIFont.systemFont(ofSize: 11)
+    private static let caption2SemiboldFont = UIFont.systemFont(ofSize: 11, weight: .semibold)
+    private static let labelFont = UIFont.systemFont(ofSize: 10, weight: .semibold)
+    private static let badgeFont = UIFont.systemFont(ofSize: 9, weight: .semibold)
+    private static let headerFont = UIFont.systemFont(ofSize: 14, weight: .semibold)
+    private static let likesFont = UIFont.systemFont(ofSize: 10)
+
+    private static let calloutLeading: CGFloat = 21
+    private static let footnoteLeading: CGFloat = 18
+    private static let captionLeading: CGFloat = 16
+    private static let caption2Leading: CGFloat = 13
+    private static let headerHeight: CGFloat = 17
+
+    /// 三张卡共用的外观快照（ArtCardBackground + 模板几何）。
+    struct Style: @unchecked Sendable {
+        var fill: UIColor
+        var accent: UIColor
+        var secondaryText: UIColor
+        var text: UIColor
+        var border: UIColor
+        var cornerRadius: CGFloat
+        var borderWidth: CGFloat
+        var paddingH: CGFloat
+        var paddingV: CGFloat
+    }
+
+    /// 热评卡规格（GodCommentArtCard 的后台等效版）。
+    struct GodSpec: @unchecked Sendable {
+        var width: CGFloat
+        var height: CGFloat
+        var style: Style
+        var showAvatar: Bool
+        var avatarImage: UIImage?
+        var placeholderIcon: UIImage?
+        var label: String?
+        var user: String?
+        var text: String
+        var textColor: UIColor
+    }
+
+    /// 本章说 Top-3 规格（Top3CommentsArtCard 的后台等效版）。
+    struct Top3Spec: @unchecked Sendable {
+        struct Row: @unchecked Sendable {
+            var user: String
+            var isAuthor: Bool
+            var text: String
+            var likesText: String
+            var avatarImage: UIImage?
+            /// 工厂阶段量好的行高/正文高/点赞区宽，绘制只读，
+            /// 保证占位高度与成图高度严格一致。
+            var textHeight: CGFloat
+            var rowHeight: CGFloat
+            var likesWidth: CGFloat
+        }
+
+        var width: CGFloat
+        var height: CGFloat
+        var style: Style
+        var headerText: String?
+        var headerColor: UIColor
+        var countText: String?
+        var countColor: UIColor
+        var incompleteText: String?
+        var moreText: String
+        var chevronIcon: UIImage?
+        var likesIcon: UIImage?
+        var showAvatar: Bool
+        var placeholderIcon: UIImage?
+        var textColor: UIColor
+        var lineLimit: Int
+        /// 0 有行、1 加载中、2 真空态、3 部分失败
+        /// （Top3EmptyState 的值类型编码，免隔离问题）。
+        var emptyKind: Int
+        var rows: [Row]
+    }
+
+    /// 段后图卡规格（InlineDpCardStack 的后台等效版）。
+    struct InlineSpec: @unchecked Sendable {
+        struct Item: @unchecked Sendable {
+            var image: UIImage?
+            var alt: String
+            var imageHeight: CGFloat
+            var altHeight: CGFloat
+            var itemHeight: CGFloat
+        }
+
+        var width: CGFloat
+        var height: CGFloat
+        var style: Style
+        var items: [Item]
+    }
+
+    /// 一张待渲卡图；measuredHeight 是占位高度，
+    /// 与渲出的图同高，卡图后补不改页数。
+    enum Job: @unchecked Sendable {
+        case god(GodSpec)
+        case top3(Top3Spec)
+        case inline(InlineSpec)
+
+        var width: CGFloat {
+            switch self {
+            case .god(let spec): return spec.width
+            case .top3(let spec): return spec.width
+            case .inline(let spec): return spec.width
+            }
+        }
+
+        var measuredHeight: CGFloat {
+            switch self {
+            case .god(let spec): return spec.height
+            case .top3(let spec): return spec.height
+            case .inline(let spec): return spec.height
+            }
+        }
+    }
+
+    // MARK: 主线程规格工厂（参数与对应 ArtCard 初始化逐项一致）
+
+    @MainActor
+    private static func resolvedPalette(
+        theme: ReaderTheme, palette: ReaderPalette?
+    ) -> ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text,
+            isDark: theme.isDark, scrimOpacity: 0
+        )
+    }
+
+    @MainActor
+    private static func makeStyle(
+        fill: Color?, palette: ReaderPalette, template: HotCardTemplate
+    ) -> Style {
+        Style(
+            fill: UIColor(fill ?? template.backgroundColor(palette: palette)),
+            accent: UIColor(palette.accent),
+            secondaryText: UIColor(palette.secondaryText),
+            text: UIColor(palette.text),
+            border: UIColor(template.borderColor(palette: palette)),
+            cornerRadius: CGFloat(template.cornerRadius),
+            borderWidth: CGFloat(template.borderWidth),
+            paddingH: CGFloat(template.paddingH),
+            paddingV: CGFloat(template.paddingV)
+        )
+    }
+
+    /// SF Symbol 在主线程定格成带色位图，后台只贴图，
+    /// 不在后台碰符号字体/动态颜色解析。
+    @MainActor
+    private static func symbol(
+        _ name: String, pointSize: CGFloat,
+        weight: UIFont.Weight, color: UIColor
+    ) -> UIImage? {
+        let configuration = UIImage.SymbolConfiguration(
+            pointSize: pointSize, weight: weight
+        )
+        return UIImage(systemName: name, withConfiguration: configuration)?
+            .withTintColor(color, renderingMode: .alwaysOriginal)
+    }
+
+    @MainActor
+    static func godSpec(
+        comment: DpComment, theme: ReaderTheme, width: CGFloat,
+        fill: Color? = nil, palette: ReaderPalette? = nil,
+        avatarImage: UIImage? = nil,
+        template: HotCardTemplate = HotCardTemplateStore.current()
+    ) -> GodSpec {
+        let resolved = resolvedPalette(theme: theme, palette: palette)
+        let style = makeStyle(fill: fill, palette: resolved, template: template)
+        // 与 GodCommentArtCard 同口径：HStack 高 = 头像 24 与
+        // 正文 callout 行高 21 取大，上下各 paddingV。
+        // 注：ArtCard 版热评卡不吃 CSS（滚动版才吃），这里保持
+        // 与现有位图一致，不擅自加 CSS 效果。
+        let contentHeight: CGFloat = template.showAvatar ? 24 : calloutLeading
+        return GodSpec(
+            width: width,
+            height: contentHeight + style.paddingV * 2,
+            style: style,
+            showAvatar: template.showAvatar,
+            avatarImage: avatarImage,
+            placeholderIcon: template.showAvatar && avatarImage == nil
+                ? symbol(
+                    "person.crop.circle.fill", pointSize: 24,
+                    weight: .regular,
+                    color: style.text.withAlphaComponent(0.3))
+                : nil,
+            label: template.showLabel && !template.label.isEmpty
+                ? template.label : nil,
+            user: template.showUser && !comment.user.isEmpty
+                ? comment.user : nil,
+            text: comment.displayText,
+            textColor: UIColor(template.textColor(palette: resolved))
+        )
+    }
+
+    @MainActor
+    static func top3Spec(
+        total: Int,
+        rows: [(comment: DpComment, avatarImage: UIImage?)],
+        emptyState: Top3EmptyState = .loading,
+        theme: ReaderTheme, width: CGFloat,
+        fill: Color? = nil, palette: ReaderPalette? = nil,
+        incomplete: Bool = false,
+        template: HotCardTemplate = HotCardTemplateStore.current(),
+        css: ReaderCSSResolved = .empty, cssDark: Bool = false
+    ) -> Top3Spec {
+        let resolved = resolvedPalette(theme: theme, palette: palette)
+        let style = makeStyle(fill: fill, palette: resolved, template: template)
+        // CSS 解析与 Top3CommentsArtCard 同口径，主线程定格结果，
+        // 后台绘制不再求值 CSS。
+        let context = ReaderCSSContext(
+            count: total, dark: cssDark,
+            width: Double(UIScreen.main.bounds.width),
+            height: Double(UIScreen.main.bounds.height))
+        let overall = css.chapter.resolve(part: nil, context: context, baseFontSize: 16)
+        func part(_ name: String) -> ReaderCSSStyle {
+            css.chapter.resolve(part: name, context: context, baseFontSize: 16)
+        }
+        let lineLimit = max(
+            1,
+            part("text").number("line-clamp").map { Int($0) }
+                ?? overall.number("line-clamp").map { Int($0) } ?? 4)
+        let textColor = UIColor(
+            part("text").swiftUIColor("color")
+                ?? overall.swiftUIColor("color")
+                ?? resolved.text.opacity(0.9))
+        let likesIcon = symbol(
+            "hand.thumbsup", pointSize: 9, weight: .regular,
+            color: style.secondaryText)
+        let padH = style.paddingH + 2
+        let padV = style.paddingV + 8
+
+        var specRows: [Top3Spec.Row] = []
+        for row in rows {
+            let likesText = SharedNumberFormatters.likes(row.comment.agree)
+            let likesWidth = (likesIcon?.size.width ?? 11) + 3
+                + singleLineWidth(likesText, font: likesFont)
+            let columnWidth = max(
+                40,
+                width - padH * 2
+                    - (template.showAvatar ? 36 : 0)
+                    - likesWidth - 8)
+            let textHeight = measuredTextHeight(
+                row.comment.displayText, font: footnoteFont,
+                leading: footnoteLeading, width: columnWidth,
+                maxLines: lineLimit)
+            let columnHeight = caption2Leading + 3 + textHeight
+            specRows.append(Top3Spec.Row(
+                user: row.comment.user,
+                isAuthor: row.comment.isAuthor,
+                text: row.comment.displayText,
+                likesText: likesText,
+                avatarImage: row.avatarImage,
+                textHeight: textHeight,
+                rowHeight: max(template.showAvatar ? 28 : 0, columnHeight),
+                likesWidth: likesWidth))
+        }
+
+        let emptyKind: Int
+        let bodyHeight: CGFloat
+        if specRows.isEmpty {
+            switch emptyState {
+            case .loading:
+                emptyKind = 1
+                bodyHeight = captionLeading
+            case .empty:
+                emptyKind = 2
+                bodyHeight = captionLeading * 2 + 6
+            case .partial:
+                emptyKind = 3
+                bodyHeight = captionLeading * 2 + 6
+            }
+        } else {
+            emptyKind = 0
+            bodyHeight = specRows.reduce(0) { $0 + $1.rowHeight }
+                + CGFloat(specRows.count - 1) * 12
+        }
+
+        return Top3Spec(
+            width: width,
+            height: padV * 2 + headerHeight + 12 + bodyHeight,
+            style: style,
+            headerText: part("header").isHidden
+                ? nil : (part("header").contentText ?? "本章说"),
+            headerColor: UIColor(
+                part("header").swiftUIColor("color") ?? resolved.accent),
+            countText: part("count").isHidden ? nil : "\(total)",
+            countColor: UIColor(
+                part("count").swiftUIColor("color") ?? resolved.secondaryText),
+            incompleteText: incomplete && !specRows.isEmpty
+                ? "部分段未加载" : nil,
+            moreText: part("more").contentText ?? "查看全部",
+            chevronIcon: symbol(
+                "chevron.right", pointSize: 9, weight: .semibold,
+                color: style.secondaryText),
+            likesIcon: likesIcon,
+            showAvatar: template.showAvatar,
+            placeholderIcon: template.showAvatar
+                ? symbol(
+                    "person.crop.circle.fill", pointSize: 28,
+                    weight: .regular,
+                    color: style.text.withAlphaComponent(0.3))
+                : nil,
+            textColor: textColor,
+            lineLimit: lineLimit,
+            emptyKind: emptyKind,
+            rows: specRows)
+    }
+
+    @MainActor
+    static func inlineSpec(
+        cards: [DpCard], images: [String: UIImage],
+        theme: ReaderTheme, width: CGFloat,
+        fill: Color? = nil, palette: ReaderPalette? = nil,
+        template: HotCardTemplate = HotCardTemplateStore.current()
+    ) -> InlineSpec {
+        let resolved = resolvedPalette(theme: theme, palette: palette)
+        let style = makeStyle(fill: fill, palette: resolved, template: template)
+        let innerWidth = max(1, width - 16)
+        var items: [InlineSpec.Item] = []
+        for card in DpCard.normalized(cards) {
+            let image = images[card.src]
+            let imageHeight: CGFloat
+            if let image, image.size.width > 0 {
+                imageHeight = innerWidth * image.size.height / image.size.width
+            } else {
+                imageHeight = 0
+            }
+            let altHeight = card.alt.isEmpty ? 0 : measuredTextHeight(
+                card.alt, font: caption2Font, leading: caption2Leading,
+                width: innerWidth, maxLines: 2)
+            let spacing: CGFloat = imageHeight > 0 && altHeight > 0 ? 6 : 0
+            items.append(InlineSpec.Item(
+                image: image, alt: card.alt,
+                imageHeight: imageHeight, altHeight: altHeight,
+                itemHeight: 16 + imageHeight + spacing + altHeight))
+        }
+        let height = items.reduce(0) { $0 + $1.itemHeight }
+            + CGFloat(max(0, items.count - 1)) * 10
+        return InlineSpec(width: width, height: height, style: style, items: items)
+    }
+
+    // MARK: 缓存 / 后台渲染入口
+
+    /// 主线程 peek：只查内存层，命中直接贴图，零解码零渲染。
+    static func memoryCachedImage(key: String, scale: CGFloat) -> UIImage? {
+        CurlLayoutDiskCache.memoryCardImage(forKey: key, scale: scale)
+    }
+
+    /// 取一张卡图：内存命中立即返回；否则进后台队列
+    /// （先查盘、再 CoreGraphics 绘制、写回内存+盘），
+    /// 主线程只等现成图。key 必须传 ReaderView 现有 artKey，
+    /// 与旧 ImageRenderer 路径共用同一份缓存。
+    static func image(
+        key: String, job: Job, scale: CGFloat,
+        priority: Operation.QueuePriority = .normal
+    ) async -> UIImage? {
+        if let cached = memoryCachedImage(key: key, scale: scale) {
+            return cached
+        }
+        return await ReaderCardRenderQueue.shared.run(
+            key: key, priority: priority
+        ) {
+            if let disk = CurlLayoutDiskCache.cardImage(
+                forKey: key, scale: scale
+            ) {
+                return disk
+            }
+            guard let rendered = render(job, scale: scale) else {
+                return nil
+            }
+            CurlLayoutDiskCache.saveCardImage(rendered, forKey: key)
+            return rendered
+        }
+    }
+
+    /// 整章/邻章预渲：全部卡并行提交、队列内最多 3 路绘制，
+    /// 同 key 去重、缓存命中零渲。调用方按当前章 high、
+    /// 邻章 normal、其余缓存章 low 分批调用即可；
+    /// 本方法立即返回，不阻塞主线程。
+    static func prewarm(
+        _ jobs: [(key: String, job: Job)], scale: CGFloat,
+        priority: Operation.QueuePriority = .normal
+    ) {
+        guard !jobs.isEmpty else { return }
+        Task {
+            await withTaskGroup(of: Void.self) { group in
+                for item in jobs {
+                    group.addTask {
+                        _ = await image(
+                            key: item.key, job: item.job,
+                            scale: scale, priority: priority)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 同步绘制一张卡（纯 CoreGraphics，无主线程隔离）。
+    /// 只应在后台队列调用；整章逐张在主线程调用等于旧路径，
+    /// 不要那样用——走 image/prewarm。
+    static func render(_ job: Job, scale: CGFloat) -> UIImage? {
+        guard job.width > 0, job.measuredHeight > 0 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale > 0 ? scale : 1
+        format.opaque = false
+        let size = CGSize(width: job.width, height: job.measuredHeight)
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            switch job {
+            case .god(let spec): drawGod(spec)
+            case .top3(let spec): drawTop3(spec)
+            case .inline(let spec): drawInline(spec)
+            }
+        }
+    }
+
+    // MARK: 绘制（后台执行，只读规格快照）
+
+    /// ArtCardBackground 等效绘制：实色底 + 顶部白色高光渐变
+    /// （0.10 → 0，上半）+ accent 系描边。圆角用普通圆弧
+    /// 近似 SwiftUI continuous 圆角，肉眼差异可忽略。
+    private static func drawBackground(rect: CGRect, style: Style) {
+        let path = UIBezierPath(
+            roundedRect: rect, cornerRadius: style.cornerRadius)
+        style.fill.setFill()
+        path.fill()
+        if let context = UIGraphicsGetCurrentContext() {
+            context.saveGState()
+            path.addClip()
+            let colors = [
+                UIColor.white.withAlphaComponent(0.10).cgColor,
+                UIColor.white.withAlphaComponent(0).cgColor,
+            ] as CFArray
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: colors, locations: [0, 1]
+            ) {
+                context.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: rect.midX, y: rect.minY),
+                    end: CGPoint(x: rect.midX, y: rect.midY),
+                    options: [])
+            }
+            context.restoreGState()
+        }
+        if style.borderWidth > 0 {
+            let inset = style.borderWidth / 2
+            let borderPath = UIBezierPath(
+                roundedRect: rect.insetBy(dx: inset, dy: inset),
+                cornerRadius: max(0, style.cornerRadius - inset))
+            style.border.setStroke()
+            borderPath.lineWidth = style.borderWidth
+            borderPath.stroke()
+        }
+    }
+
+    private static func drawGod(_ spec: GodSpec) {
+        let style = spec.style
+        drawBackground(
+            rect: CGRect(x: 0, y: 0, width: spec.width, height: spec.height),
+            style: style)
+        var x = style.paddingH
+        let rightEdge = spec.width - style.paddingH
+        if spec.showAvatar {
+            drawAvatar(
+                image: spec.avatarImage, placeholder: spec.placeholderIcon,
+                rect: CGRect(
+                    x: x, y: (spec.height - 24) / 2, width: 24, height: 24))
+            x += 24 + 8
+        }
+        if let label = spec.label {
+            let labelWidth = singleLineWidth(label, font: labelFont) + 14
+            let labelHeight = labelFont.lineHeight + 4
+            drawCapsule(
+                text: label, font: labelFont, textColor: style.accent,
+                background: style.accent.withAlphaComponent(0.16),
+                rect: CGRect(
+                    x: x, y: (spec.height - labelHeight) / 2,
+                    width: labelWidth, height: labelHeight))
+            x += labelWidth + 8
+        }
+        if let user = spec.user {
+            let remaining = max(0, rightEdge - x)
+            let ideal = singleLineWidth(user, font: caption2SemiboldFont)
+            // 用户名优先取理想宽；过长时最多占剩余 40%，
+            // 正文保底不被挤没（与 HStack 截断口径近似）。
+            let userWidth = ideal + 8 + 40 <= remaining
+                ? ideal : remaining * 0.4
+            if userWidth > 0 {
+                drawSingleLine(
+                    user, font: caption2SemiboldFont,
+                    color: style.secondaryText,
+                    rect: CGRect(
+                        x: x,
+                        y: (spec.height - caption2SemiboldFont.lineHeight) / 2,
+                        width: userWidth,
+                        height: caption2SemiboldFont.lineHeight))
+                x += userWidth + 8
+            }
+        }
+        if rightEdge > x {
+            drawSingleLine(
+                spec.text, font: calloutFont, color: spec.textColor,
+                rect: CGRect(
+                    x: x, y: (spec.height - calloutFont.lineHeight) / 2,
+                    width: rightEdge - x, height: calloutFont.lineHeight))
+        }
+    }
+
+    private static func drawTop3(_ spec: Top3Spec) {
+        let style = spec.style
+        drawBackground(
+            rect: CGRect(x: 0, y: 0, width: spec.width, height: spec.height),
+            style: style)
+        let padH = style.paddingH + 2
+        let padV = style.paddingV + 8
+        let rightEdge = spec.width - padH
+
+        // 标题行：本章说 + 总数 + 部分未加载，右侧查看全部。
+        var x = padH
+        let headerY = padV + (headerHeight - headerFont.lineHeight) / 2
+        if let headerText = spec.headerText {
+            let width = singleLineWidth(headerText, font: headerFont)
+            drawSingleLine(
+                headerText, font: headerFont, color: spec.headerColor,
+                rect: CGRect(
+                    x: x, y: headerY, width: width,
+                    height: headerFont.lineHeight))
+            x += width + 6
+        }
+        if let countText = spec.countText {
+            let width = singleLineWidth(countText, font: headerFont)
+            drawSingleLine(
+                countText, font: headerFont, color: spec.countColor,
+                rect: CGRect(
+                    x: x, y: headerY, width: width,
+                    height: headerFont.lineHeight))
+            x += width + 6
+        }
+        if let incompleteText = spec.incompleteText {
+            let width = singleLineWidth(incompleteText, font: caption2Font)
+            drawSingleLine(
+                incompleteText, font: caption2Font,
+                color: style.secondaryText,
+                rect: CGRect(
+                    x: x,
+                    y: padV + (headerHeight - caption2Font.lineHeight) / 2,
+                    width: width, height: caption2Font.lineHeight))
+        }
+        let moreWidth = singleLineWidth(spec.moreText, font: caption2Font)
+        let chevronWidth = spec.chevronIcon?.size.width ?? 6
+        let moreX = rightEdge - chevronWidth - 2 - moreWidth
+        drawSingleLine(
+            spec.moreText, font: caption2Font, color: style.secondaryText,
+            rect: CGRect(
+                x: moreX,
+                y: padV + (headerHeight - caption2Font.lineHeight) / 2,
+                width: moreWidth, height: caption2Font.lineHeight))
+        if let chevron = spec.chevronIcon {
+            chevron.draw(in: CGRect(
+                x: rightEdge - chevronWidth,
+                y: padV + (headerHeight - chevron.size.height) / 2,
+                width: chevronWidth, height: chevron.size.height))
+        }
+
+        var y = padV + headerHeight + 12
+        if spec.emptyKind != 0 {
+            drawTop3Empty(spec, x: padH, y: y)
+            return
+        }
+        for row in spec.rows {
+            drawTop3Row(spec, row: row, x: padH, y: y, rightEdge: rightEdge)
+            y += row.rowHeight + 12
+        }
+    }
+
+    private static func drawTop3Empty(_ spec: Top3Spec, x: CGFloat, y: CGFloat) {
+        let style = spec.style
+        switch spec.emptyKind {
+        case 1:
+            // 加载中：三点静态占位（与位图版 ThreeDotPulse 同意，
+            // 后台不跑动画）+ 文案。
+            style.secondaryText.setFill()
+            for index in 0..<3 {
+                UIBezierPath(ovalIn: CGRect(
+                    x: x + CGFloat(index) * 9,
+                    y: y + (captionLeading - 5) / 2,
+                    width: 5, height: 5)).fill()
+            }
+            drawSingleLine(
+                "段评加载中…", font: captionFont,
+                color: style.secondaryText,
+                rect: CGRect(
+                    x: x + 31,
+                    y: y + (captionLeading - captionFont.lineHeight) / 2,
+                    width: 120, height: captionFont.lineHeight))
+        default:
+            let message = spec.emptyKind == 2
+                ? "本章还没有段评" : "部分段的段评没能加载"
+            drawSingleLine(
+                message, font: captionFont, color: style.secondaryText,
+                rect: CGRect(
+                    x: x, y: y + (captionLeading - captionFont.lineHeight) / 2,
+                    width: 240, height: captionFont.lineHeight))
+            drawSingleLine(
+                "重试", font: captionSemiboldFont, color: style.accent,
+                rect: CGRect(
+                    x: x,
+                    y: y + captionLeading + 6
+                        + (captionLeading - captionSemiboldFont.lineHeight) / 2,
+                    width: 60, height: captionSemiboldFont.lineHeight))
+        }
+    }
+
+    private static func drawTop3Row(
+        _ spec: Top3Spec, row: Top3Spec.Row,
+        x: CGFloat, y: CGFloat, rightEdge: CGFloat
+    ) {
+        let style = spec.style
+        var columnX = x
+        if spec.showAvatar {
+            drawAvatar(
+                image: row.avatarImage, placeholder: spec.placeholderIcon,
+                rect: CGRect(x: x, y: y, width: 28, height: 28))
+            columnX += 36
+        }
+        let columnWidth = max(
+            40, rightEdge - columnX - row.likesWidth - 8)
+        // 用户名行：用户名 + 作者胶囊。
+        var userX = columnX
+        let badgeWidth = row.isAuthor
+            ? singleLineWidth("作者", font: badgeFont) + 10 : 0
+        let userWidth = max(
+            0, min(
+                singleLineWidth(row.user, font: caption2SemiboldFont),
+                columnWidth - (row.isAuthor ? badgeWidth + 5 : 0)))
+        drawSingleLine(
+            row.user, font: caption2SemiboldFont,
+            color: style.secondaryText,
+            rect: CGRect(
+                x: userX,
+                y: y + (caption2Leading - caption2SemiboldFont.lineHeight) / 2,
+                width: userWidth, height: caption2SemiboldFont.lineHeight))
+        userX += userWidth
+        if row.isAuthor {
+            let badgeHeight = badgeFont.lineHeight + 2
+            drawCapsule(
+                text: "作者", font: badgeFont, textColor: style.accent,
+                background: style.accent.withAlphaComponent(0.16),
+                rect: CGRect(
+                    x: userX + 5, y: y + (caption2Leading - badgeHeight) / 2,
+                    width: badgeWidth, height: badgeHeight))
+        }
+        // 正文：最多 lineLimit 行，末行省略号截断。
+        drawMultiline(
+            row.text, font: footnoteFont, leading: footnoteLeading,
+            color: spec.textColor,
+            rect: CGRect(
+                x: columnX, y: y + caption2Leading + 3,
+                width: columnWidth, height: row.textHeight))
+        // 点赞区：图标 + 数字，右对齐顶对齐。
+        let likesX = rightEdge - row.likesWidth
+        if let icon = spec.likesIcon {
+            icon.draw(in: CGRect(
+                x: likesX, y: y + (caption2Leading - icon.size.height) / 2,
+                width: icon.size.width, height: icon.size.height))
+        }
+        drawSingleLine(
+            row.likesText, font: likesFont, color: style.secondaryText,
+            rect: CGRect(
+                x: likesX + (spec.likesIcon?.size.width ?? 11) + 3,
+                y: y + (caption2Leading - likesFont.lineHeight) / 2,
+                width: singleLineWidth(row.likesText, font: likesFont),
+                height: likesFont.lineHeight))
+    }
+
+    private static func drawInline(_ spec: InlineSpec) {
+        var y: CGFloat = 0
+        for item in spec.items {
+            drawBackground(
+                rect: CGRect(
+                    x: 0, y: y, width: spec.width, height: item.itemHeight),
+                style: spec.style)
+            var itemY = y + 8
+            if let image = item.image, item.imageHeight > 0 {
+                let imageRect = CGRect(
+                    x: 8, y: itemY, width: spec.width - 16,
+                    height: item.imageHeight)
+                if let context = UIGraphicsGetCurrentContext() {
+                    context.saveGState()
+                    UIBezierPath(
+                        roundedRect: imageRect, cornerRadius: 10).addClip()
+                    image.draw(in: imageRect)
+                    context.restoreGState()
+                } else {
+                    image.draw(in: imageRect)
+                }
+                itemY += item.imageHeight
+            }
+            if item.altHeight > 0 {
+                if item.imageHeight > 0 { itemY += 6 }
+                drawMultiline(
+                    item.alt, font: caption2Font, leading: caption2Leading,
+                    color: spec.style.secondaryText,
+                    rect: CGRect(
+                        x: 8, y: itemY, width: spec.width - 16,
+                        height: item.altHeight))
+            }
+            y += item.itemHeight + 10
+        }
+    }
+
+    // MARK: 绘制小件
+
+    /// 圆形头像：有图 aspect-fill 裁圆，无图贴占位图标。
+    private static func drawAvatar(
+        image: UIImage?, placeholder: UIImage?, rect: CGRect
+    ) {
+        if let image, image.size.width > 0, image.size.height > 0 {
+            if let context = UIGraphicsGetCurrentContext() {
+                context.saveGState()
+                UIBezierPath(ovalIn: rect).addClip()
+                let scale = max(
+                    rect.width / image.size.width,
+                    rect.height / image.size.height)
+                let width = image.size.width * scale
+                let height = image.size.height * scale
+                image.draw(in: CGRect(
+                    x: rect.midX - width / 2, y: rect.midY - height / 2,
+                    width: width, height: height))
+                context.restoreGState()
+            }
+        } else if let placeholder {
+            placeholder.draw(in: rect)
+        }
+    }
+
+    private static func drawCapsule(
+        text: String, font: UIFont, textColor: UIColor,
+        background: UIColor, rect: CGRect
+    ) {
+        background.setFill()
+        UIBezierPath(
+            roundedRect: rect, cornerRadius: rect.height / 2).fill()
+        let width = singleLineWidth(text, font: font)
+        drawSingleLine(
+            text, font: font, color: textColor,
+            rect: CGRect(
+                x: rect.midX - width / 2,
+                y: rect.midY - font.lineHeight / 2,
+                width: width, height: font.lineHeight))
+    }
+
+    private static func singleLineWidth(_ text: String, font: UIFont) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    private static func drawSingleLine(
+        _ text: String, font: UIFont, color: UIColor, rect: CGRect
+    ) {
+        guard rect.width > 0, !text.isEmpty else { return }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        (text as NSString).draw(
+            with: rect,
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            attributes: [
+                .font: font, .foregroundColor: color,
+                .paragraphStyle: paragraph,
+            ],
+            context: nil)
+    }
+
+    private static func drawMultiline(
+        _ text: String, font: UIFont, leading: CGFloat,
+        color: UIColor, rect: CGRect
+    ) {
+        guard rect.width > 0, rect.height > 0, !text.isEmpty else { return }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = max(0, leading - font.lineHeight)
+        paragraph.lineBreakMode = .byTruncatingTail
+        (text as NSString).draw(
+            with: rect,
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            attributes: [
+                .font: font, .foregroundColor: color,
+                .paragraphStyle: paragraph,
+            ],
+            context: nil)
+    }
+
+    /// 多行文本高度：按 leading 行距量行数，
+    /// 高度 = 行数 × leading，与 SwiftUI Text 块高对齐。
+    /// 工厂阶段（主线程）与绘制共用同一口径，占位不漂移。
+    private static func measuredTextHeight(
+        _ text: String, font: UIFont, leading: CGFloat,
+        width: CGFloat, maxLines: Int
+    ) -> CGFloat {
+        guard !text.isEmpty, width > 0, maxLines > 0 else { return 0 }
+        let spacing = max(0, leading - font.lineHeight)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = spacing
+        paragraph.lineBreakMode = .byWordWrapping
+        let rect = (text as NSString).boundingRect(
+            with: CGSize(width: width, height: leading * CGFloat(maxLines)),
+            options: [.usesLineFragmentOrigin],
+            attributes: [.font: font, .paragraphStyle: paragraph],
+            context: nil)
+        let lines = max(
+            1,
+            min(
+                maxLines,
+                Int(((rect.height + spacing) / leading - 0.05)
+                    .rounded(.up))))
+        return CGFloat(lines) * leading
     }
 }
