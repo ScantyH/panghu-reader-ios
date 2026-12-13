@@ -453,7 +453,7 @@ enum ReaderCache {
             // 只认实际覆盖升降：覆盖全段+无失败升完整（后台批量补齐
             // 落盘后旧标记不挡定稿），覆盖不全/有失败降不完整。
             // markers 未知时不凭空升降，只查非空与 failed。
-            let covered = Set((discussions ?? []).map { $0.marker.paragraph })
+            let covered = ParagraphDiscussion.hotCoveredParagraphs(discussions ?? [])
             let expected = Set((markers ?? []).map(\.paragraph))
             if discussionsSavedAt == nil || covered.isEmpty
                 || !failedParagraphs.isEmpty
@@ -1734,7 +1734,7 @@ enum ReaderCache {
         _ entry: DiscussionsCacheEntry,
         expectedParagraphs: [Int] = []
     ) -> DiscussionsCacheEntry {
-        let covered = Set(entry.discussions.map { $0.marker.paragraph })
+        let covered = ParagraphDiscussion.hotCoveredParagraphs(entry.discussions)
         let expected = Set(expectedParagraphs)
         let complete = !covered.isEmpty && entry.failedParagraphs.isEmpty
             && (expected.isEmpty ? entry.complete
@@ -1809,7 +1809,7 @@ enum ReaderCache {
         // 失败段 = 本次失败 ∪ 同指纹旧失败中本次未成功覆盖的段。
         // 本次失败不减旧覆盖（旧卡在也要重试刷新）；旧失败只被
         // 本次新覆盖的段消除，指纹变了旧失败作废、以本次为准。
-        let newCovered = Set(newDiscussions.map { $0.marker.paragraph })
+        let newCovered = ParagraphDiscussion.hotCoveredParagraphs(newDiscussions)
         let carriedFailed: [Int]
         if mode == .authoritative {
             // 权威结果自带完整失败口径（入口已保证无失败段），
@@ -1832,7 +1832,7 @@ enum ReaderCache {
                   sameCommentSource(pack.identity, identity) else { return [] }
             return (pack.markers ?? []).map(\.paragraph)
         }()
-        let coveredAll = Set(discussions.map { $0.marker.paragraph })
+        let coveredAll = ParagraphDiscussion.hotCoveredParagraphs(discussions)
         // 权威替换的 complete 只认本次覆盖：包 markers 已知时仍要
         // 全覆盖（防调用方拿子集冒充整章把后段卡删掉），覆盖不全
         // 时条目降不完整继续补拉；但内容已整份替换，删除已反映。
