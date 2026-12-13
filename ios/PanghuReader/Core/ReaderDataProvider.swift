@@ -196,8 +196,8 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     let hasNativeComments = true
     let commentsUnavailableMessage = "没有取到段评内容"
     let supportsCommentReplies = true
-    /// 后端缺作者说接口（见协议注释）：恒 false，App 不发空请求。
-    let supportsChapterInteraction = false
+    /// 后端 2.0.19 已有本章说/作者说独立接口。
+    let supportsChapterInteraction = true
     private var sourceLineURL = ""
     /// 本章 markers（带 2.0.17 后端给的 panel URL）：段评面板与内嵌回复
     /// 找 panel 地址用，不走后端接口；切源后清空。
@@ -744,12 +744,24 @@ final class BackendReaderDataProvider: ReaderDataProvider {
 
     func chapterInteraction(index: Int,
                             priority: CommentFetchPriority) async -> ChapterInteractionResult {
-        // 本章说/作者说预留 author lane（preload 优先级走 preload lane）：
-        // 后端接口未到，无接口仍返回空、单项失败留空不阻塞整章；
-        // 接口到位后在此按 lane 取 runtime qget，ReaderView 不再改。
-        _ = directLane(group: .author, priority: priority)
-        _ = index
-        return .empty
+        // 本章说/作者说独立成组并行拉（后端 2.0.19），单组失败留空
+        // 不阻塞整章；401 不定稿，靠自动重登后重试补齐。
+        _ = priority
+        async let chapterTask = try? client.chapterComments(book: book, index: index)
+        async let authorTask = try? client.authorNoteComments(book: book, index: index)
+        let (chapterPage, authorPage) = await (chapterTask, authorTask)
+        return ChapterInteractionResult(
+            chapterPage: chapterPage,
+            authorNote: authorPage?.authorNote,
+            authorNoteComments: authorPage?.page)
+    }
+
+    func chapterCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage? {
+        try? await client.chapterComments(book: book, index: index, page: page)
+    }
+
+    func authorNoteCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage? {
+        (try? await client.authorNoteComments(book: book, index: index, page: page))?.page
     }
 
     /// 1.9.144 A：恢复批量热评（主人拍板，推翻 1.9.129/130 不回退
