@@ -136,7 +136,7 @@ struct ChapterCommentBundle {
                       authorOn: Bool, markersSettled: Bool) -> Completeness {
         let markersKnown = !(bubbleOn || hotOn || chapterOn)
             || !markers.isEmpty || markersSettled
-        let covered = Set(discussions.map { $0.marker.paragraph })
+        let covered = ParagraphDiscussion.hotCoveredParagraphs(discussions)
         let discussionsDone = markers.isEmpty
             ? markersKnown
             : (discussionsComplete
@@ -152,10 +152,8 @@ struct ChapterCommentBundle {
     mutating func merge(_ other: ChapterCommentBundle) {
         markers = DpMarker.normalized(markers + other.markers)
         cards = DpCard.normalized(cards + other.cards)
-        let fresh = Set(other.discussions.map { $0.marker.paragraph })
-        discussions = ParagraphDiscussion.normalized(
-            discussions.filter { !fresh.contains($0.marker.paragraph) }
-                + other.discussions)
+        // 并集合并：空条目永不挤掉已有非空热评。
+        discussions = ParagraphDiscussion.normalized(discussions + other.discussions)
         discussionsComplete = discussionsComplete || other.discussionsComplete
         if failedParagraphs.isEmpty { failedParagraphs = other.failedParagraphs }
         if authorNote == nil { authorNote = other.authorNote }
