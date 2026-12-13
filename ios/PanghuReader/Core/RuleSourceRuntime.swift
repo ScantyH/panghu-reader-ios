@@ -2,8 +2,13 @@ import Foundation
 import WebKit
 import UIKit
 
-/// 纯规则书源运行时：在离屏 WKWebView 里加载 rules-engine.js（由后端规则引擎移植），
-/// 页面里的 DOM 由 DOMParser 构造，网络请求通过原生桥接完成，绕过 CORS。
+/// 纯规则书源运行时（双引擎）：规则引擎本体在离屏 WKWebView 里
+/// 加载 rules-engine.js（由后端规则引擎移植），页面 DOM 由
+/// DOMParser 构造做 CSS/XPath 解析——JavaScriptCore 没有 DOM，
+/// 这部分搬不过去；纯脚本/解密类操作走同 lane 的 SyncScriptHost
+/// （JavaScriptCore 同步桥，cay.crypto/java.* 同步拿值、java.ajax
+/// 同步网络），见 evaluateSyncScript。两引擎共享
+/// OfflineSourceVars/Cookie，JS 堆互不共享。
 @MainActor
 final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate, OfflineBookRuntime {
     let source: OfflineSource
@@ -16,6 +21,9 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
     var isBusy: Bool { activeCalls > 0 }
 
     private var webView: WKWebView?
+    /// 双引擎同步侧：本 lane 独占一个 JSContext（组间不共享 JS 堆，
+    /// 与 WK lane 隔离口径一致），变量/Cookie 走共享存储。
+    private let syncHost: SyncScriptHost
     private var navigationContinuation: CheckedContinuation<Void, Error>?
     private var navigationFinished = false
     /// 上次注入 JS 的 vars 快照：刷新时先把 JS 侧相对它的改动逐键回写共享存储，
@@ -32,6 +40,10 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     init(source: OfflineSource) throws {
         self.source = source
+        syncHost = SyncScriptHost(
+            sourceURL: source.bookSourceUrl,
+            userAgent: Self.userAgent,
+            requiresKey: source.requiresKey)
         super.init()
         try setup()
     }
@@ -119,7 +131,41 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
             throw LocalLibraryError.message("规则书源初始化失败（规则引擎没有就绪）")
         }
         isReady = true
+        loadSyncLibraryIfNeeded()
         Diagnostics.shared.record("SOURCE", "规则书源就绪：\(source.name)")
+    }
+
+    /// 把书源 jsLib（Legado 库脚本）载入同步宿主全局，@js 片段经
+    /// evaluateSyncScript 求值时可直接调用其中函数。载入失败只记
+    /// 诊断、不挡 WK 主链路（规则引擎在 WK 里有自己的 jsLib 处理）。
+    private func loadSyncLibraryIfNeeded() {
+        guard !syncHost.libraryLoaded,
+              let data = source.rawJSON.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let jsLib = dict["jsLib"] as? String,
+              !jsLib.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        do {
+            try syncHost.loadLibrary(jsLib)
+        } catch {
+            Diagnostics.shared.record(
+                "SOURCE", "同步宿主 jsLib 载入失败（WK 主链路不受影响）：\(error.localizedDescription)")
+        }
+    }
+
+    /// 双引擎同步脚本（协议口径见 OfflineBookRuntime）：走本 lane
+    /// 的 JavaScriptCore 同步桥后台求值，同步写法直接拿值；
+    /// 与 WK 调用共用组内串行闸，避免同步脚本与在途规则调用交错
+    /// 改同一份 vars。超时由 Store 毒化本 lane。
+    func evaluateSyncScript(
+        _ script: String, bindings: [String: Any], timeoutSeconds: Double
+    ) async throws -> Any? {
+        let token = try await beginSerial()
+        defer { endSerial(token) }
+        var merged = bindings
+        if merged["baseUrl"] == nil { merged["baseUrl"] = source.bookSourceUrl }
+        return try await syncHost.evaluateAsync(
+            script, bindings: merged, timeoutSeconds: timeoutSeconds)
     }
 
     func search(_ keyword: String, page: Int) async throws -> [Any] {
@@ -397,6 +443,7 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
             CookieSync.sync(from: webView)
         }
         gate.invalidate()
+        syncHost.resetOperationState()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "ruleBridge")
         webView?.stopLoading()
         webView?.removeFromSuperview()
