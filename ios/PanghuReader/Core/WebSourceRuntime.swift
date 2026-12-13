@@ -6,6 +6,9 @@ import UIKit
 /// 在 App 内跑 WebView 书源：把书源的 HTML 脚本放进离屏 WKWebView，
 /// 用原生桥接 `flutter_inappwebview.callHandler`（http / cookie / cache / variable），
 /// 脚本里自带的签名、加密逻辑仍然在 JS 里执行，不依赖后端。
+/// 网页源主执行保留 WKWebView（DOM/jQuery 依赖）；双引擎同步桥
+/// SyncScriptHost 只承接纯脚本/解密类同步求值（evaluateSyncScript），
+/// 与页面 JS 堆互不共享，变量/Cookie 走共享存储。
 @MainActor
 final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate, OfflineBookRuntime {
     let source: OfflineSource
@@ -19,6 +22,9 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     var isBusy: Bool { activeCalls > 0 }
 
     private var webView: WKWebView?
+    /// 双引擎同步侧：本 lane 独占一个 JSContext，只跑纯脚本/解密
+    /// 同步求值；页面脚本仍在 WKWebView 里。
+    private let syncHost: SyncScriptHost
     private var navigationContinuation: CheckedContinuation<Void, Error>?
     private var navigationFinished = false
     /// vars/cache 只是共享持久存储的快照：写入逐键合并落盘，调用前刷新快照，
@@ -44,6 +50,10 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         vars = OfflineSourceVars.load(source.bookSourceUrl)
         cache = OfflineSourceVars.loadCache(source.bookSourceUrl)
         cache["pyqdDid"] = deviceID
+        syncHost = SyncScriptHost(
+            sourceURL: source.bookSourceUrl,
+            userAgent: Self.userAgent,
+            requiresKey: source.requiresKey)
         super.init()
         if !source.html.isEmpty {
             setupWebView()
@@ -271,6 +281,25 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         return result
     }
 
+    /// 双引擎同步脚本（协议口径见 OfflineBookRuntime）：纯脚本/
+    /// 解密走 JavaScriptCore 同步桥后台求值，同步写法直接拿值；
+    /// 与页面调用共用组内串行闸，避免与在途页面脚本交错改 vars。
+    /// 页面/DOM 脚本不走这里。超时由 Store 毒化本 lane。
+    func evaluateSyncScript(
+        _ script: String, bindings: [String: Any], timeoutSeconds: Double
+    ) async throws -> Any? {
+        let token = try await beginSerial()
+        defer { endSerial(token) }
+        var merged = bindings
+        if merged["baseUrl"] == nil { merged["baseUrl"] = source.bookSourceUrl }
+        let value = try await syncHost.evaluateAsync(
+            script, bindings: merged, timeoutSeconds: timeoutSeconds)
+        // 同步脚本可能写了 vars/cache，刷新本 lane 快照再返回，
+        // 后续页面桥接读到的快照不落后于共享存储。
+        refreshSnapshot()
+        return value
+    }
+
     func search(_ keyword: String, page: Int) async throws -> [Any] {
         let value = try await call("search", [keyword, page])
         return OfflineSourceStore.mapResults(value)
@@ -373,6 +402,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             CookieSync.sync(from: webView)
         }
         gate.invalidate()
+        syncHost.resetOperationState()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "sourceBridge")
         webView?.stopLoading()
         webView?.removeFromSuperview()
