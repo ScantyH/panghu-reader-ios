@@ -2820,14 +2820,20 @@ struct ReaderView: View {
                             }
                         }
                     }
+                    // 1.9.181 作者说评论与正文解耦：正文提取不到
+                    // 也显示评论，两者都空才不占位。
                     if interactionAuthor,
-                       let authorNote = storedAuthorResult(chapter: index)?.authorNote,
-                       !authorNote.isEmpty {
+                       (storedAuthorResult(chapter: index)?.authorNote
+                           .map { !$0.isEmpty } ?? false)
+                           || !(storedAuthorResult(chapter: index)?
+                               .authorNoteComments?.comments ?? []).isEmpty {
                         AuthorNoteSection(
-                            note: authorNote,
+                            note: storedAuthorResult(chapter: index)?.authorNote
+                                ?? AuthorNote(),
                             comments: storedAuthorResult(chapter: index)?.authorNoteComments?.comments ?? [],
                             theme: theme, palette: palette,
-                            mediaURL: { provider?.mediaURL($0) }
+                            mediaURL: { provider?.mediaURL($0) },
+                            provider: provider, chapterIndex: index
                         )
                         .padding(.top, 10)
                     }
@@ -3964,18 +3970,27 @@ struct ReaderView: View {
                         )
                         // 作者说（无缝滚动）：section bundle 为主、
                         // bundle 单一真相兜底，在该章 section 后显示。
+                        // 1.9.181 作者说评论与正文解耦（同滚动模式）。
                         if interactionAuthor,
-                           let authorNote = section.authorNote
-                               ?? commentBundlesByChapter[section.chapterIndex]?.authorNote,
-                           !authorNote.isEmpty {
+                           ((section.authorNote
+                               ?? commentBundlesByChapter[section.chapterIndex]?.authorNote)
+                               .map { !$0.isEmpty } ?? false)
+                               || !(section.authorNoteComments.isEmpty
+                                   ? (commentBundlesByChapter[section.chapterIndex]?
+                                       .authorNoteComments ?? [])
+                                   : section.authorNoteComments).isEmpty {
                             AuthorNoteSection(
-                                note: authorNote,
+                                note: section.authorNote
+                                    ?? commentBundlesByChapter[section.chapterIndex]?.authorNote
+                                    ?? AuthorNote(),
                                 comments: section.authorNoteComments.isEmpty
                                     ? (commentBundlesByChapter[section.chapterIndex]?
                                         .authorNoteComments ?? [])
                                     : section.authorNoteComments,
                                 theme: theme, palette: palette,
-                                mediaURL: { provider?.mediaURL($0) }
+                                mediaURL: { provider?.mediaURL($0) },
+                                provider: provider,
+                                chapterIndex: section.chapterIndex
                             )
                             .padding(.top, 10)
                         }
