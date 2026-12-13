@@ -28,6 +28,11 @@ protocol ReaderDataProvider: AnyObject {
     var commentCacheIdentity: String { get }
     /// 本地首屏 HTML 没有楼中楼数据时为 false，UI 不展示可点的空回复入口。
     var supportsCommentReplies: Bool { get }
+    /// 作者说/本章说独立接口是否已到位：后端暂无
+    /// getChapterComments/getAuthorNoteComments，恒 false 时
+    /// App 侧开关/结构保留但真不发请求、不占整章等待；
+    /// 接口到位后 provider 改 true 并实现 chapterInteraction。
+    var supportsChapterInteraction: Bool { get }
 
     func chapters() async throws -> [Chapter]
     /// CT-B05：绕过后端目录缓存强制重抓（目录页下拉刷新、后台目录复核时用）。
@@ -135,6 +140,8 @@ extension ReaderDataProvider {
         try await chapterHotComments(index: index, paragraphs: paragraphs, limit: limit)
     }
 
+    var supportsChapterInteraction: Bool { false }
+
     func chapterInteraction(index: Int) async -> ChapterInteractionResult {
         .empty
     }
@@ -189,6 +196,8 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     let hasNativeComments = true
     let commentsUnavailableMessage = "没有取到段评内容"
     let supportsCommentReplies = true
+    /// 后端缺作者说接口（见协议注释）：恒 false，App 不发空请求。
+    let supportsChapterInteraction = false
     private var sourceLineURL = ""
     /// 本章 markers（带 2.0.17 后端给的 panel URL）：段评面板与内嵌回复
     /// 找 panel 地址用，不走后端接口；切源后清空。
@@ -380,25 +389,57 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         return DpCommentsResult(markers: [], cards: [])
     }
 
-    /// 1.9.135：后端模式从后端拉一份书源密钥存 APP 本地（2.0.18 新端点
-    /// getBookSourceKey），之后面板/热评按本地模式链路直拉。只在本地
-    /// 没有密钥时拉一次；并发调用共用同一份在途任务。密钥只写
-    /// OfflineSourceVars（本地模式同款 UserDefaults 变量表），永不进
-    /// 日志/缓存文件/聊天。
+    /// 后端模式书源密钥同步/轮换（目标10）：为空、过期
+    /// （7 天）或被标记失效时从后端 getBookSourceKey 重拉，
+    /// 与 OfflineSourceStore.refreshSourceKey 同口径——优先
+    /// 直接委托它（单飞+60 秒冷却+换钥重置运行时）；本地
+    /// 模式/实例未配置时 Store 拉不了，退回本 provider 的
+    /// client 直拉（同单飞+冷却+noteKeyRefreshed）。
+    /// 密钥只写 OfflineSourceVars，永不进日志/缓存/聊天。
     private var keySyncTask: Task<Void, Never>?
+    private var keySyncLastAttempt: Date?
     func ensureSourceKey() async {
-        if let task = keySyncTask { await task.value; return }
         let origin = book.origin
-        guard !origin.isEmpty, OfflineSourceVars.key(for: origin).isEmpty else { return }
+        guard !origin.isEmpty, !origin.hasPrefix("local://"),
+              OfflineSourceVars.keyNeedsRefresh(sourceURL: origin)
+        else { return }
+        if let task = keySyncTask { await task.value; return }
+        let oldKey = OfflineSourceVars.key(for: origin)
+        let defaults = UserDefaults.standard
+        let storeRouteAvailable = !defaults.bool(forKey: "localMode")
+            && (defaults.string(forKey: "instance")
+                .flatMap { APIClient.normalizeBase($0) } != nil)
         let client = self.client
         let task = Task {
-            guard let result = try? await client.bookSourceKey(url: origin),
-                  result.hasKey, !result.key.isEmpty else { return }
-            // 逐键合并写入：多 lane 并发时不拿旧快照整表覆盖，
-            // 不抹掉其它 lane 刚写的 key/token（OfflineSourceVars 口径）。
-            OfflineSourceVars.update(sourceURL: origin) { vars in
-                vars["密钥"] = result.key
-                vars["key"] = result.key
+            if storeRouteAvailable {
+                _ = await OfflineSourceStore.shared
+                    .refreshSourceKey(sourceURL: origin)
+            } else {
+                // Store 路由不可用时的同口径直拉：非空旧钥
+                // 60 秒冷却，防失效标记下连打后端。
+                if !oldKey.isEmpty, let last = self.keySyncLastAttempt,
+                   Date().timeIntervalSince(last) < 60 {
+                    return
+                }
+                self.keySyncLastAttempt = Date()
+                guard let result = try? await client.bookSourceKey(url: origin),
+                      result.hasKey, !result.key.isEmpty else { return }
+                // 逐键合并写入，不抹掉其它 lane 刚写的 key/token。
+                OfflineSourceVars.update(sourceURL: origin) { vars in
+                    vars["密钥"] = result.key
+                    vars["key"] = result.key
+                }
+                OfflineSourceVars.noteKeyRefreshed(sourceURL: origin)
+                if result.key != oldKey {
+                    OfflineSourceStore.shared.resetRuntime(origin)
+                }
+            }
+            // 换钥后本 provider 缓存的直拉 runtime 盒作废，
+            // 下次取用按新钥重建；同值只清失效标记不打扰在途。
+            let newKey = OfflineSourceVars.key(for: origin)
+            if !newKey.isEmpty, newKey != oldKey {
+                self.directRuntimeTasks = [:]
+                DiagnosticsLog.shared.log(.auth, "书源密钥已轮换 直拉运行时已重置")
             }
         }
         keySyncTask = task
@@ -824,11 +865,25 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         let complete = Set(fullMarkers.map(\.paragraph))
             .isSubset(of: existingCovered.union(batchCovered))
             && effectiveFailed.isEmpty
-        ReaderCache.saveDiscussions(
-            bookUrl: bookUrl, index: index, discussions: result.discussions,
-            identity: identity,
-            markerFingerprint: ReaderCache.markerFingerprint(fullMarkers),
-            complete: complete, failedParagraphs: effectiveFailed)
+        // 批量结果自身覆盖整章且无失败才权威替换；子集结果
+        // 只增不减合并，绝不拿子集冒充整章删掉已有卡。
+        let batchComplete = result.failedParagraphs.isEmpty
+            && Set(fullMarkers.map(\.paragraph)).isSubset(of: batchCovered)
+        if batchComplete {
+            ReaderCache.saveDiscussionsAuthoritative(
+                bookUrl: bookUrl, index: index,
+                discussions: result.discussions,
+                identity: identity,
+                markerFingerprint: ReaderCache.markerFingerprint(fullMarkers),
+                complete: true, failedParagraphs: [])
+        } else {
+            ReaderCache.saveDiscussions(
+                bookUrl: bookUrl, index: index,
+                discussions: result.discussions,
+                identity: identity,
+                markerFingerprint: ReaderCache.markerFingerprint(fullMarkers),
+                complete: complete, failedParagraphs: effectiveFailed)
+        }
     }
 
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int,
@@ -1017,13 +1072,30 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         guard dpPageURL(panelURL: url, theme: "light", background: "") != nil else {
             return DpPanelResult(limit: limit, unavailableReason: "unsupported")
         }
+        let isHotFirst = limit == 1 && offset == 0
+            && tab == "all" && sort == "hot" && !forceRefresh
+        // 过期面板种子同帧上屏（offset=0 首屏）：不前台等
+        // qget/后端/HTML 竞速，后台权威刷新 raw 面板缓存，
+        // 下次打开/重试吃新结果；forceRefresh 绕过种子现拉。
+        if !forceRefresh, offset == 0,
+           let seed = await ReaderCache.loadDpPanelAsync(
+               bookUrl: book.bookUrl, index: index, paragraph: paragraph,
+               tab: "raw", sort: "default",
+               identity: commentCacheIdentity, panelURL: url),
+           seed.isUsableAsSeed, seed.needsRefresh(tab: "raw"),
+           let stale = stalePanel(seed) {
+            schedulePanelSeedRefresh(
+                index: index, paragraph: paragraph, url: url,
+                priority: priority, allowWK: !isHotFirst)
+            return parsedPanelResult(
+                stale, offset: offset, limit: limit,
+                tab: tab, sort: sort, url: url)
+        }
         // 热评首条（limit=1/offset=0/tab=all/sort=hot）是整章补齐
         // 路径，只走一层 HTML 直拉短 deadline（2.5 秒封顶、无 WK
         // 慢兜底）：失败记 htmlOnly 供上层快速重试，不再每段串行
         // 试 qget→后端面板→HTML→WK 三四路拖住整章。批量接口已是
         // API 路，兜底只补它没覆盖的段。
-        let isHotFirst = limit == 1 && offset == 0
-            && tab == "all" && sort == "hot" && !forceRefresh
         if isHotFirst {
             if let parsed = await localPanelComments(
                 index: index, paragraph: paragraph, url: url,
@@ -1127,6 +1199,34 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     /// 与 LocalReaderDataProvider.localPanelComments 同款实现。
     /// directTimeout：HTML 直拉单段 deadline；allowWK=false 时
     /// 直拉失败直接返回（热评补齐单层口径），不叠 WK 慢兜底。
+    /// 过期面板种子后台权威刷新登记（同段同身份单飞）：
+    /// 种子先上屏，刷新走限流 lease 后台现拉并
+    /// saveDpPanelAuthoritative 整份替换，删除如实反映。
+    private var panelSeedRefreshTasks: [String: Task<Void, Never>] = [:]
+    private func schedulePanelSeedRefresh(
+        index: Int, paragraph: Int, url: String,
+        priority: CommentFetchPriority, allowWK: Bool
+    ) {
+        let identity = commentCacheIdentity
+        let bookUrl = book.bookUrl
+        let key = "\(identity)|\(bookUrl)|\(index)|\(paragraph)|\(url)"
+        guard panelSeedRefreshTasks[key] == nil else { return }
+        panelSeedRefreshTasks[key] = Task {
+            defer { panelSeedRefreshTasks[key] = nil }
+            guard book.bookUrl == bookUrl,
+                  commentCacheIdentity == identity,
+                  let lease = await CommentRequestLimiter.shared
+                    .acquireLease(priority: priority) else { return }
+            if !lease.isCancelled {
+                _ = await localPanelComments(
+                    index: index, paragraph: paragraph, url: url,
+                    forceRefresh: true, priority: priority,
+                    directTimeout: 4, allowWK: allowWK)
+            }
+            lease.release()
+        }
+    }
+
     private func localPanelComments(index: Int, paragraph: Int, url: String,
                                     forceRefresh: Bool,
                                     priority: CommentFetchPriority,
@@ -1143,6 +1243,13 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                 total: max(cached.total, cached.comments.count),
                 counts: DpCounts(all: cached.all, img: cached.img, audio: cached.audio).normalized
             )
+        }
+        if let cached, !forceRefresh, cached.isUsableAsSeed {
+            // 过期种子同帧上屏，后台权威刷新，不前台等网络。
+            schedulePanelSeedRefresh(
+                index: index, paragraph: paragraph, url: url,
+                priority: priority, allowWK: allowWK)
+            return stalePanel(cached)
         }
         guard !Task.isCancelled,
               let pageURL = dpPageURL(panelURL: url, theme: "light", background: "") else {
@@ -1173,7 +1280,8 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             }
         }
         guard !Task.isCancelled, let parsed else { return stalePanel(cached) }
-        ReaderCache.saveDpPanel(
+        // 整份解析成功才权威写（空也覆盖，删除如实反映）。
+        ReaderCache.saveDpPanelAuthoritative(
             bookUrl: book.bookUrl, index: index, paragraph: paragraph,
             tab: "raw", sort: "default",
             comments: parsed.comments, total: parsed.total, counts: parsed.counts,
