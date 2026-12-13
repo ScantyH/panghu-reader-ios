@@ -1,4 +1,6 @@
 import Foundation
+import CommonCrypto
+import CryptoKit
 
 /// 导入的书源（Legado / 阅读3 JSON）。两种执行方式：
 /// - 带 `html`：WebView 源，在 App 内离屏 WKWebView 里跑书源 JS
@@ -142,13 +144,27 @@ protocol OfflineBookRuntime: AnyObject {
     /// 超时后也应调这个，下次取 runtime 时自动 dispose 重建。
     func markPoisoned()
     func dispose()
+    /// 健康检查：JS 还活着且运行时对象就绪返回 true；挂死/僵尸返回 false，
+    /// Store 取用时据此毒化重建，不把僵尸交出去。忙碌时 Store 跳过检查。
+    func healthCheck() async -> Bool
+    /// 本 runtime 连续超时次数（成功调用清零），供诊断与熔断参考。
+    var consecutiveTimeouts: Int { get }
 }
 
 extension OfflineBookRuntime {
     var isPoisoned: Bool { false }
     var isBusy: Bool { false }
+    var consecutiveTimeouts: Int { 0 }
     func refreshSharedState() async {}
     func markPoisoned() {}
+    func healthCheck() async -> Bool { isReady && !isPoisoned }
+}
+
+/// runtime 成功完成一次调用后广播（object 为 runtime 本身），Store 据此
+/// 清该 lane 的连续超时熔断计数。成功才清、重建不算成功，防熔断被绕过。
+extension Notification.Name {
+    static let phSourceRuntimeCallSucceeded =
+        Notification.Name("ph.sourceRuntimeCallSucceeded")
 }
 
 /// 单个 runtime 内的串行闸：组内调用排队串行，组间互不阻塞。
@@ -391,6 +407,23 @@ final class OfflineSourceStore: ObservableObject {
     private var useCounter = 0
     /// 毒化重建防抖：记录每键近期的毒化重建时刻，短时反复超时就先报错、不再建新 WebView。
     private var poisonRebuilds: [String: [Date]] = [:]
+    /// 连续超时熔断（目标7）：同一 lane 连续毒化达阈值且中间无成功调用，
+    /// 熔断打开一段时间拒绝重建（防僵尸风暴+无谓耗电）；成功调用清零。
+    /// 与 poisonRebuilds 的时间窗防抖互补：熔断看“连续”，防抖看“密集”。
+    private var laneConsecutivePoisons: [String: Int] = [:]
+    private var laneCircuitOpenUntil: [String: Date] = [:]
+    private static let circuitPoisonThreshold = 3
+    private static let circuitOpenSeconds: Double = 60
+    /// 健康检查在途集合：同 lane 并发取用只探活一次，其余乐观复用。
+    private var healthCheckingKeys: Set<String> = []
+    /// 健康检查节流：同 lane 30 秒内只探活一次，避免每次取用都加 JS 往返。
+    private var lastHealthCheckAt: [String: Date] = [:]
+    /// runtime 身份 → 池键：成功广播靠 object 身份定位 lane 清熔断。
+    private var runtimeKeys: [ObjectIdentifier: String] = [:]
+    /// 密钥重拉单飞与冷却（目标10）：同源并发只拉一次，失败后冷却防刷后端。
+    private var keyRefreshTasks: [String: Task<Bool, Never>] = [:]
+    private var keyRefreshLastAttempt: [String: Date] = [:]
+    private static let keyRefreshCooldownSeconds: Double = 60
     /// 全局 runtime 上限：搜索并发 8 源（content 组）+ 阅读 6 组仍有余量；
     /// 超限按 LRU 淘汰空闲者（忙/在途 prepare/刚取用的不淘汰）。
     private static let maxPooledRuntimes = 18
@@ -413,6 +446,84 @@ final class OfflineSourceStore: ObservableObject {
     private init() {
         invalidIDs = Set(UserDefaults.standard.stringArray(forKey: invalidKey) ?? [])
         load()
+        // 成功调用清熔断；登录成功刷新各 lane 共享状态；
+        // 密钥失效广播触发重拉（markKeyInvalid 的调用方不用自己拉）。
+        let center = NotificationCenter.default
+        center.addObserver(forName: .phSourceRuntimeCallSucceeded, object: nil, queue: .main) { [weak self] note in
+            guard let runtime = note.object as? AnyObject else { return }
+            let identity = ObjectIdentifier(runtime)
+            Task { @MainActor in
+                guard let self, let key = self.runtimeKeys[identity] else { return }
+                self.laneConsecutivePoisons[key] = 0
+                self.laneCircuitOpenUntil.removeValue(forKey: key)
+            }
+        }
+        center.addObserver(forName: .phSourceLoginSucceeded, object: nil, queue: .main) { [weak self] note in
+            guard let self, let sourceURL = note.userInfo?["sourceURL"] as? String else { return }
+            Task { @MainActor in
+                for lane in OfflineRuntimeLane.allCases {
+                    if let runtime = self.runtimes[self.poolKey(sourceURL, lane)],
+                       runtime.isReady, !runtime.isPoisoned {
+                        await runtime.refreshSharedState()
+                    }
+                }
+            }
+        }
+        center.addObserver(forName: .phSourceKeyNeedsRefresh, object: nil, queue: .main) { [weak self] note in
+            guard let self, let sourceURL = note.userInfo?["sourceURL"] as? String else { return }
+            Task { @MainActor in _ = await self.refreshSourceKey(sourceURL: sourceURL) }
+        }
+    }
+
+    /// 密钥轮换重拉（目标10）：为空/过期/被标记失效时从后端
+    /// getBookSourceKey 重拉一份存本地（Keychain）。本地模式或没填
+    /// 后端地址直接返回 false（本地源密钥靠用户手填，不假装能拉）。
+    /// 单飞+60 秒冷却；拿到新钥且与旧钥不同才重置该源全部 lane
+    /// （JS 里的旧签名状态作废），同值只清失效标记不打扰在途调用。
+    @discardableResult
+    func refreshSourceKey(sourceURL: String, force: Bool = false) async -> Bool {
+        if let inFlight = keyRefreshTasks[sourceURL] {
+            return await inFlight.value
+        }
+        if !force, !OfflineSourceVars.keyNeedsRefresh(sourceURL: sourceURL) {
+            return false
+        }
+        if let last = keyRefreshLastAttempt[sourceURL],
+           Date().timeIntervalSince(last) < Self.keyRefreshCooldownSeconds,
+           !OfflineSourceVars.key(for: sourceURL).isEmpty {
+            return false
+        }
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: "localMode"),
+              let instance = defaults.string(forKey: "instance"),
+              let baseURL = APIClient.normalizeBase(instance) else { return false }
+        keyRefreshLastAttempt[sourceURL] = Date()
+        let oldKey = OfflineSourceVars.key(for: sourceURL)
+        let task = Task<Bool, Never> { @MainActor in
+            // 现取共享 token 的客户端（与 Session.client 同口径），
+            // 长驻持有也不会冻住旧 token；构造时 token 只是占位。
+            let client = APIClient(baseURL: baseURL, token: "", useSharedToken: true)
+            guard let result = try? await client.bookSourceKey(url: sourceURL),
+                  result.hasKey, !result.key.isEmpty else { return false }
+            OfflineSourceVars.update(sourceURL: sourceURL) { vars in
+                vars["密钥"] = result.key
+                vars["key"] = result.key
+            }
+            OfflineSourceVars.noteKeyRefreshed(sourceURL: sourceURL)
+            if result.key != oldKey {
+                self.resetRuntime(sourceURL)
+                Diagnostics.shared.record("SOURCE", "书源密钥已轮换更新，运行时已重置")
+            }
+            return true
+        }
+        keyRefreshTasks[sourceURL] = task
+        let attempt = keyRefreshLastAttempt[sourceURL]
+        let refreshed = await task.value
+        // 只清自己这一份：等待期间若已有更新的一轮开始，不误删它的单飞条目。
+        if keyRefreshLastAttempt[sourceURL] == attempt {
+            keyRefreshTasks.removeValue(forKey: sourceURL)
+        }
+        return refreshed
     }
 
     var enabledSources: [OfflineSource] {
@@ -472,9 +583,11 @@ final class OfflineSourceStore: ObservableObject {
         for lane in OfflineRuntimeLane.allCases {
             resetRuntime(sourceID, lane: lane)
         }
-        // 显式重置视为人工干预，清掉毒化防抖计数，不让防抖挡住手动恢复。
+        // 显式重置视为人工干预，清掉毒化防抖与熔断计数，不让它们挡住手动恢复。
         for lane in OfflineRuntimeLane.allCases {
             poisonRebuilds.removeValue(forKey: poolKey(sourceID, lane))
+            laneConsecutivePoisons.removeValue(forKey: poolKey(sourceID, lane))
+            laneCircuitOpenUntil.removeValue(forKey: poolKey(sourceID, lane))
         }
     }
 
@@ -548,6 +661,9 @@ final class OfflineSourceStore: ObservableObject {
         prepareTasks.removeAll()
         runtimeLastUsed.removeAll()
         poisonRebuilds.removeAll()
+        laneConsecutivePoisons.removeAll()
+        laneCircuitOpenUntil.removeAll()
+        runtimeKeys.removeAll()
         load()
         let ids = Set(sources.map(\.id))
         invalidIDs = invalidIDs.filter { ids.contains($0) }
@@ -899,16 +1015,47 @@ final class OfflineSourceStore: ObservableObject {
         lane: OfflineRuntimeLane = .content
     ) async throws -> any OfflineBookRuntime {
         let key = poolKey(source.id, lane)
+        // 密钥为空/过期/失效先重拉再建运行时（目标10）；重拉失败不阻塞，
+        // 按旧钥/无钥继续走原有提示口径。本地模式 refreshSourceKey 直接返回。
+        if source.requiresKey, OfflineSourceVars.keyNeedsRefresh(sourceURL: source.bookSourceUrl) {
+            _ = await refreshSourceKey(sourceURL: source.bookSourceUrl)
+        }
         if let existing = runtimes[key] {
             if existing.isReady, !existing.isPoisoned {
-                touch(key)
-                return existing
+                // 健康检查（目标7）：空闲时探活 JS，挂死但没被调用超时的
+                // 僵尸在这里被发现并毒化重建，不交出去堵串行闸。
+                // 忙碌（有调用在途）或已有并发探活时跳过，不打扰在途调用。
+                let healthDue = lastHealthCheckAt[key].map {
+                    Date().timeIntervalSince($0) > 30
+                } ?? true
+                if healthDue, !existing.isBusy, !healthCheckingKeys.contains(key) {
+                    healthCheckingKeys.insert(key)
+                    lastHealthCheckAt[key] = Date()
+                    let healthy = await existing.healthCheck()
+                    healthCheckingKeys.remove(key)
+                    if !healthy {
+                        existing.markPoisoned()
+                    }
+                }
+                if existing.isReady, !existing.isPoisoned {
+                    touch(key)
+                    return existing
+                }
+                // 探活失败落到下面毒化重建路径（existing 仍在池中）。
             }
             // 僵尸/失效 runtime 不还池：移出并 dispose，下面走重建。
+            // 重建前 await Cookie 同步（目标7）：登录 Cookie 先落原生存储，
+            // 新 lane prepare 再灌回 WK，销毁旧 WebView 不丢登录态。
             let wasPoisoned = existing.isPoisoned
             runtimes.removeValue(forKey: key)
             runtimeLastUsed.removeValue(forKey: key)
+            runtimeKeys.removeValue(forKey: ObjectIdentifier(existing))
             generations[key, default: 0] += 1
+            if wasPoisoned {
+                await withCheckedContinuation { continuation in
+                    CookieSync.syncAll { continuation.resume() }
+                }
+            }
             existing.dispose()
             if wasPoisoned {
                 try checkPoisonRebuildBudget(key: key, source: source, lane: lane)
@@ -956,6 +1103,8 @@ final class OfflineSourceStore: ObservableObject {
                 throw LocalLibraryError.message("书源运行时已被重置，请重试")
             }
             runtimes[key] = prepared
+            runtimeKeys[ObjectIdentifier(prepared)] = key
+            lastHealthCheckAt[key] = Date()
             touch(key)
             enforceGlobalCap(protecting: key)
             return prepared
@@ -977,6 +1126,10 @@ final class OfflineSourceStore: ObservableObject {
         lane: OfflineRuntimeLane
     ) throws {
         let recent = recordPoisonDisposal(key: key)
+        if circuitOpen(key: key) {
+            throw LocalLibraryError.message(
+                "书源 \(lane.rawValue) 组连续超时已熔断，请稍后重试")
+        }
         if recent.count > Self.poisonRebuildLimit {
             Diagnostics.shared.record(
                 "SOURCE",
@@ -997,7 +1150,27 @@ final class OfflineSourceStore: ObservableObject {
         }
         recent.append(now)
         poisonRebuilds[key] = recent
+        // 连续超时熔断：无成功调用夹在中间的连续毒化达阈值就打开熔断，
+        // 冷却期内拒绝重建；成功广播或显式 resetRuntime 清零关闭。
+        let consecutive = (laneConsecutivePoisons[key] ?? 0) + 1
+        laneConsecutivePoisons[key] = consecutive
+        if consecutive >= Self.circuitPoisonThreshold {
+            laneCircuitOpenUntil[key] = now.addingTimeInterval(Self.circuitOpenSeconds)
+            Diagnostics.shared.record(
+                "SOURCE",
+                "书源 \(key) 连续超时 \(consecutive) 次，熔断 \(Int(Self.circuitOpenSeconds)) 秒")
+        }
         return recent
+    }
+
+    /// 熔断是否打开（未到恢复时间）。
+    private func circuitOpen(key: String) -> Bool {
+        guard let until = laneCircuitOpenUntil[key] else { return false }
+        if Date() < until { return true }
+        laneCircuitOpenUntil.removeValue(forKey: key)
+        // 熔断到期放行一次试探重建：连续计数清零，再毒化重新累计。
+        laneConsecutivePoisons[key] = 0
+        return false
     }
 
     /// 毒化防抖冷却：超限后 15 秒内拒绝新建 runtime，之后放行一次试探重建；
@@ -1006,6 +1179,10 @@ final class OfflineSourceStore: ObservableObject {
         key: String,
         lane: OfflineRuntimeLane
     ) throws {
+        if circuitOpen(key: key) {
+            throw LocalLibraryError.message(
+                "书源 \(lane.rawValue) 组连续超时已熔断，请稍后重试")
+        }
         let now = Date()
         let recent = (poisonRebuilds[key] ?? []).filter {
             now.timeIntervalSince($0) < Self.poisonWindowSeconds
@@ -1124,4 +1301,527 @@ final class OfflineSourceStore: ObservableObject {
         }
         return []
     }
+}
+
+// MARK: - 脚本宿主工具（目标8，对齐孤岛 Cay 宿主 API 命名）
+
+/// 书源 JS 宿主解密面：命名与孤岛 SOURCE_CONVERSION.md 14.6 一致——
+/// cay.crypto.md5/sha1/sha256/hmac、cay.crypto.aesEncrypt/aesDecrypt、
+/// cay.crypto.tripleDesEncrypt/tripleDesDecrypt、cay.encoding.*，
+/// 以及 Legado 兼容 java.md5Encode/java.base64Encode/java.tripleDES* 等。
+/// 孤岛文档明确没有单 DES/RSA/压缩宿主 API，这里同样不虚构。
+///
+/// 与孤岛的差异：孤岛 QuickJS 宿主是同步返回；胖虎在 WKWebView 里，
+/// 原生桥只能异步回 Promise，所以 JS 侧这些函数返回 Promise，
+/// 书源脚本需 await（见 OfflineScriptHostShim）。算法本身用
+/// CommonCrypto（AES/3DES/HMAC）与 CryptoKit（摘要/AES-GCM），
+/// 参数口径（mode/padding/编码/ivPrefix/16 字节 3DES 密钥补齐）
+/// 与孤岛文档一致。
+enum OfflineScriptCrypto {
+    /// 处理桥接调用；不是宿主工具名返回 nil 交回调用方原有逻辑，
+    /// 失败返回 ["__error": …] 让 JS Promise reject（与 http 桥同口径）。
+    static func handle(name: String, args: [Any]) -> Any? {
+        switch name {
+        case "crypto.md5", "java.md5Encode":
+            return digestHex("md5", text(args.first))
+        case "java.md5Encode16":
+            return String(digestHex("md5", text(args.first)).dropFirst(8).prefix(16))
+        case "crypto.sha1":
+            return digestHex("sha1", text(args.first))
+        case "crypto.sha256":
+            return digestHex("sha256", text(args.first))
+        case "crypto.sha512":
+            return digestHex("sha512", text(args.first))
+        case "crypto.hmac":
+            // cay.crypto.hmac(algorithm, key, text)：key/text 均 UTF-8。
+            let algorithm = text(args.first).lowercased()
+            let key = text(args.dropFirst().first)
+            let message = text(args.dropFirst(2).first)
+            if let mac = hmacHex(algorithm: algorithm, key: Data(key.utf8), message: Data(message.utf8)) {
+                return mac
+            }
+            return ["__error": "不支持的 HMAC 算法：\(algorithm)"]
+        case "crypto.aesEncrypt":
+            return crypt(opts: dict(args.first), algorithm: .aes, encrypt: true)
+        case "crypto.aesDecrypt":
+            return crypt(opts: dict(args.first), algorithm: .aes, encrypt: false)
+        case "crypto.tripleDesEncrypt":
+            return crypt(opts: dict(args.first), algorithm: .tripleDes, encrypt: true)
+        case "crypto.tripleDesDecrypt":
+            return crypt(opts: dict(args.first), algorithm: .tripleDes, encrypt: false)
+        case "java.tripleDESEncodeBase64Str":
+            return legadoTripleDES(args: args, encrypt: true, argsBase64: false)
+        case "java.tripleDESDecodeStr":
+            return legadoTripleDES(args: args, encrypt: false, argsBase64: false)
+        case "java.tripleDESEncodeArgsBase64Str":
+            return legadoTripleDES(args: args, encrypt: true, argsBase64: true)
+        case "java.tripleDESDecodeArgsBase64Str":
+            return legadoTripleDES(args: args, encrypt: false, argsBase64: true)
+        case "encoding.base64Encode", "java.base64Encode":
+            return Data(text(args.first).utf8).base64EncodedString()
+        case "encoding.base64Decode", "java.base64Decode":
+            guard let data = decodeBase64(text(args.first)),
+                  let decoded = String(data: data, encoding: .utf8) else {
+                return ["__error": "Base64 解码失败"]
+            }
+            return decoded
+        case "encoding.hexEncode":
+            return hexEncode(Data(text(args.first).utf8))
+        case "encoding.hexDecode", "java.hexDecodeToString":
+            guard let data = decodeHex(text(args.first)),
+                  let decoded = String(data: data, encoding: .utf8) else {
+                return ["__error": "Hex 解码失败"]
+            }
+            return decoded
+        case "encoding.urlEncode", "java.encodeURI":
+            return text(args.first).addingPercentEncoding(
+                withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.!~*'()"))) ?? ""
+        default:
+            return nil
+        }
+    }
+
+    // MARK: 参数工具
+
+    private static func text(_ value: Any?) -> String {
+        guard let value, !(value is NSNull) else { return "" }
+        if let string = value as? String { return string }
+        if let number = value as? NSNumber { return number.stringValue }
+        return String(describing: value)
+    }
+
+    private static func dict(_ value: Any?) -> [String: Any] {
+        value as? [String: Any] ?? [:]
+    }
+
+    private static func decodeBytes(_ raw: String, encoding: String) -> Data? {
+        switch encoding.lowercased() {
+        case "hex": return decodeHex(raw)
+        case "base64": return decodeBase64(raw)
+        case "auto":
+            let compact = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if compact.count % 2 == 0, !compact.isEmpty,
+               compact.allSatisfy({ $0.isHexDigit }) {
+                return decodeHex(compact)
+            }
+            return decodeBase64(compact)
+        default: return Data(raw.utf8)
+        }
+    }
+
+    private static func encodeBytes(_ data: Data, encoding: String) -> String? {
+        switch encoding.lowercased() {
+        case "hex": return hexEncode(data)
+        case "base64": return data.base64EncodedString()
+        default: return String(data: data, encoding: .utf8)
+        }
+    }
+
+    static func decodeBase64(_ raw: String) -> Data? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = text.count % 4
+        if remainder > 0 {
+            text += String(repeating: "=", count: 4 - remainder)
+        }
+        return Data(base64Encoded: text)
+    }
+
+    static func decodeHex(_ raw: String) -> Data? {
+        let compact = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "")
+        guard compact.count % 2 == 0 else { return nil }
+        var data = Data(capacity: compact.count / 2)
+        var index = compact.startIndex
+        while index < compact.endIndex {
+            let next = compact.index(index, offsetBy: 2)
+            guard let byte = UInt8(compact[index..<next], radix: 16) else { return nil }
+            data.append(byte)
+            index = next
+        }
+        return data
+    }
+
+    private static func hexEncode(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: 摘要 / HMAC
+
+    private static func digestHex(_ algorithm: String, _ message: String) -> String {
+        let data = Data(message.utf8)
+        switch algorithm {
+        case "md5":
+            return hexEncode(Data(Insecure.MD5.hash(data: data)))
+        case "sha1":
+            return hexEncode(Data(Insecure.SHA1.hash(data: data)))
+        case "sha512":
+            return hexEncode(Data(SHA512.hash(data: data)))
+        default:
+            return hexEncode(Data(SHA256.hash(data: data)))
+        }
+    }
+
+    private static func hmacHex(algorithm: String, key: Data, message: Data) -> String? {
+        let ccAlgorithm: CCHmacAlgorithm
+        let length: Int
+        switch algorithm {
+        case "md5": ccAlgorithm = CCHmacAlgorithm(kCCHmacAlgMD5); length = Int(CC_MD5_DIGEST_LENGTH)
+        case "sha1": ccAlgorithm = CCHmacAlgorithm(kCCHmacAlgSHA1); length = Int(CC_SHA1_DIGEST_LENGTH)
+        case "sha256": ccAlgorithm = CCHmacAlgorithm(kCCHmacAlgSHA256); length = Int(CC_SHA256_DIGEST_LENGTH)
+        case "sha512": ccAlgorithm = CCHmacAlgorithm(kCCHmacAlgSHA512); length = Int(CC_SHA512_DIGEST_LENGTH)
+        default: return nil
+        }
+        var mac = Data(count: length)
+        mac.withUnsafeMutableBytes { macBytes in
+            key.withUnsafeBytes { keyBytes in
+                message.withUnsafeBytes { messageBytes in
+                    CCHmac(ccAlgorithm,
+                           keyBytes.baseAddress, key.count,
+                           messageBytes.baseAddress, message.count,
+                           macBytes.baseAddress)
+                }
+            }
+        }
+        return hexEncode(mac)
+    }
+
+    // MARK: AES / 3DES
+
+    private enum Algorithm {
+        case aes
+        case tripleDes
+        var blockSize: Int { self == .aes ? kCCBlockSizeAES128 : kCCBlockSize3DES }
+        var ccAlgorithm: CCAlgorithm {
+            CCAlgorithm(self == .aes ? kCCAlgorithmAES : kCCAlgorithm3DES)
+        }
+    }
+
+    /// cay.crypto.aesEncrypt(opts) 口径：mode cbc(默认)/ecb/gcm（3DES 只有
+    /// cbc/ecb）；keyEncoding/ivEncoding utf8(默认)/hex/base64；
+    /// inputEncoding 加密默认 utf8、解密默认 base64（可 hex/auto）；
+    /// outputEncoding 加密默认 base64、解密默认 utf8（可 hex）；
+    /// padding pkcs7(默认，pkcs5 同义)/zero/none；ivPrefix 解密时取
+    /// 密文前 16 字节为 IV（仅 AES，与孤岛一致）。
+    private static func crypt(opts: [String: Any], algorithm: Algorithm, encrypt: Bool) -> Any {
+        let mode = text(opts["mode"]).lowercased().isEmpty ? "cbc" : text(opts["mode"]).lowercased()
+        guard var key = decodeBytes(text(opts["key"]), encoding: text(opts["keyEncoding"])),
+              var input = decodeBytes(
+                text(opts["input"]),
+                encoding: text(opts["inputEncoding"]).isEmpty
+                    ? (encrypt ? "utf8" : "base64") : text(opts["inputEncoding"])) else {
+            return ["__error": "密钥或输入解码失败"]
+        }
+        var iv = decodeBytes(text(opts["iv"]), encoding: text(opts["ivEncoding"])) ?? Data()
+        let outputEncoding = text(opts["outputEncoding"]).isEmpty
+            ? (encrypt ? "base64" : "utf8") : text(opts["outputEncoding"])
+        let padding = text(opts["padding"]).lowercased()
+
+        // 密钥长度校验/补齐：AES 16/24/32；3DES 24，16 时按 K1K2K1 补齐。
+        switch algorithm {
+        case .aes:
+            guard [16, 24, 32].contains(key.count) else {
+                return ["__error": "AES 密钥须为 16/24/32 字节，实际 \(key.count)"]
+            }
+        case .tripleDes:
+            if key.count == 16 { key += key.prefix(8) }
+            guard key.count == 24 else {
+                return ["__error": "3DES 密钥须为 16/24 字节，实际 \(key.count)"]
+            }
+        }
+
+        if mode == "gcm" {
+            guard algorithm == .aes else { return ["__error": "3DES 不支持 GCM"] }
+            return aesGCM(key: key, nonce: iv, input: input, encrypt: encrypt,
+                          outputEncoding: outputEncoding)
+        }
+        guard mode == "cbc" || mode == "ecb" else {
+            return ["__error": "不支持的 mode：\(mode)"]
+        }
+
+        let blockSize = algorithm.blockSize
+        if !encrypt, algorithm == .aes,
+           (opts["ivPrefix"] as? Bool) == true || text(opts["ivPrefix"]) == "true" {
+            guard input.count > 16 else { return ["__error": "ivPrefix 密文过短"] }
+            iv = input.prefix(16)
+            input = input.dropFirst(16)
+        }
+        // CBC 的 IV 不足分组长度时零填充、过长截断（孤岛同为零 IV 回退，
+        // 正确书源应明确给满 IV，这里只保证不崩）。
+        if mode == "cbc" {
+            if iv.count < blockSize { iv += Data(count: blockSize - iv.count) }
+            if iv.count > blockSize { iv = iv.prefix(blockSize) }
+        }
+
+        let usePKCS7 = !(padding == "zero" || padding == "zeropadding"
+                         || padding == "none" || padding == "nopadding")
+        var work = input
+        if encrypt, !usePKCS7 {
+            if padding == "zero" || padding == "zeropadding" {
+                let remainder = work.count % blockSize
+                if remainder != 0 { work += Data(count: blockSize - remainder) }
+            } else if work.count % blockSize != 0 {
+                return ["__error": "NoPadding 时输入须为分组长度整数倍"]
+            }
+        }
+        if !encrypt, work.count % blockSize != 0 {
+            return ["__error": "密文长度不是分组长度整数倍"]
+        }
+
+        var options = CCOptions(0)
+        if mode == "ecb" { options |= CCOptions(kCCOptionECBMode) }
+        if usePKCS7 { options |= CCOptions(kCCOptionPKCS7Padding) }
+
+        let outCapacity = work.count + blockSize
+        var out = Data(count: outCapacity)
+        var moved = 0
+        let status: CCCryptorStatus = out.withUnsafeMutableBytes { outBytes in
+            work.withUnsafeBytes { workBytes in
+                key.withUnsafeBytes { keyBytes in
+                    iv.withUnsafeBytes { ivBytes in
+                        CCCrypt(
+                            CCOperation(encrypt ? kCCEncrypt : kCCDecrypt),
+                            algorithm.ccAlgorithm,
+                            options,
+                            keyBytes.baseAddress, key.count,
+                            mode == "ecb" ? nil : ivBytes.baseAddress,
+                            workBytes.baseAddress, work.count,
+                            outBytes.baseAddress, outCapacity,
+                            &moved)
+                    }
+                }
+            }
+        }
+        guard status == CCCryptorStatus(kCCSuccess) else {
+            return ["__error": "加解密失败（CCCrypt \(status)），请核对 mode/padding/key/iv"]
+        }
+        var result = out.prefix(moved)
+        if !encrypt, padding == "zero" || padding == "zeropadding" {
+            while result.last == 0 { result = result.dropLast() }
+        }
+        guard let encoded = encodeBytes(Data(result), encoding: outputEncoding) else {
+            return ["__error": "结果不是合法 UTF-8，请改用 hex/base64 输出"]
+        }
+        return encoded
+    }
+
+    /// AES-GCM：密文布局 ciphertext+16 字节 tag，nonce 由 iv 单独提供，
+    /// 无 AAD（与孤岛一致）。
+    private static func aesGCM(
+        key: Data, nonce: Data, input: Data, encrypt: Bool, outputEncoding: String
+    ) -> Any {
+        do {
+            let symmetricKey = SymmetricKey(data: key)
+            let gcmNonce = try AES.GCM.Nonce(data: nonce)
+            if encrypt {
+                let sealed = try AES.GCM.seal(input, using: symmetricKey, nonce: gcmNonce)
+                let combined = sealed.ciphertext + sealed.tag
+                guard let encoded = encodeBytes(combined, encoding: outputEncoding) else {
+                    return ["__error": "结果编码失败"]
+                }
+                return encoded
+            }
+            guard input.count > 16 else { return ["__error": "GCM 密文过短"] }
+            let box = try AES.GCM.SealedBox(
+                nonce: gcmNonce,
+                ciphertext: input.dropLast(16),
+                tag: input.suffix(16))
+            let opened = try AES.GCM.open(box, using: symmetricKey)
+            guard let encoded = encodeBytes(opened, encoding: outputEncoding) else {
+                return ["__error": "结果不是合法 UTF-8，请改用 hex/base64 输出"]
+            }
+            return encoded
+        } catch {
+            return ["__error": "AES-GCM 失败：\(error.localizedDescription)"]
+        }
+    }
+
+    /// Legado 写法 java.tripleDESEncodeBase64Str(data,key,mode,padding,iv)：
+    /// key/iv 为 UTF-8 文字（Args 版为 Base64），mode 如 CBC/ECB，
+    /// padding 如 PKCS5Padding/ZeroPadding/NoPadding；解密密文自动
+    /// 识别 Hex/Base64，返回 UTF-8 文字。
+    private static func legadoTripleDES(args: [Any], encrypt: Bool, argsBase64: Bool) -> Any {
+        let data = text(args.first)
+        let key = text(args.dropFirst().first)
+        let mode = text(args.dropFirst(2).first).lowercased()
+        let paddingRaw = text(args.dropFirst(3).first).lowercased()
+        let iv = text(args.dropFirst(4).first)
+        let padding: String
+        if paddingRaw.contains("zero") { padding = "zero" }
+        else if paddingRaw.contains("no") { padding = "none" }
+        else { padding = "pkcs7" }
+        return crypt(opts: [
+            "mode": mode.isEmpty ? "cbc" : mode,
+            "key": key,
+            "keyEncoding": argsBase64 ? "base64" : "utf8",
+            "iv": iv,
+            "ivEncoding": argsBase64 ? "base64" : "utf8",
+            "input": data,
+            "inputEncoding": encrypt ? "utf8" : "auto",
+            "outputEncoding": encrypt ? "base64" : "utf8",
+            "padding": padding,
+        ], algorithm: .tripleDes, encrypt: encrypt)
+    }
+}
+
+/// JS 侧宿主 shim：两类 runtime 共用，注入在书源脚本/规则引擎之前。
+/// cay/java/cookie/source/cache 已存在时只补缺失成员，不覆盖书源自带实现。
+/// 全部走原生桥 Promise（WKWebView 无同步桥），脚本需 await；
+/// java.put/get 是单次操作内临时变量（进程内 Map，操作间不清理的
+/// 差异见汇报），跨操作状态用 source.setVariable / cay.store。
+enum OfflineScriptHostShim {
+    static let js = """
+    (function () {
+      if (window.__phHostInstalled) return;
+      window.__phHostInstalled = true;
+      function call(name) {
+        var args = Array.prototype.slice.call(arguments, 1);
+        return window.flutter_inappwebview.callHandler.apply(null, [name].concat(args));
+      }
+      window.cay = window.cay || {};
+      if (!window.cay.crypto) {
+        window.cay.crypto = {
+          md5: function (t) { return call('crypto.md5', String(t)); },
+          sha1: function (t) { return call('crypto.sha1', String(t)); },
+          sha256: function (t) { return call('crypto.sha256', String(t)); },
+          sha512: function (t) { return call('crypto.sha512', String(t)); },
+          hmac: function (a, k, t) { return call('crypto.hmac', String(a), String(k), String(t)); },
+          aesEncrypt: function (o) { return call('crypto.aesEncrypt', o || {}); },
+          aesDecrypt: function (o) { return call('crypto.aesDecrypt', o || {}); },
+          tripleDesEncrypt: function (o) { return call('crypto.tripleDesEncrypt', o || {}); },
+          tripleDesDecrypt: function (o) { return call('crypto.tripleDesDecrypt', o || {}); }
+        };
+      }
+      if (!window.cay.encoding) {
+        window.cay.encoding = {
+          base64Encode: function (t) { return call('encoding.base64Encode', String(t)); },
+          base64Decode: function (t) { return call('encoding.base64Decode', String(t)); },
+          hexEncode: function (t) { return call('encoding.hexEncode', String(t)); },
+          hexDecode: function (t) { return call('encoding.hexDecode', String(t)); },
+          urlEncode: function (t) { return call('encoding.urlEncode', String(t)); }
+        };
+      }
+      if (!window.cay.store) {
+        window.cay.store = {
+          get: function (k) { return call('getVariable', String(k)); },
+          set: function (k, v) { return call('setVariable', String(k), v == null ? null : v); },
+          remove: function (k) { return call('setVariable', String(k), null); }
+        };
+      }
+      if (!window.cay.cookies) {
+        window.cay.cookies = {
+          get: function (u) { return call('cookie.get', String(u)); },
+          set: function (u, c) { return call('cookie.set', String(u), String(c)); },
+          remove: function (u) { return call('cookie.remove', String(u)); }
+        };
+      }
+      if (!window.cay.log) window.cay.log = function () { return call('log', Array.prototype.join.call(arguments, ' ')); };
+      if (!window.cay.toast) window.cay.toast = function (m) { return call('showToast', String(m)); };
+      var tempVars = {};
+      window.java = window.java || {};
+      var javaDefaults = {
+        put: function (k, v) { tempVars[String(k)] = v; },
+        get: function (k) { return tempVars[String(k)]; },
+        md5Encode: function (t) { return call('java.md5Encode', String(t)); },
+        md5Encode16: function (t) { return call('java.md5Encode16', String(t)); },
+        base64Encode: function (t) { return call('java.base64Encode', String(t)); },
+        base64Decode: function (t) { return call('java.base64Decode', String(t)); },
+        hexDecodeToString: function (t) { return call('java.hexDecodeToString', String(t)); },
+        encodeURI: function (t) { return call('java.encodeURI', String(t)); },
+        tripleDESEncodeBase64Str: function (d, k, m, p, iv) { return call('java.tripleDESEncodeBase64Str', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
+        tripleDESDecodeStr: function (d, k, m, p, iv) { return call('java.tripleDESDecodeStr', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
+        tripleDESEncodeArgsBase64Str: function (d, k, m, p, iv) { return call('java.tripleDESEncodeArgsBase64Str', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
+        tripleDESDecodeArgsBase64Str: function (d, k, m, p, iv) { return call('java.tripleDESDecodeArgsBase64Str', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
+        getWebViewUA: function () { return call('getWebViewUA'); },
+        log: function () { return call('log', Array.prototype.join.call(arguments, ' ')); },
+        logD: function () { return call('log', Array.prototype.join.call(arguments, ' ')); },
+        toast: function (m) { return call('showToast', String(m)); },
+        longToast: function (m) { return call('showLongToast', String(m)); },
+        ajax: function (spec) {
+          var text = String(spec);
+          var url = text, opts = {};
+          var cut = text.indexOf(',{');
+          if (cut > 0) {
+            try { opts = JSON.parse(text.slice(cut + 1)); url = text.slice(0, cut); } catch (e) {}
+          }
+          var method = String(opts.method || (opts.body != null ? 'POST' : 'GET')).toUpperCase();
+          var body = opts.body == null ? '' : (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body));
+          return call('http', method, url, body, JSON.stringify(opts.headers || {}), true, '', '').then(function (res) {
+            if (!res || res.__error) throw new Error((res && res.__error) || 'http failed');
+            return res.data != null ? res.data : '';
+          });
+        },
+        startBrowser: function (u, t) { return call('startBrowser', String(u), String(t || '')); }
+      };
+      for (var jk in javaDefaults) {
+        if (typeof window.java[jk] !== 'function') window.java[jk] = javaDefaults[jk];
+      }
+      window.cookie = window.cookie || {};
+      if (typeof window.cookie.getCookie !== 'function') {
+        window.cookie.getCookie = function (u, k) {
+          return call('cookie.get', String(u)).then(function (all) {
+            if (!k) return all;
+            var parts = String(all || '').split(';');
+            for (var i = 0; i < parts.length; i++) {
+              var pair = parts[i].split('=');
+              if (pair[0] && pair[0].trim() === String(k)) return pair.slice(1).join('=').trim();
+            }
+            return '';
+          });
+        };
+      }
+      if (typeof window.cookie.setCookie !== 'function') {
+        window.cookie.setCookie = function (u, v) { return call('cookie.set', String(u), String(v)); };
+      }
+      if (typeof window.cookie.removeCookie !== 'function') {
+        window.cookie.removeCookie = function (u) { return call('cookie.remove', String(u)); };
+      }
+      window.cache = window.cache || {};
+      var cacheDefaults = {
+        put: function (k, v) { return call('cache.set', String(k), v == null ? null : v); },
+        get: function (k) { return call('cache.get', String(k)); },
+        remove: function (k) { return call('cache.remove', String(k)); }
+      };
+      cacheDefaults.putMemory = cacheDefaults.put;
+      cacheDefaults.getFromMemory = cacheDefaults.get;
+      for (var ck in cacheDefaults) {
+        if (typeof window.cache[ck] !== 'function') window.cache[ck] = cacheDefaults[ck];
+      }
+      window.source = window.source || {};
+      var sourceDefaults = {
+        getVariable: function (k) {
+          if (k == null || k === '') return call('getVariableAll');
+          return call('getVariable', String(k));
+        },
+        setVariable: function (k, v) { return call('setVariable', String(k), v == null ? null : v); },
+        getLoginHeader: function (k) {
+          return call('getVariable', k ? '__login.' + String(k) : '__loginHeader');
+        },
+        putLoginHeader: function (a, b) {
+          if (b === undefined) return call('setVariable', '__loginHeader', String(a));
+          return call('setVariable', '__login.' + String(a), String(b));
+        },
+        getLoginInfo: function (k) {
+          return call('getVariable', k ? '__login.' + String(k) : '__loginHeader');
+        },
+        putLoginInfo: function (k, v) { return call('setVariable', '__login.' + String(k), String(v)); },
+        getLoginInfoMap: function () {
+          return call('getVariableAll').then(function (text) {
+            var all = {};
+            try { all = JSON.parse(text || '{}'); } catch (e) {}
+            var out = {};
+            for (var key in all) {
+              if (key.indexOf('__login.') === 0) out[key.slice(8)] = all[key];
+            }
+            return out;
+          });
+        },
+        getKey: function () { return call('getsourceurl'); }
+      };
+      for (var sk in sourceDefaults) {
+        if (typeof window.source[sk] !== 'function') window.source[sk] = sourceDefaults[sk];
+      }
+    })();
+    """
 }
