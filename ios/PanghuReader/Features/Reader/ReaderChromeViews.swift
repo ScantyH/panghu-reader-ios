@@ -84,7 +84,7 @@ struct ReaderBackgroundView: View {
 @MainActor
 struct ReaderBrightnessStrip: View {
     let palette: ReaderPalette
-    @AppStorage("reader.screen.brightness") private var readerBrightness = 0.65
+    @AppStorage("reader.screen.brightness") private var readerBrightness = ReaderSettingsDefaults.readerBrightness
 
     var body: some View {
         let height: CGFloat = 168
@@ -151,8 +151,8 @@ struct ReaderChapterTitleRow: View {
     @Environment(\.dismiss) private var dismiss
     /// 1.9.142：关闭走封面缩小动画（BookOpeningView 注入），没注入回落 dismiss。
     @Environment(\.readerOnClose) private var readerOnClose
-    @AppStorage("reader.showChapterHUD") private var showChapterHUD = true
-    @AppStorage("reader.leftPadding") private var leftPadding = 8.0
+    @AppStorage("reader.showChapterHUD") private var showChapterHUD = ReaderSettingsDefaults.showChapterHUD
+    @AppStorage("reader.leftPadding") private var leftPadding = ReaderSettingsDefaults.leftPadding
 
     var body: some View {
         HStack(alignment: .center, spacing: 0) {
@@ -332,7 +332,7 @@ struct ReaderTopBar: View {
     @Environment(\.dismiss) private var dismiss
     /// 1.9.142：关闭走封面缩小动画（BookOpeningView 注入），没注入回落 dismiss。
     @Environment(\.readerOnClose) private var readerOnClose
-    @AppStorage("reader.convert") private var convertMode = ""
+    @AppStorage("reader.convert") private var convertMode = ReaderSettingsDefaults.convertMode
     /// 1.9.144 A：三点改自绘面板（系统 Menu 原生皮与面板不是一套，
     /// 线路子菜单还叠两层）；点三点弹 scaffold 同皮 sheet 分组。
     @State private var showMore = false
@@ -575,12 +575,12 @@ struct ReaderBottomBar: View {
     let onPrevChapter: () -> Void
     let onNextChapter: () -> Void
 
-    @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = true
-    @AppStorage("reader.menu.toc") private var menuShowTOC = true
-    @AppStorage("reader.menu.appearance") private var menuShowAppearance = true
-    @AppStorage("reader.menu.settings") private var menuShowSettings = true
-    @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = true
-    @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
+    @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = ReaderSettingsDefaults.menuShowPrevChapter
+    @AppStorage("reader.menu.toc") private var menuShowTOC = ReaderSettingsDefaults.menuShowTOC
+    @AppStorage("reader.menu.appearance") private var menuShowAppearance = ReaderSettingsDefaults.menuShowAppearance
+    @AppStorage("reader.menu.settings") private var menuShowSettings = ReaderSettingsDefaults.menuShowSettings
+    @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = ReaderSettingsDefaults.menuShowNextChapter
+    @AppStorage("reader.menu.progressMode") private var menuProgressMode = ReaderSettingsDefaults.menuProgressMode
 
     /// 1.9.95（第 10 条）：底部菜单项——每项单独开关，默认全开；
     /// 隐藏后剩余按钮仍等距分布（ForEach 里只在项与项之间放 Spacer）。
