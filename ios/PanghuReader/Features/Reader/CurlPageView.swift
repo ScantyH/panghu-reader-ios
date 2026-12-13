@@ -2516,6 +2516,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                     // 否则出现“画面定在这一页、左下角页码却走了”。
                     guard finished,
                           self.controller?.viewControllers?.first === targetVC else {
+                        self.queuedTarget = nil
                         self.finishTurn()
                         return
                     }
@@ -2677,6 +2678,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 guard let self else { return }
                 guard finished,
                       self.controller?.viewControllers?.first === targetVC else {
+                    self.queuedTarget = nil
                     self.finishTurn()
                     return
                 }
@@ -2746,12 +2748,14 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 // 复用时刷新回调角色：同一章在当前/邻章之间切换，
                 // 气泡/卡片点按必须走当前角色的入口。
                 existing.flowChapter = entry.chapter
+                existing.flowLocalIndex = entry.localIndex
                 wireCallbacks(existing, chapter: entry.chapter)
                 existing.onTap = makeTapHandler()
                 return existing
             }
             let vc = CurlTextPageController(layout: entry.layout, page: entry.page)
             vc.flowChapter = entry.chapter
+            vc.flowLocalIndex = entry.localIndex
             wireCallbacks(vc, chapter: entry.chapter)
             vc.onTap = makeTapHandler()
             pageControllers[key] = vc
@@ -2796,12 +2800,16 @@ struct CurlPagerView: UIViewControllerRepresentable {
                }) {
                 return found
             }
-            // 重建清掉页控制器缓存后，当前可见页可能不在缓存里：
-            // 按页首偏移兜底定位，否则滑动手势拿不到上一页/下一页，滑了没反应。
-            if let textVC = viewController as? CurlTextPageController {
+            // 页控制器不在缓存里时按页面身份（章号+章内下标）定位
+            // （1.9.180）：旧按页首偏移 firstIndex 兜底会把本章说
+            // 切片页塌回第一片，往回翻整段跳过中间页，已删。
+            if let textVC = viewController as? CurlTextPageController,
+               textVC.flowLocalIndex >= 0 {
                 return flowList.firstIndex(where: {
-                    $0.chapter == textVC.flowChapter && $0.page.start == textVC.page.start
-                }) ?? flowList.firstIndex(where: { $0.page.start == textVC.page.start })
+                    $0.chapter == textVC.flowChapter
+                        && $0.localIndex == textVC.flowLocalIndex
+                        && !$0.isPlaceholder
+                })
             }
             return nil
         }
@@ -3024,6 +3032,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                 // 动画被打断不写状态，页码不超前于画面。
                 guard finished,
                       self.controller?.viewControllers?.first === targetVC else {
+                    self.queuedTarget = nil
                     self.finishTurn()
                     return
                 }
@@ -3072,7 +3081,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
                   let vc = pageViewController.viewControllers?.first,
                   let index = index(of: vc) else {
                 // 手势翻页被取消/没落点：只复位 turning、执行暂存重建，不写页码。
-                if !completed { finishTurn() }
+                if !completed { queuedTarget = nil; finishTurn() }
                 return
             }
             current = index
@@ -3279,6 +3288,9 @@ private final class CurlTextPageController: UIViewController {
     let page: CurlPage
     /// 三期 真页流：本页所属章号（-1 = 未启用页流）。
     var flowChapter = -1
+    /// 本页章内下标（页面身份，1.9.180）：本章说切片页共享段号、
+    /// 页首偏移被压缩重复，翻页定位只认章号+下标，永不按偏移反查。
+    var flowLocalIndex = -1
     private let layout: CurlChapterLayout
     private let pageView: CurlTextPageView
     var onTap: ((CGPoint) -> Void)?
