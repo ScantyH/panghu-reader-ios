@@ -214,15 +214,13 @@ extension ReaderView {
             while !Task.isCancelled, generation == preloadGeneration {
                 let window = preloadTargets
                 if window.isEmpty { break }
-                // 下一章整包优先：窗口首位（下一章）快相一好立刻
-                // 做慢相（热评+卡图+排版）备齐整包，不等上一章/
-                // 更远章快相扫完——读到阈值前下一章要能零等待交付。
-                // 其余章仍快相优先，不让慢相堵住后面的章。
-                let headSlowReady = window.first.map {
-                    fastDone.contains($0) && !slowDone.contains($0)
-                        && fastMaterials[$0] != nil
-                } ?? false
-                if !headSlowReady,
+                // 上下章同级（1.9.180）：邻章（窗口前两位）快相
+                // 都做完才做慢相，下一章慢相不再堵上一章快相——
+                // 章首回翻与章末顺读同样零等待。
+                let neighborFastPending = window.prefix(2).contains {
+                    !fastDone.contains($0)
+                }
+                if neighborFastPending,
                    let target = window.first(where: { !fastDone.contains($0) }) {
                     if let materials = await preloadChapterFast(
                         target,
@@ -271,7 +269,7 @@ extension ReaderView {
         }
     }
 
-    /// 后台全量组装的顺序：下一章永远首位，上一章第二，其后按远近排，
+    /// 后台全量组装的顺序：上一章与下一章同级（上一章首位），其后按远近排，
     /// 一直到 count 章（默认用户预设的 preloadCount，另加上一章）。
     func fullAssemblyTargets(after chapter: Int, count: Int? = nil) -> [Int] {
         // 阶段0：日常窗口封顶 2 章（下+上）；手动「缓存后20章」显式
@@ -279,8 +277,8 @@ extension ReaderView {
         let planned = count ?? min(preloadCount, ReaderDeliveryDefaults.preloadCountCap)
         guard planned > 0, !chapters.isEmpty else { return [] }
         var targets: [Int] = []
-        if chapter + 1 < chapters.count { targets.append(chapter + 1) }
         if chapter > 0 { targets.append(chapter - 1) }
+        if chapter + 1 < chapters.count { targets.append(chapter + 1) }
         var next = chapter + 2
         while next < min(chapters.count, chapter + 1 + planned) {
             targets.append(next)
