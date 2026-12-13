@@ -1293,6 +1293,24 @@ struct APIClient {
         ], timeout: 25, idempotent: true, attempts: 1)
     }
 
+    /// 本章说独立分页（后端 2.0.19）：服务端逐段面板合并真分页。
+    func chapterComments(book: Book, index: Int, page: Int = 1,
+                         pageSize: Int = 20) async throws -> ChapterCommentsPage {
+        try await post("reader3/getChapterComments", body: [
+            "bookUrl": book.bookUrl, "index": index,
+            "page": page, "pageSize": pageSize,
+        ], timeout: 25, idempotent: true, attempts: 1)
+    }
+
+    /// 作者说正文+评论分页（后端 2.0.19，起点 paragraphId=-10 通道）。
+    func authorNoteComments(book: Book, index: Int, page: Int = 1,
+                            pageSize: Int = 20) async throws -> AuthorNoteCommentsPage {
+        try await post("reader3/getAuthorNoteComments", body: [
+            "bookUrl": book.bookUrl, "index": index,
+            "page": page, "pageSize": pageSize,
+        ], timeout: 25, idempotent: true, attempts: 1)
+    }
+
     func paragraphCommentPanel(
         book: Book,
         index: Int,
