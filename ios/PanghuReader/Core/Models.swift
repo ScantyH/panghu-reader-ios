@@ -1208,10 +1208,23 @@ struct AuthorNote: Decodable, Hashable {
         self.avatar = avatar
     }
 
-    var isEmpty: Bool { text.isEmpty }
+    var isEmpty: Bool { text.isEmpty && images.isEmpty }
 }
 
-/// 四组互动里「本章说/作者说」预留组的结果：单项失败留空，
+/// 作者说接口返回：分页评论 + 作者说正文（后端 2.0.19
+/// getAuthorNoteComments，图片型作者说 text 可空、images 有图）。
+struct AuthorNoteCommentsPage: Decodable {
+    let page: ChapterCommentsPage
+    let authorNote: AuthorNote?
+    init(from decoder: Decoder) throws {
+        page = try ChapterCommentsPage(from: decoder)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        authorNote = try c.decodeIfPresent(AuthorNote.self, forKey: .authorNote)
+    }
+    enum CodingKeys: String, CodingKey { case authorNote }
+}
+
+/// 四组互动里「本章说/作者说」组的结果：单项失败留空，
 /// 不阻塞整章交付（孤岛 parallel 口径）。
 struct ChapterInteractionResult {
     var chapterPage: ChapterCommentsPage? = nil
