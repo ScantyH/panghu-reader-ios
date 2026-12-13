@@ -238,7 +238,7 @@ struct ReaderDisplayPanel: View {
     @ObservedObject private var customBackgrounds = ReaderBackgroundStore.shared
     /// 1.9.100（第 15 条第一刀）：自定义主题列表。
     @ObservedObject private var customThemes = CustomReaderThemeStore.shared
-    @AppStorage("reader.customBackground") private var storedCustomBackground: Bool = false
+    @AppStorage("reader.customBackground") private var storedCustomBackground: Bool = ReaderSettingsDefaults.customBackground
     @State private var customBackground: Bool
     @State private var photoItem: PhotosPickerItem?
     /// 自定义背景上传失败时弹提示（TH-M5）。
@@ -1446,47 +1446,47 @@ struct ReaderScreenPanel: View {
     @Environment(\.dismiss) private var dismiss
     /// 1.9.133（第 12 条）：设置页底色跟当前阅读主题走（与外观面板同款），
     /// 只读 reader.theme，不改它。
-    @AppStorage("reader.theme") private var screenThemeRaw = ReaderTheme.lilac.rawValue
+    @AppStorage("reader.theme") private var screenThemeRaw = ReaderSettingsDefaults.themeRaw
     /// 当前阅读主题的调色板（底色 sheetFill 用）。
     private var palette: ReaderPalette {
         panghuPalette(forThemeRaw: screenThemeRaw, customThemes: CustomReaderThemeStore.shared)
     }
-    @AppStorage("reader.preloadCount") private var preloadCount = ReaderDeliveryDefaults.preloadCount
+    @AppStorage("reader.preloadCount") private var preloadCount = ReaderSettingsDefaults.preloadCount
     /// 1.9.114：预载触发阈值——读到本章该比例时触发预载管线补位，
     /// 默认 75%，50% / 75% / 90% 三档；与 ReaderView 同一设置项
     ///（reader.preloadThreshold）。
-    @AppStorage("reader.preloadThreshold") private var preloadThreshold = ReaderDeliveryDefaults.preloadThreshold
+    @AppStorage("reader.preloadThreshold") private var preloadThreshold = ReaderSettingsDefaults.preloadThreshold
     /// 1.9.95（第 10 条）：底部菜单可配——与 ReaderView 的底栏同一组
     /// 设置项（reader.menu.*），默认全开；进度显示 book 全书 / chapter 本章 / hidden 隐藏。
-    @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = true
-    @AppStorage("reader.menu.toc") private var menuShowTOC = true
-    @AppStorage("reader.menu.appearance") private var menuShowAppearance = true
-    @AppStorage("reader.menu.settings") private var menuShowSettings = true
-    @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = true
-    @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
+    @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = ReaderSettingsDefaults.menuShowPrevChapter
+    @AppStorage("reader.menu.toc") private var menuShowTOC = ReaderSettingsDefaults.menuShowTOC
+    @AppStorage("reader.menu.appearance") private var menuShowAppearance = ReaderSettingsDefaults.menuShowAppearance
+    @AppStorage("reader.menu.settings") private var menuShowSettings = ReaderSettingsDefaults.menuShowSettings
+    @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = ReaderSettingsDefaults.menuShowNextChapter
+    @AppStorage("reader.menu.progressMode") private var menuProgressMode = ReaderSettingsDefaults.menuProgressMode
     /// 评论交付总开关：默认开=整章等齐一次上屏（冷章上限
     /// 5 秒）；关=正文先上屏、评论齐了只重排一次。
     /// 总开关只管「等不等齐」，不管拉不拉：拉取/显示/等待的组别
     /// 由下面四个独立开关决定，关掉的组即使总开关开也不等它。
-    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = ReaderDeliveryDefaults.commentsWaitAll
+    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = ReaderSettingsDefaults.commentsWaitAll
     /// 四组互动独立开关（孤岛四组口径，默认全开）：关=该组不拉、
     /// 不显示、不等待。ReaderView 集成方读这四个键门控各组的
     /// 拉取/显示/等待，与 commentsWaitAll 总开关叠加：
     /// 总开关开时只等仍开着的组齐，四组全关则无评论可等、正文直接显示。
-    @AppStorage("reader.interaction.markers") private var interactionMarkers = true
-    @AppStorage("reader.interaction.hot") private var interactionHot = true
-    @AppStorage("reader.interaction.chapter") private var interactionChapter = true
-    @AppStorage("reader.interaction.author") private var interactionAuthor = true
+    @AppStorage("reader.interaction.markers") private var interactionMarkers = ReaderSettingsDefaults.interactionMarkers
+    @AppStorage("reader.interaction.hot") private var interactionHot = ReaderSettingsDefaults.interactionHot
+    @AppStorage("reader.interaction.chapter") private var interactionChapter = ReaderSettingsDefaults.interactionChapter
+    @AppStorage("reader.interaction.author") private var interactionAuthor = ReaderSettingsDefaults.interactionAuthor
     /// 二期 无缝接章/保留已读：与 ReaderView 同 key，默认开。
-    @AppStorage("reader.seamless") private var seamlessReading = true
-    @AppStorage("reader.keepReadSections") private var keepReadSections = true
+    @AppStorage("reader.seamless") private var seamlessReading = ReaderSettingsDefaults.seamlessReading
+    @AppStorage("reader.keepReadSections") private var keepReadSections = ReaderSettingsDefaults.keepReadSections
     /// 菜单落位（操作）：与 ReaderView / ReaderSheets 同 key。
-    @AppStorage("reader.tap.leftAction") private var tapLeftAction = "prev"
-    @AppStorage("reader.tap.centerAction") private var tapCenterAction = "menu"
-    @AppStorage("reader.tap.rightAction") private var tapRightAction = "next"
-    @AppStorage("reader.gesture.swipeUpExit") private var swipeUpExit = false
-    @AppStorage("reader.panel.heightMode") private var panelHeightMode = "medium"
-    @AppStorage("reader.panel.swipeLeftCloseComments") private var swipeLeftCloseComments = false
+    @AppStorage("reader.tap.leftAction") private var tapLeftAction = ReaderSettingsDefaults.tapLeftAction
+    @AppStorage("reader.tap.centerAction") private var tapCenterAction = ReaderSettingsDefaults.tapCenterAction
+    @AppStorage("reader.tap.rightAction") private var tapRightAction = ReaderSettingsDefaults.tapRightAction
+    @AppStorage("reader.gesture.swipeUpExit") private var swipeUpExit = ReaderSettingsDefaults.swipeUpExit
+    @AppStorage("reader.panel.heightMode") private var panelHeightMode = ReaderSettingsDefaults.panelHeightMode
+    @AppStorage("reader.panel.swipeLeftCloseComments") private var swipeLeftCloseComments = ReaderSettingsDefaults.panelSwipeLeftCloseComments
     /// 独立页（我的→阅读设置）传 false，标题走导航栏。
     var showsHeader = true
 
@@ -1588,7 +1588,7 @@ struct ReaderScreenPanel: View {
             ReaderSheetSection(
                 title: "评论",
                 palette: palette,
-                footer: "「评论齐了再显示」默认开：冷章正文与仍开着的评论组并行等齐一次上屏、只分页一次，单项失败留空不拖其他组，冷章绝对上限 5 秒超时正文先上；已缓存章零等待同帧显示、后台刷新。关=正文先上屏，评论齐了只重排一次。下面四组各自独立：关掉的组不拉、不显示、也不等待（关气泡开热评时只取段评标记作热评入参，不拉气泡展示数据）；作者说后端暂无接口，开关保留但不发请求、不显示。"
+                footer: "「评论齐了再显示」默认开：冷章正文与仍开着的评论组并行等齐一次上屏、只分页一次，单项失败留空不拖其他组，冷章绝对上限 5 秒超时正文先上、缺组后台补齐只重排一次（补齐上限 5 秒、慢组留空），正常等齐上屏后不再重排；已缓存章零等待同帧显示、后台刷新。关=正文先上屏，评论齐了只重排一次。下面四组各自独立：关掉的组不拉、不显示、也不等待（关气泡开热评时只取段评标记作热评入参，不拉气泡展示数据）；作者说后端暂无接口，开关保留但不发请求、不显示。"
             ) {
                 VStack(spacing: 14) {
                     Toggle("评论齐了再显示", isOn: $commentsWaitAll)
@@ -1691,13 +1691,13 @@ struct ReaderScreenPanel: View {
 /// 阅读设置独立页（菜单落位）：复用 ReaderScreenPanel 同一份 AppStorage，
 /// 供「我的」页设置搜索直达（点击区域/上滑退出/面板高度等）。
 struct ReaderSettingsPage: View {
-    @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderOrientation.system.rawValue
-    @AppStorage("reader.screen.keepAwake") private var keepScreenAwake = false
-    @AppStorage("reader.screen.hideHomeIndicator") private var hideHomeIndicator = false
-    @AppStorage("reader.screen.hideStatusBar") private var hideStatusBar = false
-    @AppStorage("reader.screen.showBrightness") private var showBrightnessControl = true
-    @AppStorage("reader.screen.followSystemBrightness") private var followSystemBrightness = true
-    @AppStorage("reader.screen.brightness") private var readerBrightness = 0.65
+    @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderSettingsDefaults.screenOrientationRaw
+    @AppStorage("reader.screen.keepAwake") private var keepScreenAwake = ReaderSettingsDefaults.screenKeepAwake
+    @AppStorage("reader.screen.hideHomeIndicator") private var hideHomeIndicator = ReaderSettingsDefaults.screenHideHomeIndicator
+    @AppStorage("reader.screen.hideStatusBar") private var hideStatusBar = ReaderSettingsDefaults.screenHideStatusBar
+    @AppStorage("reader.screen.showBrightness") private var showBrightnessControl = ReaderSettingsDefaults.screenShowBrightnessControl
+    @AppStorage("reader.screen.followSystemBrightness") private var followSystemBrightness = ReaderSettingsDefaults.screenFollowSystemBrightness
+    @AppStorage("reader.screen.brightness") private var readerBrightness = ReaderSettingsDefaults.readerBrightness
 
     var body: some View {
         ReaderScreenPanel(
@@ -1856,31 +1856,31 @@ struct ReaderAppearancePage: View {
     /// 面板出现时交出来的 save 闭包（见 ReaderDisplayPanel.saveAction），
     /// 工具栏「保存」点它写盘，再 dismiss。
     @State private var panelSave: (() -> Void)?
-    @AppStorage("reader.fontSize") private var fontSize = 19.0
-    @AppStorage("reader.lineHeight") private var lineHeight = 1.9
-    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = 0.85
-    @AppStorage("reader.letterSpacing") private var letterSpacing = 0.0
-    @AppStorage("reader.firstLineIndent") private var firstLineIndent = 2.0
-    @AppStorage("reader.textAlignment") private var textAlignment = "leading"
-    @AppStorage("reader.theme") private var themeRaw = ReaderTheme.lilac.rawValue
-    @AppStorage("reader.turnMode") private var turnMode = "curl"
-    @AppStorage("reader.leftPadding") private var leftPadding = 8.0
-    @AppStorage("reader.rightPadding") private var rightPadding = 8.0
-    @AppStorage("reader.topPadding") private var topPadding = 0.0
-    @AppStorage("reader.bottomPadding") private var bottomPadding = 0.0
-    @AppStorage("reader.titleScale") private var titleScale = 1.3
-    @AppStorage("reader.fontName") private var fontName = "Songti SC"
-    @AppStorage("reader.convert") private var convertMode = ""
-    @AppStorage("reader.showPageHUD") private var showPageHUD = true
-    @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = "leading"
-    @AppStorage("reader.showPercentHUD") private var showPercentHUD = true
-    @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = "trailing"
+    @AppStorage("reader.fontSize") private var fontSize = ReaderSettingsDefaults.fontSize
+    @AppStorage("reader.lineHeight") private var lineHeight = ReaderSettingsDefaults.lineHeight
+    @AppStorage("reader.paragraphSpacing") private var paragraphSpacing = ReaderSettingsDefaults.paragraphSpacing
+    @AppStorage("reader.letterSpacing") private var letterSpacing = ReaderSettingsDefaults.letterSpacing
+    @AppStorage("reader.firstLineIndent") private var firstLineIndent = ReaderSettingsDefaults.firstLineIndent
+    @AppStorage("reader.textAlignment") private var textAlignment = ReaderSettingsDefaults.textAlignment
+    @AppStorage("reader.theme") private var themeRaw = ReaderSettingsDefaults.themeRaw
+    @AppStorage("reader.turnMode") private var turnMode = ReaderSettingsDefaults.turnMode
+    @AppStorage("reader.leftPadding") private var leftPadding = ReaderSettingsDefaults.leftPadding
+    @AppStorage("reader.rightPadding") private var rightPadding = ReaderSettingsDefaults.rightPadding
+    @AppStorage("reader.topPadding") private var topPadding = ReaderSettingsDefaults.topPadding
+    @AppStorage("reader.bottomPadding") private var bottomPadding = ReaderSettingsDefaults.bottomPadding
+    @AppStorage("reader.titleScale") private var titleScale = ReaderSettingsDefaults.titleScale
+    @AppStorage("reader.fontName") private var fontName = ReaderSettingsDefaults.fontName
+    @AppStorage("reader.convert") private var convertMode = ReaderSettingsDefaults.convertMode
+    @AppStorage("reader.showPageHUD") private var showPageHUD = ReaderSettingsDefaults.showPageHUD
+    @AppStorage("reader.pageHUDAlign") private var pageHUDAlign = ReaderSettingsDefaults.pageHUDAlign
+    @AppStorage("reader.showPercentHUD") private var showPercentHUD = ReaderSettingsDefaults.showPercentHUD
+    @AppStorage("reader.percentHUDAlign") private var percentHUDAlign = ReaderSettingsDefaults.percentHUDAlign
     /// 1.9.129：章节名 HUD 开关与位置（1.9.95 恢复），与 ReaderView 同一份 key。
-    @AppStorage("reader.showChapterHUD") private var showChapterHUD = true
-    @AppStorage("reader.chapterHUDAlign") private var chapterHUDAlign = "leading"
-    @AppStorage("reader.loadingStyle") private var loadingStyle = "pulse"
-    @AppStorage("reader.loadingSize") private var loadingSize = 1.0
-    @AppStorage("reader.loadingSpeed") private var loadingSpeed = 1.0
+    @AppStorage("reader.showChapterHUD") private var showChapterHUD = ReaderSettingsDefaults.showChapterHUD
+    @AppStorage("reader.chapterHUDAlign") private var chapterHUDAlign = ReaderSettingsDefaults.chapterHUDAlign
+    @AppStorage("reader.loadingStyle") private var loadingStyle = ReaderSettingsDefaults.loadingStyle
+    @AppStorage("reader.loadingSize") private var loadingSize = ReaderSettingsDefaults.loadingSize
+    @AppStorage("reader.loadingSpeed") private var loadingSpeed = ReaderSettingsDefaults.loadingSpeed
 
     var body: some View {
         ReaderDisplayPanel(
