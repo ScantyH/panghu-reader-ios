@@ -98,7 +98,7 @@ struct LayoutExtrasSnapshot {
         }
         let mergedDiscussions = ParagraphDiscussion.normalized(
             discussions + top3Discussions)
-        let covered = Set(mergedDiscussions.map { $0.marker.paragraph })
+        let covered = ParagraphDiscussion.hotCoveredParagraphs(mergedDiscussions)
         let markersKnown = !bundle.markers.isEmpty || markersSettled
         if bundle.discussionsComplete, markersKnown,
            bundle.markers.allSatisfy({ covered.contains($0.paragraph) }) {
@@ -410,7 +410,7 @@ extension ReaderView {
         let bundleDiscussions = commentBundlesByChapter[chapter]?.discussions ?? []
         let seed = ParagraphDiscussion.normalized(
             (cached?.discussions ?? []) + bundleDiscussions)
-        let covered = Set(seed.map { $0.marker.paragraph })
+        let covered = ParagraphDiscussion.hotCoveredParagraphs(seed)
         let targets = markers.filter { !covered.contains($0.paragraph) }
         var merged = seed
         var failed: [Int] = []
@@ -424,7 +424,7 @@ extension ReaderView {
                     + result.discussions)
             failed = result.failedParagraphs
         }
-        let mergedCovered = Set(merged.map { $0.marker.paragraph })
+        let mergedCovered = ParagraphDiscussion.hotCoveredParagraphs(merged)
         let missing = markers.map(\.paragraph).filter {
             !mergedCovered.contains($0)
         }
@@ -637,14 +637,14 @@ extension ReaderView {
                 provider: provider, priority: priority)
             guard book.bookUrl == bookUrl,
                   provider.commentCacheIdentity == identity else { return }
-            let resultCovered = Set(result.discussions.map { $0.marker.paragraph })
+            let resultCovered = ParagraphDiscussion.hotCoveredParagraphs(result.discussions)
             let resultComplete = !result.discussions.isEmpty
                 && result.failedParagraphs.isEmpty
                 && markers.allSatisfy { resultCovered.contains($0.paragraph) }
             let merged = resultComplete
                 ? ParagraphDiscussion.normalized(result.discussions)
                 : ParagraphDiscussion.normalized(seed + result.discussions)
-            let covered = Set(merged.map { $0.marker.paragraph })
+            let covered = ParagraphDiscussion.hotCoveredParagraphs(merged)
             let missing = markers.map(\.paragraph).filter {
                 !covered.contains($0)
             }
@@ -706,7 +706,7 @@ extension ReaderView {
     /// 调用方须先用 markersKnown 排除未知空）。
     func hotCoverageComplete(markers: [DpMarker],
                                      discussions: [ParagraphDiscussion]) -> Bool {
-        let covered = Set(discussions.map { $0.marker.paragraph })
+        let covered = ParagraphDiscussion.hotCoveredParagraphs(discussions)
         return markers.allSatisfy { covered.contains($0.paragraph) }
     }
 
@@ -768,6 +768,15 @@ extension ReaderView {
             try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
             discussionsRetryTask = nil
             guard !Task.isCancelled, chapter == index else { return }
+            // 1.9.180：在途等待不烧重试档位——补拉还在跑时本档
+            // 只顺延重排，attempt 回退一档，三档必须真跑三次差集。
+            if discussionsFetchingChapter == chapter
+                || paragraphCommentsTask != nil {
+                discussionsRetryAttempt = max(0, discussionsRetryAttempt - 1)
+                scheduleHotRetry(chapter: chapter, markers: markers,
+                                 forceMarkers: forceMarkers)
+                return
+            }
             if forceMarkers {
                 if paragraphCommentsTask == nil {
                     refreshParagraphComments(forceRefresh: true)
