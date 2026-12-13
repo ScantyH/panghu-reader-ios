@@ -22,14 +22,7 @@ enum ReaderSettingsDefaults {
     static let preloadThresholdCap = 0.75
     /// 整章齐了才上屏（孤岛口径）默认开。
     static let commentsWaitAll = true
-    /// 冷章绝对上限（目录+正文+四组共用）：正常等齐，
-    /// 超时正文先上、缺组后台补齐只重排一次。
-    static let coldChapterDeadlineSeconds = 5.0
-    /// 超时兜底/正文先上后，补齐合并重排的等待上限：
-    /// 组齐提前一次重排，到上限仍未齐也只重排这一次、慢组留空，
-    /// 之后到达只合并 live 数据、不再重排（见 ReaderView
-    /// scheduleLayoutExtrasSnapshotRefresh 的重排预算）。
-    static let snapshotReflowCapSeconds = 5.0
+    /// 冷章绝对等齐：无交付时间上限，组结算（齐/真无/彻底失败）才交付。
 
     // 四组互动开关（默认全开；关=不拉/不显示/不等待）
     static let interactionMarkers = true
