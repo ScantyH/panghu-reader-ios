@@ -257,6 +257,54 @@ final class DpBubbleAttachment: NSTextAttachment {
     }
 }
 
+/// 三点脉冲卡附件（artv11）：加载中 Top-3 卡图是后台渲的
+/// 9 帧动图（ReaderCardBitmapRenderer），附件按墙钟取当前
+/// 帧，bounds 不变、不重排；可见页由 CurlTextPageView 的
+/// 10fps display link 轻量重绘驱动轮播，主线程不重渲整卡。
+/// recolor 换图走 image 的 didSet 同步帧集：新图是动图换
+/// 新帧、静态图退回单帧，几何一律不动。
+final class PulseCardAttachment: NSTextAttachment {
+    private var frames: [UIImage] = []
+    private var cycleDuration: TimeInterval = 1.0 / 1.1
+
+    override var image: UIImage? {
+        didSet { syncFrames() }
+    }
+
+    init(animatedImage: UIImage) {
+        super.init(data: nil, ofType: nil)
+        self.image = animatedImage
+        // init 内赋值不保证触发 didSet，显式同步一次。
+        syncFrames()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func syncFrames() {
+        if let image, let images = image.images, images.count > 1 {
+            frames = images
+            cycleDuration = image.duration > 0 ? image.duration : 1.0 / 1.1
+        } else if let image {
+            frames = [image]
+        } else {
+            frames = []
+        }
+    }
+
+    override func image(
+        forBounds imageBounds: CGRect,
+        textContainer: NSTextContainer?,
+        characterIndex charIndex: Int
+    ) -> UIImage? {
+        guard frames.count > 1 else { return frames.first ?? image }
+        let phase = Date().timeIntervalSinceReferenceDate
+            .truncatingRemainder(dividingBy: cycleDuration) / cycleDuration
+        let index = min(
+            frames.count - 1, max(0, Int(phase * Double(frames.count))))
+        return frames[index]
+    }
+}
+
 struct CurlPageConfig {
     var fontSize: Double
     var lineHeight: Double
@@ -490,8 +538,15 @@ struct CurlPageConfig {
            let sliced = Self.slicedCardAttachment(image: image, targetWidth: targetWidth, maxHeight: maxHeight, paragraph: paragraph, link: link) {
             return sliced
         }
-        let attachment = NSTextAttachment()
-        attachment.image = image
+        // 动图（加载中 Top-3 三点脉冲）走脉冲附件轮播帧；
+        // 普通卡图仍是静态附件。两者 bounds 口径一致。
+        let attachment: NSTextAttachment
+        if (image.images?.count ?? 0) > 1 {
+            attachment = PulseCardAttachment(animatedImage: image)
+        } else {
+            attachment = NSTextAttachment()
+            attachment.image = image
+        }
         attachment.bounds = CGRect(x: 0, y: 0, width: targetWidth, height: height)
         let attributed = NSMutableAttributedString(attachment: attachment)
         attributed.addAttribute(
@@ -1714,6 +1769,7 @@ enum CurlPaginator {
             bubble.replaceBaseImage(fresh.baseImage)
         }
         // 同段多附件 = 超高卡片切片，跳过（见上注释）；单附件才换图。
+        // 脉冲附件换图经 image 的 didSet 同步新帧集，动画不断。
         let cardCounts = Dictionary(grouping: cards) { $0.paragraph }.mapValues(\.count)
         for (attachment, paragraph) in cards where cardCounts[paragraph] == 1 {
             guard let image = config.inlineCardImages[paragraph] else { continue }
@@ -3044,6 +3100,13 @@ struct CurlPagerView: UIViewControllerRepresentable {
 private final class CurlTextPageView: UIView {
     private let layout: CurlChapterLayout
     private let page: CurlPage
+    /// 三点脉冲驱动：仅当本页含脉冲卡附件且在窗口层级内时
+    /// 以 10fps 重绘本页（帧由附件按墙钟取），离窗即停，
+    /// 普通页零开销。display link 强引用 target，靠
+    /// didMoveToWindow(nil) 失效断开，不成环。
+    private var pulseDisplayLink: CADisplayLink?
+    private var pulseChecked = false
+    private var hasPulseCard = false
 
     init(layout: CurlChapterLayout, page: CurlPage) {
         self.layout = layout
@@ -3056,6 +3119,46 @@ private final class CurlTextPageView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            pulseDisplayLink?.invalidate()
+            pulseDisplayLink = nil
+        } else {
+            startPulseIfNeeded()
+        }
+    }
+
+    private func startPulseIfNeeded() {
+        guard pulseDisplayLink == nil else { return }
+        if !pulseChecked {
+            pulseChecked = true
+            let charRange = layout.layoutManager.characterRange(
+                forGlyphRange: page.glyphRange, actualGlyphRange: nil)
+            if charRange.length > 0,
+               NSMaxRange(charRange) <= layout.storage.length {
+                layout.storage.enumerateAttribute(
+                    .attachment, in: charRange, options: []
+                ) { value, _, stop in
+                    if value is PulseCardAttachment {
+                        hasPulseCard = true
+                        stop.pointee = true
+                    }
+                }
+            }
+        }
+        guard hasPulseCard else { return }
+        let link = CADisplayLink(
+            target: self, selector: #selector(pulseTick))
+        link.preferredFramesPerSecond = 10
+        link.add(to: .main, forMode: .common)
+        pulseDisplayLink = link
+    }
+
+    @objc private func pulseTick() {
+        setNeedsDisplay()
+    }
 
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
