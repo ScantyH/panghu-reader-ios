@@ -537,7 +537,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
     private var inflightDirectPanels: [String: InflightDirectPanel] = [:]
 
-    /// group 区分面板（.panel）与热评逐段兜底（.hot）两组，
+    /// group 区分面板组（.panel）；热评兜底已改 HTML 直拉不走 qget，
     /// preload 优先级统一改走 .preload lane。
     private func directPanel(markerURL: String, offset: Int, limit: Int,
                              tab: String, sort: String,
@@ -714,8 +714,8 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     /// 1.9.144 A：恢复批量热评（主人拍板，推翻 1.9.129/130 不回退
     /// 后端口径）——一次请求取整章各段热评首条，照孤岛 hot/chapter
     /// 独立操作一次取回；结果仍只存 App 本地 ChapterPack，不与后端
-    /// 同步。批量失败（老后端无接口/网络错）由 ReaderView
-    /// fetchHotFirstsBatch 回退逐段本地直拉，本地书源路径保留为降级。
+    /// 同步。批量空/部分/慢/失败在本 provider 内立刻一层并行
+    /// 逐段直拉兜底（见 priority 版），不把慢路甩给调用方串行重试。
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult {
         try await chapterHotComments(
             index: index, paragraphs: paragraphs, limit: limit, priority: .current)
@@ -730,55 +730,131 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             || apiError.message.contains("NEED_LOGIN")
     }
 
+    /// 整章批量在途登记：同章同段集只发一次批量请求。调用方只短等
+    /// （见 chapterHotComments），等不到先走逐段兜底，批量任务不
+    /// 取消、后台跑完落盘合并（mergeHotBatchToDisk），下次进章/
+    /// 重试直接吃缓存补齐，不再等满后端 25 秒才开始兜底。
+    private final class InflightHotBatch {
+        let task: Task<ChapterHotCommentsResult, Error>
+        var finished = false
+        init(task: Task<ChapterHotCommentsResult, Error>) { self.task = task }
+    }
+    private var inflightHotBatches: [String: InflightHotBatch] = [:]
+
+    private func startHotBatch(index: Int, paragraphs: [Int], limit: Int,
+                               markers: [DpMarker]) -> InflightHotBatch {
+        let identity = commentCacheIdentity
+        let bookUrl = book.bookUrl
+        let key = "\(identity)|\(bookUrl)|\(index)|\(limit)|"
+            + paragraphs.map(String.init).joined(separator: ",")
+        if let existing = inflightHotBatches[key], !existing.finished {
+            return existing
+        }
+        let client = self.client
+        let book = self.book
+        let task = Task<ChapterHotCommentsResult, Error> { @MainActor in
+            try await client.chapterHotComments(
+                book: book, index: index, paragraphs: paragraphs, limit: limit)
+        }
+        let box = InflightHotBatch(task: task)
+        inflightHotBatches[key] = box
+        // 收尾观察者：摘登记 + 成功结果落盘合并。401/NEED_LOGIN
+        // 不落盘、不定稿，只记诊断，失败段由调用方保留待重登补拉。
+        Task { @MainActor in
+            do {
+                let result = try await task.value
+                box.finished = true
+                if self.inflightHotBatches[key] === box {
+                    self.inflightHotBatches[key] = nil
+                }
+                guard !result.discussions.isEmpty else { return }
+                await self.mergeHotBatchToDisk(
+                    result, index: index, paragraphs: paragraphs,
+                    markers: markers, bookUrl: bookUrl, identity: identity)
+            } catch {
+                box.finished = true
+                if self.inflightHotBatches[key] === box {
+                    self.inflightHotBatches[key] = nil
+                }
+                if self.isAuthError(error) {
+                    Diagnostics.shared.record(
+                        "HOT", "批量热评401/NEED_LOGIN，不落盘不定稿，待重登补拉")
+                }
+            }
+        }
+        return box
+    }
+
+    /// 后台批量结果落盘合并：只增不减（saveDiscussions 并集合并），
+    /// complete 只认合并后实际覆盖整章 markers 且无失败段；
+    /// 已被逐段兜底补齐的段不因批量失败标记重新变失败。
+    /// markers 不全（覆盖不了本次请求段）时不落盘，避免子集指纹
+    /// 污染整章缓存，靠调用方结果与下次重试补齐。
+    private func mergeHotBatchToDisk(_ result: ChapterHotCommentsResult,
+                                     index: Int, paragraphs: [Int],
+                                     markers: [DpMarker],
+                                     bookUrl: String, identity: String) async {
+        var fullMarkers = markers
+        if book.bookUrl == bookUrl, commentCacheIdentity == identity,
+           let current = markersByChapter[index],
+           current.count > fullMarkers.count {
+            fullMarkers = current
+        }
+        if !Set(paragraphs).isSubset(of: Set(fullMarkers.map(\.paragraph))),
+           let cached = await ReaderCache.loadDPAsync(
+               bookUrl: bookUrl, index: index, identity: identity) {
+            var byParagraph = Dictionary(
+                fullMarkers.map { ($0.paragraph, $0) },
+                uniquingKeysWith: { first, _ in first })
+            for marker in cached.markers where byParagraph[marker.paragraph] == nil {
+                byParagraph[marker.paragraph] = marker
+            }
+            fullMarkers = DpMarker.normalized(Array(byParagraph.values))
+        }
+        guard Set(paragraphs).isSubset(
+            of: Set(fullMarkers.map(\.paragraph))) else { return }
+        let existing = await ReaderCache.loadDiscussionsAsync(
+            bookUrl: bookUrl, index: index, identity: identity)
+        let existingCovered = Set(
+            (existing?.discussions ?? []).map { $0.marker.paragraph })
+        let batchCovered = Set(result.discussions.map { $0.marker.paragraph })
+        let effectiveFailed = result.failedParagraphs.filter {
+            !existingCovered.contains($0) && !batchCovered.contains($0)
+        }
+        let complete = Set(fullMarkers.map(\.paragraph))
+            .isSubset(of: existingCovered.union(batchCovered))
+            && effectiveFailed.isEmpty
+        ReaderCache.saveDiscussions(
+            bookUrl: bookUrl, index: index, discussions: result.discussions,
+            identity: identity,
+            markerFingerprint: ReaderCache.markerFingerprint(fullMarkers),
+            complete: complete, failedParagraphs: effectiveFailed)
+    }
+
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int,
                             priority: CommentFetchPriority) async throws -> ChapterHotCommentsResult {
-        // 后端整章批量做第一路（一次请求），不再先在手机上逐段
-        // qget 挤同一个 WKWebView。批量超时由 APIClient 侧统一
-        // 放宽到 20–30 秒，本文件不再叠加 deadline 双层掐断。
-        // 批量空/部分/抛错都不定稿：未覆盖段（含后段）一律落到
-        // 下方逐段直拉兜底，整章并行、不熔断停住。
-        var batchDiscussions: [ParagraphDiscussion] = []
-        var fallbackParagraphs = paragraphs
-        var batchAuthFailed = false
-        do {
-            let batch = try await client.chapterHotComments(
-                book: book, index: index, paragraphs: paragraphs, limit: limit
-            )
-            batchDiscussions = batch.discussions
-            let covered = Set(batch.discussions.map { $0.marker.paragraph })
-            let batchFailed = Set(batch.failedParagraphs)
-            // 未覆盖段 + 后端明报失败段（即使带了不完整讨论）都
-            // 要兜底补齐，不漏后段、不把失败段当已齐。
-            fallbackParagraphs = paragraphs.filter {
-                !covered.contains($0) || batchFailed.contains($0)
-            }
-            if fallbackParagraphs.isEmpty {
-                return batch
-            }
-        } catch {
-            if Task.isCancelled { throw error }
-            if isAuthError(error) {
-                // 单独标记登录失效：仍试手机直拉（不经后端鉴权，
-                // 可能直接补齐）；补不齐的段全保留在 failedParagraphs
-                // 里，调用方 complete=false，重登后继续补拉，
-                // 不作真无热评定稿。NEED_LOGIN 通知已由 APIClient 发出。
-                batchAuthFailed = true
-                Diagnostics.shared.record(
-                    "HOT", "批量热评401/NEED_LOGIN，保留失败段待重登补拉，不定稿")
-            }
-            // 落到下方逐段直拉兜底。
+        // 一层兜底口径：批量只短等（当前章 2 秒/预加载 3 秒），
+        // 空/部分/超时/抛错立刻整章一波并行逐段直拉（单层 HTML
+        // 直拉，见 localPanelComments allowWK=false），不再串行等
+        // 批量跑满 25 秒、也不再叠 qget/后端面板/WK 三路慢兜底。
+        // 批量任务后台继续，跑完落盘合并；本波没补齐的段全记
+        // failedParagraphs，上层 1/2/3 秒重试补差集，整章三五秒
+        // 内要么齐、要么明确失败待重试，绝不缓存有就有没有就没有。
+        var seen = Set<Int>()
+        let requested = paragraphs.filter { seen.insert($0).inserted }
+        guard !requested.isEmpty else {
+            return ChapterHotCommentsResult(discussions: [], failedParagraphs: [])
         }
+        // 先备齐 markers 地址（内存 + DP 缓存种子合并），兜底与
+        // 后台落盘指纹都用它；缺后段/缺 url 时用盘上种子补。
         var markers = markersByChapter[index] ?? []
         let urlCovered = Set(markers.compactMap { marker -> Int? in
             guard let url = marker.url, !url.isEmpty else { return nil }
             return marker.paragraph
         })
-        if fallbackParagraphs.contains(where: { !urlCovered.contains($0) }),
+        if requested.contains(where: { !urlCovered.contains($0) }),
            let cached = await ReaderCache.loadDPAsync(
                bookUrl: book.bookUrl, index: index, identity: commentCacheIdentity) {
-            // 直拉找不到 markersByChapter、或内存 markers 缺后段/
-            // 缺 url 时，用盘上种子（章包/DP 缓存）地址合并兜底，
-            // 不许整批秒失败。合并按段取带 url 的一份。
             var byParagraph = Dictionary(markers.map { ($0.paragraph, $0) },
                                          uniquingKeysWith: { first, _ in first })
             for marker in cached.markers {
@@ -793,65 +869,123 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         }
         let markerByParagraph = Dictionary(markers.map { ($0.paragraph, $0) },
                                            uniquingKeysWith: { first, _ in first })
+
+        var batchDiscussions: [ParagraphDiscussion] = []
+        var fallbackParagraphs = requested
+        var batchAuthFailed = false
+        let batchBox = startHotBatch(
+            index: index, paragraphs: requested, limit: limit, markers: markers)
+        do {
+            let waitSeconds = priority == .preload ? 3.0 : 2.0
+            if let batch = try await TrueRace.deadline(seconds: waitSeconds, operation: {
+                try await batchBox.task.value
+            }) {
+                batchDiscussions = batch.discussions
+                let covered = Set(batch.discussions.map { $0.marker.paragraph })
+                let batchFailed = Set(batch.failedParagraphs)
+                // 未覆盖段 + 后端明报失败段立刻兜底，不漏后段。
+                fallbackParagraphs = requested.filter {
+                    !covered.contains($0) || batchFailed.contains($0)
+                }
+                if fallbackParagraphs.isEmpty {
+                    return batch
+                }
+            }
+            // 批量超时未回：不等了，整章逐段兜底，批量后台落盘。
+        } catch {
+            if Task.isCancelled { throw error }
+            if isAuthError(error) {
+                // 登录失效不是真无热评：仍试手机直拉补齐展示，但
+                // 失败段保留全段（见下方），complete 不定稿，
+                // 重登后上层重试重新批量确认。通知已由 APIClient 发。
+                batchAuthFailed = true
+                Diagnostics.shared.record(
+                    "HOT", "批量热评401/NEED_LOGIN，保留失败段待重登补拉，不定稿")
+            }
+            // 其余批量错误同样立刻落到逐段兜底。
+        }
+
         var discussions: [ParagraphDiscussion] = []
         var failed: [Int] = []
-        // 整章一波并行：并发由 shared/qget 限流器与 hot lane
-        // 串行闸管，不再分批熔断——单段失败只记该段，不中断
-        // 后续段，后段照样推进。这里不再叠加外层 deadline：
-        // qget 内层竞速是唯一一层，外层再加短 deadline 只会
-        // 掐掉还在限流队列里排队的后段。
-        await withTaskGroup(of: (Int, ParagraphDiscussion?).self) { group in
-            for paragraph in fallbackParagraphs {
-                guard let marker = markerByParagraph[paragraph],
-                      let markerURL = marker.url, !markerURL.isEmpty else {
-                    failed.append(paragraph)
-                    continue
+        if !fallbackParagraphs.isEmpty {
+            // 签名地址要密钥：本地没有时先短等同步一次（1 秒封顶，
+            // 后台继续同步）；登录已失效时不重复打后端。
+            if !batchAuthFailed {
+                _ = try? await TrueRace.deadline(seconds: 1) {
+                    await self.ensureSourceKey()
                 }
-                group.addTask { @MainActor in
-                    // 兜底直拉也进分道限流：预加载兜底最多占 3 个名额，
-                    // 当前章批量/面板永远有空位。
-                    guard await CommentRequestLimiter.shared.acquire(priority: priority)
-                    else { return (paragraph, nil) }
-                    // 热评逐段兜底 qget 走 hot lane（preload 优先级
-                    // 走 preload lane），不与面板组共用 WKWebView。
-                    let panel = await self.directPanel(
-                        markerURL: markerURL, offset: 0, limit: limit,
-                        tab: "all", sort: "hot", priority: priority, group: .hot)
-                    CommentRequestLimiter.shared.release(priority: priority)
-                    guard let panel, !panel.comments.isEmpty else {
-                        return (paragraph, nil)
+            }
+            // 整章一波并行：并发只由 shared 限流器管（当前章 12、
+            // 预加载 3），单段 deadline = 本波剩余预算（当前章
+            // 2.8 秒/预加载 3.5 秒），排队耗尽预算的段直接记失败
+            // 待重试，不串行拖长整波。单层 HTML 直拉，不进 qget
+            // 单 lane 串行队列、不叠 WK 慢兜底。
+            let waveDeadline = Date().addingTimeInterval(
+                priority == .preload ? 3.5 : 2.8)
+            await withTaskGroup(
+                of: (Int, ParagraphDiscussion?, Bool).self
+            ) { group in
+                for paragraph in fallbackParagraphs {
+                    guard let marker = markerByParagraph[paragraph],
+                          let markerURL = marker.url, !markerURL.isEmpty else {
+                        failed.append(paragraph)
+                        continue
                     }
-                    // 保留原 marker 的 url/hot/key，条数取大，
-                    // 后续认领/面板定位不丢地址。
-                    let discussion = ParagraphDiscussion(
-                        marker: DpMarker(
-                            paragraph: paragraph,
-                            count: max(marker.count, panel.total, 1),
-                            url: marker.url, hot: marker.hot, key: marker.key),
-                        comments: panel.comments)
-                    return (paragraph, discussion)
+                    group.addTask { @MainActor in
+                        guard let lease = await CommentRequestLimiter.shared
+                            .acquireLease(priority: priority) else {
+                            return (paragraph, nil, false)
+                        }
+                        let remaining = waveDeadline.timeIntervalSinceNow
+                        guard remaining > 0.3, !lease.isCancelled else {
+                            lease.release()
+                            return (paragraph, nil, false)
+                        }
+                        let parsed = await self.localPanelComments(
+                            index: index, paragraph: paragraph, url: markerURL,
+                            forceRefresh: false, priority: priority,
+                            directTimeout: remaining, allowWK: false)
+                        lease.release()
+                        guard let parsed, !parsed.comments.isEmpty else {
+                            return (paragraph, nil, false)
+                        }
+                        let hot = Array(self.applyPanelView(
+                            parsed.comments, tab: "all", sort: "hot")
+                            .prefix(max(1, limit)))
+                        guard !hot.isEmpty else { return (paragraph, nil, false) }
+                        // 保留原 marker 的 url/hot/key，条数取大；
+                        // 过期面板缓存只作种子展示，仍记失败待刷新。
+                        let discussion = ParagraphDiscussion(
+                            marker: DpMarker(
+                                paragraph: paragraph,
+                                count: max(marker.count, parsed.total, 1),
+                                url: marker.url, hot: marker.hot, key: marker.key),
+                            comments: hot)
+                        return (paragraph, discussion, parsed.isStaleCache)
+                    }
                 }
-            }
-            for await (paragraph, discussion) in group {
-                if let discussion {
-                    discussions.append(discussion)
-                } else {
-                    failed.append(paragraph)
+                for await (paragraph, discussion, stale) in group {
+                    if let discussion {
+                        discussions.append(discussion)
+                        if stale { failed.append(paragraph) }
+                    } else {
+                        failed.append(paragraph)
+                    }
                 }
             }
         }
-        let mergedDiscussions = ParagraphDiscussion.normalized(batchDiscussions + discussions)
+        let mergedDiscussions = ParagraphDiscussion.normalized(
+            batchDiscussions + discussions)
         let coveredAll = Set(mergedDiscussions.map { $0.marker.paragraph })
-        let stillMissing = paragraphs.filter { !coveredAll.contains($0) }
-        if batchAuthFailed, !stillMissing.isEmpty {
-            Diagnostics.shared.record(
-                "HOT", "登录失效后仍缺\(stillMissing.count)段热评，失败段保留待补拉")
-        }
-        // 失败段保留：直拉失败段 + 仍未覆盖段全记，空/部分结果
-        // 调用方据此 complete=false，继续退避补差集。
+        let stillMissing = requested.filter { !coveredAll.contains($0) }
+        // 失败段保留：直拉失败 + 仍未覆盖 + 过期种子段全记；
+        // 登录失效时全段记失败，补齐展示也不定稿 complete。
+        let failedAll = batchAuthFailed
+            ? requested
+            : Array(Set(failed + stillMissing)).sorted()
         return ChapterHotCommentsResult(
             discussions: mergedDiscussions,
-            failedParagraphs: Array(Set(failed + stillMissing)).sorted())
+            failedParagraphs: failedAll)
     }
 
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
@@ -883,14 +1017,31 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         guard dpPageURL(panelURL: url, theme: "light", background: "") != nil else {
             return DpPanelResult(limit: limit, unavailableReason: "unsupported")
         }
-        // 1.9.168 孤岛并行：手机 qget 直拉与后端原生面板两路同发，
-        // 先到非空者胜出并取消另一路，不再每段串行等 qget 失败
-        // 才走后端。两路都空才落下方 HTML 解析兜底。
+        // 热评首条（limit=1/offset=0/tab=all/sort=hot）是整章补齐
+        // 路径，只走一层 HTML 直拉短 deadline（2.5 秒封顶、无 WK
+        // 慢兜底）：失败记 htmlOnly 供上层快速重试，不再每段串行
+        // 试 qget→后端面板→HTML→WK 三四路拖住整章。批量接口已是
+        // API 路，兜底只补它没覆盖的段。
+        let isHotFirst = limit == 1 && offset == 0
+            && tab == "all" && sort == "hot" && !forceRefresh
+        if isHotFirst {
+            if let parsed = await localPanelComments(
+                index: index, paragraph: paragraph, url: url,
+                forceRefresh: false, priority: priority,
+                directTimeout: 2.5, allowWK: false) {
+                return parsedPanelResult(
+                    parsed, offset: offset, limit: limit,
+                    tab: tab, sort: sort, url: url)
+            }
+            return DpPanelResult(limit: limit, panelURL: url,
+                                 unavailableReason: "htmlOnly")
+        }
+        // 用户点开面板：手机 qget 直拉与后端原生面板两路并行竞速，
+        // 先到非空胜出（4 秒封顶）；两路都空才落 HTML 一层，
+        // 直拉 4 秒 + WK 5 秒封顶，不再串行叠 8+20 秒长尾。
+        // 竞速已超时说明两路都慢，HTML 只给 2 秒直拉、不进 WK。
         let client = self.client
         let book = self.book
-        // 内层竞速 4 秒：调用方逐段外层 deadline 须大于内层
-        // （外 6 / 内 4），否则外层先掐、内层结果永远用不上。
-        // 先到非空立刻返回，不等另一路跑满。
         let raceOutcome = try? await TrueRace.firstAcceptable(
             seconds: 4,
             operations: [
@@ -918,48 +1069,55 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             isAcceptable: { $0?.comments.isEmpty == false })
         let raced: DpPanelResult? = raceOutcome?.winner ?? nil
         if let raced { return raced }
-        // 后端原生拿不到时回退面板 HTML 解析（与本地模式同款）。
-        // 内层竞速已跑满 4 秒超时才落到这里时，HTML 兜底只给
-        // 剩余约 2 秒（外 6 / 内 4 总包络），不再串行叠加一层
-        // 长等待拖住整章；两路快速返回空时不设限，HTML 照常跑。
-        // HTML 也拿不到返回 htmlOnly，调用方记失败段继续补拉，
-        // 不作真无热评定稿（401/登录失效同理）。
         let parsed: LocalDpPanelParser.ParsedPanel?
         if raceOutcome?.timedOut == true {
-            parsed = (try? await TrueRace.deadline(seconds: 2) {
-                await self.localPanelComments(
-                    index: index, paragraph: paragraph, url: url,
-                    forceRefresh: forceRefresh, priority: priority)
-            }) ?? nil
+            parsed = await localPanelComments(
+                index: index, paragraph: paragraph, url: url,
+                forceRefresh: forceRefresh, priority: priority,
+                directTimeout: 2, allowWK: false)
         } else {
             parsed = await localPanelComments(
                 index: index, paragraph: paragraph, url: url,
-                forceRefresh: forceRefresh, priority: priority)
+                forceRefresh: forceRefresh, priority: priority,
+                directTimeout: 4, allowWK: true)
         }
         if let parsed {
-            let filtered = applyPanelView(parsed.comments, tab: tab, sort: sort)
-            let safeOffset = max(0, offset)
-            let safeLimit = max(1, limit)
-            let page = Array(filtered.dropFirst(safeOffset).prefix(safeLimit))
-            let tabTotal: Int
-            switch tab {
-            case "img": tabTotal = max(parsed.counts.img, filtered.count)
-            case "audio": tabTotal = max(parsed.counts.audio, filtered.count)
-            default: tabTotal = max(parsed.total, parsed.counts.all, filtered.count)
-            }
-            return DpPanelResult(
-                comments: page,
-                total: tabTotal,
-                offset: safeOffset,
-                limit: safeLimit,
-                hasMore: safeOffset + page.count < filtered.count,
-                panelURL: url,
-                counts: parsed.counts,
-                unavailableReason: parsed.isStaleCache ? "staleCache" : "",
-                isStaleCache: parsed.isStaleCache
-            )
+            return parsedPanelResult(
+                parsed, offset: offset, limit: limit,
+                tab: tab, sort: sort, url: url)
         }
+        // 拿不到返回 htmlOnly：调用方记失败段继续补拉，不作真无
+        // 热评定稿（401/登录失效同理，通知已由 APIClient 发出）。
         return DpPanelResult(limit: limit, panelURL: url, unavailableReason: "htmlOnly")
+    }
+
+    /// HTML 首屏解析结果 → 面板结果：tab 过滤 + sort 重排 + 切页，
+    /// 过期缓存标记 stale 供调用方记失败段刷新。
+    private func parsedPanelResult(_ parsed: LocalDpPanelParser.ParsedPanel,
+                                   offset: Int, limit: Int,
+                                   tab: String, sort: String,
+                                   url: String) -> DpPanelResult {
+        let filtered = applyPanelView(parsed.comments, tab: tab, sort: sort)
+        let safeOffset = max(0, offset)
+        let safeLimit = max(1, limit)
+        let page = Array(filtered.dropFirst(safeOffset).prefix(safeLimit))
+        let tabTotal: Int
+        switch tab {
+        case "img": tabTotal = max(parsed.counts.img, filtered.count)
+        case "audio": tabTotal = max(parsed.counts.audio, filtered.count)
+        default: tabTotal = max(parsed.total, parsed.counts.all, filtered.count)
+        }
+        return DpPanelResult(
+            comments: page,
+            total: tabTotal,
+            offset: safeOffset,
+            limit: safeLimit,
+            hasMore: safeOffset + page.count < filtered.count,
+            panelURL: url,
+            counts: parsed.counts,
+            unavailableReason: parsed.isStaleCache ? "staleCache" : "",
+            isStaleCache: parsed.isStaleCache
+        )
     }
 
     /// 取某段面板首屏评论：raw 缓存（TTL+身份+URL）→ URLSession 直拉
@@ -967,9 +1125,13 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     /// → 后台解析；直拉拿不到/解析不出 __QD_BOOT__ 时回退 WKWebView 池
     /// （需要 JS 渲染的面板仍能出）。刷新失败时可用过期缓存兜底并标记 stale。
     /// 与 LocalReaderDataProvider.localPanelComments 同款实现。
+    /// directTimeout：HTML 直拉单段 deadline；allowWK=false 时
+    /// 直拉失败直接返回（热评补齐单层口径），不叠 WK 慢兜底。
     private func localPanelComments(index: Int, paragraph: Int, url: String,
                                     forceRefresh: Bool,
-                                    priority: CommentFetchPriority) async -> LocalDpPanelParser.ParsedPanel? {
+                                    priority: CommentFetchPriority,
+                                    directTimeout: TimeInterval = 4,
+                                    allowWK: Bool = true) async -> LocalDpPanelParser.ParsedPanel? {
         let identity = commentCacheIdentity
         let cached = await ReaderCache.loadDpPanelAsync(
             bookUrl: book.bookUrl, index: index, paragraph: paragraph,
@@ -995,15 +1157,17 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         let signedURL = signedPanelPageURL(from: url) ?? pageURL
         var parsed: LocalDpPanelParser.ParsedPanel?
         if !Task.isCancelled,
-           let directHTML = await DpWebPrefetcher.fetchHTMLDirectly(url: signedURL, cacheTTL: forceRefresh ? 0 : nil) {
+           let directHTML = await DpWebPrefetcher.fetchHTMLDirectly(
+               url: signedURL, timeout: directTimeout,
+               cacheTTL: forceRefresh ? 0 : nil) {
             parsed = await parse(directHTML)
         }
-        if parsed == nil, !Task.isCancelled {
-            // 直拉失败或 HTML 里没有 __QD_BOOT__：回退 WKWebView（带 JS 渲染）。
-            // 回退只传无 k 的原地址——带 k 的地址绝不进 DpWebPrefetcher
-            // 的请求表/负缓存（那两处以 URL 字符串作 key）。
+        if parsed == nil, allowWK, !Task.isCancelled {
+            // 直拉失败或 HTML 里没有 __QD_BOOT__：回退 WKWebView（带 JS 渲染），
+            // 5 秒封顶。回退只传无 k 的原地址——带 k 的地址绝不进
+            // DpWebPrefetcher 的请求表/负缓存（那两处以 URL 字符串作 key）。
             if let html = await DpWebPrefetcher.shared.fetchHTML(
-                for: pageURL, timeout: 20, priority: priority, forceRefresh: forceRefresh
+                for: pageURL, timeout: 5, priority: priority, forceRefresh: forceRefresh
             ) {
                 parsed = await parse(html)
             }
