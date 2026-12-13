@@ -15,15 +15,26 @@ enum ReaderCache {
     private final class ChapterBox {
         let title: String
         let text: String
-        init(title: String, text: String) { self.title = title; self.text = text }
+        /// 写入时刻（秒）：内存命中也能判新鲜度，不必为查 TTL 读盘。
+        /// 0 = 未知（旧路径迁移），一律按过期种子处理、后台刷新。
+        let savedAt: TimeInterval
+        init(title: String, text: String, savedAt: TimeInterval = 0) {
+            self.title = title; self.text = text; self.savedAt = savedAt
+        }
     }
     private final class StringBox {
         let value: String
-        init(_ value: String) { self.value = value }
+        let savedAt: TimeInterval
+        init(_ value: String, savedAt: TimeInterval = 0) {
+            self.value = value; self.savedAt = savedAt
+        }
     }
     private final class TOCBox {
         let chapters: [Chapter]
-        init(_ chapters: [Chapter]) { self.chapters = chapters }
+        let savedAt: TimeInterval
+        init(_ chapters: [Chapter], savedAt: TimeInterval = 0) {
+            self.chapters = chapters; self.savedAt = savedAt
+        }
     }
     private final class DPBox {
         let entry: DPCacheEntry
@@ -159,9 +170,115 @@ enum ReaderCache {
         AppCache.noteReaderBytesChanged(by: fileSize(at: url) - oldSize)
     }
 
-    /// 正文/目录缓存的有效期：超过 7 天视为过期，下次打开重新拉网络。
-    /// 书源修订章节内容、纠错、重排后标题不变也可能换正文，没有 TTL 会永久读旧文。
-    static let staleAfter: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
+    // MARK: - 缓存新鲜度（统一口径：过期只判「要不要后台刷新」，永不删种子）
+    //
+    // 孤岛手感口径：有缓存先同帧上屏（零等待），新鲜与否只决定后台
+    // 要不要刷新、刷新结果怎么并。load* 一律返回过期种子，不因过期
+    // 丢弃/删除（删种子 = 空白等待，是旧毛病）；isFresh/needsRefresh
+    // 是唯一过期判定入口，调用方不要再各自拿 savedAt 手算。
+    // TTL 取舍：评论变化快给小时级，正文/目录变化慢给天级；
+    // 空条目/不完整条目永不新鲜（没拉到不许挡重拉，防气泡整章消失），
+    // 但非空不完整条目仍可作种子上屏。
+
+    /// 缓存种类：TTL 的唯一登记处，新增缓存先在这里登记再用。
+    enum CacheKind: String, CaseIterable {
+        case chapter      // 清洗后正文
+        case toc          // 目录
+        case rawChapter   // 原始正文（含段评标记）
+        case dp           // 段评 markers/cards
+        case discussions  // 热评/本章说
+        case panel        // 段评面板首屏
+
+        var ttl: TimeInterval {
+            switch self {
+            case .chapter, .rawChapter: return ReaderCache.chapterTTL
+            case .toc: return ReaderCache.tocTTL
+            case .dp: return ReaderCache.dpTTL
+            case .discussions: return ReaderCache.discussionsTTL
+            case .panel: return ReaderCache.panelTTL
+            }
+        }
+    }
+
+    /// 正文 TTL 7 天：书源修订/纠错后最迟一周内后台刷新换新文；
+    /// 过期正文照常上屏，只触发后台静默刷新，不挡开读。
+    static let chapterTTL: TimeInterval = 7 * 24 * 60 * 60
+    /// 目录 TTL 1 天：新章发布后最迟一天内后台对新目录；
+    /// 过期目录照常上屏定位，后台刷新采纳规则不变。
+    static let tocTTL: TimeInterval = 24 * 60 * 60
+    /// 原始正文与正文同寿（同一章的两种形态，刷新节奏一致）。
+    static let rawChapterTTL: TimeInterval = chapterTTL
+    /// 段评 markers TTL 6 小时：新段评/条数变化半天内后台复核反映。
+    static let dpTTL: TimeInterval = 6 * 60 * 60
+    /// 热评/本章说 TTL 6 小时：与段评同节奏，删除/新热评靠权威刷新反映。
+    static let discussionsTTL: TimeInterval = 6 * 60 * 60
+    /// 面板首屏 TTL 3 小时：打开面板的评论比气泡更讲究新，短一档。
+    static let panelTTL: TimeInterval = 3 * 60 * 60
+    /// 兼容旧调用点的正文过期阈值（ReaderView 静默刷新/目录采纳在用）：
+    /// 等于 chapterTTL，不再是永久有效；目录判定请迁 tocTTL/tocFreshness。
+    static let staleAfter: TimeInterval = chapterTTL
+
+    /// 一份缓存的新鲜度结论。state 四态：
+    /// missing 无缓存 / fresh 新鲜可跳过刷新 / stale 过期种子 /
+    /// incomplete 空或不完整（没拉齐，必须继续补拉）。
+    /// stale/incomplete 的非空条目 isUsableAsSeed=true：先上屏、后台刷新。
+    struct CacheFreshness: Equatable {
+        enum State: Equatable {
+            case missing, fresh, stale, incomplete
+        }
+        let state: State
+        /// 缓存年龄（秒）；savedAt 未知（旧缓存无时间戳）时为 nil，
+        /// 按过期处理但不编造年龄。
+        let age: TimeInterval?
+        let ttl: TimeInterval
+        let hasContent: Bool
+
+        var isFresh: Bool { state == .fresh }
+        /// 要不要发后台刷新：除 fresh 外都要（missing 是前台拉取）。
+        var needsRefresh: Bool { state != .fresh }
+        /// 能否先上屏：只要有非空内容，过期/不完整都可作种子。
+        var isUsableAsSeed: Bool { hasContent && state != .missing }
+    }
+
+    /// 统一新鲜度判定（唯一入口）。hasContent/isComplete 由条目自身
+    /// 口径给出（空、不完整永不新鲜）；savedAt 为 nil/0/非有限值
+    /// 视为未知年龄：有内容按 stale 种子、无内容按 missing。
+    /// savedAt 在未来（时钟回拨）年龄钳到 0，不误判过期。
+    static func freshness(kind: CacheKind, savedAt: TimeInterval?,
+                          hasContent: Bool = true, isComplete: Bool = true,
+                          now: Date = Date()) -> CacheFreshness {
+        let ttl = kind.ttl
+        guard let savedAt, savedAt > 0, savedAt.isFinite else {
+            return CacheFreshness(
+                state: hasContent ? .stale : .missing,
+                age: nil, ttl: ttl, hasContent: hasContent)
+        }
+        let age = max(0, now.timeIntervalSince1970 - savedAt)
+        if !hasContent || !isComplete {
+            return CacheFreshness(state: .incomplete, age: age,
+                                  ttl: ttl, hasContent: hasContent)
+        }
+        return CacheFreshness(state: age <= ttl ? .fresh : .stale,
+                              age: age, ttl: ttl, hasContent: true)
+    }
+
+    /// freshness 的布尔便捷版（与条目 isFresh 同口径）。
+    static func isFresh(kind: CacheKind, savedAt: TimeInterval?,
+                        hasContent: Bool = true, isComplete: Bool = true,
+                        now: Date = Date()) -> Bool {
+        freshness(kind: kind, savedAt: savedAt, hasContent: hasContent,
+                  isComplete: isComplete, now: now).isFresh
+    }
+
+    /// 写入模式：种子合并 vs 权威刷新，删除能否反映全看这里。
+    /// - mergeSeed（现有 save* 默认）：只增不减，空/变少不冲掉种子，
+    ///   防批量失败/部分结果把已上屏的卡弄消失；代价是真删除不反映。
+    /// - authoritative（save*Authoritative）：调用方已确认整份拉取成功
+    ///   （整章/整段完整结果）时整份替换，变少/变空/评论删除如实反映；
+    ///   完整性不达标时各入口自动降级 mergeSeed，部分结果永不删种子。
+    enum CacheWriteMode {
+        case mergeSeed, authoritative
+    }
 
     /// 段评/热评缓存口径：非空只作种子上屏，不再「非空即永久新鲜」。
     /// DP 条目带 complete 标记（整章 markers 一次拉齐才 true，见
@@ -172,10 +289,10 @@ enum ReaderCache {
     /// 1.9.95：评论拉取失败后的延迟重试间隔（模板口径 30 秒）——
     /// 段评空结果重试与热评/本章说失败重试共用，每章 + 每份指纹最多一次。
     static let commentFailureRetryDelay: TimeInterval = 30
-    static let rawChapterTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
 
-    /// 段评缓存条目。loadDP 不替调用方丢弃种子条目：先上屏展示，
-    /// 是否可跳过网络重拉由 isFresh() 决定（只认 complete）。
+    /// 段评缓存条目。loadDP 不替调用方丢弃种子条目（过期也返回）：
+    /// 先上屏展示，是否可跳过后台刷新由 isFresh()/freshness() 决定
+    /// （complete + 非空 + 未超 dpTTL）。
     struct DPCacheEntry {
         let markers: [DpMarker]
         let cards: [DpCard]
@@ -193,18 +310,27 @@ enum ReaderCache {
             self.complete = complete
         }
         var isEmpty: Bool { markers.isEmpty && cards.isEmpty }
-        /// 只认 complete 且 markers 非空。空条目永不新鲜（上次没拉到
-        /// 不许挡重拉，气泡/热评会整章消失）；非空子集同样不新鲜，
-        /// 种子照常上屏、后台重拉整章 markers 合并补齐。
-        func isFresh(now: Date = Date()) -> Bool {
-            complete && !markers.isEmpty
+        /// 统一新鲜度：complete + markers 非空 + 未超 dpTTL 才新鲜。
+        /// 空条目永不新鲜（上次没拉到不许挡重拉，气泡/热评会整章
+        /// 消失）；非空子集/过期条目同样不新鲜，但种子照常上屏、
+        /// 后台重拉整章 markers 补齐（权威结果走 saveDPAuthoritative）。
+        func freshness(now: Date = Date()) -> CacheFreshness {
+            ReaderCache.freshness(kind: .dp, savedAt: savedAt,
+                                  hasContent: !markers.isEmpty,
+                                  isComplete: complete, now: now)
+        }
+        func isFresh(now: Date = Date()) -> Bool { freshness(now: now).isFresh }
+        /// 过期/不完整但非空：可同帧上屏且必须后台刷新。
+        var isUsableAsSeed: Bool { !markers.isEmpty || !cards.isEmpty }
+        func needsRefresh(now: Date = Date()) -> Bool {
+            freshness(now: now).needsRefresh
         }
     }
 
     /// 热评/讨论缓存条目。complete=false 表示有段失败/html-only/不支持，
-    /// 只能作部分结果展示，不能冒充精确 Top-3；阶段 A 后完整非空条目
-    /// 展示永不过期，部分结果仍 isFresh=false，促使调用方后台补齐
-    /// （补齐结果与旧包只增不减合并，不会把已展示的卡弄消失）。
+    /// 只能作部分结果展示，不能冒充精确 Top-3；完整非空条目超
+    /// discussionsTTL 后 isFresh=false（种子照常上屏、后台权威刷新，
+    /// 评论删除靠替换反映），部分结果同样 isFresh=false 后台补齐。
     struct DiscussionsCacheEntry {
         let discussions: [ParagraphDiscussion]
         let savedAt: TimeInterval
@@ -212,11 +338,20 @@ enum ReaderCache {
         let markerFingerprint: String
         let complete: Bool
         let failedParagraphs: [Int]
-        /// 只认 complete（实际覆盖判定见 validatedDiscussionsEntry）
-        /// 且无失败段、非空；空或部分结果为 false 只作种子，
+        /// 统一新鲜度：complete（实际覆盖判定见
+        /// validatedDiscussionsEntry）+ 无失败段 + 非空 + 未超
+        /// discussionsTTL 才新鲜；空/部分/过期均为 false 只作种子，
         /// 调用方后台补拉，补拉失败/返回空不覆盖本条目。
-        func isFresh(now: Date = Date()) -> Bool {
-            complete && failedParagraphs.isEmpty && !discussions.isEmpty
+        func freshness(now: Date = Date()) -> CacheFreshness {
+            ReaderCache.freshness(
+                kind: .discussions, savedAt: savedAt,
+                hasContent: !discussions.isEmpty,
+                isComplete: complete && failedParagraphs.isEmpty, now: now)
+        }
+        func isFresh(now: Date = Date()) -> Bool { freshness(now: now).isFresh }
+        var isUsableAsSeed: Bool { !discussions.isEmpty }
+        func needsRefresh(now: Date = Date()) -> Bool {
+            freshness(now: now).needsRefresh
         }
     }
 
@@ -331,6 +466,34 @@ enum ReaderCache {
                 && discussionsSavedAt != nil && discussionsComplete
                 && failedParagraphs.isEmpty
         }
+
+        // 章包各部分新鲜度（集成者同帧上屏后据此排后台刷新）：
+        // complete 只管「齐不齐」，freshness 管「旧不旧」，两者分开判。
+        // 真无评论的章 complete 永假、needsRefresh 永真，属既有口径：
+        // 调用方靠三态 settled 停拉，不要只看这里无限重试。
+        func chapterFreshness(now: Date = Date()) -> CacheFreshness {
+            ReaderCache.freshness(kind: .chapter, savedAt: chapterSavedAt,
+                                  hasContent: text?.isEmpty == false, now: now)
+        }
+        func dpFreshness(now: Date = Date()) -> CacheFreshness {
+            ReaderCache.freshness(kind: .dp, savedAt: dpSavedAt,
+                                  hasContent: !(markers ?? []).isEmpty,
+                                  isComplete: dpComplete == true, now: now)
+        }
+        func discussionsFreshness(now: Date = Date()) -> CacheFreshness {
+            ReaderCache.freshness(
+                kind: .discussions, savedAt: discussionsSavedAt,
+                hasContent: !(discussions ?? []).isEmpty,
+                isComplete: discussionsComplete && failedParagraphs.isEmpty,
+                now: now)
+        }
+        /// 整包新鲜：齐全且正文/段评/热评都未过期，才可跳过后台刷新。
+        func isFresh(now: Date = Date()) -> Bool {
+            complete && chapterFreshness(now: now).isFresh
+                && dpFreshness(now: now).isFresh
+                && discussionsFreshness(now: now).isFresh
+        }
+        func needsRefresh(now: Date = Date()) -> Bool { !isFresh(now: now) }
     }
 
     private static var packRoot: URL {
@@ -544,13 +707,15 @@ enum ReaderCache {
         pack.identity = nil
     }
 
-    // MARK: - 阶段 A 合并规则（只增不减）
+    // MARK: - 阶段 A 合并规则（种子合并只增不减 / 权威刷新整份替换）
     //
-    // 网络/后台刷新返回空或明显变少时不许把已有非空缓存冲掉：
-    // markers 按段取并集、条数取大（同段取 count 大的一份，url 随之）；
-    // cards 按 (段,图) 并集；discussions 按段并集、评论按 ID 去重合并。
-    // 代价：评论真被删/条数真变少时气泡会留旧值，直到切源或手动清
-    // 缓存——这是「卡不消失」优先于「条数实时」的明确取舍。
+    // 种子合并（mergeSeed）：网络/后台刷新返回空或明显变少时不许把
+    // 已有非空缓存冲掉：markers 按段取并集、条数取大（同段取 count
+    // 大的一份，url 随之）；cards 按 (段,图) 并集；discussions 按段
+    // 并集、评论按 ID 去重合并。这是「卡不消失」优先于「条数实时」。
+    // 权威刷新（authoritative，save*Authoritative）：调用方确认整份
+    // 拉取成功后整份替换，评论真被删/条数真变少/书源改文如实反映；
+    // 部分结果/失败绝不走权威（各入口完整性不达标自动降级种子合并）。
 
     private static func mergedMarkers(old: [DpMarker], new: [DpMarker]) -> [DpMarker] {
         var byParagraph: [Int: DpMarker] = [:]
@@ -581,6 +746,27 @@ enum ReaderCache {
         return ParagraphDiscussion.normalized(relabeled)
     }
 
+    /// 种子并集（供后台刷新先并后上屏）：旧种子与新结果只增不减，
+    /// 新结果变少/为空也不丢已展示的气泡。真删除不要用并集，
+    /// 整份成功后走 saveDPAuthoritative 整份替换。
+    static func mergedMarkersForSeed(old: [DpMarker],
+                                     new: [DpMarker]) -> [DpMarker] {
+        mergedMarkers(old: old, new: new)
+    }
+
+    /// 种子并集：cards 按 (段,图) 去重合并，旧卡不因新结果缺失而消失。
+    static func mergedCardsForSeed(old: [DpCard], new: [DpCard]) -> [DpCard] {
+        DpCard.normalized(old + new)
+    }
+
+    /// 种子并集：discussions 按段并集、评论按 ID 去重合并。
+    /// 真删除不要用并集，整章成功后走 saveDiscussionsAuthoritative。
+    static func mergedDiscussionsForSeed(
+        old: [ParagraphDiscussion],
+        new: [ParagraphDiscussion]) -> [ParagraphDiscussion] {
+        mergedDiscussions(old: old, new: new)
+    }
+
     /// PF-01：繁体等转换后文本单独的缓存 key，与简体原文严格隔离。
     /// convert 为空时 key 与原来完全一致，老缓存继续有效。
     private static func chapterParts(bookUrl: String, index: Int, convert: String) -> [String] {
@@ -589,13 +775,21 @@ enum ReaderCache {
             : [bookUrl, "chapter", String(index), convert]
     }
 
+    /// 正文种子写：非空整份替换（书源改文靠下一次成功拉取覆盖旧文），
+    /// 空写永不冲掉已有非空种子（失败/占位返回空时旧文照常上屏）。
+    /// 确认整章真被删空时走 saveChapterAuthoritative。
     static func saveChapter(bookUrl: String, index: Int, title: String, text: String, convert: String = "") {
+        if text.isEmpty,
+           let existing = loadChapter(bookUrl: bookUrl, index: index, convert: convert),
+           !existing.text.isEmpty {
+            return
+        }
+        let savedAt = Date().timeIntervalSince1970
         // 写穿内存：随后同章的读直接命中，不用等磁盘落盘。
         rememberKey(chapterKey(bookUrl: bookUrl, index: index, convert: convert), cost: text.utf8.count,
-                    object: ChapterBox(title: title, text: text))
+                    object: ChapterBox(title: title, text: text, savedAt: savedAt))
         // 阶段 C：同步更新章包（空正文不覆盖包内已有正文）。
         if !text.isEmpty {
-            let savedAt = Date().timeIntervalSince1970
             updatePack(bookUrl: bookUrl, index: index) { pack in
                 pack.title = title
                 pack.text = text
@@ -611,7 +805,7 @@ enum ReaderCache {
                 "bookUrl": bookUrl,
                 "title": title,
                 "text": text,
-                "savedAt": Date().timeIntervalSince1970,
+                "savedAt": savedAt,
             ]
             guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
             let oldSize = existed ? fileSize(at: target) : 0
@@ -621,6 +815,22 @@ enum ReaderCache {
             if !existed && convert.isEmpty { noteChapterCountChanged(bookUrl: bookUrl, by: 1) }
             AppCache.enforceLimitIfNeeded()
         }
+    }
+
+    /// 正文权威刷新：调用方确认整章拉取成功后调用。非空整份替换
+    /// （改文如实反映）；空表示确认真无正文，清掉该章正文种子
+    /// （各 convert 变体一并清、评论保留），下次进章重新拉取，
+    /// 不再拿旧文冒充。失败/超时/占位绝不走这里，走 saveChapter。
+    static func saveChapterAuthoritative(bookUrl: String, index: Int,
+                                         title: String, text: String,
+                                         convert: String = "") {
+        if text.isEmpty {
+            clearChapter(bookUrl: bookUrl, index: index)
+            DiagnosticsLog.shared.log(.load, "正文权威刷新为空 已清种子 章=\(index)")
+            return
+        }
+        saveChapter(bookUrl: bookUrl, index: index, title: title,
+                    text: text, convert: convert)
     }
 
     /// 手机本地进度快照：每次保存进度时，服务端一份、手机本地一份（带设备
@@ -652,13 +862,20 @@ enum ReaderCache {
     /// 但段评定位、图片地址仍需要原始内容，单独存一份避免被清洗后的缓存覆盖。
     /// key 与 payload 都带来源身份和版本；切源后旧 raw 不命中，
     /// 切线/换地址按别名表认领（见 loadRawChapter）。
+    /// raw 种子写：非空整份替换，空写不冲掉已有非空种子；
+    /// 确认真删空走 saveRawChapterAuthoritative。
     static func saveRawChapter(bookUrl: String, index: Int, raw: String, identity: String) {
+        if raw.isEmpty,
+           let existing = loadRawChapter(bookUrl: bookUrl, index: index, identity: identity),
+           !existing.isEmpty {
+            return
+        }
         registerIdentityAlias(identity)
         let savedAt = Date().timeIntervalSince1970
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)
         rememberKey(rawKey(bookUrl: bookUrl, index: index, identity: identity),
-                    cost: raw.utf8.count, object: StringBox(raw))
+                    cost: raw.utf8.count, object: StringBox(raw, savedAt: savedAt))
         ioQueue.async {
             guard generationStore.isCurrent(generation, scope: scope) else { return }
             ensureFolder()
@@ -675,6 +892,65 @@ enum ReaderCache {
         }
     }
 
+    /// raw 权威刷新：整章拉取成功后调用；空表示确认真无 raw，
+    /// 同书源各别名一并清（防别名认领复活），下次重新拉取。
+    static func saveRawChapterAuthoritative(bookUrl: String, index: Int,
+                                            raw: String, identity: String) {
+        guard raw.isEmpty else {
+            saveRawChapter(bookUrl: bookUrl, index: index, raw: raw, identity: identity)
+            return
+        }
+        let identities = [identity] + identityAliases(for: identity)
+        for alias in identities {
+            generationStore.bump(generationScope(bookUrl: bookUrl, identity: alias))
+            forgetKey(rawKey(bookUrl: bookUrl, index: index, identity: alias))
+        }
+        let targets = identities.map {
+            file([commentCacheVersion, $0, bookUrl, "raw", String(index)])
+        }
+        ioQueue.async {
+            var removedBytes: Int64 = 0
+            for target in targets {
+                removedBytes += fileSize(at: target)
+                try? FileManager.default.removeItem(at: target)
+            }
+            if removedBytes > 0 { AppCache.noteReaderBytesChanged(by: -removedBytes) }
+        }
+        DiagnosticsLog.shared.log(.load, "raw权威刷新为空 已清种子 章=\(index)")
+    }
+
+    /// raw 新鲜度：内存盒时间优先，其次严格/别名文件时间；
+    /// 过期 raw 仍可作种子（loadRawChapter 照常返回），只判刷新。
+    static func rawChapterFreshness(bookUrl: String, index: Int,
+                                    identity: String,
+                                    now: Date = Date()) -> CacheFreshness {
+        let key = rawKey(bookUrl: bookUrl, index: index, identity: identity)
+        if let box = memoryCache.object(forKey: key as NSString) as? StringBox,
+           !box.value.isEmpty {
+            return freshness(kind: .rawChapter,
+                             savedAt: box.savedAt > 0 ? box.savedAt : nil,
+                             hasContent: true, now: now)
+        }
+        for candidate in [identity] + identityAliases(for: identity) {
+            let aliasKey = rawKey(bookUrl: bookUrl, index: index, identity: candidate)
+            if let box = memoryCache.object(forKey: aliasKey as NSString) as? StringBox,
+               !box.value.isEmpty {
+                return freshness(kind: .rawChapter,
+                                 savedAt: box.savedAt > 0 ? box.savedAt : nil,
+                                 hasContent: true, now: now)
+            }
+            if let hit = readRawChapterFile(bookUrl: bookUrl, index: index,
+                                            storedIdentity: candidate),
+               !hit.raw.isEmpty {
+                return freshness(kind: .rawChapter,
+                                 savedAt: hit.savedAt > 0 ? hit.savedAt : nil,
+                                 hasContent: true, now: now)
+            }
+        }
+        return freshness(kind: .rawChapter, savedAt: nil,
+                         hasContent: false, now: now)
+    }
+
     static func loadRawChapter(bookUrl: String, index: Int, identity: String) -> String? {
         // 迁移写捕获读开始时的代次：读期间发生清理（bump）时迁移写
         // 失效，不在删除后复活旧 raw。
@@ -688,7 +964,8 @@ enum ReaderCache {
         if let hit = readRawChapterFile(bookUrl: bookUrl, index: index,
                                         storedIdentity: identity) {
             registerIdentityAlias(identity)
-            rememberKey(key, cost: hit.raw.utf8.count, object: StringBox(hit.raw))
+            rememberKey(key, cost: hit.raw.utf8.count,
+                        object: StringBox(hit.raw, savedAt: hit.savedAt))
             return hit.raw
         }
         // 别名认领：切线/换地址后严格 identity 未命中，按同书源旧
@@ -698,14 +975,17 @@ enum ReaderCache {
             let aliasKey = rawKey(bookUrl: bookUrl, index: index, identity: alias)
             let hit: (raw: String, savedAt: TimeInterval)?
             if let box = memoryCache.object(forKey: aliasKey as NSString) as? StringBox {
-                hit = (box.value, Date().timeIntervalSince1970)
+                // 别名认领不续期：保留原始 savedAt，过期照常判刷新，
+                // 不许切线一次就把旧 raw 洗成新鲜。
+                hit = (box.value, box.savedAt)
             } else {
                 hit = readRawChapterFile(bookUrl: bookUrl, index: index,
                                          storedIdentity: alias)
             }
             guard let hit else { continue }
             registerIdentityAlias(identity)
-            rememberKey(key, cost: hit.raw.utf8.count, object: StringBox(hit.raw))
+            rememberKey(key, cost: hit.raw.utf8.count,
+                        object: StringBox(hit.raw, savedAt: hit.savedAt))
             migrateRawChapterFile(bookUrl: bookUrl, index: index, raw: hit.raw,
                                   identity: identity, savedAt: hit.savedAt,
                                   generation: generation)
@@ -715,7 +995,8 @@ enum ReaderCache {
     }
 
     /// 按存储 identity 读 raw 文件并校验 payload（bookUrl/identity/
-    /// 版本/TTL）；过期删该 identity 的文件并返回 nil。
+    /// 版本）。过期不删、不丢：raw 是种子，过期只由
+    /// rawChapterFreshness 判后台刷新（零等待口径）。
     private static func readRawChapterFile(bookUrl: String, index: Int,
                                            storedIdentity: String)
         -> (raw: String, savedAt: TimeInterval)? {
@@ -727,11 +1008,6 @@ enum ReaderCache {
               object["version"] as? String == commentCacheVersion,
               let raw = object["raw"] as? String else { return nil }
         let savedAt = object["savedAt"] as? TimeInterval ?? 0
-        guard savedAt > 0, Date().timeIntervalSince1970 - savedAt < rawChapterTTL else {
-            forgetKey(rawKey(bookUrl: bookUrl, index: index, identity: storedIdentity))
-            ioQueue.async { try? FileManager.default.removeItem(at: target) }
-            return nil
-        }
         return (raw, savedAt)
     }
 
@@ -767,7 +1043,9 @@ enum ReaderCache {
         if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
            pack.convert == convert, let text = pack.text, !text.isEmpty {
             let title = pack.title ?? ""
-            rememberKey(key, cost: text.utf8.count, object: ChapterBox(title: title, text: text))
+            rememberKey(key, cost: text.utf8.count,
+                        object: ChapterBox(title: title, text: text,
+                                           savedAt: pack.chapterSavedAt ?? 0))
             return (title, text)
         }
         let target = file(chapterParts(bookUrl: bookUrl, index: index, convert: convert))
@@ -778,9 +1056,11 @@ enum ReaderCache {
         // 由开读后的后台静默刷新负责更新（见 refreshChapterTextSilentlyIfStale），
         // 绝不为等新文而挡住开读。
         let title = object["title"] as? String ?? ""
-        rememberKey(key, cost: text.utf8.count, object: ChapterBox(title: title, text: text))
-        // 旧格式兼容迁移：读到旧文件顺手写包，下次走包路径。
         let savedAt = object["savedAt"] as? TimeInterval
+        rememberKey(key, cost: text.utf8.count,
+                    object: ChapterBox(title: title, text: text,
+                                       savedAt: savedAt ?? 0))
+        // 旧格式兼容迁移：读到旧文件顺手写包，下次走包路径。
         updatePack(bookUrl: bookUrl, index: index, seedFromDisk: false) { pack in
             // 包内已有更新的同变体正文时不回退（并发 saveChapter 刚写过）。
             if pack.convert == convert, let existing = pack.text, !existing.isEmpty,
@@ -796,8 +1076,15 @@ enum ReaderCache {
     }
 
     /// 章节缓存的写入时间（秒）：用于判断盘上正文是否过期、要不要后台静默刷新。
-    /// 读不到时间戳时返回 nil（视为不旧，不触发刷新）。
+    /// 读不到时间戳时返回 nil；新鲜度判定请走 chapterFreshness
+    /// （无时间戳按过期种子处理、后台刷新，不再视为不旧）。
     static func chapterCacheSavedAt(bookUrl: String, index: Int, convert: String = "") -> TimeInterval? {
+        // 内存盒优先：刚 saveChapter 还没落盘时时间也准。
+        let key = chapterKey(bookUrl: bookUrl, index: index, convert: convert)
+        if let box = memoryCache.object(forKey: key as NSString) as? ChapterBox,
+           !box.text.isEmpty, box.savedAt > 0 {
+            return box.savedAt
+        }
         // 阶段 C：包内正文时间优先（与 loadChapter 命中口径一致）。
         if let pack = loadChapterPack(bookUrl: bookUrl, index: index),
            pack.convert == convert, pack.text?.isEmpty == false,
@@ -814,35 +1101,85 @@ enum ReaderCache {
         return nil
     }
 
-    /// 段评落缓存。阶段 A 合并规则：空永不覆盖非空——已有非空缓存时
+    /// 正文新鲜度：有种子先上屏，needsRefresh 时后台静默刷新整份替换，
+    /// 绝不为等新文挡开读。无种子 state=.missing 走前台拉取。
+    static func chapterFreshness(bookUrl: String, index: Int,
+                                 convert: String = "",
+                                 now: Date = Date()) -> CacheFreshness {
+        let hasContent = loadChapter(bookUrl: bookUrl, index: index,
+                                     convert: convert)?.text.isEmpty == false
+        return freshness(
+            kind: .chapter,
+            savedAt: hasContent
+                ? chapterCacheSavedAt(bookUrl: bookUrl, index: index, convert: convert)
+                : nil,
+            hasContent: hasContent, now: now)
+    }
+
+    /// 段评种子落缓存（mergeSeed）：空永不覆盖非空——已有非空缓存时
     /// 空写入直接丢弃（不写盘、不更新内存、不动章包）；非空写入与旧
     /// 按段取并集、条数取大（见 mergedMarkers），刷新返回变少也不丢卡。
     /// 从未有过非空的章照旧写空条目（空永不新鲜、每次进章重拉）。
-    /// complete 只在本次 markers 非空（整章一次拉齐）时置 true；
-    /// 与旧条目并集合并后覆盖只增不减。调用方传入的必须是整章
-    /// markers 结果，不许传子集冒充整章。
+    /// 整章拉齐且要反映删除时走 saveDPAuthoritative 整份替换。
     /// key/payload 带来源身份与算法版本，本地/后端/切源后互不串味。
     static func saveDP(bookUrl: String, index: Int, markers rawMarkers: [DpMarker],
                        cards rawCards: [DpCard], identity: String) {
+        saveDPInternal(bookUrl: bookUrl, index: index, markers: rawMarkers,
+                       cards: rawCards, identity: identity, mode: .mergeSeed)
+    }
+
+    /// 段评权威刷新：调用方确认整章 markers 一次拉齐成功后调用，
+    /// 整份替换种子——段评被删、条数变少、整章变空都如实反映，
+    /// 不再靠并集把旧气泡留住。complete=false（子集/部分失败）
+    /// 自动降级种子合并，部分结果永不删种子。刷新后应紧接着
+    /// 权威刷新热评（saveDiscussionsAuthoritative），否则旧热评
+    /// 种子还会留到下一次热评刷新。
+    static func saveDPAuthoritative(bookUrl: String, index: Int,
+                                    markers rawMarkers: [DpMarker],
+                                    cards rawCards: [DpCard],
+                                    identity: String, complete: Bool = true) {
+        saveDPInternal(bookUrl: bookUrl, index: index, markers: rawMarkers,
+                       cards: rawCards, identity: identity,
+                       mode: complete ? .authoritative : .mergeSeed)
+    }
+
+    private static func saveDPInternal(bookUrl: String, index: Int,
+                                       markers rawMarkers: [DpMarker],
+                                       cards rawCards: [DpCard],
+                                       identity: String, mode: CacheWriteMode) {
         registerIdentityAlias(identity)
         let newMarkers = DpMarker.normalized(rawMarkers)
         let newCards = DpCard.normalized(rawCards)
         let existing = loadDP(bookUrl: bookUrl, index: index, identity: identity)
-        if newMarkers.isEmpty && newCards.isEmpty, let existing, !existing.isEmpty {
+        if mode == .mergeSeed, newMarkers.isEmpty && newCards.isEmpty,
+           let existing, !existing.isEmpty {
             return
         }
-        let markers = existing.map { mergedMarkers(old: $0.markers, new: newMarkers) } ?? newMarkers
-        let cards = existing.map { DpCard.normalized($0.cards + newCards) } ?? newCards
+        // 权威整份替换（可变少/变空）；种子合并只增不减。
+        let markers = mode == .authoritative
+            ? newMarkers
+            : existing.map { mergedMarkers(old: $0.markers, new: newMarkers) } ?? newMarkers
+        let cards = mode == .authoritative
+            ? newCards
+            : existing.map { DpCard.normalized($0.cards + newCards) } ?? newCards
+        if mode == .authoritative {
+            DiagnosticsLog.shared.log(
+                .dp, "段评权威替换 章=\(index) 段 \(existing?.markers.count ?? 0)->\(markers.count)")
+        }
         let savedAt = Date().timeIntervalSince1970
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)
-        // 本次整章 markers 非空才新置 complete；本次只有卡片/空
-        // markers 时保留旧 complete，不降级已拉齐的整章标记。
+        // 种子合并：本次整章 markers 非空才新置 complete；本次只有
+        // 卡片/空 markers 时保留旧 complete，不降级已拉齐的标记。
+        // 权威替换：complete 只认本次整份结果（变空也算拉齐，
+        // 只是空条目 isFresh 仍为 false、防误挡重拉）。
         let entry = DPCacheEntry(
             markers: markers, cards: cards, savedAt: savedAt,
             identity: identity,
-            complete: !markers.isEmpty
-                && (!newMarkers.isEmpty || existing?.complete == true))
+            complete: mode == .authoritative
+                ? true
+                : !markers.isEmpty
+                    && (!newMarkers.isEmpty || existing?.complete == true))
         rememberKey(dpKey(bookUrl: bookUrl, index: index, identity: identity),
                     cost: markers.count * 64 + cards.count * 256,
                     object: DPBox(entry))
@@ -1410,33 +1747,75 @@ enum ReaderCache {
             complete: complete, failedParagraphs: entry.failedParagraphs)
     }
 
-    /// 热评/本章说内容落本机缓存。partial 结果也保存以便先展示，
+    /// 热评/本章说种子落缓存（mergeSeed）。partial 结果也保存以便先展示，
     /// 但 complete=false 且 isFresh 为 false，下次进章后台补齐。
     /// 阶段 A 合并规则：空永不覆盖非空（已有非空时空写入直接丢弃，
     /// 不写盘不更新内存不动章包）；非空与旧按段并集、评论去重合并，
     /// 批量失败/部分失败返回变少也不丢已展示的卡。
     /// complete 以本次覆盖为准：旧条目同指纹 complete 不再 OR 回
     /// true、更不清 failed——本次没拉到的段即使旧卡还在，也保留
-    /// 失败段继续补拉刷新，不停在旧结果上定稿。
+    /// 失败段继续补拉刷新，不停在旧结果上定稿。整章拉齐且要反映
+    /// 删除时走 saveDiscussionsAuthoritative 整份替换。
     static func saveDiscussions(bookUrl: String, index: Int,
                                 discussions rawDiscussions: [ParagraphDiscussion],
                                 identity: String, markerFingerprint: String,
                                 complete: Bool, failedParagraphs: [Int] = []) {
+        saveDiscussionsInternal(
+            bookUrl: bookUrl, index: index, discussions: rawDiscussions,
+            identity: identity, markerFingerprint: markerFingerprint,
+            complete: complete, failedParagraphs: failedParagraphs,
+            mode: .mergeSeed)
+    }
+
+    /// 热评权威刷新：调用方确认整章热评拉齐成功（complete 且无
+    /// 失败段）后调用，整份替换种子——评论被删、热评换人、整章
+    /// 变空都如实反映。complete=false 或有失败段时自动降级种子
+    /// 合并，部分结果永不删已上屏的卡。
+    static func saveDiscussionsAuthoritative(
+        bookUrl: String, index: Int,
+        discussions rawDiscussions: [ParagraphDiscussion],
+        identity: String, markerFingerprint: String,
+        complete: Bool, failedParagraphs: [Int] = []) {
+        saveDiscussionsInternal(
+            bookUrl: bookUrl, index: index, discussions: rawDiscussions,
+            identity: identity, markerFingerprint: markerFingerprint,
+            complete: complete, failedParagraphs: failedParagraphs,
+            mode: complete && failedParagraphs.isEmpty
+                ? .authoritative : .mergeSeed)
+    }
+
+    private static func saveDiscussionsInternal(
+        bookUrl: String, index: Int,
+        discussions rawDiscussions: [ParagraphDiscussion],
+        identity: String, markerFingerprint: String,
+        complete: Bool, failedParagraphs: [Int], mode: CacheWriteMode) {
         registerIdentityAlias(identity)
         let newDiscussions = ParagraphDiscussion.normalized(rawDiscussions)
         let existing = loadDiscussions(bookUrl: bookUrl, index: index, identity: identity)
-        if newDiscussions.isEmpty, let existing, !existing.discussions.isEmpty {
+        if mode == .mergeSeed, newDiscussions.isEmpty,
+           let existing, !existing.discussions.isEmpty {
             return
         }
-        let discussions = existing.map {
-            mergedDiscussions(old: $0.discussions, new: newDiscussions)
-        } ?? newDiscussions
+        // 权威整份替换（可变少/变空，删除如实反映）；种子合并只增不减。
+        let discussions = mode == .authoritative
+            ? newDiscussions
+            : existing.map {
+                mergedDiscussions(old: $0.discussions, new: newDiscussions)
+            } ?? newDiscussions
+        if mode == .authoritative {
+            DiagnosticsLog.shared.log(
+                .hot, "热评权威替换 章=\(index) 段 \(existing?.discussions.count ?? 0)->\(discussions.count)")
+        }
         // 失败段 = 本次失败 ∪ 同指纹旧失败中本次未成功覆盖的段。
         // 本次失败不减旧覆盖（旧卡在也要重试刷新）；旧失败只被
         // 本次新覆盖的段消除，指纹变了旧失败作废、以本次为准。
         let newCovered = Set(newDiscussions.map { $0.marker.paragraph })
         let carriedFailed: [Int]
-        if let existing, existing.markerFingerprint == markerFingerprint {
+        if mode == .authoritative {
+            // 权威结果自带完整失败口径（入口已保证无失败段），
+            // 旧失败段不携带，删除/补齐都以本次为准。
+            carriedFailed = []
+        } else if let existing, existing.markerFingerprint == markerFingerprint {
             carriedFailed = existing.failedParagraphs.filter {
                 !newCovered.contains($0)
             }
@@ -1454,6 +1833,9 @@ enum ReaderCache {
             return (pack.markers ?? []).map(\.paragraph)
         }()
         let coveredAll = Set(discussions.map { $0.marker.paragraph })
+        // 权威替换的 complete 只认本次覆盖：包 markers 已知时仍要
+        // 全覆盖（防调用方拿子集冒充整章把后段卡删掉），覆盖不全
+        // 时条目降不完整继续补拉；但内容已整份替换，删除已反映。
         let mergedComplete = mergedFailed.isEmpty && !discussions.isEmpty
             && (packMarkers.isEmpty ? complete
                 : Set(packMarkers).isSubset(of: coveredAll))
@@ -1738,17 +2120,64 @@ enum ReaderCache {
             self.panelURLHash = panelURLHash
         }
 
+        /// 统一新鲜度：非空 + 未超 panelTTL 才新鲜（tab 不分档，
+        /// 各 tab 同寿；参数保留兼容旧调用）。过期面板仍可作种子
+        /// 先上屏，调用方后台刷新后整份替换（删除靠替换反映）。
+        func freshness(tab: String, now: Date = Date()) -> CacheFreshness {
+            ReaderCache.freshness(kind: .panel, savedAt: savedAt,
+                                  hasContent: !comments.isEmpty, now: now)
+        }
         func isFresh(tab: String, now: Date = Date()) -> Bool {
-            // 1.9.155：面板缓存永久有效，非空恒新鲜；只由主人清除
-            // 该本小说缓存或在存储页清除全部缓存时消失。
-            !comments.isEmpty
+            freshness(tab: tab, now: now).isFresh
+        }
+        var isUsableAsSeed: Bool { !comments.isEmpty }
+        func needsRefresh(tab: String, now: Date = Date()) -> Bool {
+            freshness(tab: tab, now: now).needsRefresh
         }
     }
 
+    /// 面板种子写：非空整份替换首屏（顺序/total 以本次为准，
+    /// 并集会把已删评论留住且打乱排序，面板不做并集）；
+    /// 空写不冲掉已有非空种子（解析失败返回空时旧面板照常上屏）。
     static func saveDpPanel(bookUrl: String, index: Int, paragraph: Int,
                             tab: String, sort: String, comments: [DpComment],
                             total: Int, counts: DpCounts, hasMore: Bool,
                             identity: String, panelURL: String? = nil) {
+        saveDpPanelInternal(bookUrl: bookUrl, index: index, paragraph: paragraph,
+                            tab: tab, sort: sort, comments: comments,
+                            total: total, counts: counts, hasMore: hasMore,
+                            identity: identity, panelURL: panelURL,
+                            mode: .mergeSeed)
+    }
+
+    /// 面板权威刷新：确认该段面板拉取成功后调用，整份替换，
+    /// 评论删除/变空如实反映（空也覆盖种子）。失败/解析不出
+    /// 绝不走这里，走 saveDpPanel 或直接不写。
+    static func saveDpPanelAuthoritative(
+        bookUrl: String, index: Int, paragraph: Int,
+        tab: String, sort: String, comments: [DpComment],
+        total: Int, counts: DpCounts, hasMore: Bool,
+        identity: String, panelURL: String? = nil) {
+        saveDpPanelInternal(bookUrl: bookUrl, index: index, paragraph: paragraph,
+                            tab: tab, sort: sort, comments: comments,
+                            total: total, counts: counts, hasMore: hasMore,
+                            identity: identity, panelURL: panelURL,
+                            mode: .authoritative)
+    }
+
+    private static func saveDpPanelInternal(
+        bookUrl: String, index: Int, paragraph: Int,
+        tab: String, sort: String, comments: [DpComment],
+        total: Int, counts: DpCounts, hasMore: Bool,
+        identity: String, panelURL: String?, mode: CacheWriteMode) {
+        if mode == .mergeSeed, comments.isEmpty,
+           let existing = loadDpPanel(bookUrl: bookUrl, index: index,
+                                      paragraph: paragraph, tab: tab,
+                                      sort: sort, identity: identity,
+                                      panelURL: panelURL),
+           !existing.comments.isEmpty {
+            return
+        }
         registerIdentityAlias(identity)
         let normalizedComments = DpComment.normalized(comments)
         let normalizedCounts = counts.normalized
@@ -2041,15 +2470,42 @@ enum ReaderCache {
         if size > 0 { AppCache.noteReaderBytesChanged(by: -size) }
     }
 
-    /// 目录缓存文件的最后修改时间（用于目录 TTL：过期强制拉新）。
+    /// 目录缓存的最后写入时间（内存盒优先，其次文件修改时间；
+    /// 用于目录 TTL 判定，过期目录仍可作种子上屏定位）。
     static func tocModifiedAt(bookUrl: String) -> Date? {
+        if let box = memoryCache.object(
+            forKey: tocKey(bookUrl: bookUrl) as NSString) as? TOCBox,
+           box.savedAt > 0 {
+            return Date(timeIntervalSince1970: box.savedAt)
+        }
         let target = file([bookUrl, "toc"])
         return (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date
     }
 
+    /// 目录新鲜度（tocTTL 1 天）：过期目录先上屏定位、后台对新目录，
+    /// 采纳规则（前缀/差异/重定位）仍由调用方把关，这里只判新旧。
+    static func tocFreshness(bookUrl: String,
+                             now: Date = Date()) -> CacheFreshness {
+        let hasContent = loadTOC(bookUrl: bookUrl)?.isEmpty == false
+        return freshness(
+            kind: .toc,
+            savedAt: hasContent
+                ? tocModifiedAt(bookUrl: bookUrl)?.timeIntervalSince1970
+                : nil,
+            hasContent: hasContent, now: now)
+    }
+
+    /// 目录种子写：非空整份替换，空写不冲掉已有非空目录种子；
+    /// 确认目录真变空走 saveTOCAuthoritative。
     static func saveTOC(bookUrl: String, chapters: [Chapter]) {
+        if chapters.isEmpty,
+           let existing = loadTOC(bookUrl: bookUrl), !existing.isEmpty {
+            return
+        }
         rememberKey(tocKey(bookUrl: bookUrl),
-                    cost: chapters.count * 128, object: TOCBox(chapters))
+                    cost: chapters.count * 128,
+                    object: TOCBox(chapters,
+                                   savedAt: Date().timeIntervalSince1970))
         ioQueue.async {
             ensureFolder()
             let list = chapters.map { chapter -> [String: Any] in
@@ -2069,6 +2525,18 @@ enum ReaderCache {
         }
     }
 
+    /// 目录权威刷新：确认目录拉取成功后调用，整份替换；
+    /// 空表示确认真无目录，清掉种子下次重新拉取。
+    static func saveTOCAuthoritative(bookUrl: String, chapters: [Chapter]) {
+        guard !chapters.isEmpty else {
+            clearTOC(bookUrl: bookUrl)
+            DiagnosticsLog.shared.log(.load, "目录权威刷新为空 已清种子")
+            return
+        }
+        saveTOC(bookUrl: bookUrl, chapters: chapters)
+    }
+
+    /// 读目录种子：过期照常返回（先上屏定位），新旧走 tocFreshness。
     static func loadTOC(bookUrl: String) -> [Chapter]? {
         let key = tocKey(bookUrl: bookUrl)
         if let box = memoryCache.object(forKey: key as NSString) as? TOCBox {
@@ -2077,7 +2545,11 @@ enum ReaderCache {
         let target = file([bookUrl, "toc"])
         guard let data = try? Data(contentsOf: target) else { return nil }
         guard let list = try? JSONDecoder().decode([Chapter].self, from: data) else { return nil }
-        rememberKey(key, cost: list.count * 128, object: TOCBox(list))
+        let modified = (try? FileManager.default.attributesOfItem(
+            atPath: target.path))?[.modificationDate] as? Date
+        rememberKey(key, cost: list.count * 128,
+                    object: TOCBox(list,
+                                   savedAt: modified?.timeIntervalSince1970 ?? 0))
         return list
     }
 
