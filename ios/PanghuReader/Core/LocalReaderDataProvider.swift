@@ -357,9 +357,16 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             return DpPanelResult(limit: limit, unavailableReason: "unsupported")
         }
         // 本地书源书的段评只走面板 HTML 解析，绝不调后端 reader3。
+        // 热评首条（limit=1/offset=0/tab=all/sort=hot）是整章补齐
+        // 路径，只走一层 HTML 直拉短 deadline（2.5 秒封顶、无 WK
+        // 慢兜底），失败记 htmlOnly 供上层快速重试整章补齐；
+        // 用户点开面板才走直拉+WK 两层（4+5 秒封顶）。
+        let isHotFirst = limit == 1 && offset == 0
+            && tab == "all" && sort == "hot" && !forceRefresh
         if let parsed = await localPanelComments(
             index: index, paragraph: paragraph, url: url,
-            forceRefresh: forceRefresh, priority: priority
+            forceRefresh: forceRefresh, priority: priority,
+            directTimeout: isHotFirst ? 2.5 : 4, allowWK: !isHotFirst
         ) {
             let filtered = applyPanelView(parsed.comments, tab: tab, sort: sort)
             let safeOffset = max(0, offset)
@@ -416,9 +423,13 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     /// HTML（带 k 的签名地址，1.9.135；不再受 2 个 WKWebView worker 限制）
     /// → 后台解析；直拉拿不到/解析不出 __QD_BOOT__ 时回退 WKWebView 池
     /// （需要 JS 渲染的面板仍能出）。刷新失败时可用过期缓存兜底并标记 stale。
+    /// directTimeout：HTML 直拉单段 deadline；allowWK=false 时
+    /// 直拉失败直接返回（热评补齐单层口径），不叠 WK 慢兜底。
     private func localPanelComments(index: Int, paragraph: Int, url: String,
                                     forceRefresh: Bool,
-                                    priority: CommentFetchPriority) async -> LocalDpPanelParser.ParsedPanel? {
+                                    priority: CommentFetchPriority,
+                                    directTimeout: TimeInterval = 4,
+                                    allowWK: Bool = true) async -> LocalDpPanelParser.ParsedPanel? {
         let identity = commentCacheIdentity
         let cached = await ReaderCache.loadDpPanelAsync(
             bookUrl: book.bookUrl, index: index, paragraph: paragraph,
@@ -444,15 +455,17 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         let signedURL = signedPanelPageURL(from: url) ?? pageURL
         var parsed: LocalDpPanelParser.ParsedPanel?
         if !Task.isCancelled,
-           let directHTML = await DpWebPrefetcher.fetchHTMLDirectly(url: signedURL, cacheTTL: forceRefresh ? 0 : nil) {
+           let directHTML = await DpWebPrefetcher.fetchHTMLDirectly(
+               url: signedURL, timeout: directTimeout,
+               cacheTTL: forceRefresh ? 0 : nil) {
             parsed = await parse(directHTML)
         }
-        if parsed == nil, !Task.isCancelled {
-            // 直拉失败或 HTML 里没有 __QD_BOOT__：回退 WKWebView（带 JS 渲染）。
-            // 回退只传无 k 的原地址——带 k 的地址绝不进 DpWebPrefetcher
-            // 的请求表/负缓存（那两处以 URL 字符串作 key）。
+        if parsed == nil, allowWK, !Task.isCancelled {
+            // 直拉失败或 HTML 里没有 __QD_BOOT__：回退 WKWebView（带 JS 渲染），
+            // 5 秒封顶。回退只传无 k 的原地址——带 k 的地址绝不进
+            // DpWebPrefetcher 的请求表/负缓存（那两处以 URL 字符串作 key）。
             if let html = await DpWebPrefetcher.shared.fetchHTML(
-                for: pageURL, timeout: 20, priority: priority, forceRefresh: forceRefresh
+                for: pageURL, timeout: 5, priority: priority, forceRefresh: forceRefresh
             ) {
                 parsed = await parse(html)
             }
