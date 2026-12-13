@@ -120,8 +120,14 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         // 避免第一章永远显示“请先登录书源密钥”，而第二章正常。
         if ReaderKeyPrompt.isPrompt(raw) {
             ReaderCache.clearChapter(bookUrl: book.bookUrl, index: index, identity: commentCacheIdentity)
-            // 密钥占位：重置全部 lane（各组 JS 里的登录/密钥状态一并作废），
-            // 再按原 lane 重取 runtime 重试当前章，逻辑与原来一致。
+            // 密钥占位=密钥失效信号（目标10）：先标记失效并尝试从后端
+            // 重拉轮换后的新钥（本地模式拉不到则跳过，靠用户手填），
+            // 重拉到新钥时 Store 已重置运行时；没拉到再按原口径重置
+            // 全部 lane 后重试当前章。
+            if let source = localSource {
+                OfflineSourceVars.markKeyInvalid(sourceURL: source.bookSourceUrl)
+                _ = await store.refreshSourceKey(sourceURL: source.bookSourceUrl)
+            }
             store.resetRuntime(localBook.sourceID)
             try? await Task.sleep(nanoseconds: 500_000_000)
             runtime = try await store.runtime(forBook: localBook, lane: lane)
@@ -425,6 +431,34 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     /// （需要 JS 渲染的面板仍能出）。刷新失败时可用过期缓存兜底并标记 stale。
     /// directTimeout：HTML 直拉单段 deadline；allowWK=false 时
     /// 直拉失败直接返回（热评补齐单层口径），不叠 WK 慢兜底。
+    /// 过期面板种子后台权威刷新登记（同段同身份单飞）：
+    /// 种子先上屏，刷新走限流 lease 后台现拉并
+    /// saveDpPanelAuthoritative 整份替换，删除如实反映。
+    private var panelSeedRefreshTasks: [String: Task<Void, Never>] = [:]
+    private func schedulePanelSeedRefresh(
+        index: Int, paragraph: Int, url: String,
+        priority: CommentFetchPriority, allowWK: Bool
+    ) {
+        let identity = commentCacheIdentity
+        let bookUrl = book.bookUrl
+        let key = "\(identity)|\(bookUrl)|\(index)|\(paragraph)|\(url)"
+        guard panelSeedRefreshTasks[key] == nil else { return }
+        panelSeedRefreshTasks[key] = Task {
+            defer { panelSeedRefreshTasks[key] = nil }
+            guard book.bookUrl == bookUrl,
+                  commentCacheIdentity == identity,
+                  let lease = await CommentRequestLimiter.shared
+                    .acquireLease(priority: priority) else { return }
+            if !lease.isCancelled {
+                _ = await localPanelComments(
+                    index: index, paragraph: paragraph, url: url,
+                    forceRefresh: true, priority: priority,
+                    directTimeout: 4, allowWK: allowWK)
+            }
+            lease.release()
+        }
+    }
+
     private func localPanelComments(index: Int, paragraph: Int, url: String,
                                     forceRefresh: Bool,
                                     priority: CommentFetchPriority,
@@ -442,6 +476,13 @@ final class LocalReaderDataProvider: ReaderDataProvider {
                 counts: DpCounts(all: cached.all, img: cached.img, audio: cached.audio).normalized
             )
         }
+        if let cached, !forceRefresh, cached.isUsableAsSeed {
+            // 过期种子同帧上屏，后台权威刷新，不前台等网络。
+            schedulePanelSeedRefresh(
+                index: index, paragraph: paragraph, url: url,
+                priority: priority, allowWK: allowWK)
+            return stalePanel(cached)
+        }
         guard !Task.isCancelled,
               let pageURL = dpPageURL(panelURL: url, theme: "light", background: "") else {
             return stalePanel(cached)
@@ -451,6 +492,12 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             await Task.detached(priority: .utility) {
                 LocalDpPanelParser.parse(html: html, baseURL: pageURL)
             }.value
+        }
+        // 面板直拉带 k 签名：密钥为空/过期/失效先重拉再拼地址（目标10），
+        // 拉不到按旧钥继续，不阻塞面板。
+        if let source = localSource, source.requiresKey,
+           OfflineSourceVars.keyNeedsRefresh(sourceURL: source.bookSourceUrl) {
+            _ = await store.refreshSourceKey(sourceURL: source.bookSourceUrl)
         }
         let signedURL = signedPanelPageURL(from: url) ?? pageURL
         var parsed: LocalDpPanelParser.ParsedPanel?
@@ -471,7 +518,8 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             }
         }
         guard !Task.isCancelled, let parsed else { return stalePanel(cached) }
-        ReaderCache.saveDpPanel(
+        // 整份解析成功才权威写（空也覆盖，删除如实反映）。
+        ReaderCache.saveDpPanelAuthoritative(
             bookUrl: book.bookUrl, index: index, paragraph: paragraph,
             tab: "raw", sort: "default",
             comments: parsed.comments, total: parsed.total, counts: parsed.counts,
