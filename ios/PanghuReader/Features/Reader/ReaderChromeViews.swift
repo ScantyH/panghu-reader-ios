@@ -715,32 +715,3 @@ struct ReaderBottomBar: View {
     }
 }
 
-/// 原 body 内翻页快照 Image 块。
-@MainActor
-struct ReaderTurnSnapshotView: View {
-    let image: UIImage
-    let width: CGFloat
-    let height: CGFloat
-    let offsetX: CGFloat
-    let rotation: Double
-    let anchorLeading: Bool
-    let opacity: Double
-
-    var body: some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFill()
-            // 1.9.106：快照就是按窗口截的，按视口尺寸放，分屏时不再超宽。
-            .frame(width: width, height: height)
-            .offset(x: offsetX)
-            .rotation3DEffect(
-                .degrees(rotation),
-                axis: (x: 0, y: 1, z: 0),
-                anchor: anchorLeading ? .leading : .trailing,
-                perspective: 0.8
-            )
-            .opacity(opacity)
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-    }
-}
