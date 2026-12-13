@@ -12,6 +12,9 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     private(set) var isReady = false
     /// 超时僵尸标记：置位后本 runtime 待隔离，Store 下次取时 dispose 重建，不再还池。
     private(set) var isPoisoned = false
+    /// 连续超时次数：成功调用清零，毒化时 +1（Store 熔断以池键记账为主，
+    /// 这里供诊断与单 runtime 判断）。
+    private(set) var consecutiveTimeouts = 0
     /// 在途调用数（含已超时、底层 JS 还没跑完的僵尸），供空闲回收避让。
     var isBusy: Bool { activeCalls > 0 }
 
@@ -27,6 +30,9 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     /// 组内串行闸：同一 lane 的调用排队串行，不同 lane 各有自己的闸、组间并行。
     private let gate = OfflineRuntimeSerialGate()
     private var activeCalls = 0
+    /// prepare 前的 Cookie 快照：导航完成后比对检测登录成功（目标10），
+    /// 不能在 didFinish 才拍（那时新 Cookie 已在 WK 里，比对必误报）。
+    private var loginCookieSnapshot: [String: String] = [:]
 
     private static let userAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -76,9 +82,15 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         }
         guard !isReady else { return }
         guard let webView else { throw LocalLibraryError.message("WebView 创建失败") }
+        loginCookieSnapshot = CookieSync.snapshot(for: URL(string: source.bookSourceUrl))
 
+        // 加载书源页面前先把原生登录 Cookie 灌回 WK 并等完成（目标7），
+        // 避免页面脚本先跑、Cookie 后到的竞速；重建 lane 同样走这里。
+        await withCheckedContinuation { continuation in
+            CookieSync.seed(into: webView) { continuation.resume() }
+        }
         let jquery = loadJQuery()
-        let shim = jquery + "\n" + Self.bridgeShim
+        let shim = jquery + "\n" + Self.bridgeShim + "\n" + OfflineScriptHostShim.js
         webView.configuration.userContentController.addUserScript(
             WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
@@ -158,8 +170,29 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     func markPoisoned() {
         guard !isPoisoned else { return }
         isPoisoned = true
+        consecutiveTimeouts += 1
         gate.invalidate()
         Diagnostics.shared.record("SOURCE", "书源 \(source.name) 运行时超时僵尸，已标记待隔离重建")
+    }
+
+    /// 成功完成一次调用：清连续超时并广播，Store 据此清该 lane 熔断。
+    private func noteCallSucceeded() {
+        consecutiveTimeouts = 0
+        NotificationCenter.default.post(
+            name: .phSourceRuntimeCallSucceeded, object: self)
+    }
+
+    /// 健康检查（目标7）：2 秒内 JS 能求值且运行时对象就绪才算活着；
+    /// 同步死循环挂死的 JS 求值永不返回，竞速超时即判僵尸。
+    func healthCheck() async -> Bool {
+        guard isReady, !isPoisoned, let webView else { return false }
+        let work = Task<Bool, Never> { @MainActor in
+            let value = try? await webView.evaluateJavaScript(
+                "window.__sourceRuntime ? 2 : 0")
+            return (value as? NSNumber)?.intValue == 2
+        }
+        let race = await OfflineRuntimeTimeout.race(seconds: 2, work: work)
+        return !race.timedOut && (race.value ?? false)
     }
 
     /// 取组内串行闸并刷新共享快照，返回闸 token；调用方必须 endSerial。
@@ -213,6 +246,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         if let error = outcome.error {
             throw LocalLibraryError.message(error)
         }
+        noteCallSucceeded()
         return outcome.value
     }
 
@@ -274,6 +308,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             if let error = outcome.error {
                 throw LocalLibraryError.message(error)
             }
+            noteCallSucceeded()
             return outcome.text ?? ""
         }
         throw LocalLibraryError.message("正文加载失败")
@@ -308,6 +343,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             markPoisoned()
             return nil
         }
+        if race.value != nil { noteCallSucceeded() }
         return race.value ?? nil
     }
 
@@ -347,7 +383,16 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     // MARK: - 导航
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        CookieSync.sync(from: webView)
+        // 先同步 Cookie 再检测：快照读的是原生存储，同步完成才比对得准。
+        let before = loginCookieSnapshot
+        CookieSync.sync(from: webView) { [weak self] in
+            guard let self else { return }
+            CookieSync.checkLoginSuccess(
+                sourceURL: self.source.bookSourceUrl, before: before,
+                url: URL(string: self.source.bookSourceUrl))
+            self.loginCookieSnapshot = CookieSync.snapshot(
+                for: URL(string: self.source.bookSourceUrl))
+        }
         finishNavigation(error: nil)
     }
 
@@ -392,20 +437,50 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     private func handleBridge(name: String, args: [Any]) async -> Any {
+        // 宿主解密面（目标8）：cay.crypto.*/cay.encoding.*/java.* 兼容名
+        // 先走 OfflineScriptCrypto，未命中再落到下面原有桥接。
+        if let crypto = OfflineScriptCrypto.handle(name: name, args: args) {
+            return crypto
+        }
         switch name {
         case "getVariable":
             // 读共享存储而非本 lane 快照：其它 lane 刚写的变量立刻可见。
+            // 非标量变量返回解析后的对象/数组（目标7），标量返回字符串。
             let key = String(describing: args.first ?? "")
+            if let json = OfflineSourceVars.jsonValue(source.bookSourceUrl, key) {
+                return json
+            }
             let value = OfflineSourceVars.value(source.bookSourceUrl, key)
             vars[key] = value
             return value
+        case "getVariableAll":
+            // source.getVariable() 无参：整表 JSON 字符串（孤岛口径）。
+            let all = OfflineSourceVars.allVariables(source.bookSourceUrl)
+            let data = try? JSONSerialization.data(withJSONObject: all)
+            return data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         case "setVariable":
             // 逐键合并落盘：只写这一键，不拿本 lane 快照整表覆盖其它 lane 的写入。
+            // 对象/数组/数字/布尔走 JSON 表，null 删键（目标7）。
             let key = String(describing: args.first ?? "")
-            let value = String(describing: args.dropFirst().first ?? "")
-            vars[key] = value
-            OfflineSourceVars.setValue(value, forKey: key, sourceURL: source.bookSourceUrl)
-            return value
+            let raw = args.dropFirst().first
+            if raw == nil || raw is NSNull {
+                vars.removeValue(forKey: key)
+                OfflineSourceVars.setValue(nil, forKey: key, sourceURL: source.bookSourceUrl)
+                return ""
+            }
+            if let value = raw as? String {
+                vars[key] = value
+                OfflineSourceVars.setValue(value, forKey: key, sourceURL: source.bookSourceUrl)
+                return value
+            }
+            OfflineSourceVars.setJSONValue(raw, forKey: key, sourceURL: source.bookSourceUrl)
+            return raw ?? ""
+        case "showToast", "showLongToast":
+            Diagnostics.shared.record("SOURCE", "书源提示：\(String(describing: args.first ?? ""))")
+            return ""
+        case "log":
+            Diagnostics.shared.record("SOURCE", "书源日志：\(args.map { String(describing: $0) }.joined(separator: " "))")
+            return "" 
         case "http":
             return await performHTTP(args)
         case "cookie.get", "cookie.getCookie":
@@ -417,17 +492,31 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         case "cookie.setcookie":
             setCookie(args)
             return ""
-        case "cookie.remove":
+        case "cookie.remove", "cookie.removeCookie":
+            let url = String(describing: args.first ?? "")
+            if let parsed = URL(string: url) {
+                CookieSync.removeCookies(for: parsed)
+            }
             return ""
         case "cache.get":
             let key = String(describing: args.first ?? "")
+            if let json = OfflineSourceVars.cacheJSONValue(source.bookSourceUrl, key) {
+                return json
+            }
             return cacheValue(key)
         case "cache.set":
-            // 逐键合并落盘，同 setVariable 口径。
+            // 逐键合并落盘，同 setVariable 口径；非标量走 JSON 表，null 删键。
             let key = String(describing: args.first ?? "")
-            let value = String(describing: args.dropFirst().first ?? "")
-            cache[key] = value
-            OfflineSourceVars.setCacheValue(value, forKey: key, sourceURL: source.bookSourceUrl)
+            let raw = args.dropFirst().first
+            if raw == nil || raw is NSNull {
+                cache.removeValue(forKey: key)
+                OfflineSourceVars.setCacheValue(nil, forKey: key, sourceURL: source.bookSourceUrl)
+            } else if let value = raw as? String {
+                cache[key] = value
+                OfflineSourceVars.setCacheValue(value, forKey: key, sourceURL: source.bookSourceUrl)
+            } else {
+                OfflineSourceVars.setCacheJSONValue(raw, forKey: key, sourceURL: source.bookSourceUrl)
+            }
             return ""
         case "cache.remove":
             let key = String(describing: args.first ?? "")
@@ -468,7 +557,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             return String(describing: args.first ?? "")
         case "utf8ToGbkUrlEncoded":
             return String(describing: args.first ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        case "log", "text", "showToast", "showLongToast", "addbook", "back", "voice",
+        case "text", "addbook", "back", "voice",
              "showsvg", "startBrowserDp", "startBrowserDpwithHtml",
              "startBrowserDpWithShouldOverrideUrlLoading", "searchbook",
              "getVerificationCode", "setHtml", "showvideoplay":
@@ -511,9 +600,17 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             UserDefaults.standard.set(lyric, forKey: "offline.lyric.\(book).\(index)")
             return true
         case "startBrowser", "startBrowserWithShouldOverrideUrlLoading":
+            // 登录成功检测（目标10）：调用前拍 Cookie 快照，返回后比对
+            // Cookie 变化/页面特征，命中广播并刷新各 lane 共享状态。
             let url = String(describing: args.first ?? "")
             let header = args.count > 2 ? String(describing: args[2]) : ""
-            return await fetchText(url: url, headersJSON: header) ?? ""
+            let target = URL(string: url) ?? URL(string: source.bookSourceUrl)
+            let before = CookieSync.snapshot(for: target)
+            let html = await fetchText(url: url, headersJSON: header) ?? ""
+            CookieSync.checkLoginSuccess(
+                sourceURL: source.bookSourceUrl, before: before,
+                url: target, html: html)
+            return html
         case "webviewajax":
             let url = String(describing: args.first ?? "")
             let body = args.count > 2 ? String(describing: args[2]) : ""
@@ -625,6 +722,9 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             let http = response as? HTTPURLResponse
+            if http?.statusCode == 401, source.requiresKey {
+                OfflineSourceVars.markKeyInvalid(sourceURL: source.bookSourceUrl)
+            }
             var headers: [String: [String]] = [:]
             http?.allHeaderFields.forEach { key, value in
                 headers[String(describing: key)] = [String(describing: value)]
@@ -672,17 +772,25 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     private func setCookie(_ args: [Any]) {
+        // cay.cookies.set 口径：写入 "a=b; c=d" 多对，按名值拆分；
+        // 双写原生+WK 存储，lane 重建不丢（目标7/10）。
         let rawURL = String(describing: args.first ?? "")
         let nameValue = String(describing: args.dropFirst().first ?? "")
-        let parts = nameValue.split(separator: "=", maxSplits: 1).map(String.init)
-        guard parts.count == 2, let url = URL(string: rawURL) else { return }
-        let cookie = HTTPCookie(properties: [
-            .originURL: url,
-            .name: parts[0],
-            .value: parts[1],
-            .path: "/",
-        ])
-        if let cookie { HTTPCookieStorage.shared.setCookie(cookie) }
+        guard let url = URL(string: rawURL) else { return }
+        for pair in nameValue.split(separator: ";") {
+            let parts = pair.split(separator: "=", maxSplits: 1).map {
+                String($0).trimmingCharacters(in: .whitespaces)
+            }
+            guard parts.count == 2, !parts[0].isEmpty else { continue }
+            if let cookie = HTTPCookie(properties: [
+                .originURL: url,
+                .name: parts[0],
+                .value: parts[1],
+                .path: "/",
+            ]) {
+                CookieSync.setCookieBoth(cookie)
+            }
+        }
     }
 
     private func htmlToText(_ html: String) -> String {
