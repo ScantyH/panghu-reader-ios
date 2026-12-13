@@ -1458,7 +1458,7 @@ enum ReaderCardBitmapRenderer {
     @MainActor
     private static func symbol(
         _ name: String, pointSize: CGFloat,
-        weight: UIFont.Weight, color: UIColor
+        weight: UIImage.SymbolWeight, color: UIColor
     ) -> UIImage? {
         let configuration = UIImage.SymbolConfiguration(
             pointSize: pointSize, weight: weight
