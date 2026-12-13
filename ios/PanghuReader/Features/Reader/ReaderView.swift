@@ -347,7 +347,7 @@ struct ReaderView: View {
     @State var deliveryState = ReaderDeliveryState()
     var wholeDeliveredChapter: Int {
         get { deliveryState.wholeChapter }
-        set { deliveryState.wholeChapter = newValue }
+        nonmutating set { deliveryState.wholeChapter = newValue }
     }
     /// 1.9.91 纯正文分页：页码/页数只由正文与排版参数决定，段评/热评/卡片图
     /// 不再进指纹——评论到了不再触发 .task 重跑与分页器重建，页码不再乱跳。
@@ -472,87 +472,87 @@ struct ReaderView: View {
     @State var commentState = ReaderCommentState()
     var discussionsLoadedChapter: Int {
         get { commentState.loadedChapter }
-        set { commentState.loadedChapter = newValue }
+        nonmutating set { commentState.loadedChapter = newValue }
     }
     var discussionsFetchedChapter: Int {
         get { commentState.fetchedChapter }
-        set { commentState.fetchedChapter = newValue }
+        nonmutating set { commentState.fetchedChapter = newValue }
     }
     var discussionsFetchingChapter: Int {
         get { commentState.fetchingChapter }
-        set { commentState.fetchingChapter = newValue }
+        nonmutating set { commentState.fetchingChapter = newValue }
     }
     var discussionsFetchFailedChapter: Int {
         get { commentState.fetchFailedChapter }
-        set { commentState.fetchFailedChapter = newValue }
+        nonmutating set { commentState.fetchFailedChapter = newValue }
     }
     var discussionsCompleteChapter: Int {
         get { commentState.completeChapter }
-        set { commentState.completeChapter = newValue }
+        nonmutating set { commentState.completeChapter = newValue }
     }
     var discussionsFailedParagraphs: [Int] {
         get { commentState.failedParagraphs }
-        set { commentState.failedParagraphs = newValue }
+        nonmutating set { commentState.failedParagraphs = newValue }
     }
     var discussionsMarkerFingerprint: String {
         get { commentState.markerFingerprint }
-        set { commentState.markerFingerprint = newValue }
+        nonmutating set { commentState.markerFingerprint = newValue }
     }
     var discussionsTask: Task<Void, Never>? {
         get { commentState.discussionsTask }
-        set { commentState.discussionsTask = newValue }
+        nonmutating set { commentState.discussionsTask = newValue }
     }
     var discussionsGeneration: Int {
         get { commentState.discussionsGeneration }
-        set { commentState.discussionsGeneration = newValue }
+        nonmutating set { commentState.discussionsGeneration = newValue }
     }
     var paragraphCommentsTask: Task<Void, Never>? {
         get { commentState.paragraphTask }
-        set { commentState.paragraphTask = newValue }
+        nonmutating set { commentState.paragraphTask = newValue }
     }
     var paragraphCommentsGeneration: Int {
         get { commentState.paragraphGeneration }
-        set { commentState.paragraphGeneration = newValue }
+        nonmutating set { commentState.paragraphGeneration = newValue }
     }
     var discussionsRetryTask: Task<Void, Never>? {
         get { commentState.retryTask }
-        set { commentState.retryTask = newValue }
+        nonmutating set { commentState.retryTask = newValue }
     }
     var discussionsRetryDoneKey: String {
         get { commentState.retryDoneKey }
-        set { commentState.retryDoneKey = newValue }
+        nonmutating set { commentState.retryDoneKey = newValue }
     }
     var discussionsRetryAttempt: Int {
         get { commentState.retryAttempt }
-        set { commentState.retryAttempt = newValue }
+        nonmutating set { commentState.retryAttempt = newValue }
     }
     var markersSettledChapters: Set<Int> {
         get { commentState.markersSettledChapters }
-        set { commentState.markersSettledChapters = newValue }
+        nonmutating set { commentState.markersSettledChapters = newValue }
     }
     var markersEmptyStreak: [Int: Int] {
         get { commentState.markersEmptyStreak }
-        set { commentState.markersEmptyStreak = newValue }
+        nonmutating set { commentState.markersEmptyStreak = newValue }
     }
     var markersEmptyLastAt: [Int: Date] {
         get { commentState.markersEmptyLastAt }
-        set { commentState.markersEmptyLastAt = newValue }
+        nonmutating set { commentState.markersEmptyLastAt = newValue }
     }
     var markersRevalidatedKeys: Set<String> {
         get { commentState.markersRevalidatedKeys }
-        set { commentState.markersRevalidatedKeys = newValue }
+        nonmutating set { commentState.markersRevalidatedKeys = newValue }
     }
     var markersRevalidateInFlightKeys: Set<String> {
         get { commentState.markersRevalidateInFlightKeys }
-        set { commentState.markersRevalidateInFlightKeys = newValue }
+        nonmutating set { commentState.markersRevalidateInFlightKeys = newValue }
     }
     var discussionsRevalidatedKeys: Set<String> {
         get { commentState.discussionsRevalidatedKeys }
-        set { commentState.discussionsRevalidatedKeys = newValue }
+        nonmutating set { commentState.discussionsRevalidatedKeys = newValue }
     }
     var sectionMaterialRetryAt: [Int: Date] {
         get { commentState.sectionRetryAt }
-        set { commentState.sectionRetryAt = newValue }
+        nonmutating set { commentState.sectionRetryAt = newValue }
     }
     /// 神评拉取进行中的章节：旧实现启动前就置 discussionsFetchedChapter，
     /// 它同时当“进行中”与“已成功”用，失败后本章内不再重试。拆开后，
