@@ -49,7 +49,7 @@ struct ReaderSection: Identifiable {
     var discussionsComplete: Bool = false
     var failedParagraphs: [Int] = []
     /// 作者说组材料随 section 驻留（与 bundle 同一份，不再只靠
-    /// ReaderView 按章字典暂存）；后端无接口恒空。
+    /// ReaderView bundle 单一真相）；后端无接口恒空。
     var authorNote: AuthorNote?
     var authorNoteComments: [DpComment] = []
     var state: ReaderSectionState = .loading
@@ -81,24 +81,6 @@ struct ReaderSection: Identifiable {
         authorNote = merged.authorNote
         authorNoteComments = merged.authorNoteComments
     }
-}
-
-/// 整章交付/预载默认值单一真相：ReaderView 与设置页共用，
-/// 不再各写一份（曾出现预载默认 2/5、严格交付默认开/关并存）。
-enum ReaderDeliveryDefaults {
-    /// 日常预载向后章数默认与封顶（另加上一章常驻）；
-    /// 手动「缓存后 20 章」显式传 count，不受封顶。
-    static let preloadCount = 2
-    static let preloadCountCap = 2
-    /// 读到本章该比例前备齐下一章整包；封顶 75%，
-    /// 存量 90% 一律按 75% 执行并在设置页回写。
-    static let preloadThreshold = 0.75
-    static let preloadThresholdCap = 0.75
-    /// 整章齐了才上屏（孤岛口径）默认开。
-    static let commentsWaitAll = true
-    /// 冷章绝对上限（目录+正文+四组共用）：正常等齐，
-    /// 超时正文先上、缺组后台补齐只重排一次。
-    static let coldChapterDeadlineSeconds = 5.0
 }
 
 /// 评论材料单一 bundle 真相：正文之外的四组材料只用这一份表达。
@@ -292,7 +274,6 @@ struct ReaderSectionView: View {
     let ttsHighlightParagraph: Int?
     let visibleCards: (Int, [DpCard]) -> [DpCard]
     let shouldShowHot: (Int, [DpCard], DpComment?) -> Bool
-    var showBubble: Bool = true
     let onBubble: (ChapterAnchor, DpMarker, String) -> Void
     let onHot: (ChapterAnchor, DpMarker) -> Void
     let onOpenAll: (Int) -> Void
@@ -441,6 +422,7 @@ struct ReaderSectionParagraphRow: View {
     let revealed: Bool
     let highlighted: Bool
     let shouldShowHot: (Int, [DpCard], DpComment?) -> Bool
+    var showBubble: Bool = true
     let onBubble: (ChapterAnchor, DpMarker, String) -> Void
     let onHot: (ChapterAnchor, DpMarker) -> Void
     let onRetryComments: () -> Void
