@@ -6,11 +6,13 @@ import UIKit
 /// 在 App 内跑 WebView 书源：把书源的 HTML 脚本放进离屏 WKWebView，
 /// 用原生桥接 `flutter_inappwebview.callHandler`（http / cookie / cache / variable），
 /// 脚本里自带的签名、加密逻辑仍然在 JS 里执行，不依赖后端。
-/// 网页源主执行保留 WKWebView（DOM/jQuery 依赖）；双引擎同步桥
-/// SyncScriptHost 只承接纯脚本/解密类同步求值（evaluateSyncScript），
-/// 与页面 JS 堆互不共享，变量/Cookie 走共享存储。
+/// 网页源主执行保留 WKWebView（DOM/jQuery 依赖）；页面脚本/@js
+/// 片段的宿主调用经 prompt 同步桥（OfflineSyncPromptBridge）分发
+/// 到 SyncScriptHost 同步拿值，纯脚本/解密类操作也可走
+/// evaluateSyncScript 的 JavaScriptCore 代际。两引擎 JS 堆互不
+/// 共享，变量/Cookie 走共享存储。
 @MainActor
-final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate, OfflineBookRuntime {
+final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, OfflineBookRuntime {
     let source: OfflineSource
     private(set) var isReady = false
     /// 超时僵尸标记：置位后本 runtime 待隔离，Store 下次取时 dispose 重建，不再还池。
@@ -25,6 +27,9 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     /// 双引擎同步侧：本 lane 独占一个 JSContext，只跑纯脚本/解密
     /// 同步求值；页面脚本仍在 WKWebView 里。
     private let syncHost: SyncScriptHost
+    /// prompt 同步桥：页面 JS 同步宿主调用的原生落点（后台分发，
+    /// 主线程不堵；毒化/dispose 时 failPending 解挂页面 JS）。
+    private let syncBridge: OfflineSyncPromptBridge
     private var navigationContinuation: CheckedContinuation<Void, Error>?
     private var navigationFinished = false
     /// vars/cache 只是共享持久存储的快照：写入逐键合并落盘，调用前刷新快照，
@@ -54,6 +59,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             sourceURL: source.bookSourceUrl,
             userAgent: Self.userAgent,
             requiresKey: source.requiresKey)
+        syncBridge = OfflineSyncPromptBridge(host: syncHost)
         super.init()
         if !source.html.isEmpty {
             setupWebView()
@@ -71,6 +77,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
 
         let webView = WKWebView(frame: CGRect(x: -4, y: -4, width: 2, height: 2), configuration: configuration)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.isOpaque = false
         webView.alpha = 0.01
         webView.customUserAgent = Self.userAgent
@@ -124,7 +131,31 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
 
         // 给页面脚本一点初始化时间
         try? await Task.sleep(nanoseconds: 400_000_000)
-        _ = try? await webView.evaluateJavaScript(Self.exportShim)
+        // 重申同步宿主面（页面脚本可能赋值覆盖 java/cay 等，合并
+        // 钩子已保留同步面，这里再兜一层）并导出书源函数；求值
+        // 带超时，页面死循环时 prepare 明确失败毒化，不无限挂。
+        do {
+            _ = try await OfflineWKTimeout.evaluate(
+                webView,
+                "if (typeof window.__phReassertHost === 'function') window.__phReassertHost();",
+                seconds: 5)
+            _ = try await OfflineWKTimeout.evaluate(
+                webView, Self.exportShim, seconds: 5)
+        } catch let error as OfflineWKTimeoutError {
+            markPoisoned()
+            throw LocalLibraryError.message(error.message)
+        } catch {
+            // 普通 JS 异常不挡 prepare，函数缺失在调用时明确报错。
+            Diagnostics.shared.record(
+                "SOURCE", "书源函数导出异常：\(error.localizedDescription)")
+        }
+        // jsLib 载入同步宿主全局（@js 片段经 evaluateSyncScript
+        // 求值时可调用）；后台载入带看门狗，失败只记诊断不挡 WK。
+        if let message = await syncHost.loadLibraryIfPresent(
+            rawJSON: source.rawJSON) {
+            Diagnostics.shared.record(
+                "SOURCE", "同步宿主 jsLib 载入失败（WK 主链路不受影响）：\(message)")
+        }
         isReady = true
         Diagnostics.shared.record("SOURCE", "已载入书源 \(source.name)")
     }
@@ -181,6 +212,10 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         guard !isPoisoned else { return }
         isPoisoned = true
         consecutiveTimeouts += 1
+        // 解挂在途 prompt 同步调用并停载，页面 JS 立刻抛错退出，
+        // 不挂在同步桥上等网络；Store 下次取 lane 时 dispose 重建。
+        syncBridge.failPending(reason: "书源运行时已隔离，请重新取运行时")
+        webView?.stopLoading()
         gate.invalidate()
         Diagnostics.shared.record("SOURCE", "书源 \(source.name) 运行时超时僵尸，已标记待隔离重建")
     }
@@ -196,13 +231,9 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     /// 同步死循环挂死的 JS 求值永不返回，竞速超时即判僵尸。
     func healthCheck() async -> Bool {
         guard isReady, !isPoisoned, let webView else { return false }
-        let work = Task<Bool, Never> { @MainActor in
-            let value = try? await webView.evaluateJavaScript(
-                "window.__sourceRuntime ? 2 : 0")
-            return (value as? NSNumber)?.intValue == 2
-        }
-        let race = await OfflineRuntimeTimeout.race(seconds: 2, work: work)
-        return !race.timedOut && (race.value ?? false)
+        let value = try? await OfflineWKTimeout.evaluate(
+            webView, "window.__sourceRuntime ? 2 : 0", seconds: 2)
+        return (value as? NSNumber)?.intValue == 2
     }
 
     /// 取组内串行闸并刷新共享快照，返回闸 token；调用方必须 endSerial。
@@ -282,9 +313,10 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
     }
 
     /// 双引擎同步脚本（协议口径见 OfflineBookRuntime）：纯脚本/
-    /// 解密走 JavaScriptCore 同步桥后台求值，同步写法直接拿值；
+    /// 解密走 JavaScriptCore 代际后台求值，同步写法直接拿值；
     /// 与页面调用共用组内串行闸，避免与在途页面脚本交错改 vars。
-    /// 页面/DOM 脚本不走这里。超时由 Store 毒化本 lane。
+    /// 页面/DOM 脚本不走这里。超时由同步宿主放弃代际自愈，
+    /// 不毒化 WK lane（页面状态不受牵连），下次求值自动重建。
     func evaluateSyncScript(
         _ script: String, bindings: [String: Any], timeoutSeconds: Double
     ) async throws -> Any? {
@@ -297,6 +329,7 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
         // 同步脚本可能写了 vars/cache，刷新本 lane 快照再返回，
         // 后续页面桥接读到的快照不落后于共享存储。
         refreshSnapshot()
+        noteCallSucceeded()
         return value
     }
 
@@ -402,12 +435,58 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             CookieSync.sync(from: webView)
         }
         gate.invalidate()
-        syncHost.resetOperationState()
+        // 解挂在途 prompt 同步调用、关闭同步宿主（非阻塞放弃代际，
+        // 不等挂死线程），再拆 WebView。
+        syncBridge.failPending(reason: "书源运行时已销毁")
+        syncHost.shutdown()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "sourceBridge")
+        webView?.uiDelegate = nil
+        webView?.navigationDelegate = nil
         webView?.stopLoading()
         webView?.removeFromSuperview()
         webView = nil
         isReady = false
+    }
+
+    // MARK: - prompt 同步桥（WKUIDelegate）
+
+    /// 页面 JS 的同步宿主调用走 prompt 魔术字：挂起 JS、后台分发、
+    /// completion 回值，主线程不堵。非魔术 prompt 保持旧口径回空
+    /// 不弹 UI（书源页面弹窗不打扰用户）。
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        if syncBridge.handle(
+            prompt: prompt, defaultText: defaultText,
+            completion: completionHandler) {
+            return
+        }
+        Diagnostics.shared.record("SOURCE", "书源页面 prompt 已抑制：\(prompt)")
+        completionHandler(nil)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        Diagnostics.shared.record("SOURCE", "书源页面 alert 已抑制：\(message)")
+        completionHandler()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        Diagnostics.shared.record("SOURCE", "书源页面 confirm 已抑制：\(message)")
+        completionHandler(false)
     }
 
     // MARK: - 导航
@@ -647,9 +726,37 @@ final class WebSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDele
             let header = args.count > 3 ? String(describing: args[3]) : ""
             return await fetchText(url: url, headersJSON: header, method: "POST", body: body) ?? ""
         default:
+            // 同步分发面已实现的名字（httpSync/getWidth/webviewajax
+            // 等）走后台同步分发兜底，prompt 桥不可用降级时
+            // cay.http/java.ajax 的 Promise 口径仍成立；未知名字
+            // 保持旧口径返回空串，不突然 reject 弄挂引擎。
+            if syncHost.isSupportedSyncCall(name) {
+                return await performSyncCallInBackground(name: name, args: args)
+            }
             Diagnostics.shared.record("SOURCE", "bridge 未实现：\(name)")
             return ""
         }
+    }
+
+    /// 异步桥兜底：后台线程跑同步分发（网络类名字会阻塞该线程，
+    /// 不上主线程），结果回主线程交付。
+    private func performSyncCallInBackground(
+        name: String, args: [Any]
+    ) async -> Any {
+        let host = syncHost
+        let box = SyncCallBox()
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                box.value = host.performSyncCall(name: name, args: args) ?? ""
+                DispatchQueue.main.async {
+                    continuation.resume(returning: box.value ?? "")
+                }
+            }
+        }
+    }
+
+    private final class SyncCallBox {
+        var value: Any?
     }
 
     private func cacheValue(_ key: String) -> String {
