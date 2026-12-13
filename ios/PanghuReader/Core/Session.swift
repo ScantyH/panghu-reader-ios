@@ -26,6 +26,10 @@ final class Session: ObservableObject {
     }
     @Published var token: String {
         didSet {
+            // 同步到 APIClient 共享存储：所有会话客户端（含阅读页长驻
+            // provider 冻住的旧实例）下一次请求现取的就是这个最新值，
+            // 自动重登换 token 后不用重建任何客户端。
+            APIClient.updateSharedToken(token)
             if keepSignedIn, !token.isEmpty {
                 tagKeychain()
                 Keychain.save(token, for: "token")
@@ -115,6 +119,8 @@ final class Session: ObservableObject {
             signedIn = true
             username = "本地用户"
         }
+        // init 内赋值不触发 didSet，手动把恢复出的 token 同步到共享存储。
+        APIClient.updateSharedToken(token)
     }
 
     private func tagKeychain() {
@@ -151,7 +157,9 @@ final class Session: ObservableObject {
 
     var client: APIClient? {
         guard !localMode, let baseURL else { return nil }
-        return APIClient(baseURL: baseURL, token: token)
+        // 会话客户端：每次请求现取共享最新 token，构造时传的 token
+        // 只是占位，实例被长驻持有也不会冻住旧 token。
+        return APIClient(baseURL: baseURL, token: token, useSharedToken: true)
     }
 
     /// 实例地址规范化后写回，返回是否合法。
@@ -166,6 +174,9 @@ final class Session: ObservableObject {
         instance = rawInstance
         username = name
         token = value
+        // token didSet 已同步共享存储，这里再显式同步一次，
+        // 保证 signIn 返回时所有会话客户端看到的都是新 token。
+        APIClient.updateSharedToken(token)
         signedIn = true
     }
 
@@ -200,11 +211,25 @@ final class Session: ObservableObject {
         tagKeychain()
         let usernameSaved = Keychain.save(username, for: "savedUsername")
         let passwordSaved = Keychain.save(password, for: "password")
-        return usernameSaved && passwordSaved
+        // 回读校验：写完立刻读回比对，确认自动重登将来能取到这份凭据；
+        // 只记成败与哪一步不一致，绝不记账号密码原文。
+        let saved = Keychain.readAll()
+        let readBackMatches = saved["savedUsername"] == username && saved["password"] == password
+        let verified = usernameSaved && passwordSaved && readBackMatches
+        Diagnostics.shared.record(
+            "AUTH",
+            verified
+                ? "凭据已写入 Keychain 并回读校验通过"
+                : "凭据写入校验失败（用户名保存=\(usernameSaved) 密码保存=\(passwordSaved) 回读一致=\(readBackMatches)）"
+        )
+        return verified
     }
 
     func signOut() {
+        Diagnostics.shared.record("AUTH", "signOut：清登录态（记住密码时保留凭据供回填）")
         token = ""
+        // 同 signIn：显式清共享 token，等重登的请求据此立刻放弃等待。
+        APIClient.updateSharedToken("")
         username = ""
         signedIn = false
         authEnabled = nil
@@ -220,7 +245,9 @@ final class Session: ObservableObject {
         }
         localMode = false
 
-        let probe = APIClient(baseURL: url, token: "")
+        // 探测/登录客户端固定空 token、绝不读共享 token：
+        // 登录请求不能带旧会话 token，失败也不触发自动重登递归。
+        let probe = APIClient(baseURL: url, token: "", useSharedToken: false)
         let mode = try await probe.authMode()
         authEnabled = mode.enabled
 
@@ -235,6 +262,13 @@ final class Session: ObservableObject {
         }
         let payload = try await probe.login(username: trimmedName, password: password)
         signIn(instance: url.absoluteString, username: payload.username, token: payload.token)
+        // 凭据写入挪进登录成功路径：手动登录与自动重登都走这里，
+        // 不再依赖登录页记得调 persistCredentials（重复写无妨）。
+        // 记住密码且密码非空才写；写入失败只记日志（persist 内已记），
+        // 不推翻已成功的登录。
+        if rememberPassword, !password.isEmpty {
+            _ = persistCredentials(password: password)
+        }
     }
 
     /// PF-42：userInfo 节流——成功后 5 分钟内不再重复请求（回前台、启动
@@ -269,19 +303,37 @@ final class Session: ObservableObject {
 
     /// 处理 NEED_LOGIN 广播：能自动重登就直接换新 token，不先 signOut，
     /// 界面不闪回登录页；条件不满足或重登失败才走现有 signOut() 回填。
+    /// 网络类失败退避重试（首次失败后隔 1/2/4 秒再试，共重试 3 次），
+    /// 凭据错误立即 signOut 不重试。每条分支都记 AUTH 日志
+    /// （只记原因，不记账号密码/token 原文），方便真机排查。
     /// - Parameter tokenHash: 广播时失效 token 的哈希（APIClient.tokenHash），
     ///   与当前 token 哈希不符说明是迟到的旧通知（已换过 token），直接忽略；
     ///   nil 为旧广播兼容，按当前 token 处理。
     func handleNeedsLogin(tokenHash: String?) {
         let currentHash = APIClient.tokenHash(token)
-        if let tokenHash, tokenHash != currentHash { return }
-        // 单飞：已有重登在跑，后续并发通知直接丢弃，结果由那一次决定。
-        if reloginInFlight { return }
+        if let tokenHash, tokenHash != currentHash {
+            Diagnostics.shared.record("AUTH", "忽略迟到的 NEED_LOGIN（失效 token 已被换掉）")
+            return
+        }
+        // 单飞：已有重登在跑，后续并发通知直接丢弃，结果由那一次决定；
+        // 等待中的请求靠共享 token 变化拿到新 token，不靠这次通知。
+        if reloginInFlight {
+            Diagnostics.shared.record("AUTH", "NEED_LOGIN 到达时自动重登已在进行，忽略本次")
+            return
+        }
 
         let trimmedInstance = instance.trimmingCharacters(in: .whitespacesAndNewlines)
         // 本地模式/未登录收到失效通知与后端会话无关，直接忽略不踢出。
-        guard signedIn, !localMode else { return }
+        guard signedIn, !localMode else {
+            Diagnostics.shared.record("AUTH", "未登录或本地模式收到 NEED_LOGIN，忽略")
+            return
+        }
         guard rememberPassword, !trimmedInstance.isEmpty else {
+            Diagnostics.shared.record(
+                "AUTH",
+                "无法自动重登（记住密码=\(rememberPassword) 实例地址为空=\(trimmedInstance.isEmpty)），回登录页回填"
+            )
+            APIClient.noteReloginFailure()
             signOut()
             return
         }
@@ -289,6 +341,11 @@ final class Session: ObservableObject {
         let savedUsername = saved["savedUsername"] ?? ""
         let savedPassword = saved["password"] ?? ""
         guard !savedUsername.isEmpty, !savedPassword.isEmpty else {
+            Diagnostics.shared.record(
+                "AUTH",
+                "无法自动重登（Keychain 缺\(savedUsername.isEmpty ? "保存的用户名" : "保存的密码")），回登录页回填"
+            )
+            APIClient.noteReloginFailure()
             signOut()
             return
         }
@@ -298,31 +355,83 @@ final class Session: ObservableObject {
         if let last = lastReloginAttempt,
            last.tokenHash == currentHash,
            Date().timeIntervalSince(last.at) < 60 {
+            Diagnostics.shared.record("AUTH", "同一失效 token 60 秒内已试过自动重登，回登录页回填")
+            APIClient.noteReloginFailure()
             signOut()
             return
         }
         lastReloginAttempt = (tokenHash: currentHash, at: Date())
         reloginInFlight = true
+        Diagnostics.shared.record("AUTH", "开始自动重登（用记住的凭据换新 token）")
 
         let instanceToUse = instance
         Task {
             defer { reloginInFlight = false }
-            do {
-                try await authenticate(
-                    instance: instanceToUse,
-                    username: savedUsername,
-                    password: savedPassword
-                )
-                // authenticate 成功已换新 token 并保持 signedIn，不回登录页。
-                NotificationCenter.default.post(name: .panghuDidRelogin, object: nil)
-            } catch {
-                // 失败才 signOut 回填；期间 token 已被换掉（用户手动登录等）
-                // 说明会话已不是失效的那个，不误踢新会话。
-                if APIClient.tokenHash(token) == currentHash {
-                    signOut()
+            // 首次 + 退避重试 3 次（间隔 1/2/4 秒）：后端重启中途
+            // 连不上/超时是常态，一次失败就踢回登录页正是要修的问题。
+            let retryDelays: [UInt64] = [1, 2, 4]
+            for attempt in 0...retryDelays.count {
+                if attempt > 0 {
+                    Diagnostics.shared.record("AUTH", "自动重登第 \(attempt) 次重试（退避 \(retryDelays[attempt - 1]) 秒后）")
+                    try? await Task.sleep(nanoseconds: retryDelays[attempt - 1] * 1_000_000_000)
+                    // 等待期间 token 已被换掉（用户手动登录等）：会话已恢复，不再重试。
+                    guard APIClient.tokenHash(token) == currentHash else {
+                        Diagnostics.shared.record("AUTH", "自动重登重试前 token 已更新，放弃重试")
+                        return
+                    }
+                }
+                do {
+                    try await authenticate(
+                        instance: instanceToUse,
+                        username: savedUsername,
+                        password: savedPassword
+                    )
+                    // authenticate 成功已换新 token 并同步共享存储、保持
+                    // signedIn，不回登录页；广播供上层刷新，
+                    // 等待中的请求靠共享 token 变化自行重发。
+                    Diagnostics.shared.record("AUTH", "自动重登成功（第 \(attempt + 1) 次尝试）")
+                    NotificationCenter.default.post(name: .panghuDidRelogin, object: nil)
+                    return
+                } catch {
+                    // 期间 token 已被换掉说明会话已不是失效的那个，不误踢新会话。
+                    guard APIClient.tokenHash(token) == currentHash else {
+                        Diagnostics.shared.record("AUTH", "自动重登失败但 token 已更新，不踢新会话")
+                        return
+                    }
+                    if Self.isFatalAuthError(error) {
+                        // 凭据错误/地址不合法：重试也不会好，立即回登录页回填。
+                        Diagnostics.shared.record("AUTH", "自动重登凭据错误，立即回登录页：\(error.localizedDescription)")
+                        APIClient.noteReloginFailure()
+                        signOut()
+                        return
+                    }
+                    Diagnostics.shared.record(
+                        "AUTH",
+                        "自动重登第 \(attempt + 1) 次尝试失败（网络类\(attempt < retryDelays.count ? "，将退避重试" : "，重试耗尽")）：\(error.localizedDescription)"
+                    )
                 }
             }
+            // 重试耗尽才 signOut 回填。
+            Diagnostics.shared.record("AUTH", "自动重登重试耗尽，回登录页回填")
+            APIClient.noteReloginFailure()
+            if APIClient.tokenHash(token) == currentHash {
+                signOut()
+            }
         }
+    }
+
+    /// 自动重登是否不该重试：凭据错误（401/403 或账号密码类信息）、
+    /// 实例地址不合法。其余（网络抖动、超时、服务端 5xx）都按
+    /// 暂时失败退避重试。
+    private static func isFatalAuthError(_ error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        if apiError.statusCode == 401 || apiError.statusCode == 403 { return true }
+        let message = apiError.message.lowercased()
+        let fatalPhrases = [
+            "账号", "密码", "用户名", "凭据", "用户不存在", "实例地址不合法",
+            "unauthorized", "invalid credentials", "incorrect password", "user not found",
+        ]
+        return fatalPhrases.contains { message.contains($0.lowercased()) }
     }
 
     func signOutRemotely() async {
