@@ -502,6 +502,37 @@ struct CurlPageConfig {
         return attributed
     }
 
+    /// 卡图占位附件（目标2）：卡图还在后台渲时先按固定高度占位，
+    /// 分页只算一次；后台图到了换成同宽同高的真卡附件，
+    /// 附件 bounds 不变，页范围/页数不变，不重排。
+    /// height 必须传 ReaderCardBitmapRenderer spec 的
+    /// measuredHeight（与后台渲出的图同高）；若缓存里已有旧版
+    /// ImageRenderer 卡图且高度不同，应直接用旧图排版，
+    /// 不要占位后换图（高度差会改页数）。
+    /// 占位图是 1×1 透明图拉伸到 bounds，纯占位不占内存；
+    /// 点按链接与真卡一致，等待期间点按行为不变。
+    static func placeholderCardAttachment(width: CGFloat, height: CGFloat, paragraph: Int, link: String? = nil) -> NSAttributedString? {
+        guard width > 0, height > 0 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let transparent = UIGraphicsImageRenderer(
+            size: CGSize(width: 1, height: 1), format: format
+        ).image { _ in }
+        let attachment = NSTextAttachment()
+        attachment.image = transparent
+        attachment.bounds = CGRect(
+            x: 0, y: 0, width: max(120, width), height: height
+        )
+        let attributed = NSMutableAttributedString(attachment: attachment)
+        attributed.addAttribute(
+            .link,
+            value: link ?? "panghu-card://\(paragraph)",
+            range: NSRange(location: 0, length: attributed.length)
+        )
+        return attributed
+    }
+
     /// 把超高卡片图按像素等分成若干片，每片高度不超过 maxHeight。
     /// 只处理 orientation 为 up 的图（ImageRenderer 产出的卡片图都是 up）：
     /// 其它朝向的像素行列与显示尺寸对不上，切片会切错方向，直接返回 nil 走单片老路。
