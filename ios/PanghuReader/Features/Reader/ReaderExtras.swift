@@ -1046,6 +1046,12 @@ struct ParagraphDiscussion: Identifiable, Codable, Equatable {
     let comments: [DpComment]
     var id: Int { marker.paragraph }
 
+    /// 热评完整性按段定义（1.9.180）：只有真有评论的段才算覆盖，
+    /// 空 comments 的条目是未结算占位，永不算齐、永不进完整缓存。
+    static func hotCoveredParagraphs(_ discussions: [ParagraphDiscussion]) -> Set<Int> {
+        Set(discussions.filter { !$0.comments.isEmpty }.map { $0.marker.paragraph })
+    }
+
     var hot: DpComment? {
         // 纯图片/纯音频/空正文也参与热评；并列时按时间、再按 ID
         // 确定性取舍，避免同一数据每次渲染换一条。
