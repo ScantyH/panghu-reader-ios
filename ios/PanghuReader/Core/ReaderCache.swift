@@ -145,20 +145,6 @@ enum ReaderCache {
         memoryCache.removeAllObjects()
     }
 
-    /// 开章时异步预读下一章进内存（PF-17 的可选路径，供预加载调用，
-    /// 读盘在 utility 队列，不阻塞主线程；已在内存时直接返回）。
-    static func prefetchChapter(bookUrl: String, index: Int) {
-        let key = chapterKey(bookUrl: bookUrl, index: index)
-        guard memoryCache.object(forKey: key as NSString) == nil else { return }
-        ioQueue.async { _ = loadChapter(bookUrl: bookUrl, index: index) }
-    }
-
-    static func prefetchTOC(bookUrl: String) {
-        let key = tocKey(bookUrl: bookUrl)
-        guard memoryCache.object(forKey: key as NSString) == nil else { return }
-        ioQueue.async { _ = loadTOC(bookUrl: bookUrl) }
-    }
-
     // MARK: - PF-26 写/删文件的字节增量（报给 AppCache 做总量增量维护）
 
     private static func fileSize(at url: URL) -> Int64 {
@@ -177,47 +163,41 @@ enum ReaderCache {
     /// 书源修订章节内容、纠错、重排后标题不变也可能换正文，没有 TTL 会永久读旧文。
     static let staleAfter: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
 
-    /// 阶段 A（2026-12-11）：段评/热评展示永不过期。1.9.135 借孤岛
-    /// cay.http 的 30 秒是书源 JS 层 HTTP 缓存新鲜期，不是阅读器评论
-    /// 展示 TTL——读一章必过期、翻回已读章每章重拉，正是「缓存了还慢」
-    /// 的主因。现口径：非空条目 isFresh() 恒 true（见下），TTL 只保留
-    /// 作后台静默刷新的限频参考（限频由调用方管，缓存层不再判过期）。
-    /// dpTTL/discussionsTTL 与正文 staleAfter 齐平 7 天，仅供调用方
-    /// 计算「多久没刷过」；展示是否可用一律看 isFresh()。
-    /// 空结果 TTL 300 秒保留，但只对「从未有过非空」的章生效：
-    /// saveDP/saveDiscussions 空永不覆盖非空（见合并规则），已有非空
-    /// 时空写入直接丢弃，空条目不会再毒化好缓存。
-    static let dpEmptyTTL: TimeInterval = 300
+    /// 段评/热评缓存口径：非空只作种子上屏，不再「非空即永久新鲜」。
+    /// DP 条目带 complete 标记（整章 markers 一次拉齐才 true，见
+    /// DPCacheEntry.isFresh）；旧缓存无标记一律种子、后台重拉 markers
+    /// 补齐后段。热评条目 complete 只认实际覆盖（见
+    /// validatedDiscussionsEntry / saveDiscussions），部分结果
+    /// isFresh=false 促使调用方继续补拉，不停在缓存子集上。
     /// 1.9.95：评论拉取失败后的延迟重试间隔（模板口径 30 秒）——
     /// 段评空结果重试与热评/本章说失败重试共用，每章 + 每份指纹最多一次。
     static let commentFailureRetryDelay: TimeInterval = 30
-    /// 非空段评的后台刷新参考间隔（与正文 7 天齐平）；展示不过期，
-    /// isFresh() 对非空恒 true，不读这个值判过期。
-    static let dpTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
-    /// 非空热评/讨论的后台刷新参考间隔，同 dpTTL 口径。
-    static let discussionsTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
-    /// 面板展示缓存与本地 raw 首屏缓存的 TTL；过期后刷新，失败时可用旧值兜底。
-    /// 1.9.135：按 cay.http 口径 0–300 秒，默认 300 秒。
-    static let panelTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
-    static let rawPanelTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
     static let rawChapterTTL: TimeInterval = .greatestFiniteMagnitude // 1.9.155：缓存永久有效，只由主人清除该书缓存或存储页清全部
 
-    /// PF-18/PF-19：段评缓存条目（含写入时间，供调用方判断新鲜度）。
-    /// loadDP 不替调用方丢弃过期条目：过期后仍要“先显示旧缓存、再后台
-    /// 静默刷新”，是否信任由调用方按 isFresh() 决定。
+    /// 段评缓存条目。loadDP 不替调用方丢弃种子条目：先上屏展示，
+    /// 是否可跳过网络重拉由 isFresh() 决定（只认 complete）。
     struct DPCacheEntry {
         let markers: [DpMarker]
         let cards: [DpCard]
         let savedAt: TimeInterval
         let identity: String
+        /// 整章 markers 是否一次拉齐。旧缓存/别名认领无此标记时
+        /// 为 false：非空子集只作种子，绝不当齐全挡住重拉补后段。
+        let complete: Bool
+        init(markers: [DpMarker], cards: [DpCard], savedAt: TimeInterval,
+             identity: String, complete: Bool = false) {
+            self.markers = markers
+            self.cards = cards
+            self.savedAt = savedAt
+            self.identity = identity
+            self.complete = complete
+        }
         var isEmpty: Bool { markers.isEmpty && cards.isEmpty }
-        /// 阶段 A：非空展示永不过期，恒 true（后台刷新限频由调用方管，
-        /// 不靠这里判过期重拉）。1.9.152 孤岛口径：空条目永不新鲜——
-        /// 空标记只说明上次没拉到（书源瞬时返回纯文本/网络抖动），
-        /// 不许用 5 分钟空缓存挡住重拉，气泡/热评/本章说会整章消失；
-        /// 每次进章都重拉标记，真无评论的章多一次请求换不丢评论。
+        /// 只认 complete 且 markers 非空。空条目永不新鲜（上次没拉到
+        /// 不许挡重拉，气泡/热评会整章消失）；非空子集同样不新鲜，
+        /// 种子照常上屏、后台重拉整章 markers 合并补齐。
         func isFresh(now: Date = Date()) -> Bool {
-            !isEmpty
+            complete && !markers.isEmpty
         }
     }
 
@@ -232,10 +212,9 @@ enum ReaderCache {
         let markerFingerprint: String
         let complete: Bool
         let failedParagraphs: [Int]
-        /// 阶段 A：完整且非空恒 true（展示永不过期）；空或部分结果
-        /// 为 false，调用方后台补拉，补拉失败/返回空不覆盖本条目。
-        /// 一致性：complete=true 但 failed 非空是自相矛盾的旧条目，
-        /// 不认新鲜，逼调用方继续补拉后段。
+        /// 只认 complete（实际覆盖判定见 validatedDiscussionsEntry）
+        /// 且无失败段、非空；空或部分结果为 false 只作种子，
+        /// 调用方后台补拉，补拉失败/返回空不覆盖本条目。
         func isFresh(now: Date = Date()) -> Bool {
             complete && failedParagraphs.isEmpty && !discussions.isEmpty
         }
@@ -310,6 +289,8 @@ enum ReaderCache {
         var markers: [DpMarker]?
         var cards: [ChapterPackCard]?
         var dpSavedAt: TimeInterval?
+        /// DP markers 是否整章拉齐（旧包无此字段 = 未知，只作种子）。
+        var dpComplete: Bool?
         var discussions: [ParagraphDiscussion]?
         var discussionsSavedAt: TimeInterval?
         var markerFingerprint: String?
@@ -334,16 +315,19 @@ enum ReaderCache {
             // 的，一律降为不完整，调用方据此继续补拉，不再停在
             // 前面几页。markers 未知（nil/空）时无法核覆盖，只查
             // 非空与 failed，不凭空降级。
-            if discussionsComplete {
-                let covered = Set((discussions ?? []).map { $0.marker.paragraph })
-                let expected = Set((markers ?? []).map(\.paragraph))
-                if discussionsSavedAt == nil || covered.isEmpty
-                    || !failedParagraphs.isEmpty
-                    || (!expected.isEmpty && !expected.isSubset(of: covered)) {
-                    discussionsComplete = false
-                }
+            // 只认实际覆盖升降：覆盖全段+无失败升完整（后台批量补齐
+            // 落盘后旧标记不挡定稿），覆盖不全/有失败降不完整。
+            // markers 未知时不凭空升降，只查非空与 failed。
+            let covered = Set((discussions ?? []).map { $0.marker.paragraph })
+            let expected = Set((markers ?? []).map(\.paragraph))
+            if discussionsSavedAt == nil || covered.isEmpty
+                || !failedParagraphs.isEmpty
+                || (!expected.isEmpty && !expected.isSubset(of: covered)) {
+                discussionsComplete = false
+            } else if !expected.isEmpty {
+                discussionsComplete = true
             }
-            complete = (text?.isEmpty == false) && dpSavedAt != nil
+            complete = (text?.isEmpty == false) && dpComplete == true
                 && discussionsSavedAt != nil && discussionsComplete
                 && failedParagraphs.isEmpty
         }
@@ -539,6 +523,7 @@ enum ReaderCache {
         pack.markers = nil
         pack.cards = nil
         pack.dpSavedAt = nil
+        pack.dpComplete = nil
         if pack.discussionsSavedAt == nil { pack.identity = nil }
     }
 
@@ -832,7 +817,10 @@ enum ReaderCache {
     /// 段评落缓存。阶段 A 合并规则：空永不覆盖非空——已有非空缓存时
     /// 空写入直接丢弃（不写盘、不更新内存、不动章包）；非空写入与旧
     /// 按段取并集、条数取大（见 mergedMarkers），刷新返回变少也不丢卡。
-    /// 从未有过非空的章照旧写空条目（dpEmptyTTL 300 秒内跳过网络）。
+    /// 从未有过非空的章照旧写空条目（空永不新鲜、每次进章重拉）。
+    /// complete 只在本次 markers 非空（整章一次拉齐）时置 true；
+    /// 与旧条目并集合并后覆盖只增不减。调用方传入的必须是整章
+    /// markers 结果，不许传子集冒充整章。
     /// key/payload 带来源身份与算法版本，本地/后端/切源后互不串味。
     static func saveDP(bookUrl: String, index: Int, markers rawMarkers: [DpMarker],
                        cards rawCards: [DpCard], identity: String) {
@@ -848,7 +836,13 @@ enum ReaderCache {
         let savedAt = Date().timeIntervalSince1970
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)
-        let entry = DPCacheEntry(markers: markers, cards: cards, savedAt: savedAt, identity: identity)
+        // 本次整章 markers 非空才新置 complete；本次只有卡片/空
+        // markers 时保留旧 complete，不降级已拉齐的整章标记。
+        let entry = DPCacheEntry(
+            markers: markers, cards: cards, savedAt: savedAt,
+            identity: identity,
+            complete: !markers.isEmpty
+                && (!newMarkers.isEmpty || existing?.complete == true))
         rememberKey(dpKey(bookUrl: bookUrl, index: index, identity: identity),
                     cost: markers.count * 64 + cards.count * 256,
                     object: DPBox(entry))
@@ -860,6 +854,7 @@ enum ReaderCache {
             pack.markers = markers
             pack.cards = cards.map { ChapterPackCard(paragraph: $0.paragraph, src: $0.src, alt: $0.alt) }
             pack.dpSavedAt = savedAt
+            pack.dpComplete = entry.complete
         }
         ioQueue.async {
             guard generationStore.isCurrent(generation, scope: scope) else { return }
@@ -869,6 +864,7 @@ enum ReaderCache {
                 "identity": identity,
                 "version": commentCacheVersion,
                 "savedAt": savedAt,
+                "complete": entry.complete,
                 "markers": markers.map { ["paragraph": $0.paragraph, "count": $0.count, "url": $0.url ?? ""] },
                 "cards": cards.map { ["paragraph": $0.paragraph, "src": $0.src, "alt": $0.alt] },
             ]
@@ -1057,6 +1053,27 @@ enum ReaderCache {
         identityAliasStore.aliases(for: identity)
     }
 
+    /// DP 条目覆盖校验：complete 只认「markers 覆盖章包已知全部段」
+    /// （包 markers + 热评段 + 失败段）。已知段有 markers 之外的，
+    /// 说明这份 DP 是子集，降为种子（isFresh=false）逼后台重拉补齐，
+    /// 不许非空子集永久冒充整章。包未知时只认条目自身 complete。
+    private static func validatedDPEntry(_ entry: DPCacheEntry, bookUrl: String,
+                                         index: Int, identity: String) -> DPCacheEntry {
+        guard entry.complete, !entry.markers.isEmpty,
+              let pack = loadChapterPack(bookUrl: bookUrl, index: index),
+              sameCommentSource(pack.identity, identity) else { return entry }
+        let covered = Set(entry.markers.map(\.paragraph))
+        var expected = Set((pack.markers ?? []).map(\.paragraph))
+        expected.formUnion((pack.discussions ?? []).map { $0.marker.paragraph })
+        expected.formUnion(pack.failedParagraphs)
+        guard expected.isSubset(of: covered) else {
+            return DPCacheEntry(markers: entry.markers, cards: entry.cards,
+                                savedAt: entry.savedAt, identity: entry.identity,
+                                complete: false)
+        }
+        return entry
+    }
+
     static func loadDP(bookUrl: String, index: Int, identity: String) -> DPCacheEntry? {
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)
@@ -1064,7 +1081,8 @@ enum ReaderCache {
         if let box = memoryCache.object(forKey: key as NSString) as? DPBox,
            box.entry.identity == identity {
             registerIdentityAlias(identity)
-            return box.entry
+            return validatedDPEntry(box.entry, bookUrl: bookUrl,
+                                    index: index, identity: identity)
         }
         // 阶段 C：先查章包。阶段1：同书源换地址/线路也认领作种子，
         // 不再因 identity 字符串变化整章无气泡。
@@ -1072,12 +1090,13 @@ enum ReaderCache {
            sameCommentSource(pack.identity, identity), let dpSavedAt = pack.dpSavedAt {
             if let packIdentity = pack.identity { ensureIdentityAliasRegistered(packIdentity) }
             registerIdentityAlias(identity)
-            let entry = DPCacheEntry(
+            let entry = validatedDPEntry(DPCacheEntry(
                 markers: DpMarker.normalized(pack.markers ?? []),
                 cards: DpCard.normalized(pack.dpCards),
                 savedAt: dpSavedAt,
-                identity: identity
-            )
+                identity: identity,
+                complete: pack.dpComplete ?? false
+            ), bookUrl: bookUrl, index: index, identity: identity)
             rememberKey(key, cost: entry.markers.count * 64 + entry.cards.count * 256,
                         object: DPBox(entry))
             return entry
@@ -1088,7 +1107,8 @@ enum ReaderCache {
             rememberKey(key, cost: entry.markers.count * 64 + entry.cards.count * 256,
                         object: DPBox(entry))
             migrateDPEntryToPack(entry, bookUrl: bookUrl, index: index)
-            return entry
+            return validatedDPEntry(entry, bookUrl: bookUrl,
+                                    index: index, identity: identity)
         }
         // 别名认领：旧文件层按同书源旧 identity 逐个试读（内存键与
         // 文件名 hash 都按旧 identity 构造），命中作种子并迁移到
@@ -1105,13 +1125,15 @@ enum ReaderCache {
             }
             guard let stored else { continue }
             let entry = DPCacheEntry(markers: stored.markers, cards: stored.cards,
-                                     savedAt: stored.savedAt, identity: identity)
+                                     savedAt: stored.savedAt, identity: identity,
+                                     complete: stored.complete)
             registerIdentityAlias(identity)
             rememberKey(key, cost: entry.markers.count * 64 + entry.cards.count * 256,
                         object: DPBox(entry))
             migrateDPEntryToPack(entry, bookUrl: bookUrl, index: index)
             writeDPFile(entry, bookUrl: bookUrl, index: index, generation: generation)
-            return entry
+            return validatedDPEntry(entry, bookUrl: bookUrl,
+                                    index: index, identity: identity)
         }
         return nil
     }
@@ -1134,7 +1156,9 @@ enum ReaderCache {
             markers: DpMarker.normalized(markers),
             cards: DpCard.normalized(cards),
             savedAt: object["savedAt"] as? TimeInterval ?? 0,
-            identity: storedIdentity
+            identity: storedIdentity,
+            // 旧文件无 complete 字段：只作种子，后台重拉后才置齐。
+            complete: object["complete"] as? Bool ?? false
         )
     }
 
@@ -1155,6 +1179,7 @@ enum ReaderCache {
                 ChapterPackCard(paragraph: $0.paragraph, src: $0.src, alt: $0.alt)
             }
             pack.dpSavedAt = entry.savedAt
+            pack.dpComplete = entry.complete
         }
     }
 
@@ -1171,6 +1196,7 @@ enum ReaderCache {
                 "identity": entry.identity,
                 "version": commentCacheVersion,
                 "savedAt": entry.savedAt,
+                "complete": entry.complete,
                 "markers": entry.markers.map {
                     ["paragraph": $0.paragraph, "count": $0.count, "url": $0.url ?? ""]
                 },
@@ -1328,11 +1354,6 @@ enum ReaderCache {
         }
     }
 
-    /// 兼容旧调用名；语义已扩展为整套评论缓存，不再只清 DP。
-    static func clearAllDP(bookUrl: String, identity: String) {
-        clearAllCommentCaches(bookUrl: bookUrl, identity: identity)
-    }
-
     private static func removeCommentFiles(bookUrl: String, identity: String, index: Int?) {
         guard let names = try? FileManager.default.contentsOfDirectory(
             at: root,
@@ -1366,19 +1387,21 @@ enum ReaderCache {
         let failedParagraphs: [Int]?
     }
 
-    /// discussions 条目一致性校验：complete 只认「非空 + 无失败段
-    /// + 已知期望段全覆盖」。期望段未知时传空，只查非空与 failed。
-    /// 旧缓存 complete=true 但 failed 非空/覆盖不全的，认领时降为
-    /// 不完整，调用方继续补拉，不作真齐定稿。
+    /// discussions 条目一致性校验：complete 只认实际覆盖——
+    /// 「非空 + 无失败段 + 已知期望段全覆盖」。旧缓存 complete=true
+    /// 但 failed 非空/覆盖不全的降为不完整继续补拉；反之旧标记
+    /// complete=false 但实际已覆盖全部期望段且无失败段的升为完整
+    /// （后台批量补齐落盘后不靠旧标记定稿）。期望段未知时传空，
+    /// 只查非空与 failed、不凭空升级。
     private static func validatedDiscussionsEntry(
         _ entry: DiscussionsCacheEntry,
         expectedParagraphs: [Int] = []
     ) -> DiscussionsCacheEntry {
         let covered = Set(entry.discussions.map { $0.marker.paragraph })
         let expected = Set(expectedParagraphs)
-        let complete = entry.complete && !covered.isEmpty
-            && entry.failedParagraphs.isEmpty
-            && (expected.isEmpty || expected.isSubset(of: covered))
+        let complete = !covered.isEmpty && entry.failedParagraphs.isEmpty
+            && (expected.isEmpty ? entry.complete
+                : expected.isSubset(of: covered))
         guard complete != entry.complete else { return entry }
         return DiscussionsCacheEntry(
             discussions: entry.discussions, savedAt: entry.savedAt,
@@ -1421,9 +1444,19 @@ enum ReaderCache {
             carriedFailed = []
         }
         let mergedFailed = Array(Set(failedParagraphs + carriedFailed)).sorted()
-        // 本次说完整但失败段非空/合并后为空，自相矛盾不认完整。
-        let mergedComplete = complete && mergedFailed.isEmpty
-            && !discussions.isEmpty
+        // complete 以合并后实际覆盖为准，不 OR 旧 complete、也不
+        // 只信本次标记：章包 markers 已知时覆盖全段+无失败才完整
+        // （后台批量只补子集时，合并覆盖齐了自动升完整；本次声称
+        // 完整但后段没覆盖的降不完整）。包 markers 未知时才信本次。
+        let packMarkers: [Int] = {
+            guard let pack = loadChapterPack(bookUrl: bookUrl, index: index),
+                  sameCommentSource(pack.identity, identity) else { return [] }
+            return (pack.markers ?? []).map(\.paragraph)
+        }()
+        let coveredAll = Set(discussions.map { $0.marker.paragraph })
+        let mergedComplete = mergedFailed.isEmpty && !discussions.isEmpty
+            && (packMarkers.isEmpty ? complete
+                : Set(packMarkers).isSubset(of: coveredAll))
         let savedAt = Date().timeIntervalSince1970
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)
