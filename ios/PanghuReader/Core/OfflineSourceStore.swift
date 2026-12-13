@@ -147,6 +147,17 @@ protocol OfflineBookRuntime: AnyObject {
     /// 健康检查：JS 还活着且运行时对象就绪返回 true；挂死/僵尸返回 false，
     /// Store 取用时据此毒化重建，不把僵尸交出去。忙碌时 Store 跳过检查。
     func healthCheck() async -> Bool
+    /// 双引擎同步脚本：纯脚本/解密类操作走 JavaScriptCore 同步桥
+    /// （SyncScriptHost），`var x = cay.crypto.md5('...')`、
+    /// `java.ajax(url)` 同步拿值，也可 async/await cay.http.*；
+    /// 后台求值不堵主线程。DOM/CSS/XPath 与网页脚本不在此列，
+    /// 仍走各自 WKWebView 的 search/info/chapters/content。
+    /// bindings 注入为全局变量（result/src/key/page 等），baseUrl
+    /// 缺省为书源地址。超时抛错且调用方应 markPoisoned 隔离本 lane
+    /// （底层 JS 死循环回收不了，与 WK 僵尸同口径）。
+    func evaluateSyncScript(
+        _ script: String, bindings: [String: Any], timeoutSeconds: Double
+    ) async throws -> Any?
     /// 本 runtime 连续超时次数（成功调用清零），供诊断与熔断参考。
     var consecutiveTimeouts: Int { get }
 }
@@ -158,6 +169,11 @@ extension OfflineBookRuntime {
     func refreshSharedState() async {}
     func markPoisoned() {}
     func healthCheck() async -> Bool { isReady && !isPoisoned }
+    func evaluateSyncScript(
+        _ script: String, bindings: [String: Any], timeoutSeconds: Double
+    ) async throws -> Any? {
+        throw LocalLibraryError.message("该运行时不支持同步脚本（双引擎同步桥未接入）")
+    }
 }
 
 /// runtime 成功完成一次调用后广播（object 为 runtime 本身），Store 据此
@@ -1205,6 +1221,31 @@ final class OfflineSourceStore: ObservableObject {
         return try await runtime(for: source, lane: lane)
     }
 
+    /// 双引擎同步脚本入口：取对应 lane 的 runtime 后走其
+    /// JavaScriptCore 同步桥求值（纯脚本/解密/@js 片段同步拿值，
+    /// java.ajax 同步网络在后台线程信号量等待）。规则引擎的
+    /// DOM 解析与网页源页面脚本不走这里，仍走 WK 的
+    /// search/info/chapters/content。超时毒化该 lane 待重建，
+    /// 不把可能挂死的同步宿主还池复用。
+    func evaluateSyncScript(
+        for source: OfflineSource,
+        lane: OfflineRuntimeLane = .content,
+        script: String,
+        bindings: [String: Any] = [:],
+        timeoutSeconds: Double = 30
+    ) async throws -> Any? {
+        let runtime = try await runtime(for: source, lane: lane)
+        do {
+            return try await runtime.evaluateSyncScript(
+                script, bindings: bindings, timeoutSeconds: timeoutSeconds)
+        } catch {
+            if error.localizedDescription.contains("超时") {
+                runtime.markPoisoned()
+            }
+            throw error
+        }
+    }
+
     func chapters(for book: OfflineSearchBook, runtime: any OfflineBookRuntime) async throws -> [OfflineChapter] {
         var tocUrl = book.tocUrl
         if tocUrl.isEmpty {
@@ -1311,9 +1352,10 @@ final class OfflineSourceStore: ObservableObject {
 /// 以及 Legado 兼容 java.md5Encode/java.base64Encode/java.tripleDES* 等。
 /// 孤岛文档明确没有单 DES/RSA/压缩宿主 API，这里同样不虚构。
 ///
-/// 与孤岛的差异：孤岛 QuickJS 宿主是同步返回；胖虎在 WKWebView 里，
-/// 原生桥只能异步回 Promise，所以 JS 侧这些函数返回 Promise，
-/// 书源脚本需 await（见 OfflineScriptHostShim）。算法本身用
+/// 双引擎口径：WKWebView 里原生桥只能异步回 Promise，WK 内脚本
+/// 需 await（见 OfflineScriptHostShim）；同步写法走 JavaScriptCore
+/// 同步桥 SyncScriptHost（同一份 handle 分发，var x =
+/// cay.crypto.md5('...') 直接拿值）。算法本身用
 /// CommonCrypto（AES/3DES/HMAC）与 CryptoKit（摘要/AES-GCM），
 /// 参数口径（mode/padding/编码/ivPrefix/16 字节 3DES 密钥补齐）
 /// 与孤岛文档一致。
@@ -1665,9 +1707,12 @@ enum OfflineScriptCrypto {
     }
 }
 
-/// JS 侧宿主 shim：两类 runtime 共用，注入在书源脚本/规则引擎之前。
-/// cay/java/cookie/source/cache 已存在时只补缺失成员，不覆盖书源自带实现。
-/// 全部走原生桥 Promise（WKWebView 无同步桥），脚本需 await；
+/// JS 侧宿主 shim（WK 版）：两类 runtime 共用，注入在书源脚本/
+/// 规则引擎之前。cay/java/cookie/source/cache 已存在时只补缺失
+/// 成员，不覆盖书源自带实现。WKWebView 无同步桥，这里全部走
+/// 原生桥 Promise、脚本需 await；同步写法（不 await 直接拿值）
+/// 走双引擎的 JavaScriptCore 同步桥 SyncScriptHost，WK 内写同步
+/// 式仍拿到 Promise——这是 WK 的硬边界，不假装已同步。
 /// java.put/get 是单次操作内临时变量（进程内 Map，操作间不清理的
 /// 差异见汇报），跨操作状态用 source.setVariable / cay.store。
 enum OfflineScriptHostShim {
