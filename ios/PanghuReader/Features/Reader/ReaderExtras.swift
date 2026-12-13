@@ -263,9 +263,11 @@ struct Top3DiscussionState {
     }
 }
 
-/// 三期 作者说（孤岛 authorNote）：独立卡展示，text 非空才出现，
-/// 无数据不占位、不造假；作者说评论在其全文下方分页展示。
-/// UI 走胖虎皮（玻璃卡 + accent 标签），与本章说卡同皮。
+/// 三期 作者说（孤岛 authorNote）：独立卡展示。1.9.181 评论与正文
+/// 解耦：正文提取不到（note 为空）只隐藏正文，不挡作者说评论；
+/// 两者都空才不占位、不造假。评论接 authorNoteCommentsPage 翻页
+/// （首屏是整章交付带的第一页，pageSize 20，满页才可能有下一页；
+/// 翻页结果 hasMore 为准）。UI 走胖虎皮，与本章说卡同皮。
 @MainActor
 struct AuthorNoteSection: View {
     let note: AuthorNote
@@ -273,6 +275,15 @@ struct AuthorNoteSection: View {
     let theme: ReaderTheme
     var palette: ReaderPalette? = nil
     var mediaURL: ((String) -> URL?)? = nil
+    /// 翻页源：provider + 章号齐全才显示「加载更多作者说评论」。
+    var provider: (any ReaderDataProvider)? = nil
+    var chapterIndex: Int? = nil
+
+    @State private var extraComments: [DpComment] = []
+    @State private var loadedPage = 1
+    @State private var hasMore: Bool? = nil
+    @State private var loadingMore = false
+    @State private var loadFailed = false
 
     private var resolvedPalette: ReaderPalette {
         palette ?? ReaderPalette.make(
@@ -281,8 +292,19 @@ struct AuthorNoteSection: View {
         )
     }
 
+    private var allComments: [DpComment] {
+        var seen = Set<String>()
+        return (comments + extraComments).filter { seen.insert($0.id).inserted }
+    }
+
+    private var canLoadMore: Bool {
+        guard provider != nil, chapterIndex != nil else { return false }
+        if let hasMore { return hasMore }
+        return comments.count >= 20
+    }
+
     var body: some View {
-        if !note.isEmpty {
+        if !note.isEmpty || !allComments.isEmpty {
             PanghuGlassContainer {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
@@ -301,10 +323,12 @@ struct AuthorNoteSection: View {
                                 .foregroundStyle(resolvedPalette.secondaryText)
                         }
                     }
-                    Text(note.text)
-                        .font(.system(size: 15))
-                        .foregroundStyle(resolvedPalette.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !note.text.isEmpty {
+                        Text(note.text)
+                            .font(.system(size: 15))
+                            .foregroundStyle(resolvedPalette.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     ForEach(Array(note.images.enumerated()), id: \.offset) { _, src in
                         if let url = mediaURL?(src) {
                             AsyncImage(url: url) { image in
@@ -316,9 +340,9 @@ struct AuthorNoteSection: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                     }
-                    if !comments.isEmpty {
+                    if !allComments.isEmpty {
                         Divider()
-                        ForEach(comments, id: \.id) { comment in
+                        ForEach(allComments, id: \.id) { comment in
                             DpCommentCard(
                                 comment: comment, theme: theme,
                                 palette: resolvedPalette,
@@ -326,12 +350,50 @@ struct AuthorNoteSection: View {
                             )
                         }
                     }
+                    if loadingMore {
+                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 4)
+                    } else if canLoadMore {
+                        Button(loadFailed ? "重试加载作者说评论" : "加载更多作者说评论") {
+                            loadMore()
+                        }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(resolvedPalette.accent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .panghuGlass(cornerRadius: 16, tint: resolvedPalette.glassTint)
             }
+            .onChange(of: chapterIndex) { _, _ in
+                extraComments = []
+                loadedPage = 1
+                hasMore = nil
+                loadingMore = false
+                loadFailed = false
+            }
+        }
+    }
+
+    private func loadMore() {
+        guard !loadingMore, let provider, let chapterIndex else { return }
+        loadingMore = true
+        loadFailed = false
+        let nextPage = loadedPage + 1
+        Task {
+            let page = await provider.authorNoteCommentsPage(
+                index: chapterIndex, page: nextPage)
+            loadingMore = false
+            guard let page else {
+                loadFailed = true
+                return
+            }
+            loadedPage = nextPage
+            hasMore = page.hasMore && !page.comments.isEmpty
+            var seen = Set(allComments.map(\.id))
+            extraComments += page.comments.filter { seen.insert($0.id).inserted }
         }
     }
 }
@@ -642,6 +704,11 @@ struct AllChapterCommentsSheet: View {
         usingIndependentSource ? independentHasMore
             : segmentHasMore.values.contains(true)
     }
+    /// 作者说正文或评论任一有内容就算有作者说（1.9.181 解耦）：
+    /// 本章说 0 条时也不能把作者说评论挡在空态后面。
+    private var hasAuthorContent: Bool {
+        (authorNote.map { !$0.isEmpty } ?? false) || !authorNoteComments.isEmpty
+    }
 
     private static func sortEntries(_ list: [Entry]) -> [Entry] {
         list.sorted {
@@ -665,9 +732,9 @@ struct AllChapterCommentsSheet: View {
                             .foregroundStyle(resolvedPalette.secondaryText)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error, entries.isEmpty {
+                } else if let error, entries.isEmpty, !hasAuthorContent {
                     ErrorState(message: error) { startLoad(reset: true) }
-                } else if entries.isEmpty {
+                } else if entries.isEmpty, !hasAuthorContent {
                     EmptyStateView(
                         icon: "text.bubble", title: "本章还没有讨论",
                         message: failedParagraphs.isEmpty
@@ -705,11 +772,13 @@ struct AllChapterCommentsSheet: View {
     private var nativeList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                if let authorNote, !authorNote.isEmpty {
+                if hasAuthorContent {
                     AuthorNoteSection(
-                        note: authorNote, comments: authorNoteComments,
+                        note: authorNote ?? AuthorNote(),
+                        comments: authorNoteComments,
                         theme: theme, palette: resolvedPalette,
-                        mediaURL: { provider.mediaURL($0) }
+                        mediaURL: { provider.mediaURL($0) },
+                        provider: provider, chapterIndex: index
                     )
                 }
                 Text("共 \(total) 条 · 已显示 \(entries.count) 条")
@@ -806,6 +875,40 @@ struct AllChapterCommentsSheet: View {
         } else {
             loadingMore = true
         }
+        // 1.9.181：清状态的 defer 必须在所有 return 之前注册。
+        // 旧代码注册在独立分页分支之后，独立源成功 return 永远清不掉
+        // loading/loadingMore：加载更多恒禁用、0 条恒转圈。
+        defer {
+            if isCurrent() {
+                loading = false
+                loadingMore = false
+            }
+        }
+        // 独立源重试失败段：重拉已加载页合并，failedParagraphs 以
+        // 后端最新返回为准；拉不到保留失败提示可再重试，不清 entries。
+        if retryFailed, usingIndependentSource {
+            var merged = entries
+            var seen = Set(merged.map(\.id))
+            var latestFailed: [Int]? = nil
+            for pageNumber in 1...max(1, independentPage) {
+                guard isCurrent() else { return }
+                guard let page = await provider.chapterCommentsPage(
+                    index: chapter, page: pageNumber) else { break }
+                latestFailed = page.failedParagraphs
+                independentHasMore = page.hasMore
+                if page.total > 0 { total = page.total }
+                let titleMarker = DpMarker(paragraph: -1, count: page.total)
+                for comment in page.comments {
+                    let entry = Entry(marker: titleMarker, comment: comment)
+                    if seen.insert(entry.id).inserted { merged.append(entry) }
+                }
+            }
+            if let latestFailed {
+                failedParagraphs = latestFailed
+                entries = Self.sortEntries(merged)
+            }
+            return
+        }
         // 三期 独立分页源优先：后端 getChapterComments 到位后自动切换，
         // 未到位（nil）回退下面逐段拆分，行为与改版前一致。
         if !retryFailed {
@@ -816,6 +919,8 @@ struct AllChapterCommentsSheet: View {
                 usingIndependentSource = true
                 independentPage = nextPage
                 independentHasMore = page.hasMore
+                // 1.9.181：后端部分段失败接通提示与重试。
+                failedParagraphs = page.failedParagraphs
                 if page.total > 0 { total = page.total }
                 let titleMarker = DpMarker(paragraph: -1, count: page.total)
                 var merged = reset ? [] : entries
@@ -828,12 +933,6 @@ struct AllChapterCommentsSheet: View {
                 return
             }
             if usingIndependentSource { return }
-        }
-        defer {
-            if isCurrent() {
-                loading = false
-                loadingMore = false
-            }
         }
         let targets: [(marker: DpMarker, offset: Int, limit: Int)]
         if reset {
@@ -964,15 +1063,19 @@ struct ChapterDiscussSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if let authorNote, !authorNote.isEmpty {
+                    if (authorNote.map { !$0.isEmpty } ?? false)
+                        || !authorNoteComments.isEmpty {
                         AuthorNoteSection(
-                            note: authorNote, comments: authorNoteComments,
+                            note: authorNote ?? AuthorNote(),
+                            comments: authorNoteComments,
                             theme: theme, palette: resolvedPalette,
-                            mediaURL: { provider.mediaURL($0) }
+                            mediaURL: { provider.mediaURL($0) },
+                            provider: provider, chapterIndex: index
                         )
                     }
                     if cards.isEmpty, markers.isEmpty,
-                       authorNote?.isEmpty ?? true {
+                       authorNote?.isEmpty ?? true,
+                       authorNoteComments.isEmpty {
                         EmptyStateView(
                             icon: "text.bubble",
                             title: "本章还没有讨论",
