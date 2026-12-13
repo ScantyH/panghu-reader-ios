@@ -228,84 +228,6 @@ struct AddNoteView: View {
     }
 }
 
-/// 卷页位图卡片的共用背景（ImageRenderer 渲染不了真玻璃的近似）：
-/// 不透明底色 + 顶部高光渐变 + accent 描边；配色与滚动模式的真玻璃卡
-///（panghuGlass + accent 0.55 描边）同款，只差材质本身。三个 ArtCard
-///（InlineDpCardStack / GodCommentArtCard / Top3CommentsArtCard）共用。
-private struct ArtCardBackground: View {
-    let fill: Color
-    let palette: ReaderPalette
-    /// 菜单落位：热评模板的圆角/边框（默认模板与改版前一致）。
-    var template: HotCardTemplate = HotCardTemplate()
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: template.cornerRadius, style: .continuous)
-            .fill(fill)
-            .overlay(
-                RoundedRectangle(cornerRadius: template.cornerRadius, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [.white.opacity(0.10), .white.opacity(0)],
-                            startPoint: .top, endPoint: .center
-                        )
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: template.cornerRadius, style: .continuous)
-                    .strokeBorder(template.borderColor(palette: palette),
-                                  lineWidth: template.borderWidth)
-            )
-    }
-}
-
-/// 卷页正文里逐段内嵌的热评/本章说卡片图。先把图片预取成 UIImage，
-/// 再用 ImageRenderer 合成一张可插入 TextKit 的图片。
-@MainActor
-struct InlineDpCardStack: View {
-    let cards: [DpCard]
-    let images: [String: UIImage]
-    let theme: ReaderTheme
-    let width: CGFloat
-    var targetHeight: CGFloat? = nil
-    /// 卷页位图底色：不透明取样色（需求 2 方案 ①），nil 时用主题派生值；
-    /// 不是真玻璃——ImageRenderer 离线渲染执行不了 backdrop 采样。
-    var fill: Color? = nil
-    var palette: ReaderPalette? = nil
-    var template: HotCardTemplate = HotCardTemplateStore.current()
-
-    private var resolvedPalette: ReaderPalette {
-        palette ?? ReaderPalette.make(
-            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0
-        )
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(DpCard.normalized(cards).enumerated()), id: \.offset) { _, card in
-                VStack(alignment: .leading, spacing: 6) {
-                    if let image = images[card.src] {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    if !card.alt.isEmpty {
-                        Text(card.alt)
-                            .font(.caption2)
-                            .foregroundStyle(resolvedPalette.secondaryText)
-                            .lineLimit(2)
-                    }
-                }
-                .padding(8)
-                .frame(width: width, alignment: .leading)
-                .background(ArtCardBackground(fill: fill ?? template.backgroundColor(palette: resolvedPalette), palette: resolvedPalette, template: template))
-            }
-        }
-        .frame(width: width, height: targetHeight, alignment: .leading)
-    }
-}
-
 /// 本章说 Top-3 的空态（段引 fallback 已删）：items 为空时按它显示。
 /// loading——讨论还在拉；empty——拉完了确实 0 条评论；partial——部分段拉失败。
 enum Top3EmptyState {
@@ -1324,251 +1246,6 @@ struct GodCommentCard: View {
     }
 }
 
-/// 卷页模式把热评渲染成图片插进正文，这里是不带按钮/玻璃材质的画图版本。
-struct GodCommentArtCard: View {
-    let comment: DpComment
-    let theme: ReaderTheme
-    let width: CGFloat
-    var targetHeight: CGFloat? = nil
-    var fill: Color? = nil
-    var palette: ReaderPalette? = nil
-    var avatarImage: UIImage? = nil
-    var template: HotCardTemplate = HotCardTemplateStore.current()
-    var css: ReaderCSSResolved = .empty
-    var cssDark: Bool = false
-
-    private var cssContext: ReaderCSSContext {
-        ReaderCSSContext(text: comment.displayText, count: comment.agree,
-                         dark: cssDark,
-                         width: Double(UIScreen.main.bounds.width),
-                         height: Double(UIScreen.main.bounds.height),
-                         extra: ["user": comment.user,
-                                 "likes": String(comment.agree),
-                                 "author": comment.isAuthor ? "1" : "0"])
-    }
-    private var cssOverall: ReaderCSSStyle {
-        css.hot.resolve(part: nil, context: cssContext, baseFontSize: 16)
-    }
-    private func cssPart(_ part: String) -> ReaderCSSStyle {
-        css.hot.resolve(part: part, context: cssContext, baseFontSize: 16)
-    }
-
-    private var resolvedPalette: ReaderPalette {
-        palette ?? ReaderPalette.make(
-            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0
-        )
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            if template.showAvatar {
-                if let avatarImage {
-                    Image(uiImage: avatarImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 24, height: 24)
-                        .clipShape(Circle())
-                } else {
-                    Image(systemName: "person.crop.circle.fill")
-                        .resizable()
-                        .frame(width: 24, height: 24)
-                        .foregroundStyle(resolvedPalette.text.opacity(0.3))
-                }
-            }
-            if template.showLabel, !template.label.isEmpty {
-                Text(template.label)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(resolvedPalette.accent)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
-            }
-            if template.showUser, !comment.user.isEmpty {
-                Text(comment.user)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(resolvedPalette.secondaryText)
-                    .lineLimit(1)
-            }
-            Text(comment.displayText)
-                .font(.callout)
-                .foregroundStyle(template.textColor(palette: resolvedPalette))
-                .lineLimit(1)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, template.paddingH)
-        .padding(.vertical, template.paddingV)
-        .frame(width: width, alignment: .leading)
-        .frame(width: width, height: targetHeight, alignment: .leading)
-        .background(ArtCardBackground(
-            fill: fill ?? template.backgroundColor(palette: resolvedPalette),
-            palette: resolvedPalette, template: template))
-    }
-}
-
-/// 卷页模式把章末 Top-3 本章说卡片渲染成图片插进正文末尾，这里是不带按钮/
-/// 玻璃材质的画图版本（与 GodCommentArtCard 同款近似：不透明取样底色）。
-/// 点按走整卡一个动作 panghu-top3:// → 全章扁平列表；行级进段面板不保留。
-/// rows 为空时按 emptyState 画空态（加载中 / 真空态 / 部分失败），段引
-/// fallback 已删，不再画「章节标题/第 N 段 + 段引 + N 条」。空态/部分失败
-/// 的「重试」只是文案提示，真正的重试由整卡点按触发（ReaderView.onTop3Tap
-/// 在空态/部分失败时先调 fetchChapterComments 再打开扁平列表）。
-struct Top3CommentsArtCard: View {
-    let total: Int
-    let rows: [(comment: DpComment, avatarImage: UIImage?)]
-    var emptyState: Top3EmptyState = .loading
-    let theme: ReaderTheme
-    let width: CGFloat
-    var targetHeight: CGFloat? = nil
-    var fill: Color? = nil
-    var palette: ReaderPalette? = nil
-    var incomplete: Bool = false
-    var template: HotCardTemplate = HotCardTemplateStore.current()
-    var css: ReaderCSSResolved = .empty
-    var cssDark: Bool = false
-
-    private var cssContext: ReaderCSSContext {
-        ReaderCSSContext(count: total, dark: cssDark,
-                         width: Double(UIScreen.main.bounds.width),
-                         height: Double(UIScreen.main.bounds.height))
-    }
-    private func cssPart(_ part: String) -> ReaderCSSStyle {
-        css.chapter.resolve(part: part, context: cssContext, baseFontSize: 16)
-    }
-    private var cssOverall: ReaderCSSStyle {
-        css.chapter.resolve(part: nil, context: cssContext, baseFontSize: 16)
-    }
-    private var resolvedPalette: ReaderPalette {
-        palette ?? ReaderPalette.make(
-            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0
-        )
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                if !cssPart("header").isHidden {
-                    Text(cssPart("header").contentText ?? "本章说")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(cssPart("header").swiftUIColor("color") ?? resolvedPalette.accent)
-                }
-                if !cssPart("count").isHidden {
-                    Text("\(total)")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(cssPart("count").swiftUIColor("color") ?? resolvedPalette.secondaryText)
-                }
-                // 「部分段未加载」指示只在有 Top-3 行时挂标题行；
-                // rows 为空的部分失败由下面的空态正文显示，不重复挂两处。
-                if incomplete && !rows.isEmpty {
-                    Text("部分段未加载")
-                        .font(.caption2)
-                        .foregroundStyle(resolvedPalette.secondaryText)
-                }
-                Spacer()
-                HStack(spacing: 2) {
-                    Text(cssPart("more").contentText ?? "查看全部")
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                }
-                .font(.caption2)
-                .foregroundStyle(resolvedPalette.secondaryText)
-            }
-            if rows.isEmpty {
-                switch emptyState {
-                case .loading:
-                    HStack(spacing: 8) {
-                        // 1.9.129：ProgressView 在卷页位图里经 ImageRenderer
-                        // 栅格化会出异常图标（截图里黄底红圈斜杠），换成
-                        // 三点脉冲静态占位，与阅读器加载态同一套。
-                        ThreeDotPulse(tint: resolvedPalette.secondaryText)
-                        Text("段评加载中…")
-                            .font(.caption)
-                            .foregroundStyle(resolvedPalette.secondaryText)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                case .empty:
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("本章还没有段评")
-                            .font(.caption)
-                            .foregroundStyle(resolvedPalette.secondaryText)
-                        Text("重试")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(resolvedPalette.accent)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                case .partial:
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("部分段的段评没能加载")
-                            .font(.caption)
-                            .foregroundStyle(resolvedPalette.secondaryText)
-                        Text("重试")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(resolvedPalette.accent)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    HStack(alignment: .top, spacing: 8) {
-                        if template.showAvatar, let avatarImage = row.avatarImage {
-                            Image(uiImage: avatarImage)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 28, height: 28)
-                                .clipShape(Circle())
-                        } else if template.showAvatar {
-                            Image(systemName: "person.crop.circle.fill")
-                                .resizable()
-                                .frame(width: 28, height: 28)
-                                .foregroundStyle(resolvedPalette.text.opacity(0.3))
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 5) {
-                                Text(row.comment.user)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(resolvedPalette.secondaryText)
-                                if row.comment.isAuthor {
-                                    Text("作者")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(resolvedPalette.accent)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
-                                }
-                            }
-                            Text(row.comment.displayText)
-                                .font(.footnote)
-                                .foregroundStyle(cssPart("text").swiftUIColor("color")
-                                                 ?? cssOverall.swiftUIColor("color")
-                                                 ?? resolvedPalette.text.opacity(0.9))
-                                .lineLimit(cssPart("text").number("line-clamp").map { Int($0) }
-                                           ?? cssOverall.number("line-clamp").map { Int($0) } ?? 4)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        HStack(spacing: 3) {
-                            Image(systemName: "hand.thumbsup").font(.system(size: 9))
-                            Text(SharedNumberFormatters.likes(row.comment.agree))
-                                .font(.system(size: 10))
-                        }
-                        .foregroundStyle(resolvedPalette.secondaryText)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        // 内边距按模板缩放：默认模板 12/6 → 14/14，与改版前一致。
-        .padding(.horizontal, template.paddingH + 2)
-        .padding(.vertical, template.paddingV + 8)
-        .frame(width: width, alignment: .leading)
-        .frame(width: width, height: targetHeight, alignment: .leading)
-        .background(ArtCardBackground(
-            fill: fill ?? template.backgroundColor(palette: resolvedPalette),
-            palette: resolvedPalette, template: template))
-    }
-}
-
 /// 卡图后台渲染（目标2，孤岛口径）：热评卡/本章说 Top-3/段后图卡
 /// 不再在主线程逐张 ImageRenderer 渲 SwiftUI 视图，改用
 /// UIGraphicsImageRenderer + CoreGraphics 在后台队列绘制等效卡图，
@@ -1578,13 +1255,36 @@ struct Top3CommentsArtCard: View {
 ///   不碰 SwiftUI、不碰 UIScreen、不读任何全局状态，
 ///   因此可安全在后台并发执行（Spec 标 @unchecked Sendable，
 ///   内部 UIImage/UIColor/UIFont 均为不可变对象）。
-/// - 视觉口径与 GodCommentArtCard / Top3CommentsArtCard /
-///   InlineDpCardStack 逐项对齐：尺寸、圆角、内边距、字号、
-///   颜色都取同一份 template/palette 常量；字号按
-///   ImageRenderer 默认环境（Dynamic Type Large）定格
-///   callout 16/footnote 13/caption 12/caption2 11，
-///   行高按 HIG leading（21/18/16/13）排，保证卡高与
-///   SwiftUI 版一致、占位高度固定、换图不改页数。
+/// - 视觉口径与旧 SwiftUI 版（GodCommentArtCard /
+///   Top3CommentsArtCard / InlineDpCardStack，已删死代码）
+///   逐项对齐，对照表如下（左=旧 SwiftUI，右=本渲染器）：
+///   背景：RoundedRectangle(template.cornerRadius,
+///     .continuous)+fill+白0.10→0高光(top→center)+
+///     strokeBorder(borderColor,borderWidth)
+///     = continuous 路径同半径/fill/渐变/内描边；
+///   热评卡：HStack spacing8 居中，头像24圆，标签10粗
+///     pad7/2 accent0.16胶囊，用户名caption2粗单行截断，
+///     正文callout16单行尾截断，pad=template H/V，
+///     高=max(24,callout行高21)+2*padV = 同参数绘制；
+///   本章说：VStack spacing12，标题行spacing6，
+///     标题/总数14粗、部分未加载caption2、查看全部
+///     caption2+chevron9粗 spacing2（右侧、左部截断），
+///     行spacing12，头像28圆+8，用户名caption2粗
+///     （无行限、换行计高）+作者胶囊9粗pad5/1 spacing5，
+///     正文footnote13 行限CSS line-clamp或4 尾截断，
+///     点赞图标9+数字10 spacing3，pad=(H+2)/(V+8)；
+///     空态加载=三点8直径spacing8+8+caption文案，
+///     真空/部分=caption文案+6+caption粗「重试」；
+///   图卡：VStack spacing10，单卡VStack spacing6，
+///     图宽=卡宽-16 等比、圆角10 continuous，说明
+///     caption2 行限2 尾截断，单卡pad8；
+///   字号按 ImageRenderer 默认环境（Dynamic Type Large）
+///   定格 callout16/footnote13/caption12/caption2 11，
+///   行高按 HIG leading（21/18/16/13，标题14→17）排，
+///   保证卡高与 SwiftUI 版一致、占位同高、换图不改页数。
+///   已知近似：热评卡用户名/正文宽度分配（旧 HStack 弹性
+///   截断无确定公式，现用户名过长最多占剩余40%保正文），
+///   三点脉冲动画定格为静态实心点（几何同旧版）。
 /// - 缓存：内存（CurlLayoutDiskCache 内存层）→ 盘（同 artKey
 ///   落盘）→ 后台渲。artKey 与 ReaderView 现有口径共用，
 ///   预渲写进同一份缓存后，现有 renderArtImage 查盘/查内存
@@ -1648,6 +1348,7 @@ enum ReaderCardBitmapRenderer {
             /// 工厂阶段量好的行高/正文高/点赞区宽，绘制只读，
             /// 保证占位高度与成图高度严格一致。
             var textHeight: CGFloat
+            var userHeight: CGFloat
             var rowHeight: CGFloat
             var likesWidth: CGFloat
         }
@@ -1842,7 +1543,17 @@ enum ReaderCardBitmapRenderer {
                 row.comment.displayText, font: footnoteFont,
                 leading: footnoteLeading, width: columnWidth,
                 maxLines: lineLimit)
-            let columnHeight = caption2Leading + 3 + textHeight
+            // 用户名旧 SwiftUI 版无 lineLimit：长名换行计高，
+            // 不单行截断（作者胶囊占宽先扣）。
+            let badgeWidth = row.comment.isAuthor
+                ? singleLineWidth("作者", font: badgeFont) + 10 + 5 : 0
+            let userHeight = measuredTextHeight(
+                row.comment.user, font: caption2SemiboldFont,
+                leading: caption2Leading,
+                width: max(20, columnWidth - badgeWidth),
+                maxLines: 10)
+            let columnHeight = max(caption2Leading, userHeight)
+                + 3 + textHeight
             specRows.append(Top3Spec.Row(
                 user: row.comment.user,
                 isAuthor: row.comment.isAuthor,
@@ -1850,6 +1561,7 @@ enum ReaderCardBitmapRenderer {
                 likesText: likesText,
                 avatarImage: row.avatarImage,
                 textHeight: textHeight,
+                userHeight: max(caption2Leading, userHeight),
                 rowHeight: max(template.showAvatar ? 28 : 0, columnHeight),
                 likesWidth: likesWidth))
         }
@@ -2017,9 +1729,19 @@ enum ReaderCardBitmapRenderer {
     /// ArtCardBackground 等效绘制：实色底 + 顶部白色高光渐变
     /// （0.10 → 0，上半）+ accent 系描边。圆角用普通圆弧
     /// 近似 SwiftUI continuous 圆角，肉眼差异可忽略。
+    /// SwiftUI RoundedRectangle(.continuous) 的精确路径，
+    /// 不用普通圆弧近似（圆角曲率与旧版一致）。
+    private static func continuousPath(
+        rect: CGRect, cornerRadius: CGFloat
+    ) -> UIBezierPath {
+        UIBezierPath(cgPath: RoundedRectangle(
+            cornerRadius: cornerRadius, style: .continuous
+        ).path(in: rect).cgPath)
+    }
+
     private static func drawBackground(rect: CGRect, style: Style) {
-        let path = UIBezierPath(
-            roundedRect: rect, cornerRadius: style.cornerRadius)
+        let path = continuousPath(
+            rect: rect, cornerRadius: style.cornerRadius)
         style.fill.setFill()
         path.fill()
         if let context = UIGraphicsGetCurrentContext() {
@@ -2043,8 +1765,8 @@ enum ReaderCardBitmapRenderer {
         }
         if style.borderWidth > 0 {
             let inset = style.borderWidth / 2
-            let borderPath = UIBezierPath(
-                roundedRect: rect.insetBy(dx: inset, dy: inset),
+            let borderPath = continuousPath(
+                rect: rect.insetBy(dx: inset, dy: inset),
                 cornerRadius: max(0, style.cornerRadius - inset))
             style.border.setStroke()
             borderPath.lineWidth = style.borderWidth
@@ -2115,10 +1837,17 @@ enum ReaderCardBitmapRenderer {
         let rightEdge = spec.width - padH
 
         // 标题行：本章说 + 总数 + 部分未加载，右侧查看全部。
+        // 旧版 Spacer 弹性压缩左部：左部总宽不得侵入右侧
+        // 「查看全部」区，超出逐项尾截断，不重叠绘制。
+        let moreWidth0 = singleLineWidth(spec.moreText, font: caption2Font)
+        let chevronWidth0 = spec.chevronIcon?.size.width ?? 6
+        let leftLimit = rightEdge - chevronWidth0 - 2 - moreWidth0 - 6
         var x = padH
         let headerY = padV + (headerHeight - headerFont.lineHeight) / 2
         if let headerText = spec.headerText {
-            let width = singleLineWidth(headerText, font: headerFont)
+            let width = min(
+                singleLineWidth(headerText, font: headerFont),
+                max(0, leftLimit - x))
             drawSingleLine(
                 headerText, font: headerFont, color: spec.headerColor,
                 rect: CGRect(
@@ -2127,7 +1856,9 @@ enum ReaderCardBitmapRenderer {
             x += width + 6
         }
         if let countText = spec.countText {
-            let width = singleLineWidth(countText, font: headerFont)
+            let width = min(
+                singleLineWidth(countText, font: headerFont),
+                max(0, leftLimit - x))
             drawSingleLine(
                 countText, font: headerFont, color: spec.countColor,
                 rect: CGRect(
@@ -2136,7 +1867,9 @@ enum ReaderCardBitmapRenderer {
             x += width + 6
         }
         if let incompleteText = spec.incompleteText {
-            let width = singleLineWidth(incompleteText, font: caption2Font)
+            let width = min(
+                singleLineWidth(incompleteText, font: caption2Font),
+                max(0, leftLimit - x))
             drawSingleLine(
                 incompleteText, font: caption2Font,
                 color: style.secondaryText,
@@ -2181,15 +1914,15 @@ enum ReaderCardBitmapRenderer {
             style.secondaryText.setFill()
             for index in 0..<3 {
                 UIBezierPath(ovalIn: CGRect(
-                    x: x + CGFloat(index) * 9,
-                    y: y + (captionLeading - 5) / 2,
-                    width: 5, height: 5)).fill()
+                    x: x + CGFloat(index) * 16,
+                    y: y + (captionLeading - 8) / 2,
+                    width: 8, height: 8)).fill()
             }
             drawSingleLine(
                 "段评加载中…", font: captionFont,
                 color: style.secondaryText,
                 rect: CGRect(
-                    x: x + 31,
+                    x: x + 48,
                     y: y + (captionLeading - captionFont.lineHeight) / 2,
                     width: 120, height: captionFont.lineHeight))
         default:
@@ -2229,24 +1962,27 @@ enum ReaderCardBitmapRenderer {
         let badgeWidth = row.isAuthor
             ? singleLineWidth("作者", font: badgeFont) + 10 : 0
         let userWidth = max(
-            0, min(
-                singleLineWidth(row.user, font: caption2SemiboldFont),
-                columnWidth - (row.isAuthor ? badgeWidth + 5 : 0)))
-        drawSingleLine(
+            0, columnWidth - (row.isAuthor ? badgeWidth + 5 : 0))
+        // 用户名无行限换行（与旧 SwiftUI 版一致），
+        // 高度已在工厂阶段量入 rowHeight。
+        drawMultiline(
             row.user, font: caption2SemiboldFont,
+            leading: caption2Leading,
             color: style.secondaryText,
             rect: CGRect(
-                x: userX,
-                y: y + (caption2Leading - caption2SemiboldFont.lineHeight) / 2,
-                width: userWidth, height: caption2SemiboldFont.lineHeight))
-        userX += userWidth
+                x: userX, y: y,
+                width: userWidth, height: row.userHeight))
         if row.isAuthor {
             let badgeHeight = badgeFont.lineHeight + 2
             drawCapsule(
                 text: "作者", font: badgeFont, textColor: style.accent,
                 background: style.accent.withAlphaComponent(0.16),
                 rect: CGRect(
-                    x: userX + 5, y: y + (caption2Leading - badgeHeight) / 2,
+                    x: columnX + min(
+                        singleLineWidth(
+                            row.user, font: caption2SemiboldFont),
+                        userWidth) + 5,
+                    y: y + (caption2Leading - badgeHeight) / 2,
                     width: badgeWidth, height: badgeHeight))
         }
         // 正文：最多 lineLimit 行，末行省略号截断。
@@ -2254,7 +1990,7 @@ enum ReaderCardBitmapRenderer {
             row.text, font: footnoteFont, leading: footnoteLeading,
             color: spec.textColor,
             rect: CGRect(
-                x: columnX, y: y + caption2Leading + 3,
+                x: columnX, y: y + row.userHeight + 3,
                 width: columnWidth, height: row.textHeight))
         // 点赞区：图标 + 数字，右对齐顶对齐。
         let likesX = rightEdge - row.likesWidth
@@ -2286,8 +2022,8 @@ enum ReaderCardBitmapRenderer {
                     height: item.imageHeight)
                 if let context = UIGraphicsGetCurrentContext() {
                     context.saveGState()
-                    UIBezierPath(
-                        roundedRect: imageRect, cornerRadius: 10).addClip()
+                    continuousPath(
+                        rect: imageRect, cornerRadius: 10).addClip()
                     image.draw(in: imageRect)
                     context.restoreGState()
                 } else {
