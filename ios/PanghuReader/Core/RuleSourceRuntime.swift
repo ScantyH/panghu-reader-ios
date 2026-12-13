@@ -5,12 +5,13 @@ import UIKit
 /// 纯规则书源运行时（双引擎）：规则引擎本体在离屏 WKWebView 里
 /// 加载 rules-engine.js（由后端规则引擎移植），页面 DOM 由
 /// DOMParser 构造做 CSS/XPath 解析——JavaScriptCore 没有 DOM，
-/// 这部分搬不过去；纯脚本/解密类操作走同 lane 的 SyncScriptHost
-/// （JavaScriptCore 同步桥，cay.crypto/java.* 同步拿值、java.ajax
-/// 同步网络），见 evaluateSyncScript。两引擎共享
-/// OfflineSourceVars/Cookie，JS 堆互不共享。
+/// 这部分搬不过去；规则内部 @js 片段的宿主调用经 prompt 同步桥
+/// 分发到同 lane 的 SyncScriptHost 同步拿值（cay.crypto/java.*/
+/// cookie.*/cache.*/source.* 同步返回、java.ajax 同步网络），
+/// 纯脚本/解密类操作也可走 evaluateSyncScript 的 JavaScriptCore
+/// 代际。两引擎共享 OfflineSourceVars/Cookie，JS 堆互不共享。
 @MainActor
-final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate, OfflineBookRuntime {
+final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, OfflineBookRuntime {
     let source: OfflineSource
     private(set) var isReady = false
     /// 超时僵尸标记：置位后本 runtime 待隔离，Store 下次取时 dispose 重建，不再还池。
@@ -24,6 +25,9 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
     /// 双引擎同步侧：本 lane 独占一个 JSContext（组间不共享 JS 堆，
     /// 与 WK lane 隔离口径一致），变量/Cookie 走共享存储。
     private let syncHost: SyncScriptHost
+    /// prompt 同步桥：@js 片段/页面脚本同步宿主调用的原生落点
+    /// （后台分发，主线程不堵；毒化/dispose 时 failPending 解挂）。
+    private let syncBridge: OfflineSyncPromptBridge
     private var navigationContinuation: CheckedContinuation<Void, Error>?
     private var navigationFinished = false
     /// 上次注入 JS 的 vars 快照：刷新时先把 JS 侧相对它的改动逐键回写共享存储，
@@ -44,6 +48,7 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
             sourceURL: source.bookSourceUrl,
             userAgent: Self.userAgent,
             requiresKey: source.requiresKey)
+        syncBridge = OfflineSyncPromptBridge(host: syncHost)
         super.init()
         try setup()
     }
@@ -67,6 +72,7 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
         )
         let webView = WKWebView(frame: CGRect(x: -4, y: -4, width: 2, height: 2), configuration: configuration)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.customUserAgent = Self.userAgent
         webView.alpha = 0.01
         self.webView = webView
@@ -118,45 +124,55 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
         }
         let varsJSON = (try? JSONSerialization.data(withJSONObject: merged))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        _ = try? await webView.evaluateJavaScript("""
-        window.__ruleRuntime = new window.__ruleEngine.RuleSourceRuntime(\(json));
-        window.__ruleRuntime.vars = \(varsJSON);
-        window.__ruleRuntimeReady = true;
-        """)
+        // 引擎构造/就绪检查带超时：引擎脚本死循环时 prepare 明确
+        // 失败毒化，不无限挂在 evaluateJavaScript 上。
+        do {
+            _ = try await OfflineWKTimeout.evaluate(
+                webView,
+                "if (typeof window.__phReassertHost === 'function') window.__phReassertHost();",
+                seconds: 5)
+            _ = try await OfflineWKTimeout.evaluate(webView, """
+            window.__ruleRuntime = new window.__ruleEngine.RuleSourceRuntime(\(json));
+            window.__ruleRuntime.vars = \(varsJSON);
+            window.__ruleRuntimeReady = true;
+            """, seconds: 10)
+        } catch let error as OfflineWKTimeoutError {
+            markPoisoned()
+            throw LocalLibraryError.message(error.message)
+        } catch {
+            Diagnostics.shared.record(
+                "SOURCE", "规则引擎初始化异常：\(error.localizedDescription)")
+        }
         injectedVars = vars
         injectedJSONVars = OfflineSourceVars.loadJSONTexts(source.bookSourceUrl)
-        let ready = try? await webView.evaluateJavaScript("!!window.__ruleRuntime")
+        let ready = try? await OfflineWKTimeout.evaluate(
+            webView, "!!window.__ruleRuntime", seconds: 5)
         let ok = (ready as? Bool) ?? false
         guard ok else {
             throw LocalLibraryError.message("规则书源初始化失败（规则引擎没有就绪）")
         }
         isReady = true
-        loadSyncLibraryIfNeeded()
+        await loadSyncLibraryIfNeeded()
         Diagnostics.shared.record("SOURCE", "规则书源就绪：\(source.name)")
     }
 
     /// 把书源 jsLib（Legado 库脚本）载入同步宿主全局，@js 片段经
-    /// evaluateSyncScript 求值时可直接调用其中函数。载入失败只记
-    /// 诊断、不挡 WK 主链路（规则引擎在 WK 里有自己的 jsLib 处理）。
-    private func loadSyncLibraryIfNeeded() {
-        guard !syncHost.libraryLoaded,
-              let data = source.rawJSON.data(using: .utf8),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let jsLib = dict["jsLib"] as? String,
-              !jsLib.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return }
-        do {
-            try syncHost.loadLibrary(jsLib)
-        } catch {
+    /// evaluateSyncScript 求值时可直接调用其中函数。后台载入带
+    /// 看门狗：载入死循环超时放弃代际并毒化 jsLib，只记诊断、
+    /// 不挡 WK 主链路（规则引擎在 WK 里有自己的 jsLib 处理，
+    /// @js 宿主调用经 prompt 同步桥不依赖 JSContext 代际）。
+    private func loadSyncLibraryIfNeeded() async {
+        if let message = await syncHost.loadLibraryIfPresent(
+            rawJSON: source.rawJSON) {
             Diagnostics.shared.record(
-                "SOURCE", "同步宿主 jsLib 载入失败（WK 主链路不受影响）：\(error.localizedDescription)")
+                "SOURCE", "同步宿主 jsLib 载入失败（WK 主链路不受影响）：\(message)")
         }
     }
 
     /// 双引擎同步脚本（协议口径见 OfflineBookRuntime）：走本 lane
-    /// 的 JavaScriptCore 同步桥后台求值，同步写法直接拿值；
+    /// 的 JavaScriptCore 代际后台求值，同步写法直接拿值；
     /// 与 WK 调用共用组内串行闸，避免同步脚本与在途规则调用交错
-    /// 改同一份 vars。超时由 Store 毒化本 lane。
+    /// 改同一份 vars。超时由同步宿主放弃代际自愈，不毒化 WK lane。
     func evaluateSyncScript(
         _ script: String, bindings: [String: Any], timeoutSeconds: Double
     ) async throws -> Any? {
@@ -164,8 +180,10 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
         defer { endSerial(token) }
         var merged = bindings
         if merged["baseUrl"] == nil { merged["baseUrl"] = source.bookSourceUrl }
-        return try await syncHost.evaluateAsync(
+        let value = try await syncHost.evaluateAsync(
             script, bindings: merged, timeoutSeconds: timeoutSeconds)
+        noteCallSucceeded()
+        return value
     }
 
     func search(_ keyword: String, page: Int) async throws -> [Any] {
@@ -223,19 +241,33 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
         let token = await gate.acquire()
         defer { gate.release(token) }
         guard isReady, !isPoisoned else { return }
-        await refreshLocked()
+        // 刷新超时已在 refreshLocked 内毒化 lane，这里只吞错误
+        // 不让外部刷新调用方跟着挂/抛（下次取 runtime 重建）。
+        try? await refreshLocked()
     }
 
     /// 已持有串行闸时的刷新：先回写 JS vars 改动，再注入共享最新 vars。
     /// 回写支持非标量（目标7）：对象/数组/布尔走 JSON 表逐键合并，
     /// 字符串/数字走标量表；同一键类型变化时后写为准（两表互清）。
     /// 同一键两组同时改时，以后刷新回写的那组为准。
-    private func refreshLocked() async {
+    private func refreshLocked() async throws {
         guard isReady, let webView else { return }
         // 1) 读 JS 当前 vars，与上次注入快照 diff，改动逐键回写共享存储。
-        if let current = try? await webView.evaluateJavaScript(
-            "(window.__ruleRuntime && window.__ruleRuntime.vars) || {}"
-        ), let dict = current as? [String: Any] {
+        // 求值带超时：页面死循环时毒化 lane 并抛错，不堵串行闸无期限
+        // （此前无超时 await 是死循环堵死整组调用的根因之一）。
+        let current: Any?
+        do {
+            current = try await OfflineWKTimeout.evaluate(
+                webView,
+                "(window.__ruleRuntime && window.__ruleRuntime.vars) || {}",
+                seconds: 3)
+        } catch let error as OfflineWKTimeoutError {
+            markPoisoned()
+            throw LocalLibraryError.message(error.message)
+        } catch {
+            current = nil
+        }
+        if let dict = current as? [String: Any] {
             var jsScalars: [String: String] = [:]
             var jsJSONTexts: [String: String] = [:]
             for (key, value) in dict {
@@ -280,16 +312,25 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
         }
         let varsJSON = (try? JSONSerialization.data(withJSONObject: merged))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        _ = try? await webView.evaluateJavaScript("""
-        (function () {
-          var rt = window.__ruleRuntime;
-          if (!rt) return;
-          if (!rt.vars || typeof rt.vars !== 'object') rt.vars = {};
-          var next = \(varsJSON);
-          for (var k in rt.vars) { if (!(k in next)) delete rt.vars[k]; }
-          for (var k2 in next) { rt.vars[k2] = next[k2]; }
-        })();
-        """)
+        do {
+            _ = try await OfflineWKTimeout.evaluate(webView, """
+            (function () {
+              var rt = window.__ruleRuntime;
+              if (!rt) return;
+              if (!rt.vars || typeof rt.vars !== 'object') rt.vars = {};
+              var next = \(varsJSON);
+              for (var k in rt.vars) { if (!(k in next)) delete rt.vars[k]; }
+              for (var k2 in next) { rt.vars[k2] = next[k2]; }
+            })();
+            """, seconds: 3)
+        } catch let error as OfflineWKTimeoutError {
+            markPoisoned()
+            throw LocalLibraryError.message(error.message)
+        } catch {
+            // 普通 JS 异常不挡刷新，vars 以共享存储为准下次再注入。
+            Diagnostics.shared.record(
+                "SOURCE", "规则 vars 注入异常：\(error.localizedDescription)")
+        }
         injectedVars = vars
         injectedJSONVars = OfflineSourceVars.loadJSONTexts(source.bookSourceUrl)
     }
@@ -300,6 +341,10 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
         guard !isPoisoned else { return }
         isPoisoned = true
         consecutiveTimeouts += 1
+        // 解挂在途 prompt 同步调用并停载，页面 JS 立刻抛错退出；
+        // Store 下次取 lane 时 dispose 重建，用户无感。
+        syncBridge.failPending(reason: "规则书源运行时已隔离，请重新取运行时")
+        webView?.stopLoading()
         gate.invalidate()
         Diagnostics.shared.record("SOURCE", "规则书源 \(source.name) 运行时超时僵尸，已标记待隔离重建")
     }
@@ -314,13 +359,9 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
     /// 健康检查（目标7）：2 秒内 JS 能求值且规则运行时就绪才算活着。
     func healthCheck() async -> Bool {
         guard isReady, !isPoisoned, let webView else { return false }
-        let work = Task<Bool, Never> { @MainActor in
-            let value = try? await webView.evaluateJavaScript(
-                "window.__ruleRuntime ? 2 : 0")
-            return (value as? NSNumber)?.intValue == 2
-        }
-        let race = await OfflineRuntimeTimeout.race(seconds: 2, work: work)
-        return !race.timedOut && (race.value ?? false)
+        let value = try? await OfflineWKTimeout.evaluate(
+            webView, "window.__ruleRuntime ? 2 : 0", seconds: 2)
+        return (value as? NSNumber)?.intValue == 2
     }
 
     /// 取组内串行闸并刷新共享 vars，返回闸 token；调用方必须 endSerial。
@@ -339,7 +380,13 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
             throw LocalLibraryError.message("规则书源运行时已隔离，请重新取运行时")
         }
         activeCalls += 1
-        await refreshLocked()
+        do {
+            try await refreshLocked()
+        } catch {
+            activeCalls -= 1
+            gate.release(token)
+            throw error
+        }
         return token
     }
 
@@ -443,12 +490,58 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
             CookieSync.sync(from: webView)
         }
         gate.invalidate()
-        syncHost.resetOperationState()
+        // 解挂在途 prompt 同步调用、关闭同步宿主（非阻塞放弃代际，
+        // 不等挂死线程），再拆 WebView。
+        syncBridge.failPending(reason: "规则书源运行时已销毁")
+        syncHost.shutdown()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "ruleBridge")
+        webView?.uiDelegate = nil
+        webView?.navigationDelegate = nil
         webView?.stopLoading()
         webView?.removeFromSuperview()
         webView = nil
         isReady = false
+    }
+
+    // MARK: - prompt 同步桥（WKUIDelegate）
+
+    /// @js 片段/页面 JS 的同步宿主调用走 prompt 魔术字：挂起 JS、
+    /// 后台分发、completion 回值，主线程不堵。非魔术 prompt 保持
+    /// 旧口径回空不弹 UI。
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        if syncBridge.handle(
+            prompt: prompt, defaultText: defaultText,
+            completion: completionHandler) {
+            return
+        }
+        Diagnostics.shared.record("SOURCE", "规则页面 prompt 已抑制：\(prompt)")
+        completionHandler(nil)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        Diagnostics.shared.record("SOURCE", "规则页面 alert 已抑制：\(message)")
+        completionHandler()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        Diagnostics.shared.record("SOURCE", "规则页面 confirm 已抑制：\(message)")
+        completionHandler(false)
     }
 
     // MARK: - 导航
@@ -618,9 +711,37 @@ final class RuleSourceRuntime: NSObject, WKScriptMessageHandler, WKNavigationDel
                 "SOURCE", "书源日志：\(args.map { String(describing: $0) }.joined(separator: " "))")
             return ""
         default:
+            // 同步分发面已实现的名字（httpSync/getWidth/webviewajax
+            // 等）走后台同步分发兜底，prompt 桥不可用降级时
+            // cay.http/java.ajax 的 Promise 口径仍成立；未知名字
+            // 保持旧口径返回空串，不突然 reject 弄挂引擎。
+            if syncHost.isSupportedSyncCall(name) {
+                return await performSyncCallInBackground(name: name, args: args)
+            }
             Diagnostics.shared.record("SOURCE", "ruleBridge 未实现：\(name)")
             return ""
         }
+    }
+
+    /// 异步桥兜底：后台线程跑同步分发（网络类名字会阻塞该线程，
+    /// 不上主线程），结果回主线程交付。
+    private func performSyncCallInBackground(
+        name: String, args: [Any]
+    ) async -> Any {
+        let host = syncHost
+        let box = SyncCallBox()
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                box.value = host.performSyncCall(name: name, args: args) ?? ""
+                DispatchQueue.main.async {
+                    continuation.resume(returning: box.value ?? "")
+                }
+            }
+        }
+    }
+
+    private final class SyncCallBox {
+        var value: Any?
     }
 
     private func resolve(callID: Int, payload: Any) {
