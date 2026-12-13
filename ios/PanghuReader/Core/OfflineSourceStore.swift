@@ -1,6 +1,7 @@
 import Foundation
 import CommonCrypto
 import CryptoKit
+import WebKit
 
 /// 导入的书源（Legado / 阅读3 JSON）。两种执行方式：
 /// - 带 `html`：WebView 源，在 App 内离屏 WKWebView 里跑书源 JS
@@ -153,8 +154,9 @@ protocol OfflineBookRuntime: AnyObject {
     /// 后台求值不堵主线程。DOM/CSS/XPath 与网页脚本不在此列，
     /// 仍走各自 WKWebView 的 search/info/chapters/content。
     /// bindings 注入为全局变量（result/src/key/page 等），baseUrl
-    /// 缺省为书源地址。超时抛错且调用方应 markPoisoned 隔离本 lane
-    /// （底层 JS 死循环回收不了，与 WK 僵尸同口径）。
+    /// 缺省为书源地址。超时抛明确错误，同步宿主放弃该 JSContext
+    /// 代际、下次求值自动重建（含 jsLib 重载），不毒化 WK lane
+    /// （页面 JS 堆/段落映射不受同步脚本死循环牵连）。
     func evaluateSyncScript(
         _ script: String, bindings: [String: Any], timeoutSeconds: Double
     ) async throws -> Any?
@@ -389,6 +391,197 @@ enum OfflineRuntimeTimeout {
             timer = nil
             continuation.resume(returning: (timedOut: timedOut, value: value))
         }
+    }
+}
+
+/// WK JS 求值超时错误：与普通 JS 异常区分，调用方据此毒化 lane
+/// （页面 JS 疑似死循环），普通异常只降级不毒化。
+struct OfflineWKTimeoutError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// WKWebView JS 求值真超时：evaluateJavaScript/callAsyncJavaScript
+/// 本身无超时，页面死循环时永不返回。竞速超时立刻返回明确错误，
+/// 底层 JS 继续在 Web 进程跑（不卡主线程/UI），调用方毒化 lane
+/// 后 dispose 重建，用户无感。所有 prepare/refresh/health 求值
+/// 都应走这里，不留无超时 await 点堵串行闸。
+@MainActor
+enum OfflineWKTimeout {
+    static func evaluate(
+        _ webView: WKWebView, _ script: String, seconds: Double
+    ) async throws -> Any? {
+        let outcome = OfflineRuntimeCallOutcome()
+        let work = Task<Void, Never> { @MainActor in
+            do {
+                outcome.value = try await webView.evaluateJavaScript(script)
+            } catch {
+                outcome.error = error.localizedDescription
+            }
+        }
+        let race = await OfflineRuntimeTimeout.race(seconds: seconds, work: work)
+        if race.timedOut {
+            throw OfflineWKTimeoutError(
+                message: "页面脚本求值超时（\(Int(seconds)) 秒），疑似死循环，已隔离该书源运行时")
+        }
+        if let error = outcome.error {
+            throw LocalLibraryError.message(error)
+        }
+        return outcome.value
+    }
+
+    static func callAsync(
+        _ webView: WKWebView, _ script: String,
+        arguments: [String: Any], seconds: Double
+    ) async throws -> Any? {
+        let outcome = OfflineRuntimeCallOutcome()
+        let work = Task<Void, Never> { @MainActor in
+            do {
+                outcome.value = try await webView.callAsyncJavaScript(
+                    script, arguments: arguments, in: nil, contentWorld: .page)
+            } catch {
+                outcome.error = error.localizedDescription
+            }
+        }
+        let race = await OfflineRuntimeTimeout.race(seconds: seconds, work: work)
+        if race.timedOut {
+            throw OfflineWKTimeoutError(
+                message: "页面脚本调用超时（\(Int(seconds)) 秒），疑似死循环，已隔离该书源运行时")
+        }
+        if let error = outcome.error {
+            throw LocalLibraryError.message(error)
+        }
+        return outcome.value
+    }
+}
+
+/// WK prompt 同步桥：页面 JS 调 prompt(魔术字, JSON 载荷) 时挂起，
+/// 原生在后台线程经 SyncScriptHost.performSyncCall 同步分发
+/// （crypto/变量/缓存/Cookie/同步网络），算完回主线程 completion
+/// 把 JSON 信封交回 JS，JS 同步拿到值。主线程全程不堵、UI 不卡；
+/// 页面 JS 挂起期间 lane 调用超时毒化/dispose 时 failPending 立刻
+/// 以错误信封解挂，completion 保证只调一次（WebKit 硬要求）。
+/// 非魔术 prompt/alert/confirm 由 runtime 直接回空，保持旧口径
+/// 不弹 UI。单次同步调用看门狗 45 秒（同步网络本身封顶 30 秒），
+/// 超时以错误信封解挂，迟到结果丢弃。
+@MainActor
+final class OfflineSyncPromptBridge {
+    static let magic = "__PH_SYNC_HOST_V1__"
+
+    private let host: SyncScriptHost
+    private var pending: [Int: PromptGate] = [:]
+    private var nextID = 0
+
+    init(host: SyncScriptHost) {
+        self.host = host
+    }
+
+    /// 处理一个 prompt 调用；是同步桥魔术字返回 true（completion
+    /// 将被恰好调用一次），否则返回 false 交 runtime 回空。
+    func handle(
+        prompt: String, defaultText: String?,
+        completion: @escaping (String?) -> Void
+    ) -> Bool {
+        guard prompt == Self.magic else { return false }
+        guard let payload = defaultText,
+              let data = payload.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let name = dict["name"] as? String else {
+            completion(Self.envelope(error: "同步宿主载荷无效"))
+            return true
+        }
+        let args = dict["args"] as? [Any] ?? []
+        nextID += 1
+        let id = nextID
+        let gate = PromptGate(completion: completion)
+        pending[id] = gate
+        let host = self.host
+        // 看门狗：后台分发 45 秒未回就以错误解挂 JS，不无限挂起页面。
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + 45
+        ) { [weak self] in
+            Task { @MainActor in
+                guard let self, self.pending[id] === gate else { return }
+                self.pending.removeValue(forKey: id)
+                gate.complete(Self.envelope(
+                    error: "同步宿主调用超时（45 秒）：\(name)"))
+            }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = host.performSyncCall(name: name, args: args)
+            let text = Self.envelope(result: result)
+            Task { @MainActor [weak self] in
+                guard let self, self.pending[id] === gate else {
+                    // 已被毒化/dispose/看门狗解挂，迟到结果丢弃，
+                    // completion 已恰好调用一次，不重复调。
+                    return
+                }
+                self.pending.removeValue(forKey: id)
+                gate.complete(text)
+            }
+        }
+        return true
+    }
+
+    /// lane 毒化/dispose 时解挂全部在途同步调用（错误信封），
+    /// 页面 JS 立刻抛错退出，不挂在 prompt 上等网络/看门狗。
+    func failPending(reason: String) {
+        let gates = Array(pending.values)
+        pending.removeAll()
+        let text = Self.envelope(error: reason)
+        for gate in gates {
+            gate.complete(text)
+        }
+    }
+
+    var pendingCount: Int { pending.count }
+
+    /// completion 只调一次的闸（毒化/看门狗/正常完成竞速）。
+    private final class PromptGate {
+        private var completion: ((String?) -> Void)?
+        private let gateLock = NSLock()
+        init(completion: @escaping (String?) -> Void) {
+            self.completion = completion
+        }
+        func complete(_ text: String?) {
+            gateLock.lock()
+            let pending = completion
+            completion = nil
+            gateLock.unlock()
+            // WebKit completion 要求主线程调用。
+            if Thread.isMainThread {
+                pending?(text)
+            } else {
+                DispatchQueue.main.async { pending?(text) }
+            }
+        }
+    }
+
+    /// 结果信封：{"ok":true,"value":…} / {"ok":false,"error":…}。
+    /// performSyncCall 的 ["__error": …] 口径在这里转成 error 信封，
+    /// JS shim 同步 throw，脚本 try/catch 可接。
+    private nonisolated static func envelope(result: Any?) -> String {
+        if let dict = result as? [String: Any],
+           let error = dict["__error"] as? String {
+            return envelope(error: error)
+        }
+        let value: Any = result ?? NSNull()
+        let payload: [String: Any] = ["ok": true, "value": value]
+        if JSONSerialization.isValidJSONObject(payload),
+           let data = try? JSONSerialization.data(withJSONObject: payload),
+           let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        return envelope(error: "同步宿主返回值不可序列化")
+    }
+
+    private nonisolated static func envelope(error: String) -> String {
+        let payload: [String: Any] = ["ok": false, "error": error]
+        if let data = try? JSONSerialization.data(withJSONObject: payload),
+           let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        return "{\"ok\":false,\"error\":\"同步宿主调用失败\"}"
     }
 }
 
@@ -1223,10 +1416,10 @@ final class OfflineSourceStore: ObservableObject {
 
     /// 双引擎同步脚本入口：取对应 lane 的 runtime 后走其
     /// JavaScriptCore 同步桥求值（纯脚本/解密/@js 片段同步拿值，
-    /// java.ajax 同步网络在后台线程信号量等待）。规则引擎的
-    /// DOM 解析与网页源页面脚本不走这里，仍走 WK 的
-    /// search/info/chapters/content。超时毒化该 lane 待重建，
-    /// 不把可能挂死的同步宿主还池复用。
+    /// java.ajax 同步网络在后台线程信号量等待）。规则引擎内部
+    /// @js 片段与页面脚本的宿主调用经 prompt 同步桥同样同步拿值
+    /// （见 OfflineScriptHostShim）。超时由同步宿主放弃代际自愈，
+    /// 不毒化 WK lane，页面状态不被同步脚本死循环牵连。
     func evaluateSyncScript(
         for source: OfflineSource,
         lane: OfflineRuntimeLane = .content,
@@ -1235,15 +1428,8 @@ final class OfflineSourceStore: ObservableObject {
         timeoutSeconds: Double = 30
     ) async throws -> Any? {
         let runtime = try await runtime(for: source, lane: lane)
-        do {
-            return try await runtime.evaluateSyncScript(
-                script, bindings: bindings, timeoutSeconds: timeoutSeconds)
-        } catch {
-            if error.localizedDescription.contains("超时") {
-                runtime.markPoisoned()
-            }
-            throw error
-        }
+        return try await runtime.evaluateSyncScript(
+            script, bindings: bindings, timeoutSeconds: timeoutSeconds)
     }
 
     func chapters(for book: OfflineSearchBook, runtime: any OfflineBookRuntime) async throws -> [OfflineChapter] {
@@ -1707,166 +1893,557 @@ enum OfflineScriptCrypto {
     }
 }
 
-/// JS 侧宿主 shim（WK 版）：两类 runtime 共用，注入在书源脚本/
-/// 规则引擎之前。cay/java/cookie/source/cache 已存在时只补缺失
-/// 成员，不覆盖书源自带实现。WKWebView 无同步桥，这里全部走
-/// 原生桥 Promise、脚本需 await；同步写法（不 await 直接拿值）
-/// 走双引擎的 JavaScriptCore 同步桥 SyncScriptHost，WK 内写同步
-/// 式仍拿到 Promise——这是 WK 的硬边界，不假装已同步。
-/// java.put/get 是单次操作内临时变量（进程内 Map，操作间不清理的
-/// 差异见汇报），跨操作状态用 source.setVariable / cay.store。
+/// JS 侧宿主 shim（WK 同步版）：两类 runtime 共用，注入在书源脚本/
+/// 规则引擎之前。cay/java/cookie/source/cache/request 经 prompt
+/// 同步桥（OfflineSyncPromptBridge）分发到 SyncScriptHost 同步
+/// 拿值，@js 片段与页面脚本的同步写法直接成立；await 原始值同样
+/// 成立，对象返回值挂非枚举 then 兼容 .then。cay.http/fetch 保留
+/// Promise 形状但底层同步取数（已填值 thenable/已 resolved），
+/// 同步读 body 与 await 都成立。flutter_inappwebview.callHandler
+/// 保持 Promise 口径（引擎 http 走它）。引擎/页面赋值
+/// window.java/cay 等时合并钩子保留同步面、采纳引擎额外成员
+/// （如真 java.getString）。prompt 桥不可用时降级异步桥 Promise，
+/// 不报错。java.put/get 是页面生命周期临时变量，跨 @js 片段可见；
+/// 跨操作状态用 source.setVariable / cay.store（共享存储）。
 enum OfflineScriptHostShim {
     static let js = """
     (function () {
-      if (window.__phHostInstalled) return;
+      if (window.__phHostInstalled) {
+        if (typeof window.__phReassertHost === 'function') window.__phReassertHost();
+        return;
+      }
       window.__phHostInstalled = true;
-      function call(name) {
-        var args = Array.prototype.slice.call(arguments, 1);
+      var MAGIC = '__PH_SYNC_HOST_V1__';
+
+      // 异步桥（flutter_inappwebview.callHandler，Promise 口径保留）：
+      // prompt 同步桥不可用时降级走这里，await/.then 写法不受影响。
+      function asyncCall(name, args) {
         return window.flutter_inappwebview.callHandler.apply(null, [name].concat(args));
       }
-      window.cay = window.cay || {};
-      if (!window.cay.crypto) {
-        window.cay.crypto = {
-          md5: function (t) { return call('crypto.md5', String(t)); },
-          sha1: function (t) { return call('crypto.sha1', String(t)); },
-          sha256: function (t) { return call('crypto.sha256', String(t)); },
-          sha512: function (t) { return call('crypto.sha512', String(t)); },
-          hmac: function (a, k, t) { return call('crypto.hmac', String(a), String(k), String(t)); },
-          aesEncrypt: function (o) { return call('crypto.aesEncrypt', o || {}); },
-          aesDecrypt: function (o) { return call('crypto.aesDecrypt', o || {}); },
-          tripleDesEncrypt: function (o) { return call('crypto.tripleDesEncrypt', o || {}); },
-          tripleDesDecrypt: function (o) { return call('crypto.tripleDesDecrypt', o || {}); }
-        };
+
+      // 对象返回值挂非枚举 then/catch/finally：同步读字段、await、.then
+      // 三种写法都成立；JSON.stringify/Object.keys/展开不受污染。
+      // 字符串/数字/布尔返回原始值，=== 与空串 falsy 语义与同步宿主一致，
+      // await 原始值同样成立（只有 .then 链式调用需改 await）。
+      function decorate(value) {
+        if (value && typeof value === 'object') {
+          try {
+            Object.defineProperty(value, 'then', {
+              enumerable: false, configurable: true,
+              value: function (onFulfilled, onRejected) {
+                var plain = Array.isArray(value)
+                  ? value.slice() : Object.assign({}, value);
+                return Promise.resolve(plain).then(onFulfilled, onRejected);
+              }
+            });
+            Object.defineProperty(value, 'catch', {
+              enumerable: false, configurable: true,
+              value: function (onRejected) {
+                return Promise.resolve(value).catch(onRejected);
+              }
+            });
+            Object.defineProperty(value, 'finally', {
+              enumerable: false, configurable: true,
+              value: function (onFinally) {
+                return Promise.resolve(value).finally(onFinally);
+              }
+            });
+          } catch (e) {}
+        }
+        return value;
       }
-      if (!window.cay.encoding) {
-        window.cay.encoding = {
-          base64Encode: function (t) { return call('encoding.base64Encode', String(t)); },
-          base64Decode: function (t) { return call('encoding.base64Decode', String(t)); },
-          hexEncode: function (t) { return call('encoding.hexEncode', String(t)); },
-          hexDecode: function (t) { return call('encoding.hexDecode', String(t)); },
-          urlEncode: function (t) { return call('encoding.urlEncode', String(t)); }
-        };
+
+      // 同步分发：prompt() 挂起页面 JS，原生后台算完 completion 回值，
+      // 主线程不堵、UI 不卡。prompt 被系统抑制/桥未接时返回 null，
+      // 降级异步桥 Promise（旧行为），不报错。
+      function syncCall(name) {
+        var args = Array.prototype.slice.call(arguments, 1);
+        var payload;
+        try {
+          payload = JSON.stringify({ name: name, args: args });
+        } catch (e) {
+          throw new Error('同步宿主参数不可序列化：' + name);
+        }
+        var raw = null;
+        try { raw = window.prompt(MAGIC, payload); } catch (e) { raw = null; }
+        if (raw == null) return asyncCall(name, args);
+        var envelope;
+        try { envelope = JSON.parse(raw); } catch (e) { return asyncCall(name, args); }
+        if (!envelope || envelope.ok !== true) {
+          throw new Error((envelope && envelope.error) || ('同步宿主调用失败：' + name));
+        }
+        return decorate(envelope.value);
       }
-      if (!window.cay.store) {
-        window.cay.store = {
-          get: function (k) { return call('getVariable', String(k)); },
-          set: function (k, v) { return call('setVariable', String(k), v == null ? null : v); },
-          remove: function (k) { return call('setVariable', String(k), null); }
-        };
+
+      function httpSync(opts) {
+        return syncCall('httpSync', opts || {});
       }
-      if (!window.cay.cookies) {
-        window.cay.cookies = {
-          get: function (u) { return call('cookie.get', String(u)); },
-          set: function (u, c) { return call('cookie.set', String(u), String(c)); },
-          remove: function (u) { return call('cookie.remove', String(u)); }
-        };
+      function parseAjaxSpec(spec) {
+        var text = String(spec);
+        var url = text, opts = {};
+        var cut = text.indexOf(',{');
+        if (cut > 0) {
+          try { opts = JSON.parse(text.slice(cut + 1)); url = text.slice(0, cut); } catch (e) {}
+        }
+        opts.url = url;
+        if (!opts.method) opts.method = (opts.body != null) ? 'POST' : 'GET';
+        if (opts.body != null && typeof opts.body !== 'string') {
+          opts.body = JSON.stringify(opts.body);
+        }
+        return opts;
       }
-      if (!window.cay.log) window.cay.log = function () { return call('log', Array.prototype.join.call(arguments, ' ')); };
-      if (!window.cay.toast) window.cay.toast = function (m) { return call('showToast', String(m)); };
+      // 规则引擎 vars 镜像：source.setVariable 同步写共享存储的同时
+      // 更新 __ruleRuntime.vars，引擎在同一次操作内直读 vars 不落后；
+      // getVariable 优先读引擎 vars（本次操作内引擎刚改的值最新），
+      // 引擎没有该键时读共享存储（其它 lane 刚写的值）。
+      function ruleVars() {
+        try {
+          var rt = window.__ruleRuntime;
+          if (rt && rt.vars && typeof rt.vars === 'object') return rt.vars;
+        } catch (e) {}
+        return null;
+      }
+      function mirrorSetVariable(key, value) {
+        var vars = ruleVars();
+        if (!vars) return;
+        if (value == null) delete vars[key];
+        else vars[key] = value;
+      }
+      function readVariable(key) {
+        var vars = ruleVars();
+        if (vars && Object.prototype.hasOwnProperty.call(vars, key)) {
+          return decorate(vars[key]);
+        }
+        return syncCall('getVariable', key);
+      }
+      function writeVariable(key, value) {
+        var result = syncCall('setVariable', key, value == null ? null : value);
+        mirrorSetVariable(key, value);
+        return result;
+      }
+
       var tempVars = {};
-      window.java = window.java || {};
-      var javaDefaults = {
+      var hostJava = {
         put: function (k, v) { tempVars[String(k)] = v; },
         get: function (k) { return tempVars[String(k)]; },
-        md5Encode: function (t) { return call('java.md5Encode', String(t)); },
-        md5Encode16: function (t) { return call('java.md5Encode16', String(t)); },
-        base64Encode: function (t) { return call('java.base64Encode', String(t)); },
-        base64Decode: function (t) { return call('java.base64Decode', String(t)); },
-        hexDecodeToString: function (t) { return call('java.hexDecodeToString', String(t)); },
-        encodeURI: function (t) { return call('java.encodeURI', String(t)); },
-        tripleDESEncodeBase64Str: function (d, k, m, p, iv) { return call('java.tripleDESEncodeBase64Str', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
-        tripleDESDecodeStr: function (d, k, m, p, iv) { return call('java.tripleDESDecodeStr', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
-        tripleDESEncodeArgsBase64Str: function (d, k, m, p, iv) { return call('java.tripleDESEncodeArgsBase64Str', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
-        tripleDESDecodeArgsBase64Str: function (d, k, m, p, iv) { return call('java.tripleDESDecodeArgsBase64Str', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
-        getWebViewUA: function () { return call('getWebViewUA'); },
-        log: function () { return call('log', Array.prototype.join.call(arguments, ' ')); },
-        logD: function () { return call('log', Array.prototype.join.call(arguments, ' ')); },
-        toast: function (m) { return call('showToast', String(m)); },
-        longToast: function (m) { return call('showLongToast', String(m)); },
+        md5Encode: function (t) { return syncCall('java.md5Encode', String(t)); },
+        md5Encode16: function (t) { return syncCall('java.md5Encode16', String(t)); },
+        base64Encode: function (t) { return syncCall('java.base64Encode', String(t)); },
+        base64Decode: function (t) { return syncCall('java.base64Decode', String(t)); },
+        hexDecodeToString: function (t) { return syncCall('java.hexDecodeToString', String(t)); },
+        encodeURI: function (t) { return syncCall('java.encodeURI', String(t)); },
+        tripleDESEncodeBase64Str: function (d, k, m, p, iv) { return syncCall('java.tripleDESEncodeBase64Str', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
+        tripleDESDecodeStr: function (d, k, m, p, iv) { return syncCall('java.tripleDESDecodeStr', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
+        tripleDESEncodeArgsBase64Str: function (d, k, m, p, iv) { return syncCall('java.tripleDESEncodeArgsBase64Str', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
+        tripleDESDecodeArgsBase64Str: function (d, k, m, p, iv) { return syncCall('java.tripleDESDecodeArgsBase64Str', String(d), String(k), String(m || 'CBC'), String(p || 'PKCS5Padding'), String(iv || '')); },
+        getWebViewUA: function () { return syncCall('getWebViewUA'); },
+        log: function () { return syncCall('log', Array.prototype.join.call(arguments, ' ')); },
+        logD: function () { return syncCall('log', Array.prototype.join.call(arguments, ' ')); },
+        toast: function (m) { return syncCall('showToast', String(m)); },
+        longToast: function (m) { return syncCall('showLongToast', String(m)); },
+        showToast: function (m) { return syncCall('showToast', String(m)); },
         ajax: function (spec) {
-          var text = String(spec);
-          var url = text, opts = {};
-          var cut = text.indexOf(',{');
-          if (cut > 0) {
-            try { opts = JSON.parse(text.slice(cut + 1)); url = text.slice(0, cut); } catch (e) {}
+          var res = httpSync(parseAjaxSpec(spec));
+          if (res && typeof res.then === 'function' && res.body === undefined) {
+            return res.then(function (r) { return r.body; });
           }
-          var method = String(opts.method || (opts.body != null ? 'POST' : 'GET')).toUpperCase();
-          var body = opts.body == null ? '' : (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body));
-          return call('http', method, url, body, JSON.stringify(opts.headers || {}), true, '', '').then(function (res) {
-            if (!res || res.__error) throw new Error((res && res.__error) || 'http failed');
-            return res.data != null ? res.data : '';
+          return res.body;
+        },
+        connect: function (url, opts) {
+          var o = opts || {}; o.url = String(url);
+          if (!o.method) o.method = 'GET';
+          var res = httpSync(o);
+          if (res && typeof res.then === 'function' && res.body === undefined) {
+            return res.then(function (r) {
+              return {
+                statusCode: r.status, url: r.url, headers: r.headers,
+                body: function () { return r.body; }, data: r.body, text: r.body
+              };
+            });
+          }
+          return decorate({
+            statusCode: res.status, url: res.url, headers: res.headers,
+            body: function () { return res.body; }, data: res.body, text: res.body
           });
         },
-        startBrowser: function (u, t) { return call('startBrowser', String(u), String(t || '')); }
+        // 规则求值垫片：引擎自带真实现时合并钩子会保留真实现覆盖这里。
+        getString: function () { return syncCall('java.getString'); },
+        getStringList: function () { return syncCall('java.getStringList'); },
+        getElements: function () { return syncCall('java.getElements'); },
+        refreshTocUrl: function () { return ''; },
+        reGetBook: function () { return ''; },
+        refreshContent: function () { return syncCall('refreshContent'); },
+        refreshExplore: function () { return syncCall('refreshExplore'); },
+        sleep: function (ms) { return syncCall('sleep', Number(ms) || 0); },
+        webview: function (u, t) { return syncCall('startBrowser', String(u), String(t || '')); },
+        startBrowser: function (u, t, h) {
+          return syncCall('startBrowser', String(u), String(t || ''), String(h || ''));
+        },
+        startBrowserWithShouldOverrideUrlLoading: function (u, t, h) {
+          return syncCall('startBrowserWithShouldOverrideUrlLoading',
+            String(u), String(t || ''), String(h || ''));
+        }
       };
-      for (var jk in javaDefaults) {
-        if (typeof window.java[jk] !== 'function') window.java[jk] = javaDefaults[jk];
+
+      // cay.http：Promise 形状保留，底层同步取数后返回已填值的
+      // thenable——同步读 .body/.status 拿到真值，await/.then 同样成立；
+      // 网络失败按 Promise 口径 reject，不同步 throw 打断链式调用。
+      function cayHttp(opts) {
+        try {
+          return httpSync(opts);
+        } catch (error) {
+          return Promise.reject(error);
+        }
       }
-      window.cookie = window.cookie || {};
-      if (typeof window.cookie.getCookie !== 'function') {
-        window.cookie.getCookie = function (u, k) {
-          return call('cookie.get', String(u)).then(function (all) {
-            if (!k) return all;
-            var parts = String(all || '').split(';');
-            for (var i = 0; i < parts.length; i++) {
-              var pair = parts[i].split('=');
-              if (pair[0] && pair[0].trim() === String(k)) return pair.slice(1).join('=').trim();
+      var hostCay = {
+        crypto: {
+          md5: function (t) { return syncCall('crypto.md5', String(t)); },
+          sha1: function (t) { return syncCall('crypto.sha1', String(t)); },
+          sha256: function (t) { return syncCall('crypto.sha256', String(t)); },
+          sha512: function (t) { return syncCall('crypto.sha512', String(t)); },
+          hmac: function (a, k, t) { return syncCall('crypto.hmac', String(a), String(k), String(t)); },
+          aesEncrypt: function (o) { return syncCall('crypto.aesEncrypt', o || {}); },
+          aesDecrypt: function (o) { return syncCall('crypto.aesDecrypt', o || {}); },
+          tripleDesEncrypt: function (o) { return syncCall('crypto.tripleDesEncrypt', o || {}); },
+          tripleDesDecrypt: function (o) { return syncCall('crypto.tripleDesDecrypt', o || {}); }
+        },
+        encoding: {
+          base64Encode: function (t) { return syncCall('encoding.base64Encode', String(t)); },
+          base64Decode: function (t) { return syncCall('encoding.base64Decode', String(t)); },
+          hexEncode: function (t) { return syncCall('encoding.hexEncode', String(t)); },
+          hexDecode: function (t) { return syncCall('encoding.hexDecode', String(t)); },
+          urlEncode: function (t) { return syncCall('encoding.urlEncode', String(t)); }
+        },
+        store: {
+          get: function (k) {
+            var value = readVariable(String(k));
+            return (value === '') ? null : value;
+          },
+          set: function (k, v) { return writeVariable(String(k), v == null ? null : v); },
+          remove: function (k) { return writeVariable(String(k), null); }
+        },
+        cookies: {
+          get: function (u) { return syncCall('cookie.get', String(u)); },
+          set: function (u, c) { return syncCall('cookie.set', String(u), String(c)); },
+          remove: function (u) { return syncCall('cookie.remove', String(u)); }
+        },
+        log: function () { return syncCall('log', Array.prototype.join.call(arguments, ' ')); },
+        toast: function (m) { return syncCall('showToast', String(m)); },
+        source: {},
+        webview: {
+          open: function (u, t) { return syncCall('startBrowser', String(u), String(t || '')); },
+          ajax: function (u, b, h) {
+            return syncCall('webviewajax', String(u), '', String(b || ''), String(h || ''));
+          }
+        },
+        http: {
+          request: function (opts) {
+            var o = (typeof opts === 'string') ? { url: opts } : (opts || {});
+            return cayHttp(o);
+          },
+          get: function (url, opts) {
+            var o = opts || {}; o.url = String(url); o.method = 'GET';
+            return cayHttp(o);
+          },
+          post: function (url, body, opts) {
+            var o = opts || {}; o.url = String(url); o.method = 'POST';
+            o.body = (body == null || typeof body === 'string')
+              ? (body || '') : JSON.stringify(body);
+            return cayHttp(o);
+          },
+          json: function (url, opts) {
+            var o = opts || {}; o.url = String(url);
+            if (!o.method) o.method = 'GET';
+            var res = cayHttp(o);
+            if (res && typeof res.then === 'function' && res.body === undefined) {
+              return res.then(function (r) { return JSON.parse(r.body); });
             }
-            return '';
-          });
-        };
-      }
-      if (typeof window.cookie.setCookie !== 'function') {
-        window.cookie.setCookie = function (u, v) { return call('cookie.set', String(u), String(v)); };
-      }
-      if (typeof window.cookie.removeCookie !== 'function') {
-        window.cookie.removeCookie = function (u) { return call('cookie.remove', String(u)); };
-      }
-      window.cache = window.cache || {};
-      var cacheDefaults = {
-        put: function (k, v) { return call('cache.set', String(k), v == null ? null : v); },
-        get: function (k) { return call('cache.get', String(k)); },
-        remove: function (k) { return call('cache.remove', String(k)); }
+            try {
+              return decorate(JSON.parse(res.body));
+            } catch (error) {
+              return Promise.reject(error);
+            }
+          }
+        }
       };
-      cacheDefaults.putMemory = cacheDefaults.put;
-      cacheDefaults.getFromMemory = cacheDefaults.get;
-      for (var ck in cacheDefaults) {
-        if (typeof window.cache[ck] !== 'function') window.cache[ck] = cacheDefaults[ck];
+      // cay.source.id/url 懒取，避免 documentStart 阶段就发同步桥。
+      var caySourceCache = null;
+      function caySourceURL() {
+        if (caySourceCache == null) caySourceCache = syncCall('getsourceurl');
+        return caySourceCache;
       }
-      window.source = window.source || {};
-      var sourceDefaults = {
-        getVariable: function (k) {
-          if (k == null || k === '') return call('getVariableAll');
-          return call('getVariable', String(k));
+      Object.defineProperty(hostCay.source, 'id', {
+        enumerable: true, get: function () { return caySourceURL(); }
+      });
+      Object.defineProperty(hostCay.source, 'url', {
+        enumerable: true, get: function () { return caySourceURL(); }
+      });
+      hostCay.env = {};
+      Object.defineProperty(hostCay.env, 'platform', {
+        enumerable: true, get: function () { return 'ios'; }
+      });
+      Object.defineProperty(hostCay.env, 'version', {
+        enumerable: true, get: function () { return syncCall('version'); }
+      });
+      Object.defineProperty(hostCay.env, 'deviceId', {
+        enumerable: true, get: function () { return syncCall('id'); }
+      });
+
+      var hostCookie = {
+        getCookie: function (u, k) {
+          var all = syncCall('cookie.get', String(u));
+          if (all && typeof all.then === 'function') {
+            return all.then(function (text) { return pickCookie(text, k); });
+          }
+          return pickCookie(all, k);
         },
-        setVariable: function (k, v) { return call('setVariable', String(k), v == null ? null : v); },
+        setCookie: function (u, v) { return syncCall('cookie.set', String(u), String(v)); },
+        removeCookie: function (u) { return syncCall('cookie.remove', String(u)); }
+      };
+      function pickCookie(all, k) {
+        if (!k) return all;
+        var parts = String(all || '').split(';');
+        for (var i = 0; i < parts.length; i++) {
+          var pair = parts[i].split('=');
+          if (pair[0] && pair[0].trim() === String(k)) {
+            return pair.slice(1).join('=').trim();
+          }
+        }
+        return '';
+      }
+      hostCookie.get = hostCookie.getCookie;
+      hostCookie.set = hostCookie.setCookie;
+      hostCookie.remove = hostCookie.removeCookie;
+
+      var hostCache = {
+        put: function (k, v) { return syncCall('cache.set', String(k), v == null ? null : v); },
+        get: function (k) { return syncCall('cache.get', String(k)); },
+        remove: function (k) { return syncCall('cache.remove', String(k)); }
+      };
+      hostCache.putMemory = hostCache.put;
+      hostCache.getFromMemory = hostCache.get;
+      hostCache.delete = hostCache.remove;
+
+      var hostSource = {
+        getVariable: function (k) {
+          if (k == null || k === '') {
+            var all = syncCall('getVariableAll');
+            var vars = ruleVars();
+            if (vars && typeof all === 'string') {
+              try {
+                var merged = JSON.parse(all || '{}');
+                for (var key in vars) merged[key] = vars[key];
+                return JSON.stringify(merged);
+              } catch (e) {}
+            }
+            return all;
+          }
+          return readVariable(String(k));
+        },
+        setVariable: function (k, v) {
+          return writeVariable(String(k), v == null ? null : v);
+        },
         getLoginHeader: function (k) {
-          return call('getVariable', k ? '__login.' + String(k) : '__loginHeader');
+          return readVariable(k ? '__login.' + String(k) : '__loginHeader');
         },
         putLoginHeader: function (a, b) {
-          if (b === undefined) return call('setVariable', '__loginHeader', String(a));
-          return call('setVariable', '__login.' + String(a), String(b));
+          if (b === undefined) return writeVariable('__loginHeader', String(a));
+          return writeVariable('__login.' + String(a), String(b));
         },
         getLoginInfo: function (k) {
-          return call('getVariable', k ? '__login.' + String(k) : '__loginHeader');
+          return readVariable(k ? '__login.' + String(k) : '__loginHeader');
         },
-        putLoginInfo: function (k, v) { return call('setVariable', '__login.' + String(k), String(v)); },
+        putLoginInfo: function (k, v) {
+          return writeVariable('__login.' + String(k), String(v));
+        },
         getLoginInfoMap: function () {
-          return call('getVariableAll').then(function (text) {
-            var all = {};
-            try { all = JSON.parse(text || '{}'); } catch (e) {}
-            var out = {};
-            for (var key in all) {
-              if (key.indexOf('__login.') === 0) out[key.slice(8)] = all[key];
-            }
-            return out;
-          });
+          var all = {};
+          try { all = JSON.parse(syncCall('getVariableAll') || '{}'); } catch (e) {}
+          var out = {};
+          for (var key in all) {
+            if (key.indexOf('__login.') === 0) out[key.slice(8)] = all[key];
+          }
+          return decorate(out);
         },
-        getKey: function () { return call('getsourceurl'); }
+        getKey: function () { return syncCall('getsourceurl'); },
+        getBookVariable: function (k) { return readVariable('__book.' + String(k)); },
+        putBookVariable: function (k, v) {
+          return writeVariable('__book.' + String(k), v == null ? null : v);
+        },
+        getChapterVariable: function (k) { return readVariable('__chapter.' + String(k)); },
+        putChapterVariable: function (k, v) {
+          return writeVariable('__chapter.' + String(k), v == null ? null : v);
+        }
       };
-      for (var sk in sourceDefaults) {
-        if (typeof window.source[sk] !== 'function') window.source[sk] = sourceDefaults[sk];
+
+      function hostRequest(url, opts) {
+        var o = opts || {}; o.url = String(url);
+        if (!o.method) o.method = 'GET';
+        if (o.body != null && typeof o.body !== 'string') {
+          o.body = JSON.stringify(o.body);
+        }
+        var res = httpSync(o);
+        if (res && typeof res.then === 'function' && res.body === undefined) {
+          return res.then(function (r) { return r.body; });
+        }
+        return res.body;
       }
+
+      // fetch 垫片：同步取数后返回已 resolved 的 Response 形状 Promise，
+      // await/.then 标准写法成立，跨域与原生 Cookie 由同步桥承接；
+      // FormData/Blob 等不支持的 body 回落原生 fetch。
+      var nativeFetch = (typeof window.fetch === 'function') ? window.fetch : null;
+      function hostFetch(url, init) {
+        var o = init || {};
+        var body = o.body;
+        if (body != null && typeof body !== 'string') {
+          if (nativeFetch) return nativeFetch(url, init);
+          return Promise.reject(new Error('fetch body 类型不支持同步垫片'));
+        }
+        var headers = {};
+        try {
+          if (o.headers && typeof o.headers.forEach === 'function') {
+            o.headers.forEach(function (value, key) { headers[key] = value; });
+          } else if (o.headers && typeof o.headers === 'object') {
+            headers = o.headers;
+          }
+        } catch (e) {}
+        var res;
+        try {
+          res = httpSync({
+            url: String(url),
+            method: String(o.method || 'GET').toUpperCase(),
+            headers: headers,
+            body: body == null ? '' : String(body)
+          });
+        } catch (error) {
+          return Promise.reject(error);
+        }
+        function toResponse(r) {
+          var binary = '';
+          try { binary = atob(r.bodyBase64 || ''); } catch (e) {}
+          var bytes = new Uint8Array(binary.length);
+          for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+          return {
+            ok: r.status >= 200 && r.status < 300,
+            status: r.status,
+            statusText: '',
+            url: r.url,
+            headers: {
+              get: function (name) {
+                var map = r.headers || {};
+                if (map[name] != null) return map[name];
+                var lower = String(name).toLowerCase();
+                for (var key in map) {
+                  if (key.toLowerCase() === lower) return map[key];
+                }
+                return null;
+              }
+            },
+            text: function () { return Promise.resolve(r.body); },
+            json: function () { return Promise.resolve(JSON.parse(r.body)); },
+            arrayBuffer: function () { return Promise.resolve(bytes.buffer); },
+            clone: function () { return toResponse(r); }
+          };
+        }
+        if (res && typeof res.then === 'function' && res.body === undefined) {
+          return res.then(toResponse);
+        }
+        return Promise.resolve(toResponse(res));
+      }
+
+      // 同步宿主钩子：引擎/页面脚本赋值 window.java/cay/cookie/cache/
+      // source 时合并——宿主同步函数保留，引擎自带额外成员（如真
+      // java.getString）采纳，避免引擎异步版覆盖同步面导致 @js 同步
+      // 写法又拿到 Promise。getString 类垫片键允许引擎真实现覆盖。
+      var javaKeep = {};
+      Object.keys(hostJava).forEach(function (k) { javaKeep[k] = true; });
+      delete javaKeep.getString;
+      delete javaKeep.getStringList;
+      delete javaKeep.getElements;
+      delete javaKeep.refreshTocUrl;
+      delete javaKeep.reGetBook;
+      var cayKeep = {
+        crypto: true, encoding: true, store: true, cookies: true,
+        http: true, source: true, webview: true, log: true, toast: true,
+        env: true
+      };
+      var cayNestedKeep = {
+        crypto: Object.keys(hostCay.crypto),
+        encoding: Object.keys(hostCay.encoding),
+        store: Object.keys(hostCay.store),
+        cookies: Object.keys(hostCay.cookies),
+        http: Object.keys(hostCay.http),
+        webview: Object.keys(hostCay.webview)
+      };
+      function mergeInto(host, incoming, keep) {
+        if (!incoming || typeof incoming !== 'object') return;
+        Object.keys(incoming).forEach(function (key) {
+          if (keep && keep[key]) return;
+          try { host[key] = incoming[key]; } catch (e) {}
+        });
+      }
+      function mergeCay(incoming) {
+        if (!incoming || typeof incoming !== 'object') return;
+        Object.keys(cayNestedKeep).forEach(function (section) {
+          var keep = {};
+          cayNestedKeep[section].forEach(function (k) { keep[k] = true; });
+          mergeInto(hostCay[section], incoming[section], keep);
+        });
+        mergeInto(hostCay, incoming, cayKeep);
+      }
+      function installAccessor(name, host, keep, mergeFn) {
+        var existing = null;
+        try { existing = window[name]; } catch (e) {}
+        if (existing && existing !== host) {
+          if (mergeFn) mergeFn(existing);
+          else mergeInto(host, existing, keep);
+        }
+        try {
+          Object.defineProperty(window, name, {
+            configurable: true, enumerable: true,
+            get: function () { return host; },
+            set: function (value) {
+              if (value && typeof value === 'object' && value !== host) {
+                if (mergeFn) mergeFn(value);
+                else mergeInto(host, value, keep);
+              }
+            }
+          });
+        } catch (e) {
+          try { window[name] = host; } catch (e2) {}
+        }
+      }
+      function installAll() {
+        installAccessor('java', hostJava, javaKeep, null);
+        installAccessor('cay', hostCay, cayKeep, mergeCay);
+        installAccessor('cookie', hostCookie,
+          { getCookie: true, setCookie: true, removeCookie: true,
+            get: true, set: true, remove: true }, null);
+        installAccessor('cache', hostCache,
+          { put: true, get: true, remove: true, putMemory: true,
+            getFromMemory: true, delete: true }, null);
+        installAccessor('source', hostSource,
+          { getVariable: true, setVariable: true, getLoginHeader: true,
+            putLoginHeader: true, getLoginInfo: true, putLoginInfo: true,
+            getLoginInfoMap: true, getKey: true, getBookVariable: true,
+            putBookVariable: true, getChapterVariable: true,
+            putChapterVariable: true }, null);
+        try {
+          Object.defineProperty(window, 'request', {
+            configurable: true, enumerable: true,
+            get: function () { return hostRequest; },
+            set: function () {}
+          });
+        } catch (e) {
+          try { window.request = hostRequest; } catch (e2) {}
+        }
+      }
+      installAll();
+      try { window.fetch = hostFetch; } catch (e) {}
+      window.__phNativeFetch = nativeFetch;
+      window.__phReassertHost = function () { installAll(); };
+      window.__phSyncCall = syncCall;
     })();
     """
 }
