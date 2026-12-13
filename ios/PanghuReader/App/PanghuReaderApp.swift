@@ -97,8 +97,8 @@ struct RootView: View {
     //（system 跟随系统 / light 白天 / dark 夜间；老用户手机可能还存着值）。
     // 夜间生效时 App 页面直接解析成品主题「夜间」ReaderTheme.dark；
     // 其余时候深色与否仍由 app.theme 的 isDark 决定。
-    @AppStorage("app.theme") private var themeRaw = ReaderTheme.lilac.rawValue
-    @AppStorage("app.appearance") private var appearance = "system"
+    @AppStorage("app.theme") private var themeRaw = ReaderSettingsDefaults.themeRaw
+    @AppStorage("app.appearance") private var appearance = ReaderSettingsDefaults.appAppearanceRaw
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var customThemes = CustomReaderThemeStore.shared
     @EnvironmentObject private var session: Session
