@@ -1451,11 +1451,11 @@ struct ReaderScreenPanel: View {
     private var palette: ReaderPalette {
         panghuPalette(forThemeRaw: screenThemeRaw, customThemes: CustomReaderThemeStore.shared)
     }
-    @AppStorage("reader.preloadCount") private var preloadCount = 5
+    @AppStorage("reader.preloadCount") private var preloadCount = ReaderDeliveryDefaults.preloadCount
     /// 1.9.114：预载触发阈值——读到本章该比例时触发预载管线补位，
     /// 默认 75%，50% / 75% / 90% 三档；与 ReaderView 同一设置项
     ///（reader.preloadThreshold）。
-    @AppStorage("reader.preloadThreshold") private var preloadThreshold = 0.75
+    @AppStorage("reader.preloadThreshold") private var preloadThreshold = ReaderDeliveryDefaults.preloadThreshold
     /// 1.9.95（第 10 条）：底部菜单可配——与 ReaderView 的底栏同一组
     /// 设置项（reader.menu.*），默认全开；进度显示 book 全书 / chapter 本章 / hidden 隐藏。
     @AppStorage("reader.menu.prevChapter") private var menuShowPrevChapter = true
@@ -1464,11 +1464,11 @@ struct ReaderScreenPanel: View {
     @AppStorage("reader.menu.settings") private var menuShowSettings = true
     @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = true
     @AppStorage("reader.menu.progressMode") private var menuProgressMode = "book"
-    /// 评论交付总开关：默认关=正文先上屏、评论齐了只重排一次；
-    /// 开=正文等评论组齐了再显示（失败留空、最多等 3 秒）。
+    /// 评论交付总开关：默认开=整章等齐一次上屏（冷章上限
+    /// 5 秒）；关=正文先上屏、评论齐了只重排一次。
     /// 总开关只管「等不等齐」，不管拉不拉：拉取/显示/等待的组别
     /// 由下面四个独立开关决定，关掉的组即使总开关开也不等它。
-    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = false
+    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = ReaderDeliveryDefaults.commentsWaitAll
     /// 四组互动独立开关（孤岛四组口径，默认全开）：关=该组不拉、
     /// 不显示、不等待。ReaderView 集成方读这四个键门控各组的
     /// 拉取/显示/等待，与 commentsWaitAll 总开关叠加：
@@ -1542,12 +1542,14 @@ struct ReaderScreenPanel: View {
 
             ReaderSheetSection(title: "预加载", palette: palette) {
                 VStack(alignment: .leading, spacing: 14) {
-                    // TH-L13：预加载数在这里可直接调，与“我的—网络缓存”
-                    // 用同一设置项（reader.preloadCount，0...50）。
+                    // 预载口径与实际封顶一致：日常向后最多 2 章
+                    // （下一章优先），另加上一章常驻；手动
+                    // 「缓存后 20 章」不受此封顶。
                     DragStepperRow(title: "自动预加载后", value: preloadCount, valueSuffix: " 章") { steps in
-                        preloadCount = min(50, max(0, preloadCount + steps))
+                        preloadCount = min(ReaderDeliveryDefaults.preloadCountCap,
+                                           max(0, preloadCount + steps))
                     }
-                    Text(preloadCount == 0 ? "已关闭自动预加载" : "网络与本地小说都会向后预加载 \(preloadCount) 章，并额外预加载上一章")
+                    Text(preloadCount == 0 ? "已关闭自动预加载（上下章仍按需装配）" : "向后预加载 \(preloadCount) 章整包（正文+段评+热评+本章说+排版），并额外常驻上一章；读到 75% 前备齐下一章")
                         .font(.footnote)
                         .foregroundStyle(palette.secondaryText)
                     // 1.9.114：预载触发阈值——读到本章该比例时触发预载
@@ -1558,11 +1560,20 @@ struct ReaderScreenPanel: View {
                         Picker("读到本章多少时开始预载", selection: $preloadThreshold) {
                             Text("50%").tag(0.5)
                             Text("75%").tag(0.75)
-                            Text("90%").tag(0.9)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
                         .disabled(preloadCount == 0)
+                        .onAppear {
+                            // 存量 90%/超封顶值回写到实际执行值，
+                            // 文案与行为一致（最迟 75% 备齐下一章）。
+                            if preloadThreshold > ReaderDeliveryDefaults.preloadThresholdCap {
+                                preloadThreshold = ReaderDeliveryDefaults.preloadThresholdCap
+                            }
+                            if preloadCount > ReaderDeliveryDefaults.preloadCountCap {
+                                preloadCount = ReaderDeliveryDefaults.preloadCountCap
+                            }
+                        }
                     }
                     HStack {
                         Text("段评")
@@ -1577,14 +1588,14 @@ struct ReaderScreenPanel: View {
             ReaderSheetSection(
                 title: "评论",
                 palette: palette,
-                footer: "「评论齐了再显示」是总开关，只管等不等齐：关=正文先上屏，评论齐了只重排一次；开=正文等仍开着的评论组齐了再显示，单项失败留空、最多等 3 秒，已缓存章两种都同帧显示。下面四组各自独立：关掉的组不拉、不显示、也不等待，总开关开着也不等它；四组全关则没有评论可等，正文直接显示。"
+                footer: "「评论齐了再显示」默认开：冷章正文与仍开着的评论组并行等齐一次上屏、只分页一次，单项失败留空不拖其他组，冷章绝对上限 5 秒超时正文先上；已缓存章零等待同帧显示、后台刷新。关=正文先上屏，评论齐了只重排一次。下面四组各自独立：关掉的组不拉、不显示、也不等待（关气泡开热评时只取段评标记作热评入参，不拉气泡展示数据）；作者说后端暂无接口，开关保留但不发请求、不显示。"
             ) {
                 VStack(spacing: 14) {
                     Toggle("评论齐了再显示", isOn: $commentsWaitAll)
                     Toggle("段评气泡", isOn: $interactionMarkers)
                     Toggle("神评热评", isOn: $interactionHot)
                     Toggle("本章说", isOn: $interactionChapter)
-                    Toggle("作者说", isOn: $interactionAuthor)
+                    Toggle("作者说（后端暂无接口）", isOn: $interactionAuthor)
                 }
                 .font(.subheadline)
             }
