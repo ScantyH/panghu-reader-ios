@@ -145,3 +145,74 @@ final class ReaderPreLayoutQueue: @unchecked Sendable {
         return state.jobs.count
     }
 }
+
+/// 卡图后台渲染调度（目标2，孤岛口径）：热评/本章说 Top-3/图卡
+/// 位图不在主线程逐张 ImageRenderer 渲，统一进这条后台并发队列
+/// （最多 3 路并行，防整章几十张卡同时渲把 CPU 打满发热）。
+/// - 同 artKey 在途去重：交付、预渲邻章、预排三路同时要同一张
+///   卡只渲一次，其余等待者共享同一张图。
+/// - 优先级：当前章 high、邻章 normal、其余缓存章 low，
+///   与 ReaderPreLayoutQueue 的章优先级同一口径。
+/// - 不做取消：渲完的卡进内存/盘缓存，下次翻回直接命中，
+///   取消反而浪费已做的功；等待者被取消也只是不再等，
+///   渲染照常完成并落缓存。
+/// 本类型只管调度与去重，不碰 UI、不认卡片内容；真正的
+/// CoreGraphics 绘制在 ReaderExtras.ReaderCardBitmapRenderer。
+final class ReaderCardRenderQueue: @unchecked Sendable {
+    static let shared = ReaderCardRenderQueue()
+
+    private let operationQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.panghu.reader.card-render"
+        queue.maxConcurrentOperationCount = 3
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    private let lock = NSLock()
+    /// artKey → 等待者回调（结果以 AnyObject 擦除类型，
+    /// 实际恒为 UIImage；回调负责 resume 各自的 continuation）。
+    private var waiters: [String: [(AnyObject?) -> Void]] = [:]
+
+    /// 提交一张卡的后台渲染：同 key 在途时不重复入队，
+    /// 直接挂等待者共享结果。work 在后台队列执行，
+    /// 必须是非主线程隔离的纯绘制（读快照 spec、写缓存）。
+    func run<T: AnyObject>(
+        key: String,
+        priority: Operation.QueuePriority = .normal,
+        work: @escaping @Sendable () -> T?
+    ) async -> T? {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if waiters[key] != nil {
+                waiters[key]?.append { continuation.resume(returning: $0 as? T) }
+                lock.unlock()
+                return
+            }
+            waiters[key] = [{ continuation.resume(returning: $0 as? T) }]
+            lock.unlock()
+
+            let operation = BlockOperation { [weak self] in
+                let result = work()
+                guard let self else { return }
+                self.lock.lock()
+                let callbacks = self.waiters.removeValue(forKey: key) ?? []
+                self.lock.unlock()
+                // 先摘在途记录再唤醒：唤醒后立刻再要同 key 的
+                // 调用方会走缓存命中，而不是挂到已完成的记录上。
+                for callback in callbacks {
+                    callback(result)
+                }
+            }
+            operation.queuePriority = priority
+            operationQueue.addOperation(operation)
+        }
+    }
+
+    /// 在途卡数（诊断/汇报用，不参与调度决策）。
+    var inFlightCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return waiters.count
+    }
+}
