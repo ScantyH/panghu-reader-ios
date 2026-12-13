@@ -132,17 +132,61 @@ enum CurlLayoutDiskCache {
 
     // MARK: - 卡片合成位图落盘（神评/Top-3，artKey 寻址）
 
+    /// 卡位图内存层（目标2）：后台预渲/落盘读出的卡图先入内存，
+    /// ReaderView.renderArtImage 查盘前先经 cardImage 命中这里，
+    /// 主线程零 PNG 解码、零 ImageRenderer。NSCache 线程安全，
+    /// 后台渲卡线程与主线程可并发读写；上限 64MB/256 张，
+    /// 系统内存压力时自动逐出（盘上还有一份，可再读回）。
+    private static let cardMemoryCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 256
+        return cache
+    }()
+
+    private static func cardMemoryKey(_ key: String, scale: CGFloat) -> NSString {
+        // artKey 本身已含屏幕 scale，这里再拼一份防不同 scale
+        // 调用方串图（后台预渲与主线程查图 scale 必须一致才命中）。
+        "\(key)|\(scale)" as NSString
+    }
+
+    private static func cardCost(of image: UIImage) -> Int {
+        if let cgImage = image.cgImage {
+            return cgImage.bytesPerRow * cgImage.height
+        }
+        return Int(image.size.width * image.scale
+            * image.size.height * image.scale * 4)
+    }
+
     private static func cardFile(forKey key: String) -> URL? {
         cardDirectory?.appendingPathComponent(sha256Hex(key) + ".png")
     }
 
+    /// 只查内存层（主线程贴图前 peek 用）：命中零解码，
+    /// 未命中返回 nil 也不读盘——盘上 PNG 解码留给后台
+    /// 预渲队列，主线程绝不为一张卡同步解码。
+    static func memoryCardImage(forKey key: String, scale: CGFloat) -> UIImage? {
+        cardMemoryCache.object(forKey: cardMemoryKey(key, scale: scale))
+    }
+
     /// 同步读卡位图（翻章/预排命中即用，不现渲 ImageRenderer）。
-    /// scale：后台调用传主线程快照的屏幕 scale，不读
-    /// UIScreen.main；nil 时读当前屏幕（主线程调用方旧口径）。
+    /// 先查内存层（后台预渲已填好时主线程零解码），未命中再读盘
+    /// 解码并回填内存。scale：后台调用传主线程快照的屏幕 scale，
+    /// 不读 UIScreen.main；nil 时读当前屏幕（主线程调用方旧口径）。
     static func cardImage(forKey key: String, scale: CGFloat? = nil) -> UIImage? {
+        let resolvedScale = scale ?? UIScreen.main.scale
+        if let cached = cardMemoryCache.object(
+            forKey: cardMemoryKey(key, scale: resolvedScale)
+        ) {
+            return cached
+        }
         guard let file = cardFile(forKey: key),
               let data = try? Data(contentsOf: file),
-              let image = UIImage(data: data, scale: scale ?? UIScreen.main.scale) else { return nil }
+              let image = UIImage(data: data, scale: resolvedScale) else { return nil }
+        cardMemoryCache.setObject(
+            image, forKey: cardMemoryKey(key, scale: resolvedScale),
+            cost: cardCost(of: image)
+        )
         queue.async {
             try? FileManager.default.setAttributes(
                 [.modificationDate: Date()], ofItemAtPath: file.path
@@ -151,9 +195,14 @@ enum CurlLayoutDiskCache {
         return image
     }
 
-    /// 落盘卡位图：阶段2 起 PNG 编码移入后台队列，调用线程
-    /// 只入队（旧版 pngData 在调用线程同步编码，占主线程）。
+    /// 落盘卡位图：先同步入内存层（setObject 便宜，后台渲完立刻
+    /// 可被主线程命中），PNG 编码仍移入后台队列，调用线程只入队
+    /// （旧版 pngData 在调用线程同步编码，占主线程）。
     static func saveCardImage(_ image: UIImage, forKey key: String) {
+        cardMemoryCache.setObject(
+            image, forKey: cardMemoryKey(key, scale: image.scale),
+            cost: cardCost(of: image)
+        )
         guard let file = cardFile(forKey: key) else { return }
         queue.async {
             guard let data = image.pngData() else { return }
@@ -230,6 +279,7 @@ enum CurlLayoutDiskCache {
     }
 
     static func clearAll() {
+        cardMemoryCache.removeAllObjects()
         guard let directory else { return }
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
