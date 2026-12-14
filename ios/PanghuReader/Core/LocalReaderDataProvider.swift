@@ -348,6 +348,136 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         return .empty
     }
 
+    func chapterHotComments(index: Int, paragraphs: [Int],
+                            limit: Int) async throws -> ChapterHotCommentsResult {
+        try await chapterHotComments(
+            index: index, paragraphs: paragraphs, limit: limit, priority: .current)
+    }
+
+    /// 优化1 本地书源本章说 Top-3 精确化：各段并行经书源 qget
+    /// 带签名直拉 /qddp/api?sort=1，服务端对全段评论按热度排序，
+    /// 每段取最热 limit 条回 discussions，调用方再全局按 agree
+    /// 取 Top-3（ChapterCommentBundle.top3Items）。不再拿面板
+    /// 首屏 HTML 客户端排序冒充全段最热。
+    /// 单段失败（无 marker 地址/qget 失败/解析不出/回空）只记
+    /// failedParagraphs 留空，不拖垮整批、不用首屏数据补位；
+    /// 整批 qget 通道都不通（书源无 qget）才抛 unsupported，
+    /// 调用方回退原逐段面板 HTML 路径，无 qget 的源不回归。
+    func chapterHotComments(index: Int, paragraphs: [Int], limit: Int,
+                            priority: CommentFetchPriority) async throws -> ChapterHotCommentsResult {
+        var seen = Set<Int>()
+        let requested = paragraphs.filter { seen.insert($0).inserted }
+        guard !requested.isEmpty else {
+            return ChapterHotCommentsResult(discussions: [], failedParagraphs: [])
+        }
+        if markersByChapter[index] == nil {
+            _ = try? await paragraphComments(index: index, priority: priority)
+        }
+        let markerByParagraph = Dictionary(
+            (markersByChapter[index] ?? []).map { ($0.paragraph, $0) },
+            uniquingKeysWith: { first, _ in first })
+        let lane: OfflineRuntimeLane = priority == .preload ? .preload : .hot
+        let runtime: any OfflineBookRuntime
+        do {
+            runtime = try await store.runtime(forBook: localBook, lane: lane)
+        } catch {
+            throw ReaderProviderError.unsupported
+        }
+        let safeLimit = max(1, limit)
+        var discussions: [ParagraphDiscussion] = []
+        var failed: [Int] = []
+        var channelOK = false
+        await withTaskGroup(
+            of: (Int, ParagraphDiscussion?, Bool).self
+        ) { group in
+            for paragraph in requested {
+                guard let marker = markerByParagraph[paragraph],
+                      let markerURL = marker.url, !markerURL.isEmpty,
+                      let apiURL = Self.hotAPIURL(markerURL: markerURL,
+                                                  limit: safeLimit) else {
+                    failed.append(paragraph)
+                    continue
+                }
+                group.addTask { @MainActor in
+                    guard let lease = await CommentRequestLimiter.qget
+                        .acquireLease(priority: priority) else {
+                        return (paragraph, nil, false)
+                    }
+                    guard !lease.isCancelled else {
+                        lease.release()
+                        return (paragraph, nil, false)
+                    }
+                    let text = (try? await runtime.qget(apiURL.absoluteString)) ?? nil
+                    if text == nil, runtime.isPoisoned {
+                        runtime.markPoisoned()
+                    }
+                    lease.release()
+                    guard let text,
+                          let parsed = LocalDpPanelParser.parseAPI(
+                              jsonText: text, baseURL: apiURL),
+                          !parsed.comments.isEmpty else {
+                        // qget 有响应文本算通道通：单段失败留空；
+                        // 无响应可能是无 qget，整批无一通才回退。
+                        return (paragraph, nil, text != nil)
+                    }
+                    // 服务端 sort=1 已按热度排；本地再按 agree
+                    // 确定性重排兜底，首条必为该段最热。
+                    let hot = Array(parsed.comments.sorted {
+                        if $0.agree != $1.agree { return $0.agree > $1.agree }
+                        if $0.time != $1.time { return $0.time > $1.time }
+                        return $0.id < $1.id
+                    }.prefix(safeLimit))
+                    let discussion = ParagraphDiscussion(
+                        marker: DpMarker(
+                            paragraph: paragraph,
+                            count: max(marker.count, parsed.total, hot.count, 1),
+                            url: marker.url, hot: marker.hot, key: marker.key),
+                        comments: hot)
+                    return (paragraph, discussion, true)
+                }
+            }
+            for await (paragraph, discussion, ok) in group {
+                if ok { channelOK = true }
+                if let discussion {
+                    discussions.append(discussion)
+                } else {
+                    failed.append(paragraph)
+                }
+            }
+        }
+        if discussions.isEmpty, !channelOK {
+            throw ReaderProviderError.unsupported
+        }
+        return ChapterHotCommentsResult(
+            discussions: discussions,
+            failedParagraphs: Array(Set(failed)).sorted())
+    }
+
+    /// marker 面板地址改 /qddp/api 热评接口（与后端
+    /// fetchParagraphPanel / 后端模式 directPanelRaw 同口径）：
+    /// tab=all、pg=1、pz=limit、offset=0、sort=1（服务端热度序）。
+    private static func hotAPIURL(markerURL: String, limit: Int) -> URL? {
+        guard var components = URLComponents(string: markerURL) else { return nil }
+        if components.path.hasSuffix("/qddp") {
+            components.path += "/api"
+        } else if components.path.hasSuffix("/qddp/") {
+            components.path += "api"
+        } else {
+            return nil
+        }
+        var items = components.queryItems ?? []
+        items.removeAll {
+            ["tab", "pg", "pz", "offset", "sort"].contains($0.name)
+        }
+        items.append(URLQueryItem(name: "tab", value: "all"))
+        items.append(URLQueryItem(name: "pg", value: "1"))
+        items.append(URLQueryItem(name: "pz", value: String(limit)))
+        items.append(URLQueryItem(name: "offset", value: "0"))
+        items.append(URLQueryItem(name: "sort", value: "1"))
+        components.queryItems = items
+        return components.url
+    }
+
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
                                tab: String, sort: String, panelURLHint: String?,
                                forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult {
