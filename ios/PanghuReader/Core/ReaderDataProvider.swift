@@ -67,8 +67,10 @@ protocol ReaderDataProvider: AnyObject {
     /// 不与正文/面板/热评共用 WKWebView；旧签名默认 .current。
     func paragraphComments(index: Int,
                            priority: CommentFetchPriority) async throws -> DpCommentsResult
-    /// 整章热评批量拉取（后端模式）：一次请求带回全部段的热评首条。
-    /// 默认实现抛错，调用方回退到逐段拉取；本地书源没有批量接口，走默认实现。
+    /// 整章热评批量拉取：后端一次请求带回全部段热评首条；
+    /// 本地书源优化1起各段并行 qget /qddp/api?sort=1 精确取
+    /// 全段最热，单段失败进 failedParagraphs 留空。
+    /// 默认实现抛错，调用方回退到逐段拉取。
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int) async throws -> ChapterHotCommentsResult
     /// 带优先级的整章批量：预加载传 .preload 分道记账，不占当前章名额。
     func chapterHotComments(index: Int, paragraphs: [Int], limit: Int,
