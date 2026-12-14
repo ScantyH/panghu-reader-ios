@@ -1368,10 +1368,10 @@ struct GodCommentCard: View {
 /// - 视觉口径与旧 SwiftUI 版（GodCommentArtCard /
 ///   Top3CommentsArtCard / InlineDpCardStack，已删死代码）
 ///   逐项对齐，对照表如下（左=旧 SwiftUI，右=本渲染器）：
-///   背景：RoundedRectangle(template.cornerRadius,
-///     .continuous)+fill+白0.10→0高光(top→center)+
-///     strokeBorder(borderColor,borderWidth)
-///     = continuous 路径同半径/fill/渐变/内描边；
+///   背景：artv12 起等效玻璃模拟（见 drawBackground）：
+///     半透明霜面透真实背景纹理+glassTint 罩色+顶部镜面
+///     高光+底部内阴影+内高光描边+模板边框；真玻璃的
+///     backdrop 折射/实时模糊在位图附件层做不到，不冒充；
 ///   热评卡：HStack spacing8 居中，头像24圆，标签10粗
 ///     pad7/2 accent0.16胶囊，用户名caption2粗单行截断，
 ///     正文callout16单行尾截断，pad=template H/V，
@@ -1432,6 +1432,11 @@ enum ReaderCardBitmapRenderer {
     /// 三张卡共用的外观快照（ArtCardBackground + 模板几何）。
     struct Style: @unchecked Sendable {
         var fill: UIColor
+        /// 滚动模式真玻璃的同款 tint（palette.glassTint，背景派生、
+        /// 带 alpha）；卷页位图用它罩色模拟玻璃色调，不写死颜色。
+        /// 模板自定义背景色时为该色（与滚动版 tint 口径一致）。
+        var glassTint: UIColor
+        var isDark: Bool
         var accent: UIColor
         var secondaryText: UIColor
         var text: UIColor
@@ -1549,8 +1554,17 @@ enum ReaderCardBitmapRenderer {
     private static func makeStyle(
         fill: Color?, palette: ReaderPalette, template: HotCardTemplate
     ) -> Style {
-        Style(
-            fill: UIColor(fill ?? template.backgroundColor(palette: palette)),
+        let effectiveFill = fill ?? template.backgroundColor(palette: palette)
+        return Style(
+            fill: UIColor(effectiveFill),
+            // 与滚动版 GodCommentCard 的 tint 口径一致：模板没自定义
+            // 背景色用 palette.glassTint（当前阅读背景派生），自定义了
+            // 用模板色本身（降 alpha 罩色，见 drawBackground）。
+            glassTint: template.backgroundHex.isEmpty
+                ? UIColor(palette.glassTint)
+                : UIColor(effectiveFill).withAlphaComponent(
+                    palette.isDark ? 0.50 : 0.35),
+            isDark: palette.isDark,
             accent: UIColor(palette.accent),
             secondaryText: UIColor(palette.secondaryText),
             text: UIColor(palette.text),
@@ -1879,29 +1893,78 @@ enum ReaderCardBitmapRenderer {
         ).path(in: rect).cgPath)
     }
 
+    /// 卷页卡片的等效玻璃模拟（不是真玻璃，明说）：卡片是
+    /// TextKit 附件位图、卷页时整页作纹理变形，位图里没有
+    /// compositor backdrop 可采样，glassEffect 的折射/实时
+    /// 模糊在这一层做不到。等效做法四件套，tint 全部来自
+    /// 当前阅读背景派生的 palette，不写死颜色：
+    /// 1. 霜面半透明：fill 降 alpha，页绘制先铺背景图再画
+    ///    附件，真实背景纹理透过卡面（滚动真玻璃同理透底）；
+    /// 2. glassTint 罩色：与滚动版 panghuGlass 同一份 tint；
+    /// 3. 顶部镜面高光 + 底部内阴影：模拟玻璃受光面与厚度；
+    /// 4. 内侧高光描边：模拟液态玻璃的镜面边缘。
+    /// alpha 取值保可读优先：纹理透出约两成，正文对比度
+    /// 不靠背景图运气（自定义照片底也有 scrim 兜底）。
     private static func drawBackground(rect: CGRect, style: Style) {
         let path = continuousPath(
             rect: rect, cornerRadius: style.cornerRadius)
-        style.fill.setFill()
+        style.fill.withAlphaComponent(style.isDark ? 0.85 : 0.82)
+            .setFill()
         path.fill()
         if let context = UIGraphicsGetCurrentContext() {
             context.saveGState()
             path.addClip()
-            let colors = [
-                UIColor.white.withAlphaComponent(0.10).cgColor,
+            // glassTint 罩色（tint 自带 alpha，再减半避免与
+            // 半透明霜面叠加后把纹理压没）。
+            let tintAlpha = style.glassTint.cgColor.alpha
+            style.glassTint.withAlphaComponent(tintAlpha * 0.5).setFill()
+            context.fill(rect)
+            let space = CGColorSpaceCreateDeviceRGB()
+            // 顶部镜面高光：上缘最亮，向下 45% 处消失。
+            let highlight = [
+                UIColor.white.withAlphaComponent(
+                    style.isDark ? 0.14 : 0.22).cgColor,
                 UIColor.white.withAlphaComponent(0).cgColor,
             ] as CFArray
             if let gradient = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: colors, locations: [0, 1]
+                colorsSpace: space, colors: highlight, locations: [0, 1]
             ) {
                 context.drawLinearGradient(
                     gradient,
                     start: CGPoint(x: rect.midX, y: rect.minY),
-                    end: CGPoint(x: rect.midX, y: rect.midY),
+                    end: CGPoint(x: rect.midX,
+                                 y: rect.minY + rect.height * 0.45),
+                    options: [])
+            }
+            // 底部内阴影：下缘压暗，模拟玻璃厚度与投影感。
+            let shade = [
+                UIColor.black.withAlphaComponent(0).cgColor,
+                UIColor.black.withAlphaComponent(
+                    style.isDark ? 0.18 : 0.06).cgColor,
+            ] as CFArray
+            if let gradient = CGGradient(
+                colorsSpace: space, colors: shade, locations: [0, 1]
+            ) {
+                context.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: rect.midX,
+                                   y: rect.maxY - rect.height * 0.35),
+                    end: CGPoint(x: rect.midX, y: rect.maxY),
                     options: [])
             }
             context.restoreGState()
+        }
+        // 内侧高光描边（镜面边缘）：贴着外边框内侧一圈，
+        // 与模板边框并存，不改几何、不占内容区。
+        let rimInset: CGFloat = 1
+        if rect.width > rimInset * 2, rect.height > rimInset * 2 {
+            let rimPath = continuousPath(
+                rect: rect.insetBy(dx: rimInset, dy: rimInset),
+                cornerRadius: max(0, style.cornerRadius - rimInset))
+            UIColor.white.withAlphaComponent(style.isDark ? 0.18 : 0.35)
+                .setStroke()
+            rimPath.lineWidth = 1
+            rimPath.stroke()
         }
         if style.borderWidth > 0 {
             let inset = style.borderWidth / 2

@@ -1747,7 +1747,9 @@ struct ReaderView: View {
         // artv11：用户名弹性截断、三点脉冲动图、胶囊 continuous，旧 artv10
         // 位图高度/像素与新 spec 可能差几 pt，升版失效旧图，
         // 占位同高换真图不改页数。
-        return "artv11|" + ReaderArtIdentity.hash(parts)
+        // artv12：卷页卡等效玻璃模拟（半透明霜面+glassTint 罩色+
+        // 镜面高光/内描边），几何不变、像素变，升版失效旧实色图。
+        return "artv12|" + ReaderArtIdentity.hash(parts)
     }
 
     func avatarToken(for comment: DpComment) -> String {
