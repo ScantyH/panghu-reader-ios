@@ -20,6 +20,15 @@ struct APIError: LocalizedError {
 
     /// 新端点是否“不存在于老后端”（HTTP 404），调用方据此回退到旧接口。
     var isNotFound: Bool { statusCode == 404 }
+
+    /// LocalizedError 必须显式给出 errorDescription，否则
+    /// localizedDescription 只显示通用文案、具体原因全丢。
+    var errorDescription: String? {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let statusCode { return "请求失败（HTTP \(statusCode)）" }
+        return "请求失败"
+    }
 }
 
 /// POST /reader3/saveBookGroupIds 的返回：事务写完，moved 为成功移组的本数，
@@ -28,6 +37,17 @@ struct SaveBookGroupIdsResult: Decodable {
     var moved: Int = 0
     var notFound: [String] = []
     var groupId: Int = 0
+
+    enum CodingKeys: String, CodingKey { case moved, notFound, groupId }
+
+    // 合成 Decodable 不认属性默认值、缺键即抛错；后端可能不返回
+    // 某些键，统一 decodeIfPresent 给默认值（下同）。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        moved = container.flexInt(.moved) ?? 0
+        notFound = (try? container.decodeIfPresent([String].self, forKey: .notFound)) ?? []
+        groupId = container.flexInt(.groupId) ?? 0
+    }
 }
 
 /// POST /reader3/getBookSourceLite 的返回：与 getBookSourceList 同款元数据，
@@ -47,6 +67,27 @@ struct BookSourceLite: Decodable {
     var keyCheck: BookSourceKeyCheck?
     var hasExplore: Bool = false
     var requiresKey: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case bookSourceUrl, bookSourceName, bookSourceGroup, bundle, enabled
+        case type, invalid, hasKey, keyHint, keyCheck, hasExplore, requiresKey
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        bookSourceUrl = container.flexString(.bookSourceUrl) ?? ""
+        bookSourceName = container.flexString(.bookSourceName) ?? ""
+        bookSourceGroup = container.flexString(.bookSourceGroup)
+        bundle = container.flexString(.bundle)
+        enabled = container.flexBool(.enabled) ?? true
+        type = container.flexString(.type) ?? "rule"
+        invalid = container.flexBool(.invalid) ?? false
+        hasKey = container.flexBool(.hasKey) ?? false
+        keyHint = container.flexString(.keyHint)
+        keyCheck = try? container.decodeIfPresent(BookSourceKeyCheck.self, forKey: .keyCheck)
+        hasExplore = container.flexBool(.hasExplore) ?? false
+        requiresKey = container.flexBool(.requiresKey) ?? false
+    }
 }
 
 /// POST /reader3/getBookSourceKey 的返回（2.0.18）：只回这一份书源的密钥。
@@ -55,6 +96,15 @@ struct BookSourceKeyResult: Decodable {
     var bookSourceUrl: String = ""
     var hasKey: Bool = false
     var key: String = ""
+
+    enum CodingKeys: String, CodingKey { case bookSourceUrl, hasKey, key }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        bookSourceUrl = container.flexString(.bookSourceUrl) ?? ""
+        hasKey = container.flexBool(.hasKey) ?? false
+        key = container.flexString(.key) ?? ""
+    }
 }
 
 /// 书源密钥检测结果（getBookSourceLite 里 keyCheck 的形态；
@@ -63,6 +113,15 @@ struct BookSourceKeyCheck: Decodable {
     var valid: Bool = false
     var message: String?
     var checkedAt: Int?
+
+    enum CodingKeys: String, CodingKey { case valid, message, checkedAt }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        valid = container.flexBool(.valid) ?? false
+        message = container.flexString(.message)
+        checkedAt = container.flexInt(.checkedAt)
+    }
 }
 
 /// POST /reader3/checkSourceKeys 的返回（新后端，分片/进度/取消）：
@@ -72,6 +131,18 @@ struct CheckSourceKeysResult: Decodable {
     var checked: Int = 0
     var cancelled: Bool = false
     var results: [CheckSourceKeyResult] = []
+
+    enum CodingKeys: String, CodingKey { case runId, checked, cancelled, results }
+
+    // 后端 2.0.20 实际只回 {checked, results}，不回 runId/cancelled；
+    // 合成解码缺键即失败，密钥检测整单解码报错，故全部容缺。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        runId = container.flexString(.runId)
+        checked = container.flexInt(.checked) ?? 0
+        cancelled = container.flexBool(.cancelled) ?? false
+        results = (try? container.decodeIfPresent([CheckSourceKeyResult].self, forKey: .results)) ?? []
+    }
 }
 
 struct CheckSourceKeyResult: Decodable {
@@ -80,6 +151,17 @@ struct CheckSourceKeyResult: Decodable {
     var message: String?
     // 后端 _keyCheck.checkedAt 是毫秒时间戳（数字），不是字符串。
     var checkedAt: Int?
+
+    enum CodingKeys: String, CodingKey { case bookSourceUrl, valid, message, checkedAt }
+
+    // 后端缓存命中时展开 _keyCheck，该字段缺失时条目只有 bookSourceUrl。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        bookSourceUrl = container.flexString(.bookSourceUrl) ?? ""
+        valid = container.flexBool(.valid) ?? false
+        message = container.flexString(.message)
+        checkedAt = container.flexInt(.checkedAt)
+    }
 }
 
 /// GET /reader3/checkSourceKeysProgress?runId= 的返回。
@@ -89,6 +171,17 @@ struct CheckSourceKeysProgress: Decodable {
     var total: Int = 0
     var cancelled: Bool = false
     var finished: Bool = false
+
+    enum CodingKeys: String, CodingKey { case runId, done, total, cancelled, finished }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        runId = container.flexString(.runId)
+        done = container.flexInt(.done) ?? 0
+        total = container.flexInt(.total) ?? 0
+        cancelled = container.flexBool(.cancelled) ?? false
+        finished = container.flexBool(.finished) ?? false
+    }
 }
 
 extension KeyedDecodingContainer {
