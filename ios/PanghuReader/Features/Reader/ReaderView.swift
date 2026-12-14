@@ -5538,8 +5538,9 @@ struct ReaderView: View {
     /// 1.9.135：四组互动并行出——热评不再等整章拉完才交付，每批到一批
     /// 就经 onBatch 流式交给调用方，Top-3 随到随现；作者说胖虎没有该
     /// 功能，不适用，不新造。
-    /// 本地书源书走面板 HTML 解析链路（需求 1），hot 是首屏内最热、
-    /// 不是全段最热；绝不调后端接口。
+    /// 本地书源书优化1起走 chapterHotComments 的 qget
+    /// /qddp/api?sort=1 精确取全段最热；无 qget 通道才回退
+    /// 本逐段面板 HTML（首屏内最热）；绝不调后端接口。
     struct HotFirstsResult {
         let discussions: [ParagraphDiscussion]
         let failedParagraphs: [Int]
@@ -5889,10 +5890,14 @@ struct ReaderView: View {
     func fetchHotFirstsBatch(markers rawMarkers: [DpMarker], chapter: Int, provider: any ReaderDataProvider, priority: CommentFetchPriority = .current, onBatch: (@MainActor ([ParagraphDiscussion], [Int]) -> Void)? = nil) async -> HotFirstsResult {
         let markers = DpMarker.normalized(rawMarkers)
         // 1.9.167 阶段0：恢复后端整章批量为第一路（删逐段直拉短路，
-        // 批量代码不再是死代码）。本地书源 provider 批量抛 unsupported，
-        // 自动落到下方逐段回退；逐段回退经 onBatch 流式交付。
-        let batchable = markers.filter { $0.paragraph >= 0 }
-        let others = markers.filter { $0.paragraph < 0 }
+        // 批量代码不再是死代码）。本地书源优化1起批量走 qget
+        // 精确取数，无 qget 通道才抛 unsupported 落到下方逐段
+        // 面板 HTML 回退；逐段回退经 onBatch 流式交付。
+        // 优化1：本地书源批量 qget 能带标题段 -1，一并进批量
+        // 精确取数；后端批量接口不收 -1，仍单独逐段拉。
+        let isLocal = provider.kind == .local
+        let batchable = isLocal ? markers : markers.filter { $0.paragraph >= 0 }
+        let others = isLocal ? [] : markers.filter { $0.paragraph < 0 }
         var collected: [ParagraphDiscussion] = []
         var failed: [Int] = []
         // 1.9.168 标题段（-1）与整章批量并行，不再批量跑完才串行尾巴。
@@ -5924,7 +5929,11 @@ struct ReaderView: View {
                 // 不等退避、不停在前面几页。
                 let batchCovered = ParagraphDiscussion.hotCoveredParagraphs(collected)
                 let batchMissing = batchable.filter { !batchCovered.contains($0.paragraph) }
-                if !batchMissing.isEmpty, !Task.isCancelled {
+                // 优化1：本地 qget 通道已通时缺段是单段失败，
+                // 留空记 failedParagraphs 待重试，不用面板首屏
+                // HTML 补位冒充全段最热；无 qget 时批量已抛
+                // unsupported 走下方整批逐段回退，不到这里。
+                if !batchMissing.isEmpty, !isLocal, !Task.isCancelled {
                     let fill = await fetchHotFirsts(
                         markers: batchMissing, chapter: chapter, provider: provider, limit: 1,
                         stopWhenChapterChanges: false, priority: priority, onBatch: onBatch)
