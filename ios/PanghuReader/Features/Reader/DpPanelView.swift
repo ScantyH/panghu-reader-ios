@@ -322,6 +322,8 @@ struct DpPanelView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
                             Text(reply.user).font(.caption2.weight(.semibold))
+                                // 优化4 replies 子选择器：用户名 .user。
+                                .readerCSSRegion(.replies, part: "user", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.user, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
                             if reply.isAuthor { authorBadge }
                             ForEach(reply.titles, id: \.self) { title in
                                 Text(title).font(.system(size: 9)).padding(.horizontal, 4)
@@ -343,6 +345,8 @@ struct DpPanelView: View {
                             Text("「\(DpEmojiText.convert(reply.quote))」").font(.caption2).foregroundStyle(resolvedPalette.secondaryText).lineLimit(2)
                         }
                         Text(reply.displayText).font(.footnote).foregroundStyle(resolvedPalette.text)
+                            // 优化4 replies 子选择器：正文 .text。
+                            .readerCSSRegion(.replies, part: "text", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.displayText, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
                         if !reply.images.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 6) {
@@ -599,6 +603,9 @@ struct DpCommentCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(comment.user).font(.caption.weight(.semibold))
+                            // 优化4 comment 子选择器：用户名 .user
+                            // （.comment .user / .card .user）。
+                            .readerCSSRegion(.comment, part: "user", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": comment.user, "user": comment.user, "likes": String(comment.agree), "replies": String(comment.replyCount), "author": comment.isAuthor ? "1" : "0"])
                         if comment.isAuthor {
                             Text("作者")
                                 .font(.system(size: 9, weight: .semibold))
@@ -645,6 +652,8 @@ struct DpCommentCard: View {
                 .font(.callout)
                 .foregroundStyle(resolvedPalette.text)
                 .textSelection(.enabled)
+                // 优化4 comment 子选择器：正文 .text。
+                .readerCSSRegion(.comment, part: "text", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": comment.displayText, "user": comment.user, "likes": String(comment.agree), "replies": String(comment.replyCount), "author": comment.isAuthor ? "1" : "0"])
             if !comment.images.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {

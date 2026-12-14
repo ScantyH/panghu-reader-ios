@@ -156,6 +156,11 @@ extension ReaderCSSContext {
         for (key, value) in extra {
             dict[key] = Double(value) ?? value
         }
+        // region/part 以字段为准（求值入口已补齐），extra 里
+        // 同名键不覆盖；part 整体求值时为 ""，与 [part=..]
+        // 条件口径一致，ctx.part 在脚本里恒存在。
+        if !region.isEmpty { dict["region"] = region }
+        dict["part"] = part
         return dict
     }
 
@@ -164,7 +169,8 @@ extension ReaderCSSContext {
         let extraPart = extra.keys.sorted()
             .map { "\($0)=\(extra[$0] ?? "")" }.joined(separator: "&")
         return "\(text)\u{1}\(count)\u{1}\(index)\u{1}\(total)\u{1}\(dark)"
-            + "\u{1}\(Int(width))x\(Int(height))\u{1}\(pageMode)\u{1}\(extraPart)"
+            + "\u{1}\(Int(width))x\(Int(height))\u{1}\(pageMode)"
+            + "\u{1}\(region)\u{1}\(part)\u{1}\(extraPart)"
     }
 }
 
@@ -947,7 +953,7 @@ enum ReaderCSSRegionResolver {
         let hit = cache[key]
         lock.unlock()
         if let hit { return hit }
-        let parsed = ReaderCSSSheet.parse(css)
+        let parsed = ReaderCSSSheet.parse(css, region: region)
         lock.lock()
         if cache.count > 64 { cache.removeAll() }
         cache[key] = parsed

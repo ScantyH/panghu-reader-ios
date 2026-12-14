@@ -120,7 +120,8 @@ final class ReaderThemeOverlayStore: ObservableObject {
     func resolved(themeRaw: String, dark: Bool) -> ReaderCSSResolved {
         let overlay = self.overlay(for: themeRaw)
         func sheet(_ region: ReaderCSSRegion) -> ReaderCSSSheet {
-            ReaderCSSSheet.parse(overlay.css(region: region, dark: dark))
+            ReaderCSSSheet.parse(overlay.css(region: region, dark: dark),
+                                 region: region)
         }
         let content = sheet(.content)
         let title = sheet(.title)

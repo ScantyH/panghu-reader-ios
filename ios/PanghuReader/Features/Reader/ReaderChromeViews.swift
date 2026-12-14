@@ -290,10 +290,14 @@ struct ReaderHUDView: View {
         Text(text)
             .font(.caption2.monospacedDigit())
             .foregroundStyle(color.opacity(0.55))
+            // 优化4 footer 子选择器：HUD 文字 .text，空 CSS 透传。
+            .readerCSSRegion(.footer, part: "text",
+                             extra: ["text": text])
             .padding(.horizontal, 16)
             .allowsHitTesting(false)
             // 六期 CSS-4 footer 区域（页眉页脚）消费，空 CSS 透传。
-            .readerCSSRegion(.footer, part: "body")
+            .readerCSSRegion(.footer, part: "body",
+                             extra: ["text": text])
     }
 }
 
@@ -348,6 +352,9 @@ struct ReaderTopBar: View {
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle())
             }
+            // 优化4 header 子选择器：返回按钮 .back，空 CSS 透传。
+            .readerCSSRegion(.header, part: "back",
+                             extra: ["icon": "back"])
             LayoutAreaHost(
                 area: .readerTop,
                 slots: [
@@ -392,7 +399,16 @@ struct ReaderTopBar: View {
                 .font(.caption)
                 .opacity(0.6)
                 .lineLimit(1)
+                // 优化4 header 子选择器：副标题 .subtitle 单独可写。
+                .readerCSSRegion(.header, part: "subtitle",
+                                 extra: ["text": subtitle,
+                                         "book": bookName,
+                                         "chapter": subtitle])
         }
+        // 优化4 header 子选择器：标题栈 .title（.header .title）。
+        .readerCSSRegion(.header, part: "title",
+                         extra: ["text": bookName, "book": bookName,
+                                 "chapter": subtitle])
     }
 
     private var bookmarkButton: some View {
@@ -404,6 +420,10 @@ struct ReaderTopBar: View {
                 .frame(width: 36, height: 36)
                 .contentShape(Rectangle())
         }
+        // 优化4 header 子选择器：图标 .icon，[icon=bookmark] 区分。
+        .readerCSSRegion(.header, part: "icon",
+                         extra: ["icon": "bookmark",
+                                 "bookmarked": isBookmarked ? "1" : "0"])
     }
 
     private var moreButton: some View {
@@ -415,6 +435,9 @@ struct ReaderTopBar: View {
                 .frame(width: 36, height: 36)
                 .contentShape(Rectangle())
         }
+        // 优化4 header 子选择器：图标 .icon，[icon=more] 区分。
+        .readerCSSRegion(.header, part: "icon",
+                         extra: ["icon": "more"])
         .sheet(isPresented: $showMore) {
             morePanel
                 .readerSheet(palette: palette)
@@ -584,7 +607,8 @@ struct ReaderBottomBar: View {
 
     /// 1.9.95（第 10 条）：底部菜单项——每项单独开关，默认全开；
     /// 隐藏后剩余按钮仍等距分布（ForEach 里只在项与项之间放 Spacer）。
-    private enum BottomMenuItem: CaseIterable {
+    /// rawValue 即 CSS ctx.item 值（[item=toc] 等），勿改名。
+    private enum BottomMenuItem: String, CaseIterable {
         case prevChapter, toc, appearance, settings, nextChapter
     }
 
@@ -666,7 +690,10 @@ struct ReaderBottomBar: View {
         .padding(.bottom, 4)
         // 六期 CSS-4 menu 区域（阅读底栏菜单）消费，空 CSS 透传；
         // 菜单形态（底栏+三点）不动。
-        .readerCSSRegion(.menu, part: "body")
+        .readerCSSRegion(.menu, part: "body",
+                         extra: ["index": String(index),
+                                 "total": String(chapterCount),
+                                 "count": String(chapterCount)])
     }
 
     private var bottomLayoutContext: LayoutContext {
@@ -684,6 +711,7 @@ struct ReaderBottomBar: View {
     }
 
     private var progressRow: some View {
+            // 优化4 menu 子选择器：进度行 .progress，空 CSS 透传。
             HStack(spacing: 12) {
                 // 1.9.95（第 6 条）：滚动模式显示字符位置（13/1618），
                 // 卷页模式保持页码/总页数。
@@ -700,6 +728,14 @@ struct ReaderBottomBar: View {
                         .foregroundStyle(palette.footerText.opacity(0.6))
                 }
             }
+            .readerCSSRegion(.menu, part: "progress",
+                             extra: ["text": pageText,
+                                     "pageText": pageText,
+                                     "progress": String(progressValue),
+                                     "progressPercent": progressPercentText,
+                                     "index": String(index),
+                                     "total": String(chapterCount),
+                                     "count": String(chapterCount)])
     }
 
     private var menuRow: some View {
@@ -707,11 +743,25 @@ struct ReaderBottomBar: View {
                 ForEach(Array(visibleBottomMenuItems.enumerated()), id: \.offset) { i, item in
                     if i > 0 { Spacer() }
                     bottomMenuButton(for: item)
+                        // 优化4 menu 子选择器：每项 .item，
+                        // [item=prevChapter/toc/appearance/
+                        // settings/nextChapter] 分开写。
+                        .readerCSSRegion(.menu, part: "item",
+                                         extra: ["item": item.rawValue,
+                                                 "itemIndex": String(i),
+                                                 "index": String(index),
+                                                 "total": String(chapterCount),
+                                                 "count": String(chapterCount)])
                 }
             }
             .font(.system(size: 13, weight: .medium))
             .labelStyle(.vstack)
             .foregroundStyle(palette.text)
+            // 优化4 menu 子选择器：菜单行 .row，空 CSS 透传。
+            .readerCSSRegion(.menu, part: "row",
+                             extra: ["index": String(index),
+                                     "total": String(chapterCount),
+                                     "count": String(chapterCount)])
     }
 }
 

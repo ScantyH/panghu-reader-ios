@@ -1622,7 +1622,8 @@ enum MCPTools {
             guard let css = value as? String else {
                 throw MCPToolError.message("\(field).\(region) 要传 CSS 字符串或 null（清空）")
             }
-            let sheet = ReaderCSSSheet.parse(css)
+            let sheet = ReaderCSSSheet.parse(
+                css, region: ReaderCSSRegion(rawValue: region))
             if let error = sheet.errors.first {
                 throw MCPToolError.message("\(field).\(region) CSS 解析出错：\(error)")
             }
@@ -1868,10 +1869,11 @@ enum MCPTools {
         }
         // 引擎展开各区域求值：整体样式 + 警告，证明 CSS 真被消费求值。
         var evaluated: [String: Any] = [:]
+        var evaluatedParts: [String: Any] = [:]
         let dark = themeMode == "night"
         for (regionRaw, css) in cssPatch {
             guard let region = ReaderCSSRegion(rawValue: regionRaw) else { continue }
-            let sheet = ReaderCSSSheet.parse(css)
+            let sheet = ReaderCSSSheet.parse(css, region: region)
             warnings += sheet.warnings.map { "\(regionRaw)：\($0)" }
             let context = ReaderCSSContext(
                 text: variables["text"] ?? "",
@@ -1882,13 +1884,29 @@ enum MCPTools {
                 width: Double(UIScreen.main.bounds.width),
                 height: Double(UIScreen.main.bounds.height),
                 pageMode: variables["pageMode"] ?? "curl",
-                extra: variables)
+                extra: variables,
+                region: region.rawValue, part: "")
             let style = sheet.resolve(part: nil, context: context,
                                       baseFontSize: 16)
             evaluated[regionRaw] = style.values.filter {
                 !$0.key.hasPrefix("-panghu-")
             }
-            _ = region
+            // 优化4：注册表子选择器逐个求值（只报非空），
+            // .menu .item/[part=item] 这类分区域写法在
+            // evaluatedParts 里能核对，不只看整体。
+            var partStyles: [String: Any] = [:]
+            for partName in region.partNames {
+                let partStyle = sheet.resolve(part: partName,
+                                              context: context,
+                                              baseFontSize: 16)
+                let values = partStyle.values.filter {
+                    !$0.key.hasPrefix("-panghu-")
+                }
+                if !values.isEmpty { partStyles[partName] = values }
+            }
+            if !partStyles.isEmpty {
+                evaluatedParts[regionRaw] = partStyles
+            }
         }
         let previousRaw = currentThemeRaw(kind: "reader")
         var temp = duplicateCurrentTheme()
@@ -1918,7 +1936,8 @@ enum MCPTools {
         var content = shot.content
         let report: [String: Any] = [
             "colors": cleaned, "cssRegions": Array(cssPatch.keys).sorted(),
-            "evaluated": evaluated, "warnings": warnings,
+            "evaluated": evaluated, "evaluatedParts": evaluatedParts,
+            "warnings": warnings,
             "restoredTheme": previousRaw,
         ]
         if let index = content.firstIndex(where: { ($0["type"] as? String) == "text" }) {

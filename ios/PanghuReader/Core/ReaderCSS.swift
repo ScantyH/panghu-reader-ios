@@ -10,7 +10,8 @@ import UIKit
 /// 空 CSS = 现有行为逐字不变；解析/脚本/联网失败只忽略该条并回退
 /// 底座，绝不白屏。脚本走 ScriptRuntime 沙箱，远程值走
 /// ReaderCSSRemoteCache（首次空、后台请求、到数通知重排）。
-enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable {
+enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable,
+                       Equatable, Hashable {
     case content, title, hot, chapter
     // 五期非阅读区域：编辑器可选，书架/详情已消费基础颜色/背景，
     // 其余区域先解析打包待各页消费（空 CSS 行为不变）。
@@ -54,21 +55,21 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable {
         case .detail:
             return "/* 详情：页背景与标题色 */\nbody { background: #FFF8EC; }\n.title { color: #8A6D3B; }"
         case .explore:
-            return "/* 发现：卡片底色 */\n.card { background: #FFF8EC; border-radius: 12px; }"
+            return "/* 发现：页底色（本区目前只有 body 子选择器） */\nbody { background: #FFF8EC; }"
         case .menu:
-            return "/* 菜单：底色与文字色 */\nbody { background: #FFFFFF; color: #333333; }"
+            return "/* 菜单：整体底色 + 菜单项/进度行分开写 */\nbody { background: #FFFFFF; color: #333333; }\n.menu .item { color: #8A6D3B; }\n[item=toc] { color: #E07B39; }\n.progress { color: #999999; }"
         case .header:
-            return "/* 顶栏：底色与文字色 */\nbody { background: #FFF8EC; color: #8A6D3B; }"
+            return "/* 顶栏：整体底色 + 标题/图标分开写 */\nbody { background: #FFF8EC; color: #8A6D3B; }\n.header .title { color: #5A4632; }\n.icon { color: #E07B39; }"
         case .footer:
-            return "/* 底栏：底色与文字色 */\nbody { background: #FFF8EC; color: #8A6D3B; }"
+            return "/* 底栏：整体底色 + HUD 文字分开写 */\nbody { background: #FFF8EC; color: #8A6D3B; }\n.footer .text { color: #E07B39; }"
         case .comment:
-            return "/* 评论：标签与正文色 */\n.label { color: #fff; background: #E07B39; border-radius: 6px; }\n@dark { .label { background: #8A4B1F; } }"
+            return "/* 评论：卡片底色 + 用户名/正文分开写 */\n.card { background: #FFF8EC; border-radius: 12px; }\n.comment .user { color: #E07B39; }\n.text { color: #5A4632; }\n@dark { .card { background: #1C1C22; } .text { color: #D9A55B; } }"
         case .replies:
-            return "/* 楼中楼：回复卡底色与正文色 */\n.card { background: #FFF8EC; border-radius: 10px; padding: 8px; }\n.text { color: #5A4632; }\n@dark { .card { background: #1C1C22; } .text { color: #D9A55B; } }"
+            return "/* 楼中楼：回复卡底色与正文色 */\n.card { background: #FFF8EC; border-radius: 10px; padding: 8px; }\n.replies .user { color: #E07B39; }\n.text { color: #5A4632; }\n@dark { .card { background: #1C1C22; } .text { color: #D9A55B; } }"
         case .player:
-            return "/* 播放卡片：玻璃底与标题色 */\n.card { background: glass; -cay-glass-tint: #FFF3DC; border-radius: capsule; }\n.title { color: #8A6D3B; }\n@dark { .card { -cay-glass-tint: #2A2A33; } .title { color: #D9A55B; } }"
+            return "/* 播放卡片：玻璃底（本区目前只有 body 子选择器） */\nbody { background: glass; -cay-glass-tint: #FFF3DC; border-radius: capsule; color: #8A6D3B; }\n@dark { body { -cay-glass-tint: #2A2A33; color: #D9A55B; } }"
         case .audio:
-            return "/* 有声书页：页背景与标题色，背景图可用 url(asset:名称) */\nbody { background: #FFF8EC; color: #5A4632; }\n.title { color: #8A6D3B; }\n@dark { body { background: #141419; color: #D6D3D8; } .title { color: #D9A55B; } }"
+            return "/* 有声书页：页背景与文字色，背景图可用 url(asset:名称)（本区目前只有 body） */\nbody { background: #FFF8EC; color: #5A4632; }\n@dark { body { background: #141419; color: #D6D3D8; } }"
         case .tts:
             return "/* 听书页：页背景与正文色 */\nbody { background: #FFF8EC; color: #5A4632; }\n@dark { body { background: #141419; color: #D6D3D8; } }"
         }
@@ -85,6 +86,104 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable {
             return false
         }
     }
+
+    // MARK: 分区域子选择器注册表（优化4 第一阶段）
+
+    /// 本区已接线的子选择器清单（name = CSS 类名，如 .item）。
+    /// 硬口径：只登记代码里真有 resolve(part:)/readerCSSRegion
+    /// 接线的 part，不写没接的；新增接线必须同步登记，编辑器
+    /// 与后代祖先匹配（.menu .item / .card .user）都以此为准。
+    /// 整体样式（裸规则/body/*/.card/.main 对 part=nil 的作用）
+    /// 不在此列，见 ReaderCSSSheet 匹配兼容层注释。
+    var parts: [(name: String, displayName: String)] {
+        switch self {
+        case .content:
+            return [("bubble", "段评气泡")]
+        case .title:
+            return [("text", "标题文字")]
+        case .hot:
+            return [("label", "热评标签"), ("user", "用户名")]
+        case .chapter:
+            return [("header", "本章说标题"), ("count", "总数"),
+                    ("more", "查看全部"), ("text", "评论正文")]
+        case .shelf:
+            return [("body", "书架页"), ("header", "书架标题"),
+                    ("menu", "书架菜单"), ("capsule", "分组胶囊"),
+                    ("footer", "多选底栏"), ("title", "书名"),
+                    ("author", "作者")]
+        case .detail:
+            return [("body", "详情页"), ("title", "书名"),
+                    ("author", "作者"), ("intro", "简介")]
+        case .explore:
+            return [("body", "发现/搜索页")]
+        case .menu:
+            return [("body", "菜单整体"), ("progress", "进度行"),
+                    ("row", "菜单行"), ("item", "菜单项")]
+        case .header:
+            return [("body", "顶栏整体"), ("back", "返回按钮"),
+                    ("title", "书名/章节名"), ("subtitle", "副标题"),
+                    ("icon", "书签/更多图标")]
+        case .footer:
+            return [("body", "底栏整体"), ("text", "HUD 文字")]
+        case .comment:
+            return [("body", "评论面板"), ("card", "评论卡"),
+                    ("user", "用户名"), ("text", "评论正文")]
+        case .replies:
+            return [("card", "回复卡"), ("user", "用户名"),
+                    ("text", "回复正文")]
+        case .player:
+            return [("body", "播放卡片")]
+        case .audio:
+            return [("body", "有声书页")]
+        case .tts:
+            return [("body", "听书页")]
+        }
+    }
+    /// 子选择器名清单（parts 的便捷投影）。
+    var partNames: [String] { parts.map { $0.name } }
+
+    /// 全区通用 ctx 键：每个区域求值时都存在（调用方没传的
+    /// 取 ReaderCSSContext 默认值，如 index=0/total=1）。
+    /// region/part 由求值入口按当前区域/子选择器补齐，
+    /// [part=item]、ctx.region、attr(part) 靠它们。
+    static let commonContextKeys: [String] = [
+        "text", "length", "count", "index", "total", "dark",
+        "width", "height", "pageMode", "region", "part",
+    ]
+    /// 本区 ctx 数据键全集 = 通用键 + 该区调用方实传的 extra 键
+    /// （以各接线点 extra 字典为准，新增 extra 键须同步登记）。
+    var contextKeys: [String] {
+        Self.commonContextKeys + regionContextKeys
+    }
+    private var regionContextKeys: [String] {
+        switch self {
+        case .content, .title, .chapter, .footer:
+            return []
+        case .hot:
+            return ["user", "likes", "author"]
+        case .shelf:
+            return ["layout", "group", "shelfProgressStyle",
+                    "selected", "name", "author", "kind"]
+        case .detail:
+            return ["book", "name", "author", "kind"]
+        case .explore:
+            return ["mode", "source", "query"]
+        case .menu:
+            return ["item", "itemIndex", "pageText",
+                    "progress", "progressPercent"]
+        case .header:
+            return ["book", "chapter", "icon", "bookmarked"]
+        case .comment:
+            return ["tab", "paragraph", "user", "likes",
+                    "replies", "author"]
+        case .replies:
+            return ["user", "likes", "author", "replyTo"]
+        case .player, .audio:
+            return ["title"]
+        case .tts:
+            return ["speaking", "paused", "engine"]
+        }
+    }
 }
 
 /// CSS 求值上下文：数据面按 CSS_GUIDE「各处可用的数据」阅读区子集。
@@ -98,12 +197,23 @@ struct ReaderCSSContext: Equatable {
     var height: Double = 844
     var pageMode: String = "curl"
     var extra: [String: String] = [:]
+    /// 当前 CSS 区域 rawValue（如 "menu"）与子选择器名
+    /// （如 "item"；整体求值 part=nil 时为 ""，不用 "body"
+    /// 冒充，免得 [part=body] 误伤整体规则）。带默认值放
+    /// extra 之后：既有初始化点全是带标签参数，不受影响；
+    /// 求值入口（resolve/resolvePseudo/matchStyles）自动补齐，
+    /// 调用方已显式给非空值时不覆盖。
+    var region: String = ""
+    var part: String = ""
 
     func value(_ name: String) -> String? {
         switch name {
         case "text": return text
         case "count": return String(count)
         case "index": return String(index)
+        case "total": return String(total)
+        case "region": return region
+        case "part": return part
         case "dark": return dark ? "1" : "0"
         case "width": return String(Int(width))
         case "height": return String(Int(height))
@@ -386,6 +496,12 @@ struct ReaderCSSSheet: Equatable {
         var declarations: [Declaration]
         var conditions: [String]
     }
+    /// 本表所属区域（parse 时传入，resolved/resolver/编辑器/
+    /// MCP 均已传）。nil = 调用方没给区域：后代祖先按宽容
+    /// 回退匹配（任一区域名/任一区 part 名放行），其余语义
+    /// 与旧版一致；区域名作末段（.menu 本身）只在 region
+    /// 已知时才认作本区整体。
+    var region: ReaderCSSRegion? = nil
     var rules: [Rule] = []
     /// @js{} 脚本块（书写顺序）：求值期先跑，返回对象合并进 ctx
     /// 环境，无顶层 return 的块作 js()/:js 的前置助手代码。
@@ -495,8 +611,10 @@ struct ReaderCSSSheet: Equatable {
 
     // MARK: 解析
 
-    static func parse(_ source: String) -> ReaderCSSSheet {
+    static func parse(_ source: String,
+                      region: ReaderCSSRegion? = nil) -> ReaderCSSSheet {
         var sheet = ReaderCSSSheet()
+        sheet.region = region
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return sheet }
         var text = source
@@ -759,33 +877,51 @@ struct ReaderCSSSheet: Equatable {
 
     // MARK: 求值
 
+    /// 求值入口统一补齐 ctx.region/ctx.part：region 取本表
+    /// 所属区域，part 取本次求值的子选择器（nil 整体 = ""，
+    /// 见 ReaderCSSContext.part 注释）。调用方已显式给非空
+    /// 值时不覆盖（调用方口径优先）。
+    private func filledContext(part: String?,
+                               context: ReaderCSSContext) -> ReaderCSSContext {
+        var filled = context
+        if filled.region.isEmpty, let region {
+            filled.region = region.rawValue
+        }
+        if filled.part.isEmpty {
+            filled.part = part ?? ""
+        }
+        return filled
+    }
+
     /// 求某一部分（part=nil 为整体）的样式。ctx 提供数据面。
     /// 五期：@js 先跑出环境，:js/js()/http() 在此展开；::match 与
     /// ::before/::after 结果以 JSON 载荷挂在 values 保留键上，
     /// 只拿到样式的消费方（滚动正文/标签）也能消费。
     func resolve(part: String?, context: ReaderCSSContext,
                  baseFontSize: Double = 19) -> ReaderCSSStyle {
-        let env = scriptEnvironment(context: context)
-        let matched = collectMatched(part: part, context: context, env: env)
-        var style = cascaded(matched: matched, context: context, env: env,
-                             baseFontSize: baseFontSize)
+        let resolvedContext = filledContext(part: part, context: context)
+        let env = scriptEnvironment(context: resolvedContext)
+        let matched = collectMatched(part: part, context: resolvedContext,
+                                     env: env)
+        var style = cascaded(matched: matched, context: resolvedContext,
+                             env: env, baseFontSize: baseFontSize)
         if hasMatchRules,
            let payload = ReaderCSSPayload.encodeMatch(
-               matchStyles(basePart: part, context: context,
+               matchStyles(basePart: part, context: resolvedContext,
                            baseFontSize: baseFontSize, env: env)) {
             style.values[ReaderCSSPayload.matchKey] = payload
         }
         if hasPseudoRules {
             if let payload = ReaderCSSPayload.encodeStyle(
                 resolvePseudo(basePart: part, pseudo: "before",
-                              context: context, baseFontSize: baseFontSize,
-                              env: env)) {
+                              context: resolvedContext,
+                              baseFontSize: baseFontSize, env: env)) {
                 style.values[ReaderCSSPayload.beforeKey] = payload
             }
             if let payload = ReaderCSSPayload.encodeStyle(
                 resolvePseudo(basePart: part, pseudo: "after",
-                              context: context, baseFontSize: baseFontSize,
-                              env: env)) {
+                              context: resolvedContext,
+                              baseFontSize: baseFontSize, env: env)) {
                 style.values[ReaderCSSPayload.afterKey] = payload
             }
         }
@@ -909,17 +1045,19 @@ struct ReaderCSSSheet: Equatable {
                        context: ReaderCSSContext,
                        baseFontSize: Double = 19,
                        env: [String: Any]? = nil) -> ReaderCSSStyle {
-        let environment = env ?? scriptEnvironment(context: context)
+        let resolvedContext = filledContext(part: basePart,
+                                            context: context)
+        let environment = env ?? scriptEnvironment(context: resolvedContext)
         var matched: [(specificity: Int, decl: Declaration)] = []
         for rule in rules {
             guard rule.conditions.allSatisfy({
-                conditionHolds($0, context: context, env: environment)
+                conditionHolds($0, context: resolvedContext, env: environment)
             }) else { continue }
             var best: Int?
             for selector in rule.selectors {
                 if let spec = pseudoSpecificity(
                     selector: selector, basePart: basePart, pseudo: pseudo,
-                    context: context, env: environment) {
+                    context: resolvedContext, env: environment) {
                     best = max(best ?? -1, spec)
                 }
             }
@@ -929,10 +1067,10 @@ struct ReaderCSSSheet: Equatable {
             }
         }
         guard !matched.isEmpty else { return ReaderCSSStyle() }
-        return cascaded(matched: matched, context: context,
+        return cascaded(matched: matched, context: resolvedContext,
                         env: environment, baseFontSize: baseFontSize,
                         extraVariables: overallVariables(
-                            context: context, env: environment))
+                            context: resolvedContext, env: environment))
     }
 
     /// ::match(/正则/flags) 规则集：逐条带模式与层叠序，
@@ -940,24 +1078,26 @@ struct ReaderCSSSheet: Equatable {
     func matchStyles(basePart: String?, context: ReaderCSSContext,
                      baseFontSize: Double = 19,
                      env: [String: Any]? = nil) -> [ReaderCSSMatchRule] {
-        let environment = env ?? scriptEnvironment(context: context)
+        let resolvedContext = filledContext(part: basePart,
+                                            context: context)
+        let environment = env ?? scriptEnvironment(context: resolvedContext)
         var result: [ReaderCSSMatchRule] = []
         for rule in rules {
             guard rule.conditions.allSatisfy({
-                conditionHolds($0, context: context, env: environment)
+                conditionHolds($0, context: resolvedContext, env: environment)
             }) else { continue }
             for selector in rule.selectors {
                 guard let parsed = matchSelector(
                     selector, basePart: basePart,
-                    context: context, env: environment) else { continue }
+                    context: resolvedContext, env: environment) else { continue }
                 let matched = rule.declarations.map {
                     (specificity: parsed.specificity, decl: $0)
                 }
                 let style = cascaded(
-                    matched: matched, context: context, env: environment,
-                    baseFontSize: baseFontSize,
+                    matched: matched, context: resolvedContext,
+                    env: environment, baseFontSize: baseFontSize,
                     extraVariables: overallVariables(
-                        context: context, env: environment))
+                        context: resolvedContext, env: environment))
                 result.append(ReaderCSSMatchRule(
                     pattern: parsed.pattern, flags: parsed.flags,
                     specificity: parsed.specificity,
@@ -969,11 +1109,17 @@ struct ReaderCSSSheet: Equatable {
     }
 
     /// 选择器末段拆伪元素：返回（前缀复合段，伪元素名，::match 参数）。
-    private func splitPseudoElement(_ selector: String)
+    /// 祖先段与普通选择器同口径（整体/本区名/本区 part 名），
+    /// 故 .menu .item::before、.header .title::after 可用。
+    private func splitPseudoElement(_ selector: String,
+                                    context: ReaderCSSContext,
+                                    env: [String: Any])
         -> (prefix: String, pseudo: String, argument: String?)? {
         let compounds = Self.splitCompounds(selector)
         guard let last = compounds.last,
-              compounds.dropLast().allSatisfy({ Self.isOverallCompound($0) }),
+              compounds.dropLast().allSatisfy({
+                  ancestorMatches($0, context: context, env: env)
+              }),
               let marker = last.range(of: "::") else { return nil }
         let prefix = String(last[..<marker.lowerBound])
         let rest = String(last[marker.upperBound...])
@@ -995,7 +1141,8 @@ struct ReaderCSSSheet: Equatable {
                                    pseudo: String,
                                    context: ReaderCSSContext,
                                    env: [String: Any]) -> Int? {
-        guard let split = splitPseudoElement(selector),
+        guard let split = splitPseudoElement(selector, context: context,
+                                             env: env),
               split.pseudo == pseudo else { return nil }
         return prefixSpecificity(split.prefix, basePart: basePart,
                                  context: context, env: env)
@@ -1006,7 +1153,8 @@ struct ReaderCSSSheet: Equatable {
                                context: ReaderCSSContext,
                                env: [String: Any])
         -> (pattern: String, flags: String, specificity: Int)? {
-        guard let split = splitPseudoElement(selector),
+        guard let split = splitPseudoElement(selector, context: context,
+                                             env: env),
               split.pseudo == "match",
               let argument = split.argument,
               let literal = Self.parseRegexLiteral(argument),
@@ -1644,13 +1792,100 @@ struct ReaderCSSSheet: Equatable {
     private func match(selector: String, part: String?,
                        context: ReaderCSSContext,
                        env: [String: Any]) -> Int? {
-        // 后代/子代：祖先只能是主体（整体），末段匹配 part。
+        // 后代/子代：祖先须是整体、本区名或本区已登记 part 名
+        // （ancestorMatches），末段匹配 part。祖先不匹配本区/
+        // 注册表时整条不匹配，防 .shelf .item 串到菜单区。
         let compounds = Self.splitCompounds(selector)
         guard let last = compounds.last else { return nil }
         for ancestor in compounds.dropLast() {
-            guard Self.isOverallCompound(ancestor) else { return nil }
+            guard ancestorMatches(ancestor, context: context, env: env)
+            else { return nil }
         }
         return matchCompound(last, part: part, context: context, env: env)
+    }
+
+    /// 后代祖先段是否成立（优化4 兼容层）：
+    /// - 旧整体祖先（body/p/.card 等）照旧放行；带可解析
+    ///   条件时真求值（[count>=500] .bubble、:dark .bubble、
+    ///   body[dark=1] .item 按条件成立与否，此前条件被忽略、
+    ///   与示例写法本意不符，本阶段一并修正）；未知裸标签/
+    ///   #id 祖先保持旧整体口径不求值；
+    /// - 本区名（.menu / menu）与本区注册表 part 名
+    ///   （.card .user、.header .title）放行，其后只许跟
+    ///   [条件]/:伪类且条件真求值（.menu[count>0] .item、
+    ///   .card[author=1] .user）；复合类祖先（.menu.item）
+    ///   不支持，整条不匹配；
+    /// - region=nil（调用方没给区域）时宽容回退：任一区域名
+    ///   或任一区 part 名都放行，避免直调 parse 的预览与
+    ///   实际不一致（编辑器/MCP 已传 region，走严格口径）；
+    /// - 纯类名/纯标签写的是别的区域名（如菜单区写 .shelf）
+    ///   一律不放行；未知裸标签（span 等）保持旧整体口径。
+    private func ancestorMatches(_ compound: String,
+                                 context: ReaderCSSContext,
+                                 env: [String: Any]) -> Bool {
+        let trimmed = compound.trimmingCharacters(in: .whitespaces)
+        if let parsed = Self.ancestorNameAndRest(trimmed) {
+            let name = parsed.name
+            let rest = parsed.rest
+            let isOwnName = name == region?.rawValue
+                || (region?.partNames.contains(name) ?? false)
+            let isAnyKnownName = ReaderCSSRegion(rawValue: name) != nil
+                || ReaderCSSRegion.allCases.contains {
+                    $0.partNames.contains(name)
+                }
+            if isOwnName || (region == nil && isAnyKnownName) {
+                if rest.isEmpty { return true }
+                guard rest.hasPrefix("[") || rest.hasPrefix(":")
+                else { return false }
+                return matchCompound(rest, part: nil,
+                                     context: context, env: env) != nil
+            }
+            if rest.isEmpty {
+                if Self.overallTags.contains(trimmed.lowercased()) {
+                    return true
+                }
+                if region != nil,
+                   ReaderCSSRegion(rawValue: name) != nil {
+                    return false
+                }
+                return !trimmed.hasPrefix(".")
+            }
+            // 整体标签/.card/.main 带条件祖先：真求值。
+            let lower = trimmed.lowercased()
+            if (Self.overallTags.contains(name)
+                || lower.hasPrefix(".card")
+                || lower.hasPrefix(".main")),
+               rest.hasPrefix("[") || rest.hasPrefix(":") {
+                return matchCompound(trimmed, part: nil,
+                                     context: context, env: env) != nil
+            }
+        }
+        // 条件段祖先（[count>=500] / :dark）：真求值。
+        if trimmed.hasPrefix("[") || trimmed.hasPrefix(":") {
+            return matchCompound(trimmed, part: nil,
+                                 context: context, env: env) != nil
+        }
+        return Self.isOverallCompound(trimmed)
+    }
+
+    /// 祖先段拆「纯类名/纯标签名 + 其余」：.menu[count>0] →
+    /// ("menu", "[count>0]")，menu → ("menu", "")。
+    /// 条件段（[..]/:dark/*/#id）返回 nil，走旧整体口径。
+    private static func ancestorNameAndRest(_ compound: String)
+        -> (name: String, rest: String)? {
+        var rest = compound
+        if rest.hasPrefix(".") {
+            rest = String(rest.dropFirst())
+        } else if let first = rest.first, first.isLetter {
+            // 裸标签名，rest 保持整段在下面统一切。
+        } else {
+            return nil
+        }
+        let name = String(rest.prefix(while: {
+            $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_"
+        }))
+        guard !name.isEmpty else { return nil }
+        return (name.lowercased(), String(rest.dropFirst(name.count)))
     }
 
     private static func splitCompounds(_ selector: String) -> [String] {
@@ -1705,7 +1940,16 @@ struct ReaderCSSSheet: Equatable {
         } else if let first = rest.first, first.isLetter {
             let tag = String(rest.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" }))
             let lower = tag.lowercased()
-            if Self.overallTags.contains(lower) {
+            if lower == region?.rawValue {
+                // 本区名作末段（menu/header/footer/title…）=
+                // 本区整体：匹配整体（part=nil）或 body 子选择器，
+                // 不串到 item/title/text 等子 part。region=nil
+                // 时不认（旧行为：未知标签不匹配），编辑器/MCP
+                // 已传 region，预览与实际一致。
+                if part != nil && part != "body" && part != lower {
+                    return nil
+                }
+            } else if Self.overallTags.contains(lower) {
                 // 整体标签只匹配整体（part=nil）或同名 part
                 // （书架/详情页级样式用 part="body" 取 body/* 规则，
                 // 不混入 .card 等部分规则）。
@@ -1725,8 +1969,19 @@ struct ReaderCSSSheet: Equatable {
                 guard !name.isEmpty else { return nil }
                 specificity += 10
                 if name == "card" || name == "main" {
-                    // .card/.main 即整体（书架卡片/热评卡），不算部分类。
-                    if part != nil { return nil }
+                    // .card/.main 兼容层：旧主题按整体写（part=nil
+                    // 求值时命中，如书架卡/热评卡整体）；新接线
+                    // part="card" 独立求值时也命中，且不串到
+                    // body/user/text 等其它 part。
+                    if part != nil && part != name { return nil }
+                    if part == name { sawClass = true }
+                } else if name == region?.rawValue {
+                    // 本区名作末段（.menu/.header/.comment…）=
+                    // 本区整体，同上只认 part=nil 或 body。
+                    if part != nil && part != "body" && part != name {
+                        return nil
+                    }
+                    if part != nil { sawClass = true }
                 } else {
                     sawClass = true
                     if part != name { return nil }

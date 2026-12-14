@@ -482,6 +482,15 @@ struct ReaderCSSRegionValues {
                        baseFontSize: Double = 16,
                        dark: Bool = false) -> ReaderCSSRegionValues {
         let sheet = ReaderCSSRegionResolver.sheet(region: region, dark: dark)
+        // extra 补 region/part（不覆盖调用方同名键），字段同步
+        // 赋值：[part=item]/ctx.region 与 extra 口径一致。
+        var mergedExtra = extra
+        if mergedExtra["region"] == nil {
+            mergedExtra["region"] = region.rawValue
+        }
+        if mergedExtra["part"] == nil {
+            mergedExtra["part"] = part ?? ""
+        }
         let context = ReaderCSSContext(
             text: extra["text"] ?? "",
             count: Int(extra["count"] ?? "") ?? 0,
@@ -491,11 +500,14 @@ struct ReaderCSSRegionValues {
             width: Double(UIScreen.main.bounds.width),
             height: Double(UIScreen.main.bounds.height),
             pageMode: extra["pageMode"] ?? "curl",
-            extra: extra)
-        // .card/.main 即整体：part=card 时按整体求值才拿得到规则。
-        let resolvedPart = (part == "card" || part == "main") ? nil : part
+            extra: mergedExtra,
+            region: region.rawValue,
+            part: part ?? "")
+        // part 原样传：.card/.main 不再折叠成整体 nil，
+        // part="card" 独立求值（.card 规则在匹配层同时认
+        // 整体与同名 part，旧主题不崩，见 ReaderCSS 兼容层）。
         return ReaderCSSRegionValues(
-            style: sheet.resolve(part: resolvedPart, context: context,
+            style: sheet.resolve(part: part, context: context,
                                  baseFontSize: baseFontSize),
             baseFontSize: baseFontSize)
     }

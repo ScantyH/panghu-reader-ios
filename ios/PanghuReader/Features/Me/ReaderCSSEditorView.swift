@@ -12,7 +12,7 @@ struct ReaderCSSEditorView: View {
     var themeName: String = ""
 
     /// 五期语法速记（独立常量，避免正文大表达式类型检查超时）。
-    private static let syntaxHelp = "::match(/正则/flags) { color:…; text-background:…; font-weight: bold; } 片段高亮（字号跟正文）\n::before/::after { content: \"文字\" / url(asset:名称) / url(data:…) / url(https:…) }\ncontent: \"替换文字\" 段落/标题/标签替换，{{text}} 为原文\n:regex(/正则/)、:if(count>=100)、:js(ctx.count>10) 条件\n@js { return { hot: ctx.count>=500 } } 后 js(hot ? '#e5484d' : '#333')\ncolor: http(\"https://…\", 300) 联网样式（ttl 秒，首次空、到数刷新）\n-cay-bubble: url(asset:bubble.svg) 图片气泡，SVG 可用 {{count}}/{{color}}"
+    private static let syntaxHelp = "::match(/正则/flags) { color:…; text-background:…; font-weight: bold; } 片段高亮（字号跟正文）\n::before/::after { content: \"文字\" / url(asset:名称) / url(data:…) / url(https:…) }\ncontent: \"替换文字\" 段落/标题/标签替换，{{text}} 为原文\n:regex(/正则/)、:if(count>=100)、:js(ctx.count>10) 条件\n@js { return { hot: ctx.count>=500 } } 后 js(hot ? '#e5484d' : '#333')\ncolor: http(\"https://…\", 300) 联网样式（ttl 秒，首次空、到数刷新）\n-cay-bubble: url(asset:bubble.svg) 图片气泡，SVG 可用 {{count}}/{{color}}\n分区域：.menu .item、.header .title 后代选择器（祖先写本区名或本区子选择器），[part=item] 按子选择器条件，ctx.region/ctx.part 为当前区域/子选择器"
     @ObservedObject private var overlays = ReaderThemeOverlayStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appPalette) private var appPalette
@@ -28,14 +28,17 @@ struct ReaderCSSEditorView: View {
     @State private var importError: String?
 
     private var overlay: ReaderThemeOverlay { overlays.overlay(for: themeRaw) }
-    private var sheet: ReaderCSSSheet { ReaderCSSSheet.parse(draft) }
+    private var sheet: ReaderCSSSheet {
+        ReaderCSSSheet.parse(draft, region: region)
+    }
     private var previewStyle: ReaderCSSStyle {
         sheet.resolve(part: nil,
                       context: ReaderCSSContext(
                           text: overlays.testBody, count: 520, index: 0, total: 3,
                           dark: night,
                           width: Double(UIScreen.main.bounds.width),
-                          height: Double(UIScreen.main.bounds.height)),
+                          height: Double(UIScreen.main.bounds.height),
+                          region: region.rawValue, part: ""),
                       baseFontSize: 19)
     }
 
@@ -133,6 +136,17 @@ struct ReaderCSSEditorView: View {
             }
         }
         .pickerStyle(.menu)
+        // 优化4：当前区子选择器与上下文键（注册表只读展示，
+        // 与实际接线一致；分区域写法见语法速记）。
+        VStack(alignment: .leading, spacing: 2) {
+            Text("子选择器：" + region.parts.map {
+                ".\($0.name) \($0.displayName)"
+            }.joined(separator: " · "))
+            Text("上下文键：" + region.contextKeys.joined(separator: " / "))
+            Text("分区域写法：.\(region.rawValue) .子选择器、[part=子选择器名]、ctx.region / ctx.part")
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
         Picker("日夜", selection: $night) {
             Text("日间").tag(false)
             Text("夜间").tag(true)
