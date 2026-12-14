@@ -31,6 +31,9 @@ struct DpPanelView: View {
         var hasMore = false
         var open = false
         var loading = false
+        /// 优化2：楼中楼拉取失败原因。失败显式提示+重试，
+        /// 不用「暂无回复」冒充真空。
+        var error: String?
     }
 
     @State private var comments: [DpComment] = []
@@ -40,6 +43,9 @@ struct DpPanelView: View {
     @State private var loading = true
     @State private var loadingMore = false
     @State private var error: String?
+    /// 优化2：error 来自加载更多（重试续拉下一页）还是首屏/
+    /// 刷新（重试整页重拉）；已有评论时失败只提示不清空。
+    @State private var loadMoreFailed = false
     @State private var tab = "all"
     @State private var sort = "default"
     @State private var panelHTML = ""
@@ -212,6 +218,32 @@ struct DpPanelView: View {
                 if comments.isEmpty, let error {
                     Text(error).font(.footnote).foregroundStyle(resolvedPalette.secondaryText)
                 }
+                if !comments.isEmpty, let error {
+                    // 优化2：刷新/加载更多失败保留已有段评，
+                    // 显式提示这一页没拉到并可重试，不静默。
+                    HStack(spacing: 8) {
+                        Text("段评加载失败：\(error)")
+                            .font(.footnote)
+                            .foregroundStyle(resolvedPalette.secondaryText)
+                        Button("重试") {
+                            if loadMoreFailed {
+                                startLoad(reset: false)
+                            } else {
+                                startLoad(reset: true, force: true)
+                            }
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(resolvedPalette.accent)
+                        .disabled(loading || loadingMore)
+                    }
+                }
+                if !loading, comments.isEmpty, error == nil {
+                    // 真空态（接口成功返回 0 条，如配图/配音类
+                    // 本就 0 条）：明说暂无，不套加载失败。
+                    Text(tab == "all" ? "暂无段评" : "这一类暂无段评")
+                        .font(.footnote)
+                        .foregroundStyle(resolvedPalette.secondaryText)
+                }
 
                 ForEach(comments) { comment in
                     DpCommentCard(
@@ -320,7 +352,28 @@ struct DpPanelView: View {
             if state.loading && state.items.isEmpty {
                 ProgressView().frame(maxWidth: .infinity)
             } else {
-                if state.items.isEmpty {
+                if let replyError = state.error {
+                    // 优化2：楼中楼失败显式提示+重试，已有回复
+                    // 保留；不用「暂无回复」冒充真空。
+                    HStack(spacing: 8) {
+                        Text("回复加载失败：\(replyError)")
+                            .font(.caption2)
+                            .foregroundStyle(resolvedPalette.secondaryText)
+                        Button("重试") {
+                            Task {
+                                await fetchReplies(
+                                    comment: comment,
+                                    page: state.items.isEmpty
+                                        ? 1 : state.page + 1,
+                                    replace: state.items.isEmpty)
+                            }
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(resolvedPalette.accent)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if state.items.isEmpty, state.error == nil {
                     // 1.9.131：直拉拿不到回复时如实显示空态，不留空白。
                     Text("暂无回复")
                         .font(.caption2)
@@ -381,7 +434,7 @@ struct DpPanelView: View {
                     .padding(.vertical, 4)
                     .readerCSSRegion(.replies, part: "card", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
                 }
-                if state.hasMore {
+                if state.hasMore, state.error == nil {
                     Button {
                         Task { await loadMoreReplies(comment) }
                     } label: {
@@ -428,6 +481,7 @@ struct DpPanelView: View {
         if reset {
             loading = true
             error = nil
+            loadMoreFailed = false
             comments = []
             rawFetchedCount = 0
             total = 0
@@ -460,6 +514,8 @@ struct DpPanelView: View {
         } else {
             guard !loading, !loadingMore else { return }
             loadingMore = true
+            error = nil
+            loadMoreFailed = false
         }
         defer {
             if isCurrent() {
@@ -495,8 +551,12 @@ struct DpPanelView: View {
             }
         } catch {
             CommentRequestLimiter.shared.release()
-            if isCurrent(), reset, comments.isEmpty {
+            if isCurrent() {
+                // 优化2：首屏/刷新/加载更多任一失败都显式
+                // 记错；已有评论保留（过期缓存先上屏时刷新
+                // 失败不再静默装新鲜），界面提示+重试。
                 self.error = error.localizedDescription
+                loadMoreFailed = !reset
             }
             return
         }
@@ -517,9 +577,10 @@ struct DpPanelView: View {
                 comments: comments, total: total, counts: counts, hasMore: hasMore,
                 identity: identity, panelURL: marker.url
             )
-            if reset, comments.isEmpty {
-                error = provider.commentsUnavailableMessage
-            }
+            // 接口成功返回 0 条是真空态（配图/配音类可为 0），
+            // 不再套「没有取到段评内容」假失败。
+            error = nil
+            loadMoreFailed = false
         } else if !result.html.isEmpty {
             panelHTML = result.html
             panelURL = result.panelURL
@@ -527,6 +588,12 @@ struct DpPanelView: View {
             panelURL = result.panelURL
         } else if reset, comments.isEmpty {
             error = provider.commentsUnavailableMessage
+            loadMoreFailed = false
+        } else if !comments.isEmpty {
+            // 优化2：这一页拿不到原生段评（htmlOnly/不支持等）
+            // 且无网页兜底时显式提示，已有评论保留可重试。
+            error = provider.commentsUnavailableMessage
+            loadMoreFailed = !reset
         }
     }
 
@@ -578,8 +645,12 @@ struct DpPanelView: View {
             state.hasMore = result.hasMore
             state.page = page
             state.open = true
+            state.error = nil
         } catch {
-            state.hasMore = false
+            // 优化2：失败记原因供显式提示+重试，已有回复
+            // 保留；不再 hasMore=false 后显示「暂无回复」。
+            state.error = error.localizedDescription
+            state.open = true
         }
         state.loading = false
         replies[comment.id] = state

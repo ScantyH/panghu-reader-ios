@@ -263,11 +263,46 @@ extension ReaderView {
     }
 
     /// 作者说结果进 bundle 单一真相（空结果也建条目防反复发）。
-    func storeAuthorResult(_ result: ChapterInteractionResult, chapter: Int) {
+    /// 优化2：真拉取失败且无作者说内容时登记失败原因，章末/
+    /// 讨论页显式显示「作者说加载失败」+重试，不静默消失冒充
+    /// 本章没有作者说；拉取成功（哪怕真空）或已有内容时清失败。
+    /// 种子合并（authorFetchSettled=false）只在有内容时清失败，
+    /// 空种子不许把未恢复的失败抹掉。
+    func storeAuthorResult(_ result: ChapterInteractionResult, chapter: Int,
+                           authorFetchSettled: Bool = false) {
+        if let authorError = result.authorError, !result.hasAuthorContent {
+            authorFetchErrorsByChapter[chapter] = authorError
+        } else if result.hasAuthorContent
+                    || (authorFetchSettled && result.authorError == nil) {
+            authorFetchErrorsByChapter[chapter] = nil
+        }
         storeCommentBundle(ChapterCommentBundle(
             chapter: chapter,
             authorNote: result.authorNote,
             authorNoteComments: result.authorNoteComments?.comments ?? []))
+    }
+
+    /// 优化2 作者说失败重试：只重拉作者说组，不动正文/段评/
+    /// 热评/本章说；成功（含真空）清失败卡，仍失败保留提示可再点。
+    func retryAuthorNote(chapter: Int) {
+        guard interactionAuthor, let provider,
+              provider.supportsChapterInteraction, localFileBook == nil,
+              !authorRetryingChapters.contains(chapter) else { return }
+        authorRetryingChapters.insert(chapter)
+        let bookUrl = book.bookUrl
+        let identity = provider.commentCacheIdentity
+        Task {
+            let result = await provider.chapterInteraction(
+                index: chapter, priority: .current)
+            authorRetryingChapters.remove(chapter)
+            guard book.bookUrl == bookUrl,
+                  provider.commentCacheIdentity == identity else { return }
+            storeAuthorResult(result, chapter: chapter,
+                              authorFetchSettled: true)
+            if chapter == index {
+                scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
+            }
+        }
     }
 
     /// 等待结算但可被新换章请求抢占：代次变了立刻放弃等待
@@ -859,7 +894,8 @@ extension ReaderView {
                 let result = await provider.chapterInteraction(index: chapter, priority: .current)
                 guard book.bookUrl == bookUrl,
                       provider.commentCacheIdentity == identity else { return }
-                storeAuthorResult(result, chapter: chapter)
+                storeAuthorResult(result, chapter: chapter,
+                                  authorFetchSettled: true)
                 // 预取完成且是当前章：主动合并上屏，不等重进。
                 if chapter == index {
                     scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)

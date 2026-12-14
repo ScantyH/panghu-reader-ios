@@ -41,6 +41,10 @@ struct ReaderSheetsModifier: ViewModifier {
     /// 三期 作者说/作者说评论（四组预留结果，空不占位）。
     var authorNote: AuthorNote? = nil
     var authorNoteComments: [DpComment] = []
+    /// 优化2 作者说组失败 + markers 整组失败（显式提示+重试）。
+    var authorError: String? = nil
+    var authorRetrying: Bool = false
+    var markersFetchFailed: Bool = false
     let dpFocus: Int?
     let dpPanelQuote: String
     let topParagraph: Int
@@ -53,6 +57,7 @@ struct ReaderSheetsModifier: ViewModifier {
     let onSearchSelect: (Int) -> Void
     let onSelectSource: (SwitchCandidate) -> Void
     let onRetryDiscuss: () -> Void
+    var onRetryAuthor: () -> Void = {}
 
     // 屏幕设置面板（与 ReaderView 同 key）
     @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderSettingsDefaults.screenOrientationRaw
@@ -216,7 +221,10 @@ struct ReaderSheetsModifier: ViewModifier {
                     discussionsComplete: discussionsCompleteChapter == index,
                     onRetry: { onRetryDiscuss() },
                     authorNote: authorNote,
-                    authorNoteComments: authorNoteComments
+                    authorNoteComments: authorNoteComments,
+                    authorError: authorError,
+                    authorRetrying: authorRetrying,
+                    onRetryAuthor: { onRetryAuthor() }
                 )
                 .readerPanelDetents(id: "discuss")
                 .presentationDragIndicator(.visible)
@@ -235,7 +243,9 @@ struct ReaderSheetsModifier: ViewModifier {
                     focus: dpFocus,
                     theme: theme,
                     provider: provider,
-                    palette: palette
+                    palette: palette,
+                    markersFetchFailed: markersFetchFailed,
+                    onRetryMarkers: { onRetryDiscuss() }
                 )
                 .readerPanelDetents(id: "dp")
                 .readerSheet(palette: palette)
@@ -254,7 +264,10 @@ struct ReaderSheetsModifier: ViewModifier {
                     palette: palette,
                     chapterTitle: chapterTitle,
                     authorNote: authorNote,
-                    authorNoteComments: authorNoteComments
+                    authorNoteComments: authorNoteComments,
+                    authorError: authorError,
+                    authorRetrying: authorRetrying,
+                    onRetryAuthor: { onRetryAuthor() }
                 )
                 .readerPanelDetents(id: "allComments")
                 .readerSheet(palette: palette)

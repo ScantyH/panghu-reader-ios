@@ -887,9 +887,13 @@ enum MCPTools {
                             commentJSON($0)
                         }]
             }
-            return unsupportedCommentResult(
-                operation: operation,
-                reason: "本章说分页数据通道未实现（后端无 getChapterComments 接口、本地面板无此数据），不造假")
+            // 优化2：后端已有 getChapterComments，nil 是拉取
+            // 失败或本地源无此通道，如实报失败不冒充不支持
+            // 也不造假空列表。
+            return ["unsupported": false, "operation": operation,
+                    "error": "本章说分页拉取失败或当前书源无此通道，可重试",
+                    "chapter": chapter, "page": page,
+                    "items": [[String: Any]](), "total": 0]
         case "authorNote":
             let interaction = await provider.chapterInteraction(index: chapter)
             if let authorNote = interaction.authorNote, !authorNote.isEmpty {
@@ -919,9 +923,17 @@ enum MCPTools {
                             commentJSON($0)
                         }]
             }
+            // 优化2：作者说失败原因随结果带回，如实报失败；
+            // 无失败且无内容才是真空/无通道。
+            if let authorError = interaction.authorError {
+                return ["unsupported": false, "operation": operation,
+                        "error": "作者说拉取失败，可重试：\(authorError)",
+                        "chapter": chapter,
+                        "items": [[String: Any]](), "total": 0]
+            }
             return unsupportedCommentResult(
                 operation: operation,
-                reason: "作者说数据通道未实现（后端无 authorNote 接口、本地面板无此数据），不造假")
+                reason: "本章没有作者说，或当前书源无作者说通道，不造假")
         default:
             throw MCPToolError.message("不支持的操作：\(operation)")
         }

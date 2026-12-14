@@ -12,6 +12,10 @@ struct DpSheet: View {
     let theme: ReaderTheme
     let provider: any ReaderDataProvider
     var palette: ReaderPalette? = nil
+    /// 优化2：markers 整组拉取失败（未知空）与真无段评区分：
+    /// 失败显式报错+重试，不用「本章没有段评」冒充真空态。
+    var markersFetchFailed: Bool = false
+    var onRetryMarkers: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
 
@@ -43,6 +47,10 @@ struct DpSheet: View {
                             message: provider.commentsUnsupportedReason
                                 ?? provider.commentsUnavailableMessage
                         )
+                    } else if markersFetchFailed {
+                        ErrorState(message: "段评加载失败，本章段评还没拉到。") {
+                            onRetryMarkers?()
+                        }
                     } else {
                         EmptyStateView(icon: "text.bubble", title: "本章没有段评", message: "这个书源没有返回段评数据。")
                     }
@@ -251,12 +259,17 @@ enum Top3EmptyState {
 struct Top3DiscussionState {
     var complete: Bool = false
     var failedParagraphs: [Int] = []
-    /// 标题行「部分段未加载」指示：未完成且有失败段。
-    var incomplete: Bool { !complete && !failedParagraphs.isEmpty }
+    /// 优化2：整组拉取失败（markers 未知、重试耗尽等）且无
+    /// 具体失败段时同样是部分失败，不许停在加载中假状态。
+    var fetchFailed: Bool = false
+    /// 标题行「部分段未加载」指示：未完成且有失败段/整组失败。
+    var incomplete: Bool {
+        !complete && (!failedParagraphs.isEmpty || fetchFailed)
+    }
     /// items 为空时显示哪种空态。
     var emptyState: Top3EmptyState {
         if complete { return .empty }
-        if !failedParagraphs.isEmpty { return .partial }
+        if !failedParagraphs.isEmpty || fetchFailed { return .partial }
         return .loading
     }
     /// Top-3 是否已定稿（可写入分页缓存）：只有拉完了才定稿；
@@ -266,8 +279,9 @@ struct Top3DiscussionState {
     /// 讨论到了换 key 重排，旧的空态版布局不会被复用。
     var keyPart: String {
         if complete { return "complete" }
-        if !failedParagraphs.isEmpty {
+        if !failedParagraphs.isEmpty || fetchFailed {
             return "partial:" + failedParagraphs.map(String.init).joined(separator: ",")
+                + (fetchFailed ? ":failed" : "")
         }
         return "loading"
     }
@@ -362,7 +376,15 @@ struct AuthorNoteSection: View {
                     }
                     if loadingMore {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 4)
-                    } else if canLoadMore {
+                    } else if canLoadMore || loadFailed {
+                        if loadFailed {
+                            // 优化2：翻页失败明说，不只换按钮文案，
+                            // 已加载的作者说/评论保留不清空。
+                            Text("作者说评论加载失败，可重试。")
+                                .font(.caption)
+                                .foregroundStyle(resolvedPalette.secondaryText)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         Button(loadFailed ? "重试加载作者说评论" : "加载更多作者说评论") {
                             loadMore()
                         }
@@ -405,6 +427,48 @@ struct AuthorNoteSection: View {
             var seen = Set(allComments.map(\.id))
             extraComments += page.comments.filter { seen.insert($0.id).inserted }
         }
+    }
+}
+
+/// 优化2 作者说失败卡：作者说组拉取失败且无内容时只空这一
+/// 块，显式写明失败原因并给重试；正文/段评/热评/本章说不受
+/// 影响。与作者说卡同皮，不冒充「本章没有作者说」真空态。
+@MainActor
+struct AuthorNoteFailureCard: View {
+    let message: String
+    let theme: ReaderTheme
+    var palette: ReaderPalette? = nil
+    var retrying: Bool = false
+    let onRetry: () -> Void
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0
+        )
+    }
+
+    var body: some View {
+        PanghuGlassContainer {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("作者说")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(resolvedPalette.accent)
+                Text("作者说加载失败：\(message)")
+                    .font(.caption)
+                    .foregroundStyle(resolvedPalette.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(retrying ? "正在重试…" : "重试") { onRetry() }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(resolvedPalette.accent)
+                    .disabled(retrying)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .panghuGlass(cornerRadius: 16, tint: resolvedPalette.glassTint)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -714,6 +778,11 @@ struct AllChapterCommentsSheet: View {
     /// 三期 作者说 + 作者说评论（四组预留结果；后端接口未到前为空）。
     var authorNote: AuthorNote? = nil
     var authorNoteComments: [DpComment] = []
+    /// 优化2 作者说组失败：无作者说内容时显式失败卡+重试，
+    /// 不被本章说列表/空态吞掉。
+    var authorError: String? = nil
+    var authorRetrying: Bool = false
+    var onRetryAuthor: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
 
@@ -732,6 +801,9 @@ struct AllChapterCommentsSheet: View {
     @State private var fetchedRawCount: [Int: Int] = [:]
     @State private var segmentHasMore: [Int: Bool] = [:]
     @State private var failedParagraphs: [Int] = []
+    /// 优化2：加载更多/重试失败段失败的显式提示（已有条目
+    /// 保留，只提示这一页没拉到并可重试，不静默无反应）。
+    @State private var loadMoreError: String?
     @State private var loadTask: Task<Void, Never>?
     @State private var loadGeneration = 0
     /// 三期 本章说独立分页源：provider.chapterCommentsPage 有数据时
@@ -838,6 +910,32 @@ struct AllChapterCommentsSheet: View {
                         mediaURL: { provider.mediaURL($0) },
                         provider: provider, chapterIndex: index
                     )
+                } else if let authorError {
+                    AuthorNoteFailureCard(
+                        message: authorError, theme: theme,
+                        palette: resolvedPalette, retrying: authorRetrying
+                    ) { onRetryAuthor?() }
+                }
+                if let banner = loadMoreError ?? (entries.isEmpty ? error : nil) {
+                    // 优化2：本章说这一页/重试失败明说+重试；
+                    // 已有条目与作者说保留，不整页变错误态。
+                    HStack(spacing: 8) {
+                        Text(banner)
+                            .font(.caption)
+                            .foregroundStyle(resolvedPalette.secondaryText)
+                        Button("重试") {
+                            if entries.isEmpty {
+                                startLoad(reset: true)
+                            } else if !failedParagraphs.isEmpty {
+                                startLoad(reset: false, retryFailed: true)
+                            } else {
+                                startLoad(reset: false)
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(resolvedPalette.accent)
+                        .disabled(loading || loadingMore)
+                    }
                 }
                 Text("共 \(total) 条 · 已显示 \(entries.count) 条")
                     .font(.caption2)
@@ -922,6 +1020,7 @@ struct AllChapterCommentsSheet: View {
         if reset {
             loading = true
             error = nil
+            loadMoreError = nil
             entries = []
             fetchedRawCount = [:]
             segmentHasMore = [:]
@@ -932,6 +1031,7 @@ struct AllChapterCommentsSheet: View {
             total = snapshotMarkers.reduce(0) { $0 + $1.count }
         } else {
             loadingMore = true
+            loadMoreError = nil
         }
         // 1.9.181：清状态的 defer 必须在所有 return 之前注册。
         // 旧代码注册在独立分页分支之后，独立源成功 return 永远清不掉
@@ -964,16 +1064,21 @@ struct AllChapterCommentsSheet: View {
             if let latestFailed {
                 failedParagraphs = latestFailed
                 entries = Self.sortEntries(merged)
+            } else {
+                // 优化2：重试失败段本身又失败，明说可再重试，
+                // 不静默保留旧失败段装作重试过了。
+                loadMoreError = "本章说重试失败，可再重试。"
             }
             return
         }
         // 三期 独立分页源优先：后端 getChapterComments 到位后自动切换，
         // 未到位（nil）回退下面逐段拆分，行为与改版前一致。
-        if !retryFailed {
+        if !retryFailed, reset || usingIndependentSource {
             let nextPage = reset ? 1 : independentPage + 1
-            if reset || usingIndependentSource,
-               let page = await provider.chapterCommentsPage(index: chapter, page: nextPage),
-               isCurrent() {
+            let page = await provider.chapterCommentsPage(
+                index: chapter, page: nextPage)
+            guard isCurrent() else { return }
+            if let page {
                 usingIndependentSource = true
                 independentPage = nextPage
                 independentHasMore = page.hasMore
@@ -990,7 +1095,20 @@ struct AllChapterCommentsSheet: View {
                 entries = Self.sortEntries(merged)
                 return
             }
-            if usingIndependentSource { return }
+            if usingIndependentSource {
+                // 优化2：独立源加载更多失败明说+重试，已有
+                // 条目保留，不静默无反应也不清列表。
+                loadMoreError = "本章说加载失败，可重试。"
+                return
+            }
+            if provider.supportsChapterInteraction, snapshotMarkers.isEmpty {
+                // 后端独立接口失败且无 markers 可逐段回退：
+                // 显式失败，不用「本章还没有讨论」冒充真空。
+                error = "本章说加载失败，可重试。"
+                return
+            }
+            // 首屏独立源无数据（本地源无接口/后端失败）回退
+            // 逐段拆分容错；逐段再失败由下面 failures 显式报错。
         }
         let targets: [(marker: DpMarker, offset: Int, limit: Int)]
         if reset {
@@ -1077,8 +1195,13 @@ struct AllChapterCommentsSheet: View {
             failedParagraphs = failed.sorted()
             entries = Self.sortEntries(merged)
         }
-        if reset, entries.isEmpty, !failures.isEmpty {
+        if entries.isEmpty, !failures.isEmpty {
             error = failures.first ?? provider.commentsUnavailableMessage
+        } else if !failures.isEmpty {
+            // 优化2：加载更多/重试失败段时已有条目保留，
+            // 这一页的失败显式提示可重试，不静默。
+            loadMoreError = "部分段加载失败，可重试："
+                + (failures.first ?? provider.commentsUnavailableMessage)
         }
     }
 }
@@ -1106,6 +1229,10 @@ struct ChapterDiscussSheet: View {
     /// 三期 作者说（四组预留结果；为空不占位）。
     var authorNote: AuthorNote? = nil
     var authorNoteComments: [DpComment] = []
+    /// 优化2 作者说组失败：显式失败卡+重试，不静默消失。
+    var authorError: String? = nil
+    var authorRetrying: Bool = false
+    var onRetryAuthor: (() -> Void)? = nil
 
     @State private var panelMarker: DpMarker?
     @State private var panelQuote = ""
@@ -1130,10 +1257,16 @@ struct ChapterDiscussSheet: View {
                             mediaURL: { provider.mediaURL($0) },
                             provider: provider, chapterIndex: index
                         )
+                    } else if let authorError {
+                        AuthorNoteFailureCard(
+                            message: authorError, theme: theme,
+                            palette: resolvedPalette,
+                            retrying: authorRetrying
+                        ) { onRetryAuthor?() }
                     }
                     if cards.isEmpty, markers.isEmpty,
                        authorNote?.isEmpty ?? true,
-                       authorNoteComments.isEmpty {
+                       authorNoteComments.isEmpty, authorError == nil {
                         if provider.commentCapabilityState == .unsupported {
                             // 优化6：不支持就明说原因，不冒充真空态。
                             EmptyStateView(

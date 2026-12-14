@@ -146,7 +146,8 @@ extension ReaderView {
             if interactionChapter { snapshot.top3Discussions = normalized }
             snapshot.top3State = Top3DiscussionState(
                 complete: cached.complete,
-                failedParagraphs: cached.failedParagraphs
+                failedParagraphs: cached.failedParagraphs,
+                fetchFailed: discussionsFetchFailedChapter == chapter
             )
         }
         // bundle 单一真相并入：邻章/预载提前备齐的材料同读一份。
@@ -216,7 +217,10 @@ extension ReaderView {
             complete: discussionsCompleteChapter == chapter,
             failedParagraphs: discussionsFailedParagraphs.isEmpty
                 ? layoutExtrasSnapshot.top3State.failedParagraphs
-                : discussionsFailedParagraphs
+                : discussionsFailedParagraphs,
+            // 优化2：整组拉取失败（markers 未知等）也要显式
+            // 部分失败+重试，不许卡在「段评加载中…」假加载。
+            fetchFailed: discussionsFetchFailedChapter == chapter
         )
         let reference = UIColor(palette.hotCardFill)
         let accent = UIColor(palette.accent)

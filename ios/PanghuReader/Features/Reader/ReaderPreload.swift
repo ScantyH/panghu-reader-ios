@@ -186,6 +186,9 @@ extension ReaderView {
         commentBundlesByChapter = commentBundlesByChapter.filter {
             $0.key == chapter || targets.contains($0.key)
         }
+        authorFetchErrorsByChapter = authorFetchErrorsByChapter.filter {
+            $0.key == chapter || targets.contains($0.key)
+        }
         let currentBook = book
         let titles = chapters
         let providerBookUrl = provider.book.bookUrl
@@ -446,7 +449,8 @@ extension ReaderView {
         if let authorTask {
             let authorResult = await authorTask.value
             if !Task.isCancelled {
-                storeAuthorResult(authorResult, chapter: target)
+                storeAuthorResult(authorResult, chapter: target,
+                                  authorFetchSettled: true)
             }
         }
         if Task.isCancelled { return }

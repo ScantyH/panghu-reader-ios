@@ -201,6 +201,11 @@ struct ReaderView: View {
     /// 进 live 态，无缝滚动流按章号取 bundle；驻留 section 同步
     /// applyBundle 同一份。换源时清空，防串书。
     @State var commentBundlesByChapter: [Int: ChapterCommentBundle] = [:]
+    /// 优化2 作者说组失败登记（章号→原因）：失败只空作者说一块，
+    /// 章末/讨论页显式提示+重试；成功或已有内容时清除。
+    /// 换源清空、预加载窗口外淘汰，与 bundle 同口径防串章。
+    @State var authorFetchErrorsByChapter: [Int: String] = [:]
+    @State var authorRetryingChapters: Set<Int> = []
     /// 头像预取句柄：当前章与预加载分开存，抢占时只取消预加载那批，
     /// 不误杀当前章正在下的头像。
     @State var currentAvatarPrefetchHandle: AvatarImageStore.PrefetchHandle?
@@ -1280,6 +1285,12 @@ struct ReaderView: View {
             authorNote: interactionAuthor ? storedAuthorResult(chapter: index)?.authorNote : nil,
             authorNoteComments: interactionAuthor
                 ? (storedAuthorResult(chapter: index)?.authorNoteComments?.comments ?? []) : [],
+            authorError: interactionAuthor
+                ? authorFetchErrorsByChapter[index] : nil,
+            authorRetrying: authorRetryingChapters.contains(index),
+            markersFetchFailed: discussionsFetchFailedChapter == index
+                && sortedMarkers.isEmpty
+                && !markersSettledChapters.contains(index),
             dpFocus: dpFocus,
             dpPanelQuote: dpPanelQuote,
             topParagraph: topParagraph,
@@ -1290,7 +1301,8 @@ struct ReaderView: View {
             onApplyAppearance: { applyAppearanceIfChanged() },
             onSearchSelect: { restoreTarget = $0 },
             onSelectSource: { candidate in Task { await switchTo(candidate) } },
-            onRetryDiscuss: { fetchChapterComments(sortedMarkers, force: true) }
+            onRetryDiscuss: { fetchChapterComments(sortedMarkers, force: true) },
+            onRetryAuthor: { retryAuthorNote(chapter: index) }
         ))
         .onChange(of: tts.currentParagraphIndex) { _, target in
             // 跟读：读到哪段，阅读器就跟到哪段。scroll 模式走 onChange 里的
@@ -1674,7 +1686,8 @@ struct ReaderView: View {
     var currentTop3State: Top3DiscussionState {
         Top3DiscussionState(
             complete: discussionsCompleteChapter == index,
-            failedParagraphs: discussionsFailedParagraphs
+            failedParagraphs: discussionsFailedParagraphs,
+            fetchFailed: discussionsFetchFailedChapter == index
         )
     }
 
@@ -2841,6 +2854,17 @@ struct ReaderView: View {
                             provider: provider, chapterIndex: index
                         )
                         .padding(.top, 10)
+                    } else if interactionAuthor,
+                              let authorError = authorFetchErrorsByChapter[index] {
+                        // 优化2：作者说拉取失败只空这一块，显式提示
+                        // +重试，不静默消失冒充本章没有作者说，
+                        // 也不拖垮正文/段评/热评/本章说。
+                        AuthorNoteFailureCard(
+                            message: authorError, theme: theme,
+                            palette: palette,
+                            retrying: authorRetryingChapters.contains(index)
+                        ) { retryAuthorNote(chapter: index) }
+                        .padding(.top, 10)
                     }
                     if interactionChapter, !(sortedMarkers.isEmpty ? layoutExtrasSnapshot.top3Markers : sortedMarkers).isEmpty {
                         ChapterCommentsSection(
@@ -2853,7 +2877,8 @@ struct ReaderView: View {
                             tint: glassTint,
                             palette: palette,
                             incomplete: discussionsCompleteChapter != index
-                                && !discussionsFailedParagraphs.isEmpty,
+                                && (!discussionsFailedParagraphs.isEmpty
+                                    || discussionsFetchFailedChapter == index),
                             css: cssResolved, cssDark: cssDark,
                             discussionsComplete: discussionsCompleteChapter == index,
                             onRetry: { fetchChapterComments(sortedMarkers, force: true) },
@@ -3395,7 +3420,8 @@ struct ReaderView: View {
             Task {
                 let authorResult = await authorTask.value
                 guard !Task.isCancelled else { return }
-                storeAuthorResult(authorResult, chapter: chapter)
+                storeAuthorResult(authorResult, chapter: chapter,
+                                  authorFetchSettled: true)
                 if chapter != index,
                    var current = sections.first(where: {
                        $0.chapterIndex == chapter && $0.state == .ready
@@ -4008,6 +4034,15 @@ struct ReaderView: View {
                                 provider: provider,
                                 chapterIndex: section.chapterIndex
                             )
+                            .padding(.top, 10)
+                        } else if interactionAuthor,
+                                  let authorError = authorFetchErrorsByChapter[section.chapterIndex] {
+                            AuthorNoteFailureCard(
+                                message: authorError, theme: theme,
+                                palette: palette,
+                                retrying: authorRetryingChapters
+                                    .contains(section.chapterIndex)
+                            ) { retryAuthorNote(chapter: section.chapterIndex) }
                             .padding(.top, 10)
                         }
                     }
@@ -6657,6 +6692,8 @@ struct ReaderView: View {
         sourceLoading = true
         cancelPreloadPipeline()
         commentBundlesByChapter = [:]
+        authorFetchErrorsByChapter = [:]
+        authorRetryingChapters = []
         deliveryState = ReaderDeliveryState()
         markersSettledChapters = []
         markersEmptyStreak = [:]

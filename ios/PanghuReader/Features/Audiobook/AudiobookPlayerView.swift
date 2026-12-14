@@ -782,6 +782,9 @@ private struct EpisodeCommentsView: View {
     @State private var loading = true
     @State private var loadingMore = false
     @State private var emptyMessage: String?
+    /// 优化2：首屏失败与真空区分、加载更多失败显式提示。
+    @State private var loadFailed = false
+    @State private var loadMoreFailed = false
     @State private var loadGeneration = 0
 
     private var bookUrl: String {
@@ -827,7 +830,8 @@ private struct EpisodeCommentsView: View {
                     Image(systemName: "text.bubble")
                         .font(.system(size: 40, weight: .light))
                         .foregroundStyle(.tertiary)
-                    Text("本集暂无评论").font(.headline)
+                    Text(loadFailed ? "本集评论加载失败" : "本集暂无评论")
+                        .font(.headline)
                     Text(emptyMessage ?? "书源/后端没有返回本集评论。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -863,6 +867,21 @@ private struct EpisodeCommentsView: View {
                             ProgressView()
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 8)
+                        } else if loadMoreFailed {
+                            // 优化2：加载更多失败明说+重试，已有
+                            // 评论保留，不静默停在列表尾。
+                            VStack(spacing: 8) {
+                                Text("更多评论加载失败，可重试。")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                Button("重试加载更多") {
+                                    startLoad(reset: false)
+                                }
+                                .font(.footnote.weight(.medium))
+                                .buttonStyle(.bordered)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
                         } else if hasMore {
                             Button("加载更多") { startLoad(reset: false) }
                                 .font(.footnote.weight(.medium))
@@ -894,9 +913,12 @@ private struct EpisodeCommentsView: View {
             page = 0
             hasMore = false
             emptyMessage = nil
+            loadFailed = false
+            loadMoreFailed = false
         } else {
             guard !loading, !loadingMore, hasMore else { return }
             loadingMore = true
+            loadMoreFailed = false
         }
         let generation = loadGeneration
         let nextPage = reset ? 1 : page + 1
@@ -930,15 +952,23 @@ private struct EpisodeCommentsView: View {
             index: chapterIndex, page: nextPage)
         guard loadGeneration == generation else { return }
         guard let result else {
-            // 通道无数据：内嵌评论兜底，否则明确空态。
+            // 优化2：后端通道返回 nil 是拉取失败（后端已有
+            // 本章说接口），不是真空：内嵌评论兜底时保留
+            // 内嵌并提示失败，无兜底显式失败态+重新加载；
+            // 加载更多失败保留已有评论与 hasMore 可重试。
             if reset {
                 if inlineComments.isEmpty {
-                    emptyMessage = "书源/后端没有返回本集评论。"
+                    loadFailed = true
+                    emptyMessage = "本集评论加载失败，可重试。"
+                    hasMore = false
                 } else {
                     comments = inlineComments
+                    loadMoreFailed = true
+                    hasMore = true
                 }
+            } else {
+                loadMoreFailed = true
             }
-            hasMore = false
             return
         }
         page = nextPage
@@ -949,6 +979,8 @@ private struct EpisodeCommentsView: View {
             merged.append(comment)
         }
         comments = merged
+        loadFailed = false
+        loadMoreFailed = false
         if comments.isEmpty {
             emptyMessage = "书源/后端没有返回本集评论。"
             hasMore = false

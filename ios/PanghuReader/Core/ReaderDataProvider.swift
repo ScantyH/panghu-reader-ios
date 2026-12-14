@@ -762,14 +762,47 @@ final class BackendReaderDataProvider: ReaderDataProvider {
                             priority: CommentFetchPriority) async -> ChapterInteractionResult {
         // 本章说/作者说独立成组并行拉（后端 2.0.19），单组失败留空
         // 不阻塞整章；401 不定稿，靠自动重登后重试补齐。
+        // 优化2：失败原因随结果带回（不再 try? 吞成空），界面据此
+        // 只空失败那一块并显式提示可重试，真空与失败不混淆。
         _ = priority
-        async let chapterTask = try? client.chapterComments(book: book, index: index)
-        async let authorTask = try? client.authorNoteComments(book: book, index: index)
-        let (chapterPage, authorPage) = await (chapterTask, authorTask)
-        return ChapterInteractionResult(
-            chapterPage: chapterPage,
-            authorNote: authorPage?.authorNote,
-            authorNoteComments: authorPage?.page)
+        let client = self.client
+        let book = self.book
+        async let chapterTask: Result<ChapterCommentsPage, Error> = {
+            do {
+                return .success(try await client.chapterComments(
+                    book: book, index: index))
+            } catch {
+                return .failure(error)
+            }
+        }()
+        async let authorTask: Result<AuthorNoteCommentsPage, Error> = {
+            do {
+                return .success(try await client.authorNoteComments(
+                    book: book, index: index))
+            } catch {
+                return .failure(error)
+            }
+        }()
+        let (chapterResult, authorResult) = await (chapterTask, authorTask)
+        var result = ChapterInteractionResult()
+        switch chapterResult {
+        case .success(let page):
+            result.chapterPage = page
+        case .failure(let error):
+            result.chapterError = error.localizedDescription
+            Diagnostics.shared.record(
+                "CHAPTER", "第\(index + 1)章本章说独立接口失败：\(error.localizedDescription)")
+        }
+        switch authorResult {
+        case .success(let authorPage):
+            result.authorNote = authorPage.authorNote
+            result.authorNoteComments = authorPage.page
+        case .failure(let error):
+            result.authorError = error.localizedDescription
+            Diagnostics.shared.record(
+                "AUTHOR", "第\(index + 1)章作者说接口失败：\(error.localizedDescription)")
+        }
+        return result
     }
 
     func chapterCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage? {
