@@ -87,6 +87,47 @@ enum LocalDpPanelParser {
         )
     }
 
+    /// 优化1：解析 qget 直拉 /qddp/api?sort=1 的 JSON 响应。
+    /// 与面板首屏 HTML 不同，sort=1 由服务端对全段评论按热度排序，
+    /// 首条即该段全段最热（本章说 Top-3 精确化取数）。
+    /// 结构不识别返回 nil（调用方记单段失败留空，不冒充真空）；
+    /// 结构识别但 0 条返回空面板，由调用方按 marker 条数判定。
+    static func parseAPI(jsonText: String, baseURL: URL? = nil) -> ParsedPanel? {
+        guard jsonText.utf8.count <= maxHTMLBytes,
+              let data = jsonText.data(using: .utf8),
+              let payload = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] else { return nil }
+        let dataDict = dict(payload["Data"]) ?? dict(payload["data"]) ?? payload
+        guard let rawList = array(dataDict["DataList"]) ?? array(dataDict["dataList"])
+            ?? array(dataDict["List"]) ?? array(dataDict["list"])
+            ?? array(dataDict["data"]) else { return nil }
+        var comments: [DpComment] = []
+        for raw in rawList.prefix(maxComments) {
+            guard let item = dict(raw),
+                  let comment = mapComment(item, baseURL: baseURL) else { continue }
+            comments.append(comment)
+        }
+        let normalized = DpComment.normalized(comments)
+        let countsDict = dict(dataDict["Counts"]) ?? dict(dataDict["counts"])
+            ?? dict(payload["Counts"]) ?? dict(payload["counts"])
+        let total = firstPositiveInt([
+            dataDict["TotalCount"], dataDict["Total"], dataDict["total"],
+            countsDict?["all"], countsDict?["All"],
+        ])
+        if normalized.isEmpty, total > 0 { return nil }
+        let counts = DpCounts(
+            all: max(total, normalized.count,
+                     intValue(countsDict?["all"] ?? countsDict?["All"])),
+            img: intValue(countsDict?["img"] ?? countsDict?["Img"]),
+            audio: intValue(countsDict?["audio"] ?? countsDict?["Audio"])
+        ).normalized
+        return ParsedPanel(
+            comments: normalized,
+            total: max(total, normalized.count),
+            counts: counts
+        )
+    }
+
     // MARK: - __QD_BOOT__ 提取
 
     /// 定位 `__QD_BOOT__ =` 后的 JSON 对象，用括号配平（跳过字符串内括号）截取。
@@ -162,7 +203,8 @@ enum LocalDpPanelParser {
             stringValue(dict(item["User"] ?? item["user"])?["NickName"]),
         ]) ?? "书友"
         let avatarRaw = firstNonEmpty([
-            stringValue(item["Avatar"] ?? item["avatar"] ?? item["UserAvatar"] ?? item["HeadImg"]),
+            stringValue(item["UserHeadIcon"] ?? item["HeadIcon"] ?? item["Avatar"]
+                ?? item["avatar"] ?? item["UserAvatar"] ?? item["HeadImg"]),
             stringValue(dict(item["User"] ?? item["user"])?["Avatar"]),
             stringValue(dict(item["User"] ?? item["user"])?["avatar"]),
         ]) ?? ""
@@ -190,10 +232,13 @@ enum LocalDpPanelParser {
             user: user,
             avatar: resolveMediaURL(avatarRaw, baseURL: baseURL) ?? "",
             content: content,
-            quote: stripHTML(stringValue(item["Quote"] ?? item["quote"] ?? item["Original"])),
-            agree: max(0, intValue(item["Agree"] ?? item["agree"] ?? item["LikeCount"]
-                ?? item["likeCount"] ?? item["Likes"] ?? item["VoteCount"])),
-            disagree: max(0, intValue(item["Disagree"] ?? item["disagree"])),
+            quote: stripHTML(stringValue(item["RefferContent"] ?? item["Quote"]
+                ?? item["quote"] ?? item["Original"])),
+            agree: max(0, intValue(item["AgreeAmount"] ?? item["Agree"] ?? item["agree"]
+                ?? item["LikeCount"] ?? item["likeCount"] ?? item["Likes"]
+                ?? item["VoteCount"])),
+            disagree: max(0, intValue(item["OpposeAmount"] ?? item["Disagree"]
+                ?? item["disagree"])),
             ip: stringValue(item["Ip"] ?? item["ip"] ?? item["IP"]),
             time: time,
             images: images,
