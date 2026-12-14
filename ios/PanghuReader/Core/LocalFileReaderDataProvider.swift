@@ -14,7 +14,11 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
     let supportsRemoteProgress = false
     let supportsSourceLines = false
     let hasNativeComments = false
-    let commentsUnavailableMessage = "本地文件没有段评/热评"
+    let commentsUnavailableMessage = "该书为本地文件，不支持段评/本章说：本地文件没有对应书源，没有评论数据"
+    /// 优化6：本地文件评论能力明确标不支持，界面显示原因，
+    /// 不用空列表冒充「本章还没有段评」。
+    let commentCapabilityState: SourceCapabilityState = .unsupported
+    let commentsUnsupportedReason: String? = LocalFileCapability.commentReason
     let supportsCommentReplies = false
     var commentCacheIdentity: String { "local-file|\(bookID)|\(book.bookUrl)" }
 
@@ -162,7 +166,8 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
     func paragraphCommentPanel(index: Int, paragraph: Int, offset: Int, limit: Int,
                                tab: String, sort: String, panelURLHint: String?,
                                forceRefresh: Bool, priority: CommentFetchPriority) async throws -> DpPanelResult {
-        DpPanelResult(limit: limit)
+        // 优化6：明确标 unsupported，不用空结果冒充「共 0 条」。
+        DpPanelResult(limit: limit, unavailableReason: "unsupported")
     }
 
     func commentReplies(index: Int, paragraph: Int, rootReviewId: String, page: Int) async throws -> DpRepliesResult {

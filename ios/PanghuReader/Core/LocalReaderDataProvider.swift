@@ -21,7 +21,25 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     let supportsRemoteProgress = false
     let supportsSourceLines = true
     let hasNativeComments = false
-    let commentsUnavailableMessage = "这个书源没有提供段评/本章说数据"
+    /// 优化6：按书源实际能力给文案。不支持就明说不支持及原因；
+    /// 支持/未验证时拿不到数据才说「没有返回」，不混为一谈。
+    var commentsUnavailableMessage: String {
+        if let reason = commentsUnsupportedReason {
+            return "该书源不支持段评/本章说：\(reason)"
+        }
+        return "这个书源没有返回段评/本章说数据"
+    }
+    /// 优化6：规则源不支持、WebView+qget 支持、WebView 无
+    /// qget 未验证（判定口径见 OfflineSource.commentCapability）。
+    /// 书源已被删时无从判定，标未验证不冒充。
+    var commentCapabilityState: SourceCapabilityState {
+        localSource?.commentCapability.state ?? .unverified
+    }
+    var commentsUnsupportedReason: String? {
+        guard let capability = localSource?.commentCapability,
+              capability.state == .unsupported else { return nil }
+        return capability.reason
+    }
     /// 本地面板首屏可能内嵌楼中楼；没有内嵌数据时 UI 只显示回复数、不给空入口。
     let supportsCommentReplies = false
 

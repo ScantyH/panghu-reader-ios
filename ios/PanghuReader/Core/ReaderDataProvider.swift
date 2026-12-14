@@ -23,6 +23,12 @@ protocol ReaderDataProvider: AnyObject {
     /// 后端能直接返回原生段评；本地书源通常只有段评网页。
     var hasNativeComments: Bool { get }
     var commentsUnavailableMessage: String { get }
+    /// 优化6 段评/本章说能力标注：支持/不支持/未验证。
+    /// 不支持时界面明确显示原因，不用空列表冒充；
+    /// 未验证时按实际标记走，不冒充支持也不冒充不支持。
+    var commentCapabilityState: SourceCapabilityState { get }
+    /// 不支持时的原因文案；支持/未验证为 nil。
+    var commentsUnsupportedReason: String? { get }
     /// 评论缓存的来源身份：provider 类型、书源/线路、后端地址与书籍共同决定。
     /// 本地、后端、本地文件即使 bookUrl 相同也不能共用 DP/讨论/面板缓存。
     var commentCacheIdentity: String { get }
@@ -141,6 +147,14 @@ extension ReaderDataProvider {
     }
 
     var supportsChapterInteraction: Bool { false }
+
+    /// 默认能力标注：有原生段评算支持；否则未验证
+    /// （本地文件/规则源在各自 provider 里覆盖为不支持）。
+    var commentCapabilityState: SourceCapabilityState {
+        hasNativeComments ? .supported : .unverified
+    }
+
+    var commentsUnsupportedReason: String? { nil }
 
     func chapterInteraction(index: Int) async -> ChapterInteractionResult {
         .empty

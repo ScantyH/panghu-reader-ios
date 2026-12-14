@@ -50,6 +50,35 @@ struct ErrorState: View {
     }
 }
 
+/// 优化6 书源能力行：名称 + 状态（支持/不支持/未验证）+ 依据。
+/// 书源详情页「支持能力」板块共用，不支持不冒充、未验证明说。
+struct SourceCapabilityRow: View {
+    let capability: SourceCapability
+
+    private var stateColor: Color {
+        switch capability.state {
+        case .supported: return .green
+        case .unsupported: return .red
+        case .unverified: return .orange
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(capability.name)
+                Text(capability.reason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(capability.state.label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(stateColor)
+        }
+    }
+}
+
 struct EmptyStateView: View {
     let icon: String
     let title: String

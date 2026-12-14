@@ -35,7 +35,17 @@ struct DpSheet: View {
         NavigationStack {
             Group {
                 if orderedMarkers.isEmpty {
-                    EmptyStateView(icon: "text.bubble", title: "本章没有段评", message: "这个书源没有提供段评数据。")
+                    if provider.commentCapabilityState == .unsupported {
+                        // 优化6：不支持就明说，不用「本章没有段评」冒充真空态。
+                        EmptyStateView(
+                            icon: "text.bubble",
+                            title: "该书源不支持段评",
+                            message: provider.commentsUnsupportedReason
+                                ?? provider.commentsUnavailableMessage
+                        )
+                    } else {
+                        EmptyStateView(icon: "text.bubble", title: "本章没有段评", message: "这个书源没有返回段评数据。")
+                    }
                 } else {
                     List(orderedMarkers) { marker in
                         NavigationLink {
@@ -398,6 +408,45 @@ struct AuthorNoteSection: View {
     }
 }
 
+/// 优化6 章末不支持说明卡：书源不支持段评/本章说时，章末
+/// 明确显示「该书源不支持」及原因，替代无声消失（用户分不清
+/// 是不支持、没加载还是真没评论）。与本章说卡同皮，不带
+/// 「查看全部」和重试——点进去也不会有数据，不冒充可恢复。
+@MainActor
+struct UnsupportedCommentsCard: View {
+    let reason: String
+    let theme: ReaderTheme
+    var palette: ReaderPalette? = nil
+    var tint: Color? = nil
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0
+        )
+    }
+    private var resolvedTint: Color { tint ?? resolvedPalette.glassTint }
+
+    var body: some View {
+        PanghuGlassContainer {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("本章说")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(resolvedPalette.accent)
+                Text("该书源不支持段评/本章说：\(reason)")
+                    .font(.caption)
+                    .foregroundStyle(resolvedPalette.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .panghuGlass(cornerRadius: 16, tint: resolvedTint)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// 章末「本章说」：直接铺玻璃气泡卡片，点某一条进入该段的全部段评。
 @MainActor
 struct ChapterCommentsSection: View {
@@ -735,12 +784,21 @@ struct AllChapterCommentsSheet: View {
                 } else if let error, entries.isEmpty, !hasAuthorContent {
                     ErrorState(message: error) { startLoad(reset: true) }
                 } else if entries.isEmpty, !hasAuthorContent {
-                    EmptyStateView(
-                        icon: "text.bubble", title: "本章还没有讨论",
-                        message: failedParagraphs.isEmpty
-                            ? "这个书源没有返回段评或本章说。"
-                            : "部分段加载失败，可重试。"
-                    )
+                    if provider.commentCapabilityState == .unsupported {
+                        // 优化6：不支持就明说原因，不冒充真空态。
+                        EmptyStateView(
+                            icon: "text.bubble", title: "该书源不支持讨论",
+                            message: provider.commentsUnsupportedReason
+                                ?? provider.commentsUnavailableMessage
+                        )
+                    } else {
+                        EmptyStateView(
+                            icon: "text.bubble", title: "本章还没有讨论",
+                            message: failedParagraphs.isEmpty
+                                ? "这个书源没有返回段评或本章说。"
+                                : "部分段加载失败，可重试。"
+                        )
+                    }
                     if !failedParagraphs.isEmpty {
                         Button("重试失败段") { startLoad(reset: false, retryFailed: true) }
                     }
@@ -1076,11 +1134,21 @@ struct ChapterDiscussSheet: View {
                     if cards.isEmpty, markers.isEmpty,
                        authorNote?.isEmpty ?? true,
                        authorNoteComments.isEmpty {
-                        EmptyStateView(
-                            icon: "text.bubble",
-                            title: "本章还没有讨论",
-                            message: "这个书源没有返回段评或本章说。"
-                        )
+                        if provider.commentCapabilityState == .unsupported {
+                            // 优化6：不支持就明说原因，不冒充真空态。
+                            EmptyStateView(
+                                icon: "text.bubble",
+                                title: "该书源不支持讨论",
+                                message: provider.commentsUnsupportedReason
+                                    ?? provider.commentsUnavailableMessage
+                            )
+                        } else {
+                            EmptyStateView(
+                                icon: "text.bubble",
+                                title: "本章还没有讨论",
+                                message: "这个书源没有返回段评或本章说。"
+                            )
+                        }
                     }
                     ForEach(Array(DpCard.normalized(cards).enumerated()), id: \.offset) { _, card in
                         DpCardView(card: card, theme: theme, provider: provider,

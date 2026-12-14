@@ -892,8 +892,11 @@ struct ReaderView: View {
                     bookName: book.name,
                     subtitle: chapters.isEmpty ? chapterTitle : "\(showingCache ? "离线 · " : "")\(chapterTitle) · \(index + 1)/\(chapters.count)",
                     palette: palette,
-                    showDpEntry: interactionMarkers && (provider?.hasNativeComments == true || !dpMarkers.isEmpty || !dpCards.isEmpty),
-                    showDiscussEntry: interactionChapter && (!dpMarkers.isEmpty || !dpCards.isEmpty),
+                    // 优化6：书源不支持段评/本章说时入口也保留，
+                    // 点开是「该书源不支持」说明页，不无声消失
+                    // （卷页章末不排说明卡，靠入口+说明页覆盖）。
+                    showDpEntry: interactionMarkers && (provider?.hasNativeComments == true || !dpMarkers.isEmpty || !dpCards.isEmpty || provider?.commentCapabilityState == .unsupported),
+                    showDiscussEntry: interactionChapter && (!dpMarkers.isEmpty || !dpCards.isEmpty || provider?.commentCapabilityState == .unsupported),
                     ttsSpeaking: tts.speaking,
                     showCacheEntry: localFileBook == nil,
                     supportsSourceLines: provider?.supportsSourceLines == true,
@@ -2862,6 +2865,17 @@ struct ReaderView: View {
                         .opacity(isCommentRevealed(paragraphs.count) ? 1 : 0)
                         .scaleEffect(isCommentRevealed(paragraphs.count) ? 1 : 0.98)
                         .animation(.easeOut(duration: 0.25), value: isCommentRevealed(paragraphs.count))
+                    } else if interactionChapter,
+                              provider?.commentCapabilityState == .unsupported {
+                        // 优化6：书源不支持段评/本章说时章末明说
+                        // 原因，不无声消失冒充真没评论。
+                        UnsupportedCommentsCard(
+                            reason: provider?.commentsUnsupportedReason
+                                ?? "该书源没有评论数据",
+                            theme: theme, palette: palette, tint: glassTint
+                        )
+                        .id("chapter-end")
+                        .padding(.top, 10)
                     }
                     Button {
                         lastDPTap = Date()

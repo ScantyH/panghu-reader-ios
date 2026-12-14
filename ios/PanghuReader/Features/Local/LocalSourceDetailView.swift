@@ -32,6 +32,16 @@ struct LocalSourceDetailView: View {
                 ))
             }
 
+            Section {
+                ForEach(source.capabilities) { capability in
+                    SourceCapabilityRow(capability: capability)
+                }
+            } header: {
+                Text("支持能力")
+            } footer: {
+                Text("按书源静态特征判定：不支持的能力明说原因，拿不准的标未验证，不冒充支持。")
+            }
+
             Section("书源地址") {
                 Text(source.bookSourceUrl)
                     .font(.caption.monospaced())

@@ -56,6 +56,15 @@ struct DpPanelView: View {
             Group {
                 if !panelHTML.isEmpty || !panelURL.isEmpty {
                     webPanel
+                } else if provider.commentCapabilityState == .unsupported, comments.isEmpty {
+                    // 优化6：书源不支持段评就明说原因，不套「连不上
+                    // 服务」+重试冒充可恢复（重试永远不会有数据）。
+                    EmptyStateView(
+                        icon: "text.bubble",
+                        title: "该书源不支持段评",
+                        message: provider.commentsUnsupportedReason
+                            ?? provider.commentsUnavailableMessage
+                    )
                 } else if let error, comments.isEmpty {
                     ErrorState(message: error) { startLoad(reset: true) }
                 } else {

@@ -44,6 +44,16 @@ struct SourceDetailView: View {
                     }
             }
 
+            Section {
+                ForEach(source.capabilities) { capability in
+                    SourceCapabilityRow(capability: capability)
+                }
+            } header: {
+                Text("支持能力")
+            } footer: {
+                Text("后端未下发的能力字段标未验证，不冒充支持；阅读时以正文实际标记为准。")
+            }
+
             Section("备注") {
                 TextEditor(text: $comment)
                     .frame(minHeight: 70)
