@@ -783,13 +783,6 @@ struct RssArticle: Identifiable, Decodable, Hashable {
                           pubDate: pubDate, sourceName: name)
     }
 
-    init(title: String, link: String, description: String, pubDate: String, sourceName: String) {
-        self.title = title
-        self.link = link
-        self.description = description
-        self.pubDate = pubDate
-        self.sourceName = sourceName
-    }
 }
 
 struct RssFeed: Decodable {
