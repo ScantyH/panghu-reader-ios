@@ -1258,7 +1258,6 @@ enum MCPTools {
         MCPBoolSwitch(key: "reader.bubble.followTheme", defaultsKey: "reader.bubble.followTheme", name: "段评气泡颜色跟随主题", defaultValue: true, group: "bubble"),
         MCPBoolSwitch(key: "reader.seamless", defaultsKey: "reader.seamless", name: "无缝接章", defaultValue: true, group: "seamless"),
         MCPBoolSwitch(key: "reader.keepReadSections", defaultsKey: "reader.keepReadSections", name: "保留已读章节", defaultValue: true, group: "keepRead"),
-        MCPBoolSwitch(key: "reader.commentsWaitAll", defaultsKey: "reader.commentsWaitAll", name: "评论齐了再显示", defaultValue: false, group: "comment"),
         // search
         MCPBoolSwitch(key: "search.precise", defaultsKey: "search.precise", name: "后端精准搜索", defaultValue: false, group: "search"),
         MCPBoolSwitch(key: "local.search.precise", defaultsKey: "local.search.precise", name: "本地精准搜索", defaultValue: false, group: "search"),

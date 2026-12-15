@@ -408,6 +408,25 @@ enum ReaderCache {
         var alt: String
     }
 
+    /// AuthorNote 只有 Decodable，包内用 Codable 镜像存作者说。
+    struct ChapterPackAuthorNote: Codable {
+        var text: String
+        var time: Int
+        var timeText: String
+        var images: [String]
+        var user: String
+        var avatar: String
+
+        init(_ note: AuthorNote) {
+            text = note.text; time = note.time; timeText = note.timeText
+            images = note.images; user = note.user; avatar = note.avatar
+        }
+        var authorNote: AuthorNote {
+            AuthorNote(text: text, time: time, timeText: timeText,
+                       images: images, user: user, avatar: avatar)
+        }
+    }
+
     /// 章级数据包（internal，供调用方整包读上屏；字段可选 = 该部分
     /// 还没拉到/已被清，与「拉到了但是空」靠 *SavedAt 是否为 nil 区分）。
     struct ChapterPack: Codable {
@@ -432,6 +451,12 @@ enum ReaderCache {
         /// discussions 本身是否完整（无失败段）。
         var discussionsComplete: Bool = false
         var failedParagraphs: [Int] = []
+        /// 作者说组（整章交付工单）：材料 + 结算时刻进包，
+        /// 冷启动整包首帧含作者说；authorSavedAt 非 nil =
+        /// 已结算（有内容或真空），旧包无字段 = 未结算。
+        var authorNote: ChapterPackAuthorNote?
+        var authorNoteComments: [DpComment]?
+        var authorSavedAt: TimeInterval?
         /// 整包完整度：正文 + 段评 + 完整热评都齐。
         var complete: Bool = false
         /// 包最后一次更新时间。
@@ -441,7 +466,8 @@ enum ReaderCache {
             (cards ?? []).map { DpCard(paragraph: $0.paragraph, src: $0.src, alt: $0.alt) }
         }
         var hasContent: Bool {
-            (text?.isEmpty == false) || dpSavedAt != nil || discussionsSavedAt != nil
+            (text?.isEmpty == false) || dpSavedAt != nil
+                || discussionsSavedAt != nil || authorSavedAt != nil
         }
         mutating func refreshComplete() {
             // 章包认领一致性校验：complete/discussionsComplete 只认
@@ -687,7 +713,9 @@ enum ReaderCache {
         pack.cards = nil
         pack.dpSavedAt = nil
         pack.dpComplete = nil
-        if pack.discussionsSavedAt == nil { pack.identity = nil }
+        if pack.discussionsSavedAt == nil, pack.authorSavedAt == nil {
+            pack.identity = nil
+        }
     }
 
     /// 剥掉包内热评字段（identity 变更时用）。
@@ -697,14 +725,47 @@ enum ReaderCache {
         pack.markerFingerprint = nil
         pack.discussionsComplete = false
         pack.failedParagraphs = []
-        if pack.dpSavedAt == nil { pack.identity = nil }
+        if pack.dpSavedAt == nil, pack.authorSavedAt == nil {
+            pack.identity = nil
+        }
+    }
+
+    /// 剥掉包内作者说字段（切源/清评论用）。
+    private static func stripPackAuthor(_ pack: inout ChapterPack) {
+        pack.authorNote = nil
+        pack.authorNoteComments = nil
+        pack.authorSavedAt = nil
+        if pack.dpSavedAt == nil, pack.discussionsSavedAt == nil {
+            pack.identity = nil
+        }
     }
 
     /// 剥掉包内全部评论字段（切源/清评论用）；正文保留。
     private static func stripPackComments(_ pack: inout ChapterPack) {
         stripPackDP(&pack)
         stripPackDiscussions(&pack)
+        stripPackAuthor(&pack)
         pack.identity = nil
+    }
+
+    /// 作者说组结算落章包（整章交付）：成功含真空都记
+    /// authorSavedAt，冷启动整包首帧含作者说。包里已有
+    /// 异源段评/热评时不串写、不抢 identity（等同源组
+    /// 结算后下一次作者说拉取再落包）。
+    static func saveAuthorNote(bookUrl: String, index: Int,
+                               identity: String, note: AuthorNote?,
+                               comments: [DpComment]) {
+        registerIdentityAlias(identity)
+        updatePack(bookUrl: bookUrl, index: index) { pack in
+            let hasOtherSourceComments =
+                (pack.dpSavedAt != nil || pack.discussionsSavedAt != nil)
+                && !sameCommentSource(pack.identity, identity)
+            guard !hasOtherSourceComments else { return }
+            pack.identity = identity
+            pack.authorNote = note.map(ChapterPackAuthorNote.init)
+            pack.authorNoteComments = comments
+            pack.authorSavedAt = Date().timeIntervalSince1970
+        }
     }
 
     // MARK: - 阶段 A 合并规则（种子合并只增不减 / 权威刷新整份替换）
@@ -1186,7 +1247,10 @@ enum ReaderCache {
         // 阶段 C：同步更新章包（identity 变了先剥旧 identity 的热评）。
         updatePack(bookUrl: bookUrl, index: index) { pack in
             // 同书源只换地址/线路时保留已有热评，不剥离（阶段1）。
-            if !sameCommentSource(pack.identity, identity) { stripPackDiscussions(&pack) }
+            if !sameCommentSource(pack.identity, identity) {
+                stripPackDiscussions(&pack)
+                stripPackAuthor(&pack)
+            }
             pack.identity = identity
             pack.markers = markers
             pack.cards = cards.map { ChapterPackCard(paragraph: $0.paragraph, src: $0.src, alt: $0.alt) }
@@ -1851,7 +1915,10 @@ enum ReaderCache {
                     cost: discussions.count * 512, object: DiscussionsBox(entry))
         // 阶段 C：同步更新章包（identity 变了先剥旧 identity 的段评）。
         updatePack(bookUrl: bookUrl, index: index) { pack in
-            if !sameCommentSource(pack.identity, identity) { stripPackDP(&pack) }
+            if !sameCommentSource(pack.identity, identity) {
+                stripPackDP(&pack)
+                stripPackAuthor(&pack)
+            }
             pack.identity = identity
             pack.discussions = discussions
             pack.discussionsSavedAt = savedAt
@@ -2462,12 +2529,22 @@ enum ReaderCache {
         return !containsCache(bookUrl: bookUrl)
     }
 
+    /// 目录种子双写 Application Support（与章包同级、系统
+    /// 不自动清）：Caches 被系统清后整包还在、目录没了，
+    /// 继续阅读还要等目录网络——双写后种子仍在、首帧直开。
+    private static func tocSupportFile(bookUrl: String) -> URL {
+        packRoot.deletingLastPathComponent()
+            .appendingPathComponent("TOC", isDirectory: true)
+            .appendingPathComponent(hash([bookUrl, "toc"]) + ".json")
+    }
+
     static func clearTOC(bookUrl: String) {
         forgetKey(tocKey(bookUrl: bookUrl))
-        let target = file([bookUrl, "toc"])
-        let size = fileSize(at: target)
-        try? FileManager.default.removeItem(at: target)
-        if size > 0 { AppCache.noteReaderBytesChanged(by: -size) }
+        for target in [file([bookUrl, "toc"]), tocSupportFile(bookUrl: bookUrl)] {
+            let size = fileSize(at: target)
+            try? FileManager.default.removeItem(at: target)
+            if size > 0 { AppCache.noteReaderBytesChanged(by: -size) }
+        }
     }
 
     /// 目录缓存的最后写入时间（内存盒优先，其次文件修改时间；
@@ -2478,8 +2555,13 @@ enum ReaderCache {
            box.savedAt > 0 {
             return Date(timeIntervalSince1970: box.savedAt)
         }
-        let target = file([bookUrl, "toc"])
-        return (try? FileManager.default.attributesOfItem(atPath: target.path))?[.modificationDate] as? Date
+        for target in [file([bookUrl, "toc"]), tocSupportFile(bookUrl: bookUrl)] {
+            if let date = (try? FileManager.default.attributesOfItem(
+                atPath: target.path))?[.modificationDate] as? Date {
+                return date
+            }
+        }
+        return nil
     }
 
     /// 目录新鲜度（tocTTL 1 天）：过期目录先上屏定位、后台对新目录，
@@ -2518,10 +2600,14 @@ enum ReaderCache {
                 ]
             }
             guard let data = try? JSONSerialization.data(withJSONObject: list) else { return }
-            let target = file([bookUrl, "toc"])
-            let oldSize = fileSize(at: target)
-            try? data.write(to: target, options: .atomic)
-            noteFileSizeChanged(at: target, oldSize: oldSize)
+            for target in [file([bookUrl, "toc"]), tocSupportFile(bookUrl: bookUrl)] {
+                try? FileManager.default.createDirectory(
+                    at: target.deletingLastPathComponent(),
+                    withIntermediateDirectories: true)
+                let oldSize = fileSize(at: target)
+                try? data.write(to: target, options: .atomic)
+                noteFileSizeChanged(at: target, oldSize: oldSize)
+            }
         }
     }
 
@@ -2542,8 +2628,13 @@ enum ReaderCache {
         if let box = memoryCache.object(forKey: key as NSString) as? TOCBox {
             return box.chapters
         }
-        let target = file([bookUrl, "toc"])
-        guard let data = try? Data(contentsOf: target) else { return nil }
+        var target = file([bookUrl, "toc"])
+        var data = try? Data(contentsOf: target)
+        if data == nil {
+            target = tocSupportFile(bookUrl: bookUrl)
+            data = try? Data(contentsOf: target)
+        }
+        guard let data else { return nil }
         guard let list = try? JSONDecoder().decode([Chapter].self, from: data) else { return nil }
         let modified = (try? FileManager.default.attributesOfItem(
             atPath: target.path))?[.modificationDate] as? Date
@@ -2563,6 +2654,9 @@ enum ReaderCache {
         AppCache.resetReaderBytesCache()
         try? FileManager.default.removeItem(at: root)
         try? FileManager.default.removeItem(at: packRoot)
+        try? FileManager.default.removeItem(
+            at: packRoot.deletingLastPathComponent()
+                .appendingPathComponent("TOC", isDirectory: true))
         CurlLayoutDiskCache.clearAll() // 1.9.144 B：排版产物一并清
     }
 
@@ -2583,6 +2677,9 @@ enum ReaderCache {
             }
         }
         try? FileManager.default.removeItem(at: packRoot)
+        try? FileManager.default.removeItem(
+            at: packRoot.deletingLastPathComponent()
+                .appendingPathComponent("TOC", isDirectory: true))
         CurlLayoutDiskCache.clearAll()
         AppCache.resetReaderBytesCache()
     }

@@ -290,6 +290,44 @@ extension ReaderView {
             chapter: chapter,
             authorNote: result.authorNote,
             authorNoteComments: result.authorNoteComments?.comments ?? []))
+        if authorFetchSettled {
+            // 作者说组结算（成功/真空/失败留空）：登记结算章
+            // 供交付门判定；成功（含真空）落章包，整包首帧
+            // 含作者说。失败不落包，下次开章仍可重试。
+            authorSettledChapters.insert(chapter)
+            if result.authorError == nil, let provider {
+                ReaderCache.saveAuthorNote(
+                    bookUrl: book.bookUrl, index: chapter,
+                    identity: provider.commentCacheIdentity,
+                    note: result.authorNote,
+                    comments: result.authorNoteComments?.comments ?? [])
+            }
+        }
+    }
+
+    /// 作者说组是否已结算：关组/无接口/本地文件不占等待；
+    /// 本会话拉完结算、或章包里已有结算记录都算齐。
+    func authorGroupSettled(chapter: Int) -> Bool {
+        guard interactionAuthor, localFileBook == nil,
+              let provider, provider.supportsChapterInteraction
+        else { return true }
+        if authorSettledChapters.contains(chapter) { return true }
+        guard let pack = ReaderCache.loadChapterPack(
+            bookUrl: book.bookUrl, index: chapter),
+              pack.authorSavedAt != nil,
+              ReaderCache.sameCommentSource(
+                pack.identity, provider.commentCacheIdentity)
+        else { return false }
+        // 包内作者说认领进 bundle，种子/滚动同读一份。
+        if commentBundlesByChapter[chapter]?.authorNote == nil,
+           (commentBundlesByChapter[chapter]?.authorNoteComments ?? []).isEmpty {
+            storeCommentBundle(ChapterCommentBundle(
+                chapter: chapter,
+                authorNote: pack.authorNote?.authorNote,
+                authorNoteComments: pack.authorNoteComments ?? []))
+        }
+        authorSettledChapters.insert(chapter)
+        return true
     }
 
     /// 优化2 作者说失败重试：只重拉作者说组，不动正文/段评/
@@ -310,6 +348,9 @@ extension ReaderView {
             storeAuthorResult(result, chapter: chapter,
                               authorFetchSettled: true)
             if chapter == index {
+                // 用户点失败卡重试 = 显式新一轮交付，解冻一次。
+                wholeDeliveredChapter = -1
+                deliveryState.snapshotSettledChapter = -1
                 scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
             }
         }
@@ -381,6 +422,18 @@ extension ReaderView {
                         priority: .current)
                 }) != nil else { return false }
         }
+        // 作者说组未结算（只开作者说/作者说失败）也纳入
+        // 等齐重试预算，不再直接交付缺作者说。
+        if !authorGroupSettled(chapter: chapter) {
+            guard let result = await awaitUnlessSuperseded(
+                generation: generation,
+                operation: {
+                    await provider.chapterInteraction(
+                        index: chapter, priority: .current)
+                }) else { return false }
+            storeAuthorResult(result, chapter: chapter,
+                              authorFetchSettled: true)
+        }
         return generation == loadGeneration
     }
 
@@ -397,12 +450,12 @@ extension ReaderView {
                 : ChapterCommentsPage(comments: bundle.authorNoteComments))
     }
 
-    /// 整章一次交付：状态一次写完、只排一次版。冷章（正文
-    /// 现拉）等全部开启的评论组结算——正常组与慢组都等齐，
-    /// 单组彻底失败（重试耗尽/断网）留空交付，不再有秒数
-    /// 上限正文先上后补重排；缓存章零等待同帧上屏，缺组
-    /// 后台补齐、组结算时只写一次快照。等待期占位由
-    /// deliveryState.waiting 驱动（中间三点+章名+状态）。
+    /// 整章一次交付（孤岛口径，整章交付工单）：正文+段评+
+    /// 热评+本章说+作者说五部分全部结算（成功/真空/不
+    /// 支持/失败留空）才分页交付一次。盘上整包齐全时首帧
+    /// 直上零等待；正文在缓存但评论未结算同样等齐，不再
+    /// 先上后补重排（热评时有时无的根源）。交付后冻结，
+    /// 后台回填只更新缓存、不改当章显示与落点。
     func presentChapterWithExtras(
         text: String,
         next: Int,
@@ -423,21 +476,17 @@ extension ReaderView {
             return false
         }
         let identity = provider.commentCacheIdentity
-        // 作者说组就绪：关组/无接口不占等待；开且有接口时
-        // 真拉取结算过（含真空/失败）才算就绪。
-        let authorReady = !interactionAuthor
-            || !provider.supportsChapterInteraction
-            || authorSettledChapters.contains(next)
-        let cacheComplete = localFileBook != nil
+        // 作者说组就绪认结算登记/章包，不再靠 bundle 条目
+        // 存在误判（段评组建条目也会让它非 nil）。
+        let authorReady = authorGroupSettled(chapter: next)
+        let unsupported = provider.commentCapabilityState == .unsupported
+        let cacheComplete = localFileBook != nil || unsupported
             || (deliveryCompleteness(chapter: next).all && authorReady)
         var waitedGroups = false
-        var waitTimedOut = false
-        if commentsWaitAll, !textFromCache, !cacheComplete,
-           needsMarkers || !authorReady {
+        // 整章交付不变量：不再认旧等齐开关与
+        // textFromCache 绕过——整包齐首帧直上，未齐等结算。
+        if !cacheComplete, needsMarkers || !authorReady {
             waitedGroups = true
-            // 等齐绝对上限 5 秒：超时正文先上、缺组后台补齐，
-            // 评论永不无限阻塞正文（opt-in 等齐也封顶）。
-            let waitDeadline = Date().addingTimeInterval(5)
             deliveryState.updateStatus(
                 "正在等齐段评、神评与本章说…", chapter: next)
             // 本地书源 markers 依赖正文 raw 解析：正文到手后
@@ -445,21 +494,17 @@ extension ReaderView {
             if provider.kind == .local {
                 startChapterInteractionPrefetch(for: next)
             }
-            switch await waitForChapterInteractionGroups(
-                chapter: next, generation: generation, deadline: waitDeadline) {
-            case .superseded:
+            guard await waitForChapterInteractionGroups(
+                chapter: next, generation: generation) else {
                 return false // 已被新换章请求抢占，占位归新章
-            case .timedOut:
-                waitTimedOut = true
-            case .settled:
-                break
             }
             // 组未齐直拉重试：连同首轮共三轮，间隔 1/2 秒，
-            // 三轮仍未齐即组彻底失败、留空交付；已超时不再重试，
-            // 正文先上、缺组后台补齐只重排一次。
+            // 三轮仍未齐即组彻底失败、留空交付（断网同理，
+            // 不无限等、不正文先上后补）。
             var retryRound = 0
-            while !waitTimedOut, needsMarkers,
-                  !deliveryCompleteness(chapter: next).all,
+            while (needsMarkers
+                    && !deliveryCompleteness(chapter: next).all)
+                    || !authorGroupSettled(chapter: next),
                   retryRound < 2 {
                 retryRound += 1
                 deliveryState.updateStatus(
@@ -532,7 +577,7 @@ extension ReaderView {
         // 冷章卡片图一并等齐：图卡原图随种子进快照，首帧
         // 分页即带图卡，不让卡图后到再触发一次分页；单图
         // 下载失败留空（图卡段无卡，热评卡不受影响）。
-        if commentsWaitAll, !waitTimedOut, !textFromCache, interactionMarkers, !seed.cards.isEmpty {
+        if waitedGroups, interactionMarkers, !seed.cards.isEmpty {
             deliveryState.updateStatus("正在准备卡片图…", chapter: next)
             guard let fetched = await awaitUnlessSuperseded(
                 generation: generation,
@@ -553,11 +598,13 @@ extension ReaderView {
         let bundleCompleteness = seed.completeness(
             bubbleOn: interactionMarkers, hotOn: interactionHot,
             chapterOn: interactionChapter, authorOn: interactionAuthor,
-            markersSettled: markersSettledChapters.contains(next))
-        let whole = localFileBook != nil || bundleCompleteness.all
+            markersSettled: markersSettledChapters.contains(next),
+            authorSettled: authorGroupSettled(chapter: next))
+        let whole = localFileBook != nil || unsupported || bundleCompleteness.all
         wholeDeliveredChapter = whole ? next : -1
-        deliveryState.snapshotSettledChapter =
-            (waitedGroups && !whole) ? next : -1
+        // 交付即冻结：整包齐走 whole，失败留空走 settled，
+        // 两者后台回填都不再写快照重排当章。
+        deliveryState.snapshotSettledChapter = whole ? -1 : next
         deliveryState.phase = .delivered(chapter: next, whole: whole)
         Diagnostics.shared.record("LOAD",
             "第\(next + 1)章交付 来源=\(textFromCache ? "缓存零等待" : (waitedGroups ? (whole ? "冷章等齐" : "冷章组彻底失败留空") : "冷章材料已齐")) settled=\(bundleCompleteness.all) 气泡=\(seed.markers.count)/\(bundleCompleteness.bubble) 热评=\(seed.discussions.count)/\(bundleCompleteness.hot) 本章说Top3=\(seed.top3Items.count)/\(bundleCompleteness.chapter) 作者说=\(seed.authorNoteComments.count)/\(bundleCompleteness.author) 完整=\(bundleCompleteness.all) markers最小化=\(markersOnlyForHotOrChapter)")
@@ -596,6 +643,21 @@ extension ReaderView {
             curlPageIndex = startAtEnd ? -1 : 0
             if startAtEnd { chapterPage = max(1, chapterPageCount) }
         }
+        // 落点意图立账（整章交付工单）：往回落本章说末页、
+        // 向前/新章落第一页、续读落锚点页（含段内偏移）。
+        // 意图只被用户手动翻页清除，回填重排不覆盖。
+        if startAtEnd {
+            landingIntent = ReaderLandingIntent(chapter: next, kind: .last)
+        } else if offset > 0 {
+            let anchor = paragraphAnchor(for: offset)
+            landingIntent = ReaderLandingIntent(
+                chapter: next,
+                kind: .anchor(ChapterAnchor(
+                    chapter: next, paragraph: anchor.paragraph,
+                    charOffset: anchor.charOffset)))
+        } else {
+            landingIntent = ReaderLandingIntent(chapter: next, kind: .first)
+        }
         if startAtEnd {
             if turnMode == "scroll" {
                 // 1.9.133 13b：回翻落上一章最后一页；有 Top-3 时落本章说
@@ -624,9 +686,12 @@ extension ReaderView {
         curlReflowRevision += 1
         scheduleCurlLayoutPrepare()
         if let noticeMessage { notice = noticeMessage }
-        // 邻章整包开章同帧并行备齐（1.9.180，孤岛口径）：
-        // 上一章与下一章同优先级，不再延迟 350ms 让回翻撞占位。
-        startPreload(after: next)
+        // 邻章整包备齐：滚动模式立即备；分页模式等当前章
+        // 首帧排版就绪（prepareCurrentChapterLayout 尾部
+        // startPreload），不与首帧抢 CPU。
+        if turnMode == "scroll" {
+            startPreload(after: next)
+        }
         return true
     }
 
@@ -881,7 +946,7 @@ extension ReaderView {
     /// 四组并行之热评组+本章说/作者说组：loadChapter 开头与
     /// 正文、段评数同发。热评入参先用盘上 markers；没有则等
     /// 段评数组结算后立刻批量。单项失败留空；冷章交付等
-    /// 本组结算（waitForChapterInteractionGroups，5 秒封顶）。
+    /// 本组结算（waitForChapterInteractionGroups，整章等齐）。
     func startChapterInteractionPrefetch(for chapter: Int) {
         hotPrefetchTask?.cancel()
         chapterInteractionTask?.cancel()
@@ -1000,19 +1065,16 @@ extension ReaderView {
         }
     }
 
-    enum InteractionWaitOutcome { case settled, timedOut, superseded }
-
-    /// 交付等待（只冷章 opt-in 等齐时调用）：等段评/神评/本章说/
-    /// 作者说组全部结算（成功或失败留空），但有绝对上限 deadline，
-    /// 超时返回 .timedOut 正文先上；新换章请求抢占返回 .superseded
-    ///（底层共享请求不取消，材料落盘/bundle 不丢）。
-    func waitForChapterInteractionGroups(chapter: Int, generation: Int,
-                                         deadline: Date) async -> InteractionWaitOutcome {
+    /// 整章交付等待：等段评/神评/本章说/作者说组全部结算
+    /// （成功/真空/失败留空）才交付，不设秒数上限先上后补；
+    /// 新换章请求抢占返回 false（底层共享请求不取消，
+    /// 材料落盘/bundle 不丢）。
+    func waitForChapterInteractionGroups(chapter: Int, generation: Int) async -> Bool {
         let dpTask = needsMarkers && dpFetchChapter == chapter ? dpFetchTask : nil
         let hotTask = needsDiscussions && hotPrefetchChapter == chapter ? hotPrefetchTask : nil
         let authorTask = interactionAuthor ? chapterInteractionTask : nil
         guard dpTask != nil || hotTask != nil || authorTask != nil else {
-            return generation == loadGeneration ? .settled : .superseded
+            return generation == loadGeneration
         }
         let started = Date()
         let box = ReaderAwaitBox<Bool>()
@@ -1027,18 +1089,13 @@ extension ReaderView {
             if generation != loadGeneration {
                 Diagnostics.shared.record("LOAD",
                     "第\(chapter + 1)章互动组等待被新请求抢占 \(Int(Date().timeIntervalSince(started) * 1000))ms")
-                return .superseded
-            }
-            if Date() >= deadline {
-                Diagnostics.shared.record("LOAD",
-                    "第\(chapter + 1)章互动组等待超时 \(Int(Date().timeIntervalSince(started) * 1000))ms，正文先上")
-                return .timedOut
+                return false
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         Diagnostics.shared.record("LOAD",
             "第\(chapter + 1)章互动组等待 \(Int(Date().timeIntervalSince(started) * 1000))ms settled=true")
-        return generation == loadGeneration ? .settled : .superseded
+        return generation == loadGeneration
     }
 
     func startDpPrefetch(for chapter: Int) {

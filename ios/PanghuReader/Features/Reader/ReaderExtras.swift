@@ -252,6 +252,7 @@ enum Top3EmptyState {
     case loading
     case empty
     case partial
+    case unsupported
 }
 
 /// Top-3 讨论的完成度：滚动/卷页/预热共用同一口径，由调用方按讨论
@@ -262,22 +263,26 @@ struct Top3DiscussionState {
     /// 优化2：整组拉取失败（markers 未知、重试耗尽等）且无
     /// 具体失败段时同样是部分失败，不许停在加载中假状态。
     var fetchFailed: Bool = false
+    /// 书源明确不支持讨论：章末明说，不冒充真空/失败。
+    var unsupported: Bool = false
     /// 标题行「部分段未加载」指示：未完成且有失败段/整组失败。
     var incomplete: Bool {
-        !complete && (!failedParagraphs.isEmpty || fetchFailed)
+        !unsupported && !complete && (!failedParagraphs.isEmpty || fetchFailed)
     }
     /// items 为空时显示哪种空态。
     var emptyState: Top3EmptyState {
+        if unsupported { return .unsupported }
         if complete { return .empty }
         if !failedParagraphs.isEmpty || fetchFailed { return .partial }
         return .loading
     }
-    /// Top-3 是否已定稿（可写入分页缓存）：只有拉完了才定稿；
+    /// Top-3 是否已定稿（可写入分页缓存）：拉完或明确不支持才定稿；
     /// 加载中/部分失败时不定稿，排版只作临时显示，不写磁盘缓存。
-    var isFinal: Bool { complete }
+    var isFinal: Bool { complete || unsupported }
     /// 分页 key / 卡片图 key 里的状态份：定稿、加载中、部分失败各不相同，
     /// 讨论到了换 key 重排，旧的空态版布局不会被复用。
     var keyPart: String {
+        if unsupported { return "unsupported" }
         if complete { return "complete" }
         if !failedParagraphs.isEmpty || fetchFailed {
             return "partial:" + failedParagraphs.map(String.init).joined(separator: ",")
@@ -805,6 +810,11 @@ struct ChapterCommentsSection: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        case .unsupported:
+            Text("该书源不支持段评/本章说")
+                .font(.caption)
+                .foregroundStyle(resolvedPalette.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -1868,7 +1878,7 @@ enum ReaderCardBitmapRenderer {
         var headerHeightValue: CGFloat = 17
         var bodyBackground: UIColor? = nil
         var lineLimit: Int
-        /// 0 有行、1 加载中、2 真空态、3 部分失败
+        /// 0 有行、1 加载中、2 真空态、3 部分失败、4 不支持
         /// （Top3EmptyState 的值类型编码，免隔离问题）。
         var emptyKind: Int
         var rows: [Row]
@@ -2199,6 +2209,9 @@ enum ReaderCardBitmapRenderer {
                 bodyHeight = captionLeading * 2 + 6
             case .partial:
                 emptyKind = 3
+                bodyHeight = captionLeading * 2 + 6
+            case .unsupported:
+                emptyKind = 4
                 bodyHeight = captionLeading * 2 + 6
             }
         } else {
@@ -2678,7 +2691,10 @@ enum ReaderCardBitmapRenderer {
                     height: captionFont.lineHeight))
         default:
             let message = spec.emptyKind == 2
-                ? "本章还没有段评" : "部分段的段评没能加载"
+                ? "本章还没有段评"
+                : (spec.emptyKind == 4
+                    ? "该书源不支持段评/本章说"
+                    : "部分段的段评没能加载")
             drawSingleLine(
                 message, font: captionFont, color: style.secondaryText,
                 rect: CGRect(
@@ -2686,7 +2702,8 @@ enum ReaderCardBitmapRenderer {
                     width: max(0, rightEdge - x),
                     height: captionFont.lineHeight))
             drawSingleLine(
-                "重试", font: captionSemiboldFont, color: style.accent,
+                spec.emptyKind == 4 ? "不支持不冒充" : "重试",
+                font: captionSemiboldFont, color: style.accent,
                 rect: CGRect(
                     x: x,
                     y: y + captionLeading + 6

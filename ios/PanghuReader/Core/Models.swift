@@ -1689,7 +1689,13 @@ extension DpCard {
                 byKey[key] = DpCard(paragraph: paragraph, src: card.src, alt: card.alt)
             }
         }
-        return order.compactMap { byKey[$0] }
+        // 热评/图卡按段稳定进版（整章交付工单）：同段多卡按
+        // src/alt 确定性排序，不随来源输入序漂移、分页不跳。
+        return order.compactMap { byKey[$0] }.sorted {
+            if $0.paragraph != $1.paragraph { return $0.paragraph < $1.paragraph }
+            if $0.src != $1.src { return $0.src < $1.src }
+            return $0.alt < $1.alt
+        }
     }
 
     init(paragraph: Int, src: String, alt: String) {

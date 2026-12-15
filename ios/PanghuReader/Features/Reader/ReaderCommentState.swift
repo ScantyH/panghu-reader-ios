@@ -148,8 +148,17 @@ extension ReaderView {
                 complete: cached.complete,
                 failedParagraphs: cached.failedParagraphs,
                 fetchFailed: interactionChapter
-                    && discussionsFetchFailedChapter == chapter
+                    && discussionsFetchFailedChapter == chapter,
+                unsupported: provider.commentCapabilityState == .unsupported
             )
+        } else if provider.commentCapabilityState == .unsupported {
+            snapshot.top3State = Top3DiscussionState(
+                complete: false, failedParagraphs: [], unsupported: true)
+        } else if discussionsFetchFailedChapter == chapter {
+            // markers 整组失败且无讨论缓存：失败态进快照，
+            // 卷页章末出失败卡，不静默留空。
+            snapshot.top3State = Top3DiscussionState(
+                complete: false, failedParagraphs: [], fetchFailed: true)
         }
         // markers 整组失败且无讨论缓存时失败态也要进快照，
         // 卷页首帧出失败卡，不伪装真空/无卡。
@@ -228,7 +237,8 @@ extension ReaderView {
             // 优化2：整组拉取失败（markers 未知等）也要显式
             // 部分失败+重试，不许卡在「段评加载中…」假加载。
             fetchFailed: interactionChapter
-                && discussionsFetchFailedChapter == chapter
+                && discussionsFetchFailedChapter == chapter,
+            unsupported: provider.commentCapabilityState == .unsupported
         )
         let reference = UIColor(palette.hotCardFill)
         let accent = UIColor(palette.accent)
@@ -260,11 +270,13 @@ extension ReaderView {
             chapter: chapter, markers: markers,
             discussions: discussions,
             completeFlag: discussionsCompleteChapter == chapter)
-        if wholeDeliveredChapter == chapter {
-            // 整包后发现未齐（权威刷新扩段等）：解冻等结算
-            // 再写一次；真齐保持冻结，绝不二次重排。
-            guard currentChapterHotIncomplete() else { return }
-            wholeDeliveredChapter = -1
+        // 交付冻结（整章交付工单）：已交付章（整包齐或
+        // 失败留空结算）后台回填只更新缓存/bundle，不写
+        // 快照、不重排、不改落点。显式动作（点失败卡重试/
+        // 四组开关变化/重登）会先清标记开启新一轮。
+        if wholeDeliveredChapter == chapter
+            || deliveryState.snapshotSettledChapter == chapter {
+            return
         }
         let markersKnownEmpty = markers.isEmpty
             && markersKnown(chapter: chapter, markers: markers)
@@ -284,10 +296,6 @@ extension ReaderView {
                     DpCardImageLoader.namespace(card: $0, provider: provider))
         }
         guard hotSettled, markersSettled, cardsSettled else { return }
-        if deliveryState.snapshotSettledChapter == chapter,
-           !liveCompleteness.all {
-            return // 已按彻底失败结算过，部分到达不再重排
-        }
         refreshLayoutExtrasSnapshotIfChanged(chapter: chapter)
         if liveCompleteness.all {
             wholeDeliveredChapter = chapter
@@ -357,7 +365,8 @@ extension ReaderView {
         ).completeness(
             bubbleOn: interactionMarkers, hotOn: interactionHot,
             chapterOn: interactionChapter, authorOn: interactionAuthor,
-            markersSettled: markersSettledChapters.contains(chapter))
+            markersSettled: markersSettledChapters.contains(chapter),
+            authorSettled: authorGroupSettled(chapter: chapter))
     }
 
     func discussionsGroupComplete(
@@ -469,6 +478,20 @@ extension ReaderView {
         authoritativeDiscussions: Bool = false
     ) {
         guard chapter == index else { return }
+        // 交付冻结章：回填材料只进 bundle 单一真相（重进
+        // 章时整包上屏），不改 live 显示、不顶走正文。
+        if wholeDeliveredChapter == chapter
+            || deliveryState.snapshotSettledChapter == chapter {
+            storeCommentBundle(
+                ChapterCommentBundle(
+                    chapter: chapter, markers: markers, cards: cards,
+                    discussions: newDiscussions,
+                    discussionsComplete: discussionsComplete,
+                    failedParagraphs: failedParagraphs),
+                authoritativeMarkers: authoritativeMarkers,
+                authoritativeDiscussions: authoritativeDiscussions)
+            return
+        }
         if authoritativeMarkers {
             dpMarkers = DpMarker.normalized(markers)
             dpCards = DpCard.normalized(cards)
@@ -783,6 +806,10 @@ extension ReaderView {
             try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
             discussionsRetryTask = nil
             guard !Task.isCancelled, chapter == index else { return }
+            // 已交付冻结章不靠后台重试解冻重排；手动重试/
+            // 重登会先清冻结标记再排新一轮。
+            guard wholeDeliveredChapter != chapter,
+                  deliveryState.snapshotSettledChapter != chapter else { return }
             // 1.9.180：在途等待不烧重试档位——补拉还在跑时本档
             // 只顺延重排，attempt 回退一档，三档必须真跑三次差集。
             if discussionsFetchingChapter == chapter
@@ -811,6 +838,12 @@ extension ReaderView {
     /// 旧定稿标记与实际覆盖不一致时先清定稿，防早退门控挡补拉。
     func retriggerCurrentChapterHotDiff(resetRetry: Bool = false,
                                                 forceMarkers: Bool = false) {
+        // 交付冻结：后台补拉只更新缓存/bundle，不改当章；
+        // 自动重登（resetRetry）是显式新一轮，允许解冻。
+        if !resetRetry, wholeDeliveredChapter == index
+            || deliveryState.snapshotSettledChapter == index {
+            return
+        }
         if resetRetry {
             // 自动重登：快速档位清零 + 开启新一轮快照结算，
             // 登录失效期间的彻底失败结算不挡补齐上屏。
@@ -861,10 +894,10 @@ extension ReaderView {
               Date().timeIntervalSince(hotFallbackLastAt) >= minInterval
         else { return }
         hotFallbackLastAt = Date()
-        // 回前台/翻页低频兜底是新一轮尝试：清旧结算标记，
-        // 补齐后能写一次快照（失败仍只结算一次不连环重排）。
-        wholeDeliveredChapter = -1
-        deliveryState.snapshotSettledChapter = -1
+        // 交付冻结章不靠翻页兜底解冻重排；未交付/未结算
+        // 章才差集补拉。冻结章材料靠预取 lane 更新缓存。
+        guard wholeDeliveredChapter != index,
+              deliveryState.snapshotSettledChapter != index else { return }
         retriggerCurrentChapterHotDiff()
     }
 }

@@ -14,6 +14,8 @@ import UIKit
 //   防类型嵌套栈溢出复发（1.9.140 根因）。
 
 /// 复合锚点：章 + 段 + 段内字偏移（进度/书签/段评/TTS/搜索共用）。
+/// charOffset 单位定版：段内 UTF-16 偏移（与排版 body/page.start
+/// 同系）；进度 position 是字素数口径，存取边界互转并钳到段长。
 struct ChapterAnchor: Hashable {
     var chapter: Int
     var paragraph: Int
@@ -29,6 +31,20 @@ struct ChapterAnchor: Hashable {
         if lhs.paragraph != rhs.paragraph { return lhs.paragraph < rhs.paragraph }
         return lhs.charOffset < rhs.charOffset
     }
+}
+
+/// 章作用域落点意图（整章交付工单）：下一章落第一页、往回翻
+/// 落本章说最后一页、续读落锚点页。意图只被用户手动翻页/
+/// 滚动清除；评论回填、快照重排、程序性落页永不覆盖落点，
+/// syncCurlPage 每次重排都按同意图重演、不一次性消费。
+struct ReaderLandingIntent: Equatable {
+    enum Kind: Equatable {
+        case first
+        case last
+        case anchor(ChapterAnchor)
+    }
+    var chapter: Int
+    var kind: Kind
 }
 
 enum ReaderSectionState: Equatable {
@@ -133,7 +149,8 @@ struct ChapterCommentBundle {
     }
 
     func completeness(bubbleOn: Bool, hotOn: Bool, chapterOn: Bool,
-                      authorOn: Bool, markersSettled: Bool) -> Completeness {
+                      authorOn: Bool, markersSettled: Bool,
+                      authorSettled: Bool = true) -> Completeness {
         let markersKnown = !(bubbleOn || hotOn || chapterOn)
             || !markers.isEmpty || markersSettled
         let covered = ParagraphDiscussion.hotCoveredParagraphs(discussions)
@@ -145,7 +162,7 @@ struct ChapterCommentBundle {
             bubble: !bubbleOn || markersKnown,
             hot: !hotOn || discussionsDone,
             chapter: !chapterOn || discussionsDone,
-            author: true)
+            author: !authorOn || authorSettled)
     }
 
     /// 只增不减并集：空永不覆盖非空，卡片永不因迟到空结果消失。

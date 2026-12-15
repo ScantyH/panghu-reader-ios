@@ -1464,15 +1464,9 @@ struct ReaderScreenPanel: View {
     @AppStorage("reader.menu.settings") private var menuShowSettings = ReaderSettingsDefaults.menuShowSettings
     @AppStorage("reader.menu.nextChapter") private var menuShowNextChapter = ReaderSettingsDefaults.menuShowNextChapter
     @AppStorage("reader.menu.progressMode") private var menuProgressMode = ReaderSettingsDefaults.menuProgressMode
-    /// 评论交付总开关：默认开=整章等齐一次上屏（冷章上限
-    /// 5 秒）；关=正文先上屏、评论齐了只重排一次。
-    /// 总开关只管「等不等齐」，不管拉不拉：拉取/显示/等待的组别
-    /// 由下面四个独立开关决定，关掉的组即使总开关开也不等它。
-    @AppStorage("reader.commentsWaitAll") private var commentsWaitAll = ReaderSettingsDefaults.commentsWaitAll
     /// 四组互动独立开关（孤岛四组口径，默认全开）：关=该组不拉、
-    /// 不显示、不等待。ReaderView 集成方读这四个键门控各组的
-    /// 拉取/显示/等待，与 commentsWaitAll 总开关叠加：
-    /// 总开关开时只等仍开着的组齐，四组全关则无评论可等、正文直接显示。
+    /// 不显示、不等待。整章交付固定等仍开着的组全部结算；
+    /// 四组全关则无评论可等、正文直接显示。
     @AppStorage("reader.interaction.markers") private var interactionMarkers = ReaderSettingsDefaults.interactionMarkers
     @AppStorage("reader.interaction.hot") private var interactionHot = ReaderSettingsDefaults.interactionHot
     @AppStorage("reader.interaction.chapter") private var interactionChapter = ReaderSettingsDefaults.interactionChapter
@@ -1588,10 +1582,9 @@ struct ReaderScreenPanel: View {
             ReaderSheetSection(
                 title: "评论",
                 palette: palette,
-                footer: "「评论齐了再显示」默认关：冷章正文先上屏，评论齐了只重排一次，不让评论阻塞正文。打开后冷章等评论组齐了再一次上屏，最多等 5 秒，超时正文先上、缺组后台补齐；已缓存章零等待同帧显示、后台刷新。下面四组各自独立：关掉的组不拉、不显示、也不等待（关气泡开热评时只取段评标记作热评入参，不拉气泡展示数据）；作者说后端模式真拉取，本地模式无此接口不发请求。"
+                footer: "整章交付（孤岛口径）：正文、段评、热评、本章说、作者说全部结算后一次上屏、只分页一次，单项失败明确留空；整包已缓存的章首帧直接上屏。交付后当章不再重排，后台刷新只更新缓存。下面四组各自独立：关掉的组不拉、不显示、也不等待。"
             ) {
                 VStack(spacing: 14) {
-                    Toggle("评论齐了再显示", isOn: $commentsWaitAll)
                     Toggle("段评气泡", isOn: $interactionMarkers)
                     Toggle("神评热评", isOn: $interactionHot)
                     Toggle("本章说", isOn: $interactionChapter)

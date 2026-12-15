@@ -103,7 +103,7 @@ enum LocalBackupExtras {
         "reader.preloadThreshold", "reader.screen.brightness",
     ]
     static let intKeys = [
-        "reader.preloadCount", "reader.commentsWaitAll", "shelf.viewMode", "shelf.activeGroup",
+        "reader.preloadCount", "shelf.viewMode", "shelf.activeGroup",
         "reader.bubble.heatThreshold",
         "search.concurrency", "local.search.concurrency",
     ]

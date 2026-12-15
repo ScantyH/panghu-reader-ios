@@ -16,6 +16,9 @@ struct CurlPage: Sendable {
     let pageTop: CGFloat
     let start: Int
     let paragraph: Int
+    /// 页首段内 UTF-16 偏移（锚点用）：长段跨多页时区分同段
+    /// 各页，恢复/重排不再 lastIndex 落到该段最后一页。
+    var charOffset: Int = 0
 }
 
 /// 整章排版结果：文字、附件、分页都共用这一份 layout manager。
@@ -2139,12 +2142,16 @@ enum CurlPaginator {
     ) -> CurlPage {
         let plainStart = plainMap.indices.contains(charStart) ? plainMap[charStart] : 0
         let paragraph = paragraphMap.indices.contains(plainStart) ? paragraphMap[plainStart] : 0
+        // 段内偏移 = 页首 body 偏移 - 该段在 body 里的首个偏移；
+        // 气泡/CARD 标记占的字符也在内，消费处钳到段长。
+        let paragraphStart = paragraphMap.firstIndex(of: paragraph) ?? plainStart
         return CurlPage(
             kind: .text,
             glyphRange: NSRange(location: glyphStart, length: max(0, glyphEnd - glyphStart)),
             pageTop: pageTop,
             start: plainStart,
-            paragraph: paragraph
+            paragraph: paragraph,
+            charOffset: max(0, plainStart - paragraphStart)
         )
     }
 }
@@ -2463,7 +2470,7 @@ struct CurlPagerView: UIViewControllerRepresentable {
             parent.currentIndex = entry.localIndex
             if parent.chapterIndex >= 0, entry.chapter != parent.chapterIndex,
                let onFlow = parent.onFlowPageChanged {
-                onFlow(entry.chapter, entry.localIndex, entry.page.start, entry.page.paragraph,
+                onFlow(entry.chapter, entry.localIndex, entry.page.charOffset, entry.page.paragraph,
                        flowList.filter { $0.chapter == entry.chapter }.count,
                        isUserGesture)
             } else {

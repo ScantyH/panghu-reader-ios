@@ -19,6 +19,8 @@ enum CurlLayoutDiskCache {
         let pageTop: Double
         let start: Int
         let paragraph: Int
+        /// 页首段内偏移（旧快照无此字段，解码 nil 按 0，不升版）。
+        var charOffset: Int?
     }
 
     private struct Snapshot: Codable {
@@ -94,7 +96,8 @@ enum CurlLayoutDiskCache {
                 glyphRange: NSRange(location: $0.glyphLocation, length: $0.glyphLength),
                 pageTop: CGFloat($0.pageTop),
                 start: $0.start,
-                paragraph: $0.paragraph
+                paragraph: $0.paragraph,
+                charOffset: $0.charOffset ?? 0
             )
         }
     }
@@ -118,7 +121,8 @@ enum CurlLayoutDiskCache {
                         glyphLength: $0.glyphRange.length,
                         pageTop: Double($0.pageTop),
                         start: $0.start,
-                        paragraph: $0.paragraph
+                        paragraph: $0.paragraph,
+                        charOffset: $0.charOffset
                     )
                 },
                 bookUrl: bookUrl,
