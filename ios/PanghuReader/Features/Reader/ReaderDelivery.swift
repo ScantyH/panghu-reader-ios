@@ -220,6 +220,8 @@ extension ReaderView {
         authoritativeMarkers: Bool = false,
         authoritativeDiscussions: Bool = false
     ) {
+        let wasComplete = commentBundlesByChapter[bundle.chapter]?
+            .discussionsComplete ?? false
         var merged = commentBundlesByChapter[bundle.chapter]
             ?? ChapterCommentBundle(chapter: bundle.chapter)
         if authoritativeMarkers {
@@ -247,6 +249,12 @@ extension ReaderView {
             merged.authorNoteComments = bundle.authorNoteComments
         }
         commentBundlesByChapter[bundle.chapter] = merged
+        // 材料补齐（热评从未齐到齐）：该章若已预排/退避中，
+        // 重新入队清退避，按新材料重排，不停在旧分页。
+        if !wasComplete, merged.discussionsComplete {
+            ReaderPreLayoutQueue.shared.requeue(
+                bookUrl: book.bookUrl, index: bundle.chapter)
+        }
         if let sectionIndex = sections.firstIndex(where: {
             $0.chapterIndex == bundle.chapter
         }) {

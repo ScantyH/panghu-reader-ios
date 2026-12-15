@@ -19,6 +19,32 @@ final class ReaderPreLayoutQueue: @unchecked Sendable {
         var index: Int
         /// 越小越先：0 当前章，1 相邻，2 预加载窗口，3 其余缓存章。
         var priority: Int
+        /// 失败次数与下次可重试时间（退避防失败 job 忙循环；
+        /// 旧队列文件无此字段，decodeIfPresent 兼容）。
+        var attempts: Int = 0
+        var nextRetryAt: Double = 0
+
+        enum CodingKeys: String, CodingKey {
+            case bookUrl, index, priority, attempts, nextRetryAt
+        }
+
+        init(bookUrl: String, index: Int, priority: Int,
+             attempts: Int = 0, nextRetryAt: Double = 0) {
+            self.bookUrl = bookUrl
+            self.index = index
+            self.priority = priority
+            self.attempts = attempts
+            self.nextRetryAt = nextRetryAt
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            bookUrl = try container.decode(String.self, forKey: .bookUrl)
+            index = try container.decode(Int.self, forKey: .index)
+            priority = try container.decode(Int.self, forKey: .priority)
+            attempts = try container.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
+            nextRetryAt = try container.decodeIfPresent(Double.self, forKey: .nextRetryAt) ?? 0
+        }
     }
 
     private struct Persisted: Codable {
@@ -26,6 +52,29 @@ final class ReaderPreLayoutQueue: @unchecked Sendable {
         var jobs: [Job]
         /// 已排完的章（同指纹下不重复排；指纹变整体清空）。
         var done: [String]
+        /// v1：done 只记真落盘成功的章。旧版失败也记 done，
+        /// 升级时清空存量 done 全量后台重排一次（低优先级逐章）。
+        var version: Int = 1
+
+        enum CodingKeys: String, CodingKey {
+            case geometryFingerprint, jobs, done, version
+        }
+
+        init(geometryFingerprint: String, jobs: [Job], done: [String],
+             version: Int = 1) {
+            self.geometryFingerprint = geometryFingerprint
+            self.jobs = jobs
+            self.done = done
+            self.version = version
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            geometryFingerprint = try container.decode(String.self, forKey: .geometryFingerprint)
+            jobs = try container.decode([Job].self, forKey: .jobs)
+            done = try container.decode([String].self, forKey: .done)
+            version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 0
+        }
     }
 
     private let lock = NSLock()
@@ -46,8 +95,17 @@ final class ReaderPreLayoutQueue: @unchecked Sendable {
         loaded = true
         guard let fileURL,
               let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode(Persisted.self, from: data)
+              var decoded = try? JSONDecoder().decode(Persisted.self, from: data)
         else { return }
+        if decoded.version < 1 {
+            // 存量 done 混有假完成（失败记完成），清掉重排；
+            // jobs 保留，done 章下次 enqueueAllCached 重新入队。
+            decoded.done = []
+            decoded.version = 1
+            state = decoded
+            persistLocked()
+            return
+        }
         state = decoded
     }
 
@@ -106,12 +164,55 @@ final class ReaderPreLayoutQueue: @unchecked Sendable {
         persistLocked()
     }
 
-    /// 取下一个待排章（不移除，排完调 markDone；中途杀进程下次续排）。
+    /// 取下一个到期待排章（不移除，排完调 markDone/markFailed；
+    /// 中途杀进程下次续排）。退避未到期的 job 跳过不忙循环。
     func nextJob(bookUrl: String) -> Job? {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeededLocked()
-        return state.jobs.first { $0.bookUrl == bookUrl }
+        let now = Date().timeIntervalSince1970
+        return state.jobs.first {
+            $0.bookUrl == bookUrl && $0.nextRetryAt <= now
+        }
+    }
+
+    /// 本书最近一个退避到期时间（无待重试 job 时 nil），
+    /// 队列循环据此睡到到期或退出等下次 startPreload 拉起。
+    func nextRetryDate(bookUrl: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        loadIfNeededLocked()
+        let now = Date().timeIntervalSince1970
+        return state.jobs
+            .filter { $0.bookUrl == bookUrl && $0.nextRetryAt > now }
+            .map(\.nextRetryAt).min()
+            .map { Date(timeIntervalSince1970: $0) }
+    }
+
+    /// 预排失败：不记 done，attempts+1 并指数退避
+    ///（60s 起、上限 1 小时），材料补齐/requeue 时清退避。
+    func markFailed(_ job: Job) {
+        lock.lock()
+        defer { lock.unlock() }
+        loadIfNeededLocked()
+        guard let position = state.jobs.firstIndex(where: {
+            doneKey($0) == doneKey(job)
+        }) else { return }
+        state.jobs[position].attempts += 1
+        let backoff = min(3600.0, 60.0 * pow(2.0, Double(state.jobs[position].attempts - 1)))
+        state.jobs[position].nextRetryAt =
+            Date().timeIntervalSince1970 + backoff
+        persistLocked()
+    }
+
+    /// 包缺失/正文空：移除 job 但不记 done，包回来后
+    /// 下次 enqueueAllCached 自然重新入队。
+    func drop(_ job: Job) {
+        lock.lock()
+        defer { lock.unlock() }
+        loadIfNeededLocked()
+        state.jobs.removeAll { doneKey($0) == doneKey(job) }
+        persistLocked()
     }
 
     func markDone(_ job: Job) {
@@ -131,7 +232,13 @@ final class ReaderPreLayoutQueue: @unchecked Sendable {
         loadIfNeededLocked()
         let job = Job(bookUrl: bookUrl, index: index, priority: priority)
         state.done.removeAll { $0 == doneKey(job) }
-        if !state.jobs.contains(where: { doneKey($0) == doneKey(job) }) {
+        if let position = state.jobs.firstIndex(where: {
+            doneKey($0) == doneKey(job)
+        }) {
+            // 材料补齐触发重排：清退避立刻可排。
+            state.jobs[position].attempts = 0
+            state.jobs[position].nextRetryAt = 0
+        } else {
             state.jobs.append(job)
             state.jobs.sort { $0.priority < $1.priority }
         }

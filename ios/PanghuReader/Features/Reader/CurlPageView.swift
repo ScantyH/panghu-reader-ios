@@ -1535,6 +1535,48 @@ enum CurlPaginator {
             storeUpdated: storeInMemoryCache)
     }
 
+    /// 预排专用：排完并核对产物真落盘才算成功。
+    /// - cardsPending（卡图未齐）直接 false：无卡版不落盘，
+    ///   记完成会让该章永远停在无卡分页；
+    /// - layoutOffMain 后等异步落盘队列排空，再查快照，
+    ///   缺失（内存命中未落盘/写失败）同步补写一次，
+    ///   补写仍失败回 false，队列退避重试，不记完成。
+    @MainActor
+    static func prelayoutOffMain(
+        text: String,
+        size: CGSize,
+        config: CurlPageConfig,
+        paragraphMap: [Int] = [],
+        textHash: String? = nil
+    ) async -> Bool {
+        guard !config.cardsPending else { return false }
+        let effectiveConfig = snapshottedConfig(
+            config, size: size, paragraphMap: paragraphMap)
+        let resolvedTextHash = textHash
+            ?? CurlLayoutDiskCache.sha256Hex(text)
+        let key = layoutKey(
+            text: text, size: size, config: effectiveConfig,
+            paragraphMap: paragraphMap, textHash: resolvedTextHash)
+        let layout = await layoutOffMain(
+            text: text, size: size, config: config,
+            paragraphMap: paragraphMap,
+            storeInMemoryCache: false,
+            textHash: resolvedTextHash)
+        guard !layout.pages.isEmpty else { return false }
+        await Task.detached(priority: .utility) {
+            CurlLayoutDiskCache.waitForPendingSaves()
+        }.value
+        if CurlLayoutDiskCache.hasSnapshot(layoutKey: key) {
+            return true
+        }
+        let pages = layout.pages
+        return await Task.detached(priority: .utility) {
+            CurlLayoutDiskCache.saveAndWait(
+                pages: pages, layoutKey: key,
+                paragraphMap: paragraphMap)
+        }.value
+    }
+
     /// 同步排版兜底：仅首开/尺寸未知时 body 无成品可读、
     /// 或 CSS 非空回退（见 layoutOffMain）时用；正常路径走
     /// cachedLayout（body 只读）+ layoutOffMain（后台算）。

@@ -130,6 +130,56 @@ enum CurlLayoutDiskCache {
         }
     }
 
+    /// 等待已入队的异步落盘全部完成（串行队列屏障）。
+    /// 预排验收用：等完再核对快照在不在盘上，落盘失败
+    /// 不再被 try? 吞掉冒充完成。
+    static func waitForPendingSaves() {
+        queue.sync {}
+    }
+
+    /// 盘上是否有该 layoutKey 的有效快照（全量 key 比对）。
+    static func hasSnapshot(layoutKey: String) -> Bool {
+        pages(for: layoutKey) != nil
+    }
+
+    /// 同步落盘并回传成败（内存命中但盘上无快照时补写，
+    /// 或异步落盘失败后重试一次）。
+    @discardableResult
+    static func saveAndWait(pages: [CurlPage], layoutKey: String,
+                            paragraphMap: [Int] = []) -> Bool {
+        guard let directory else { return false }
+        let file = directory.appendingPathComponent(stableHash(layoutKey) + ".json")
+        let bookUrl = ownerBookUrl
+        return queue.sync {
+            let snapshot = Snapshot(
+                version: 2,
+                layoutKey: layoutKey,
+                pages: pages.map {
+                    PageRecord(
+                        kind: "text",
+                        glyphLocation: $0.glyphRange.location,
+                        glyphLength: $0.glyphRange.length,
+                        pageTop: Double($0.pageTop),
+                        start: $0.start,
+                        paragraph: $0.paragraph
+                    )
+                },
+                bookUrl: bookUrl,
+                paragraphMap: paragraphMap.isEmpty ? nil : paragraphMap
+            )
+            guard let data = try? JSONEncoder().encode(snapshot) else {
+                return false
+            }
+            do {
+                try data.write(to: file, options: .atomic)
+            } catch {
+                return false
+            }
+            pruneToByteLimit()
+            return true
+        }
+    }
+
     // MARK: - 卡片合成位图落盘（神评/Top-3，artKey 寻址）
 
     /// 卡位图内存层（目标2）：后台预渲/落盘读出的卡图先入内存，

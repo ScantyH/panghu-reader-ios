@@ -9,18 +9,28 @@ import UIKit
 // 不再 pendingPrewarms 材料字典暂存，尺寸到达后按盘上
 // 数据包重放预热。
 
+/// 预排单章结果：只有 done 才记完成；retryable 退避重试；
+/// dropped 包缺失移除不记完成；aborted 切书/尺寸未到整轮停。
+enum PreLayoutOutcome {
+    case done
+    case retryable
+    case dropped
+    case aborted
+}
+
 @MainActor
 extension ReaderView {
+    @discardableResult
     func prewarmLayout(index target: Int, text: String, title: String,
                                markers: [DpMarker], cards: [DpCard],
                                discussions: [ParagraphDiscussion],
                                discussionState: Top3DiscussionState,
-                               sourceImages: [String: UIImage]) async {
+                               sourceImages: [String: UIImage]) async -> Bool {
         // 1.9.96：预热与正式排版共用同一份 body 构建逻辑（段落文本 + CARD
         // 标记）与同一份配置口径，预热 key 才能与进章时的正式排版对上、
         // 预热才有效；否则预热布局与正式布局 key 不一致，预热白做。
         // 评论材料用预热时拉到的那份数据（目标章），不是本章 live 态。
-        guard curlViewSize.width > 1, curlViewSize.height > 1 else { return }
+        guard curlViewSize.width > 1, curlViewSize.height > 1 else { return false }
         let baseConfig = curlLayoutConfig(title: title)
         let size = curlLayoutSize(config: baseConfig)
         let paragraphs = text.components(separatedBy: "\n")
@@ -44,14 +54,16 @@ extension ReaderView {
             cardWidth: max(140, size.width),
             chapter: target
         )
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return false }
         let config = configWithCards(
             baseConfig,
             cardImages: built.cardImages, cardWidth: built.cardWidth,
             cardIdentities: built.cardIdentities, cardsPending: built.cardsPending,
             top3Paragraph: paragraphs.count
         )
-        _ = await CurlPaginator.layoutOffMain(
+        // 卡图未齐（cardsPending）/落盘失败都不算排完，
+        // 由 prelayoutOffMain 核对盘上快照后回传。
+        return await CurlPaginator.prelayoutOffMain(
             text: built.text, size: size, config: config,
             paragraphMap: built.paragraphMap,
             textHash: CurlLayoutDiskCache.sha256Hex(built.text)
@@ -94,13 +106,30 @@ extension ReaderView {
                 geometryFingerprint: fingerprint
             )
         }
+        // 切书：旧书队列任务先取消再起新书的，不让旧任务
+        // 占着 preLayoutTask 把新书整队堵死、也不误清新书 job。
+        if let running = preLayoutTask, preLayoutBookUrl != bookUrl {
+            running.cancel()
+            preLayoutTask = nil
+        }
         guard preLayoutTask == nil else { return }
+        preLayoutBookUrl = bookUrl
         preLayoutTask = Task(priority: .utility) {
-            defer { preLayoutTask = nil }
+            defer {
+                if preLayoutBookUrl == bookUrl { preLayoutTask = nil }
+            }
             var emptyWaits = 0
             while !Task.isCancelled {
                 guard let job = ReaderPreLayoutQueue.shared.nextJob(bookUrl: bookUrl) else {
-                    // 入队在 detached 任务里扫盘，排空先到时等几轮再退。
+                    // 无到期 job：有退避中的等到最近到期（上限等
+                    // 60 秒一轮防睡死），没有则等入队扫盘几轮再退。
+                    if let retryAt = ReaderPreLayoutQueue.shared
+                        .nextRetryDate(bookUrl: bookUrl) {
+                        let wait = min(60.0, max(1.0, retryAt.timeIntervalSinceNow))
+                        try? await Task.sleep(
+                            nanoseconds: UInt64(wait * 1_000_000_000))
+                        continue
+                    }
                     emptyWaits += 1
                     if emptyWaits > 10 { break }
                     try? await Task.sleep(nanoseconds: 500_000_000)
@@ -113,8 +142,18 @@ extension ReaderView {
                     try? await Task.sleep(nanoseconds: 300_000_000)
                     continue
                 }
-                await preLayoutChapter(job.index, bookUrl: bookUrl)
-                ReaderPreLayoutQueue.shared.markDone(job)
+                switch await preLayoutChapter(job.index, bookUrl: bookUrl) {
+                case .done:
+                    ReaderPreLayoutQueue.shared.markDone(job)
+                case .retryable:
+                    ReaderPreLayoutQueue.shared.markFailed(job)
+                case .dropped:
+                    ReaderPreLayoutQueue.shared.drop(job)
+                case .aborted:
+                    // 切书/尺寸未到：job 原样留着，本轮停，
+                    // 下次 startPreLayoutQueue 再续。
+                    return
+                }
                 await Task.yield()
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
@@ -123,20 +162,23 @@ extension ReaderView {
 
     /// 预排单章：材料全走 ChapterPack（正文+markers+cards+discussions
     /// 定稿版），卡图只读盘上已清洗图不下载；包缺正文直接跳过。
-    func preLayoutChapter(_ target: Int, bookUrl: String) async {
+    @discardableResult
+    func preLayoutChapter(_ target: Int, bookUrl: String) async -> PreLayoutOutcome {
         guard let provider, book.bookUrl == bookUrl,
-              curlViewSize.width > 1, curlViewSize.height > 1,
-              let pack = ReaderCache.loadChapterPack(bookUrl: bookUrl, index: target),
-              let text = pack.text, !text.isEmpty else { return }
+              curlViewSize.width > 1, curlViewSize.height > 1
+        else { return .aborted }
+        guard let pack = ReaderCache.loadChapterPack(bookUrl: bookUrl, index: target),
+              let text = pack.text, !text.isEmpty
+        else { return .dropped }
         let title = pack.title
             ?? (chapters.indices.contains(target) ? chapters[target].title : "")
         let markers = DpMarker.normalized(pack.markers ?? [])
         let cards = DpCard.normalized(pack.dpCards)
         let discussions = ParagraphDiscussion.normalized(pack.discussions ?? [])
         let stored = await fetchCardImagesFromStoreOnly(cards: cards, provider: provider)
-        guard !Task.isCancelled, book.bookUrl == bookUrl else { return }
+        guard !Task.isCancelled, book.bookUrl == bookUrl else { return .aborted }
         CurlLayoutDiskCache.ownerBookUrl = bookUrl
-        await prewarmLayout(
+        let laidOut = await prewarmLayout(
             index: target, text: text, title: title,
             markers: markers, cards: cards,
             discussions: discussions,
@@ -146,6 +188,8 @@ extension ReaderView {
             ),
             sourceImages: stored.images
         )
+        if Task.isCancelled || book.bookUrl != bookUrl { return .aborted }
+        return laidOut ? .done : .retryable
     }
 
     /// 1.9.113：恢复预加载管线（1.9.96 删定义时整条管线被删，调用点

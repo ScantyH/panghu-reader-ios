@@ -131,6 +131,7 @@ struct ReaderView: View {
     @State var preloadTask: Task<Void, Never>?
     /// 1.9.144 B：全缓存章预排版队列任务（独立于预加载管线）。
     @State var preLayoutTask: Task<Void, Never>?
+    @State var preLayoutBookUrl: String?
     /// PF-01：预加载代次——正文 lane 完成时只有代次仍是最新才清句柄，
     /// 避免清掉后一次 startPreload 新建的任务句柄（PF-40 靠句柄是否为空
     /// 判断正文 lane 是否空闲）。
