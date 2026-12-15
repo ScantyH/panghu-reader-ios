@@ -1241,8 +1241,64 @@ struct APIClient {
         try await post("reader3/resetBookCover", body: ["bookUrl": bookUrl])
     }
 
+    /// 导出备份文件。服务端 exportBackup 的包缺 format 标记，
+    /// webdavRestore 会拒收（「不是 reader-panghu 的备份文件」），
+    /// 导出后补上与 WebDAV 备份同构的 format，文件才能真正恢复。
     func exportBackupData() async throws -> Data {
-        try await downloadExport(path: "reader3/exportBackup", failureMessage: "导出失败")
+        let data = try await downloadExport(path: "reader3/exportBackup", failureMessage: "导出失败")
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return data
+        }
+        if object["format"] == nil {
+            object["format"] = "reader-panghu-backup"
+            if let patched = try? JSONSerialization.data(withJSONObject: object) {
+                return patched
+            }
+        }
+        return data
+    }
+
+    /// 从备份文件恢复（导出的备份 JSON / WebDAV 备份同构包）。
+    /// 走既有接口逐项写回：书源 saveBookSources、书籍 saveBook、
+    /// 分组 saveBookGroup、用户配置 saveUserConfig；不新增契约。
+    /// 校验不过（不是备份包）时抛错且不写任何数据。
+    func restoreBackupFile(data: Data) async throws -> WebdavRestoreResult {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              object["books"] is [Any] || object["sources"] is [Any] else {
+            throw APIError(message: "这不是 reader-panghu 的备份文件，现有数据未改动。")
+        }
+        if let format = object["format"] as? String, format != "reader-panghu-backup" {
+            throw APIError(message: "这不是 reader-panghu 的备份文件，现有数据未改动。")
+        }
+        var restoredSources = 0
+        if let sources = object["sources"] as? [Any], !sources.isEmpty {
+            try await importSources(json: sources)
+            restoredSources = sources.count
+        }
+        var restoredGroups = 0
+        if let groups = object["groups"] as? [[String: Any]] {
+            for group in groups {
+                guard let name = group["groupName"] as? String, !name.isEmpty else { continue }
+                let groupId = (group["groupId"] as? NSNumber)?.intValue
+                try await saveBookGroup(groupId: groupId, name: name)
+                restoredGroups += 1
+            }
+        }
+        var restoredBooks = 0
+        if let books = object["books"] as? [Any] {
+            let decoder = JSONDecoder()
+            for entry in books {
+                guard let entryData = try? JSONSerialization.data(withJSONObject: entry),
+                      let book = try? decoder.decode(Book.self, from: entryData),
+                      !book.bookUrl.isEmpty else { continue }
+                _ = try await saveBook(book)
+                restoredBooks += 1
+            }
+        }
+        if let config = object["config"] as? [String: Any], !config.isEmpty {
+            try await postIgnoringResult("reader3/saveUserConfig", body: config)
+        }
+        return WebdavRestoreResult(books: restoredBooks, sources: restoredSources, groups: restoredGroups)
     }
 
     /// 受保护下载（备份/书源导出共用一份）：token 失效时后端回

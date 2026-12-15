@@ -182,6 +182,44 @@ final class LocalSourceShelf: ObservableObject {
         return book
     }
 
+    /// 换源替换：删旧 url 与新 url 两条记录（清历史重复），新记录
+    /// 继承旧书分组/创建时间，进度用传入值，插回旧书位置。
+    /// 返回书架里的新记录。
+    @discardableResult
+    func replace(oldBookUrl: String, with search: OfflineSearchBook,
+                 progressIndex: Int, progressTitle: String,
+                 progressParagraph: Int, chapterCount: Int) -> LocalSourceBook {
+        let old = book(byUrl: oldBookUrl)
+        let position = books.firstIndex { $0.bookUrl == oldBookUrl }
+        books.removeAll { $0.bookUrl == oldBookUrl || $0.bookUrl == search.bookUrl }
+        let book = LocalSourceBook(
+            name: search.name,
+            author: search.author,
+            bookUrl: search.bookUrl,
+            tocUrl: search.tocUrl,
+            coverUrl: search.coverUrl,
+            intro: search.intro,
+            kind: search.kind,
+            lastChapter: search.lastChapter,
+            sourceID: search.sourceID,
+            sourceName: search.sourceName,
+            referer: search.referer,
+            mediaType: search.mediaType,
+            group: old?.group,
+            progressIndex: max(0, progressIndex),
+            progressTitle: progressTitle,
+            chapterCount: chapterCount,
+            createdAt: old?.createdAt ?? Date().timeIntervalSince1970,
+            lastReadAt: Date().timeIntervalSince1970,
+            progressParagraph: max(0, progressParagraph),
+            coverFile: nil
+        )
+        books.insert(book, at: min(position ?? 0, books.count))
+        save()
+        Task { await ensureCover(for: book) }
+        return book
+    }
+
     func touch(_ bookUrl: String) {
         guard let position = books.firstIndex(where: { $0.bookUrl == bookUrl }) else { return }
         books[position].lastReadAt = Date().timeIntervalSince1970

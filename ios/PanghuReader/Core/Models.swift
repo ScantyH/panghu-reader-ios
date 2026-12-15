@@ -823,6 +823,12 @@ struct WebdavRestoreResult: Decodable {
     let sources: Int
     let groups: Int
 
+    init(books: Int, sources: Int, groups: Int) {
+        self.books = books
+        self.sources = sources
+        self.groups = groups
+    }
+
     enum CodingKeys: String, CodingKey { case restored }
     enum RestoredKeys: String, CodingKey { case books, sources, groups }
 

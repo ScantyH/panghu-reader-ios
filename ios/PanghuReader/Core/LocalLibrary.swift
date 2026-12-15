@@ -387,9 +387,9 @@ final class LocalLibrary: ObservableObject {
                 if let data = try? JSONEncoder().encode(book.chapters) {
                     try? data.write(to: target, options: .atomic)
                 }
-            } else {
-                try? FileManager.default.removeItem(at: target)
             }
+            // 空正文不删已有章节文件：没有任何合法「清空正文」操作，
+            // 删分支只会误伤（空正文老备份恢复曾清掉本机正文）。
         }
         let catalog = LibraryFileV2(version: 2, books: books.map { stripped($0) })
         guard let data = try? JSONEncoder().encode(catalog) else { return false }
@@ -782,9 +782,12 @@ final class LocalLibrary: ObservableObject {
         }
         groups = newGroups
         UserDefaults.standard.set(groups, forKey: groupsKey)
-        // 恢复的书带完整正文：全部记脏，随本次写盘落到章节文件；
+        // 只把带正文的书记脏落盘；备份里正文为空的书（老备份缺陷）
+        // 不记脏，保留本机已有章节文件，恢复不清空正文。
         // 不在新书库里的旧章节文件清掉，避免占空间。
-        dirtyContentBookIDs = Set(newBooks.map(\.id))
+        dirtyContentBookIDs = Set(newBooks.filter { book in
+            book.chapters.contains { !$0.content.isEmpty }
+        }.map(\.id))
         if let urls = try? FileManager.default.contentsOfDirectory(
             at: chaptersFolder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         ) {

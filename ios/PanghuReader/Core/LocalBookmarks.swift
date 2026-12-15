@@ -68,6 +68,22 @@ final class LocalBookmarksStore: ObservableObject {
         save()
     }
 
+    /// 换源：书签 bookID 从旧 bookUrl 改键到新 bookUrl，不成孤儿。
+    func rekey(from oldBookID: String, to newBookID: String) {
+        guard oldBookID != newBookID else { return }
+        var changed = false
+        bookmarks = bookmarks.map { mark in
+            guard mark.bookID == oldBookID else { return mark }
+            changed = true
+            return LocalBookmark(
+                id: mark.id, bookID: newBookID,
+                chapterIndex: mark.chapterIndex, chapterTitle: mark.chapterTitle,
+                paragraph: mark.paragraph, excerpt: mark.excerpt,
+                createdAt: mark.createdAt)
+        }
+        if changed { save() }
+    }
+
     func replaceAll(_ list: [LocalBookmark]) {
         bookmarks = list
         save()

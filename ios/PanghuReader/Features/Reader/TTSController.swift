@@ -340,6 +340,7 @@ final class TTSController: NSObject, ObservableObject {
             let config = TTSServiceStore.loadHttp()
             let engine = HTTPAudioTTSEngine()
             engine.rate = rate
+            engine.appliesPlaybackRate = true
             engine.voice = config.voice
             engine.dialogueVoice = config.dialogueVoice
             engine.dialogueDistinction = dialogueDistinction
@@ -364,6 +365,7 @@ final class TTSController: NSObject, ObservableObject {
             let config = TTSServiceStore.loadMiMo()
             let engine = HTTPAudioTTSEngine()
             engine.rate = rate
+            engine.appliesPlaybackRate = true
             engine.voice = config.voice
             engine.dialogueVoice = config.dialogueVoice.isEmpty ? config.voice : config.dialogueVoice
             engine.dialogueDistinction = dialogueDistinction

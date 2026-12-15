@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct BackupView: View {
     @EnvironmentObject private var session: Session
@@ -8,6 +9,10 @@ struct BackupView: View {
     @State private var busy = false
     @State private var message: String?
     @State private var exportFile: URL?
+    @State private var confirmingRestore = false
+    @State private var importingFile = false
+    @State private var pendingImportData: Data?
+    @State private var confirmingFileRestore = false
 
     private var isValid: Bool {
         !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && URL(string: url) != nil
@@ -35,7 +40,7 @@ struct BackupView: View {
                 .disabled(!isValid || busy)
 
                 Button {
-                    Task { await restore() }
+                    confirmingRestore = true
                 } label: {
                     Label("从 WebDAV 恢复", systemImage: "arrow.down.doc")
                 }
@@ -60,10 +65,17 @@ struct BackupView: View {
                     Label("导出备份文件", systemImage: "doc.badge.arrow.up")
                 }
                 .disabled(busy)
+
+                Button {
+                    importingFile = true
+                } label: {
+                    Label("从备份文件恢复", systemImage: "doc.badge.arrow.down")
+                }
+                .disabled(busy)
             } header: {
                 Text("本地导出")
             } footer: {
-                Text("不经过 WebDAV，直接生成一份 reader-panghu 备份 JSON，可保存到「文件」或分享到其它地方。")
+                Text("不经过 WebDAV，直接生成一份 reader-panghu 备份 JSON，可保存到「文件」；恢复时选回这份文件即可写回书籍、分组、书源与阅读设置。")
             }
 
             Section("地址示例") {
@@ -71,6 +83,38 @@ struct BackupView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+            }
+        }
+        .confirmationDialog("从 WebDAV 恢复？", isPresented: $confirmingRestore, titleVisibility: .visible) {
+            Button("恢复并覆盖", role: .destructive) { Task { await restore() } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("备份里的书籍、分组、书源与阅读设置会写回当前账号。")
+        }
+        .confirmationDialog("从备份文件恢复？", isPresented: $confirmingFileRestore, titleVisibility: .visible) {
+            Button("恢复并覆盖", role: .destructive) {
+                if let data = pendingImportData {
+                    pendingImportData = nil
+                    Task { await restoreFromFile(data) }
+                }
+            }
+            Button("取消", role: .cancel) { pendingImportData = nil }
+        } message: {
+            Text("备份里的书籍、分组、书源与阅读设置会写回当前账号。")
+        }
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .success(let fileURL):
+                let scoped = fileURL.startAccessingSecurityScopedResource()
+                defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
+                do {
+                    pendingImportData = try Data(contentsOf: fileURL)
+                    confirmingFileRestore = true
+                } catch {
+                    message = "读取备份文件失败：\(error.localizedDescription)"
+                }
+            case .failure(let error):
+                message = "选择备份文件失败：\(error.localizedDescription)"
             }
         }
         .navigationTitle("备份与恢复")
@@ -142,6 +186,18 @@ struct BackupView: View {
         busy = true
         do {
             let result = try await client.webdavRestore(url: url, username: username, password: password)
+            message = "恢复完成：书籍 \(result.books) 本、书源 \(result.sources) 个、分组 \(result.groups) 个"
+        } catch {
+            message = error.localizedDescription
+        }
+        busy = false
+    }
+
+    private func restoreFromFile(_ data: Data) async {
+        guard let client = session.client else { return }
+        busy = true
+        do {
+            let result = try await client.restoreBackupFile(data: data)
             message = "恢复完成：书籍 \(result.books) 本、书源 \(result.sources) 个、分组 \(result.groups) 个"
         } catch {
             message = error.localizedDescription

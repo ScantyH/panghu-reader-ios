@@ -19,6 +19,8 @@ struct BookDetailView: View {
     @State private var coverFrame: CGRect?
     @State private var zoomImage: UIImage?
     @State private var exportFile: ExportFile?
+    @State private var directoryChapters: [Chapter] = []
+    @State private var directoryExpanded = false
 
     init(book: Book) {
         self.book = book
@@ -156,19 +158,95 @@ struct BookDetailView: View {
         }
     }
 
-    /// detailDirectory 区域：后端详情页原生没有目录列表（目录在
-    /// 阅读器/本地详情页），fallback 为空——无自定义文档时页面
-    /// 逐字不变；用户写了 detailDirectory 文档（可用数据提供器
-    /// 拉章节）则在此处渲染。detailChapter/directoryVolume 是
-    /// 行级区域，本页无目录行可包裹，未消费（见汇报）。
+    /// detailDirectory 区域：原生目录列表（进页拉目录，预览前 30 行、
+    /// 可展开全部；LazyVStack 承千章）。行级区域 detailChapter 包
+    /// 章节行、directoryVolume 包分卷行，插槽与编辑器声明一致
+    ///（row/title/download），自定义文档真实生效。
     private var detailDirectoryHost: some View {
         LayoutAreaHost(
             area: .detailDirectory,
-            slots: [LayoutSlot.empty("list")],
+            slots: [LayoutSlot("list") { directoryList }],
             context: detailLayoutContext
         ) {
-            EmptyView()
+            directoryList
         }
+    }
+
+    @ViewBuilder
+    private var directoryList: some View {
+        if !directoryChapters.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("目录").font(.headline)
+                    Text("共 \(directoryChapters.count) 章")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if directoryChapters.count > 30 {
+                        Button(directoryExpanded ? "收起" : "展开全部") {
+                            directoryExpanded.toggle()
+                        }
+                        .font(.caption)
+                    }
+                }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(directoryExpanded ? directoryChapters
+                            : Array(directoryChapters.prefix(30))) { chapter in
+                        directoryRow(chapter)
+                        Divider()
+                    }
+                }
+            }
+            .padding(16)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private func directoryRow(_ chapter: Chapter) -> some View {
+        if chapter.isVolume {
+            LayoutAreaHost(
+                area: .directoryVolume,
+                slots: [
+                    LayoutSlot("row") { directoryVolumeRow(chapter) },
+                    LayoutSlot("title") { Text(chapter.title) },
+                ],
+                context: detailLayoutContext
+            ) { directoryVolumeRow(chapter) }
+        } else {
+            LayoutAreaHost(
+                area: .detailChapter,
+                slots: [
+                    LayoutSlot("row") { directoryChapterRow(chapter) },
+                    LayoutSlot("title") { Text(chapter.title) },
+                    LayoutSlot.empty("download"),
+                ],
+                context: detailLayoutContext
+            ) { directoryChapterRow(chapter) }
+        }
+    }
+
+    private func directoryVolumeRow(_ chapter: Chapter) -> some View {
+        Text(chapter.title)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .padding(.vertical, 8)
+    }
+
+    private func directoryChapterRow(_ chapter: Chapter) -> some View {
+        HStack(spacing: 8) {
+            Text(chapter.title)
+                .font(.subheadline)
+                .lineLimit(1)
+            if chapter.index == detail.durChapterIndex {
+                Text("读到这里")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
     }
 
     private func exportBook(_ format: String) async {
@@ -480,6 +558,11 @@ struct BookDetailView: View {
                     detail.totalChapterNum = total.intValue
                 }
             }
+        }
+        // 目录区数据（detailChapter/directoryVolume 真宿主）：
+        // 拉不到就保持空、目录区不显示，不报错打扰详情页。
+        if directoryChapters.isEmpty {
+            directoryChapters = (try? await client.chapters(book: detail)) ?? []
         }
     }
 

@@ -61,11 +61,10 @@ struct DragStepperRow: View {
 }
 
 struct NetworkCacheCard: View {
-    @AppStorage("reader.preloadCount") private var preloadCount = 5
-    /// 1.9.114：预载触发阈值——读到本章该比例时触发预载管线补位，
-    /// 默认 75%，50% / 75% / 90% 三档；与 ReaderView 同一设置项
-    ///（reader.preloadThreshold）。
-    @AppStorage("reader.preloadThreshold") private var preloadThreshold = 0.75
+    @AppStorage("reader.preloadCount") private var preloadCount = ReaderSettingsDefaults.preloadCount
+    /// 预载触发阈值：默认 75%，50% / 75% 两档（执行侧封顶 75%），
+    /// 与阅读设置页同一设置项（reader.preloadThreshold）。
+    @AppStorage("reader.preloadThreshold") private var preloadThreshold = ReaderSettingsDefaults.preloadThreshold
     /// 1.9.133（第 6 条）：搜索并发默认 4（原来 6）；离散值表
     /// [1,2,4,8,12,18,24,30]，存的仍是 search.concurrency 的 Int 值本身，
     /// 不改 key、不改 SearchView 消费侧。
@@ -80,10 +79,10 @@ struct NetworkCacheCard: View {
                 .font(.headline)
 
             DragStepperRow(title: "预加载章节", value: preloadCount) { steps in
-                preloadCount = min(50, max(0, preloadCount + steps))
+                preloadCount = min(ReaderSettingsDefaults.preloadCountCap, max(0, preloadCount + steps))
             }
 
-            Text(preloadCount == 0 ? "已关闭自动预加载" : "阅读时会向后预加载 \(preloadCount) 章，并预加载上一章")
+            Text(preloadCount == 0 ? "已关闭自动预加载" : "阅读时会向后预加载 \(preloadCount) 章整包，并常驻上一章；手动「缓存后 20 章」不受此上限")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
@@ -92,7 +91,6 @@ struct NetworkCacheCard: View {
             Picker("读到本章多少时开始预载", selection: $preloadThreshold) {
                 Text("50%").tag(0.5)
                 Text("75%").tag(0.75)
-                Text("90%").tag(0.9)
             }
             .pickerStyle(.segmented)
             .disabled(preloadCount == 0)
@@ -108,11 +106,21 @@ struct NetworkCacheCard: View {
         }
         .padding(16)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .onAppear { normalizeConcurrency() }
+        .onAppear { normalizeConcurrency(); normalizePreload() }
     }
 
     /// 旧值向下吸附：取表内不大于旧值的最大值（6→4）；读到非表内值
     /// 时规范化并写回；表内值不动。
+    /// 存量超封顶值回写到实际执行值，文案与行为一致。
+    private func normalizePreload() {
+        if preloadCount > ReaderSettingsDefaults.preloadCountCap {
+            preloadCount = ReaderSettingsDefaults.preloadCountCap
+        }
+        if preloadThreshold > ReaderSettingsDefaults.preloadThresholdCap {
+            preloadThreshold = ReaderSettingsDefaults.preloadThresholdCap
+        }
+    }
+
     private func normalizeConcurrency() {
         let normalized = Self.normalizedConcurrency(searchConcurrency)
         if normalized != searchConcurrency { searchConcurrency = normalized }

@@ -19,7 +19,12 @@ class AudioQueueTTSEngine: NSObject, TTSEngine {
     var onFinished: (@MainActor () -> Void)?
     var onError: (@MainActor (Error, Int) -> Void)?
 
-    var rate: Double = 0.5
+    var rate: Double = 0.5 {
+        didSet { applyPlaybackRateToCurrentPlayer() }
+    }
+    /// 服务端不吃语速的引擎（HTTP/MiMo）靠播放变速生效；
+    /// Edge/自定义/导入源已在合成侧变速，保持 false 防双重变速。
+    var appliesPlaybackRate = false
     var dialogueDistinction = true
     /// 预合成开关（旧「预载下一段」key，语义扩为预合成后续 N 段）。
     var prefetchNext = true
@@ -213,6 +218,7 @@ class AudioQueueTTSEngine: NSObject, TTSEngine {
             let player = try AVAudioPlayer(data: prepared.datas[currentDataIndex])
             player.delegate = self
             self.player = player
+            applyPlaybackRateToCurrentPlayer()
             if currentDataIndex == 0 {
                 onParagraphStarted?(paragraphIndex)
             }
@@ -222,6 +228,14 @@ class AudioQueueTTSEngine: NSObject, TTSEngine {
         } catch {
             onError?(error, paragraphIndex)
         }
+    }
+
+    /// 播放变速：rate 0.5 为正常，倍率换算与导入源一致并钳制。
+    /// 片段对齐靠 player.currentTime（音频时间轴），变速不影响判定。
+    private func applyPlaybackRateToCurrentPlayer() {
+        guard appliesPlaybackRate, let player else { return }
+        player.enableRate = true
+        player.rate = Float(min(1.6, max(0.6, rate / 0.5)))
     }
 
     /// 片段对齐：顺序播放时当前 data 即当前片段；拼接播放时按起始秒数对照播放进度。

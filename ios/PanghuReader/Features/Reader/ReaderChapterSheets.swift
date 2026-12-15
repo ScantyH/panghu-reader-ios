@@ -350,13 +350,20 @@ struct ChapterListView: View {
         case .volume(let volume, let count, let collapsed, let containsCurrent):
             LayoutAreaHost(
                 area: .readerVolume,
-                slots: [LayoutSlot("volume") { volumeRow(volume, count: count, collapsed: collapsed, containsCurrent: containsCurrent) }],
+                slots: [
+                    LayoutSlot("row") { volumeRow(volume, count: count, collapsed: collapsed, containsCurrent: containsCurrent) },
+                    LayoutSlot("title") { Text(volume.title) },
+                ],
                 nightOverride: palette.isDark
             ) { volumeRow(volume, count: count, collapsed: collapsed, containsCurrent: containsCurrent) }
         case .chapter(let chapter):
             LayoutAreaHost(
                 area: .readerChapter,
-                slots: [LayoutSlot("chapter") { chapterRow(chapter) }],
+                slots: [
+                    LayoutSlot("row") { chapterRow(chapter) },
+                    LayoutSlot("title") { Text(chapter.title) },
+                    LayoutSlot.empty("download"),
+                ],
                 nightOverride: palette.isDark
             ) { chapterRow(chapter) }
         }

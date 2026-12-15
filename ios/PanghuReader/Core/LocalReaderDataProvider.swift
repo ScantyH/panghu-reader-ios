@@ -1490,16 +1490,76 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         guard let target = switchResults[candidate.id] else {
             throw LocalReaderProviderError.missingSource
         }
-        ReaderCache.clearAllCommentCaches(bookUrl: book.bookUrl, identity: commentCacheIdentity)
+        // 先捕获旧进度（书架记录 / UserDefaults / 本地快照取最靠后者，
+        // 防抖未落盘靠快照兜），换源不丢进度。
+        let oldBookUrl = book.bookUrl
+        let oldShelf = shelf.book(byUrl: oldBookUrl)
+        let defaults = UserDefaults.standard
+        var progressIndex = max(book.durChapterIndex, oldShelf?.progressIndex ?? 0)
+        var progressTitle = book.durChapterTitle.isEmpty
+            ? (oldShelf?.progressTitle ?? "") : book.durChapterTitle
+        var progressParagraph = max(book.durChapterPos, oldShelf?.progressParagraph ?? 0)
+        if let snapshot = ReaderCache.loadLocalProgress(bookUrl: oldBookUrl),
+           snapshot.index > progressIndex {
+            progressIndex = snapshot.index
+            progressTitle = snapshot.chapterTitle
+            progressParagraph = snapshot.position
+        }
+        let oldPosition = defaults.object(forKey: "offline.reader.position.\(oldBookUrl)") as? Int ?? 0
+
+        // 先验证新源目录，失败回滚、书架不动，不留半成品/重复书。
+        let previousLocalBook = localBook
+        let previousBook = book
+        localBook = target
+        book = Self.makeBook(for: target)
+        let toc: [Chapter]
+        do {
+            toc = try await chapters()
+        } catch {
+            localBook = previousLocalBook
+            book = previousBook
+            cachedChapters = []
+            throw error
+        }
+        // 新源章序/分卷行不同：先按同名章对齐，找不到再钳制旧 index。
+        var newIndex = min(progressIndex, max(0, toc.count - 1))
+        if !progressTitle.isEmpty {
+            let wanted = ChapterRecognizer.normalize(progressTitle)
+            if let match = toc.first(where: {
+                !$0.isVolume && ChapterRecognizer.normalize($0.title) == wanted
+            }) {
+                newIndex = match.index
+            }
+        }
+        if toc.indices.contains(newIndex) {
+            progressTitle = toc[newIndex].title
+        }
+
+        ReaderCache.clearAllCommentCaches(bookUrl: oldBookUrl, identity: commentCacheIdentity)
         // 换源重置全部 lane：旧源各组 runtime 释放，新源也不继承
         // 池中可能残留的旧 JS 状态，按需重新建。
-        store.resetRuntime(localBook.sourceID)
-        if target.sourceID != localBook.sourceID {
+        store.resetRuntime(previousLocalBook.sourceID)
+        if target.sourceID != previousLocalBook.sourceID {
             store.resetRuntime(target.sourceID)
         }
-        localBook = target
-        let saved = shelf.add(target)
-        cachedChapters = []
+        // 书架替换（删旧留一本、继承分组）、进度键/书签/笔记/时长改键。
+        let saved = shelf.replace(
+            oldBookUrl: oldBookUrl, with: target,
+            progressIndex: newIndex, progressTitle: progressTitle,
+            progressParagraph: progressParagraph, chapterCount: toc.count)
+        defaults.set(newIndex, forKey: "offline.progress.\(target.bookUrl)")
+        defaults.set(oldPosition, forKey: "offline.reader.position.\(target.bookUrl)")
+        for prefix in ["offline.chapterNotes.", "offline.readingSeconds."] {
+            if let value = defaults.object(forKey: prefix + oldBookUrl) {
+                defaults.set(value, forKey: prefix + target.bookUrl)
+                defaults.removeObject(forKey: prefix + oldBookUrl)
+            }
+        }
+        bookmarkStore.rekey(from: oldBookUrl, to: target.bookUrl)
+        ReaderCache.saveLocalProgress(
+            bookUrl: target.bookUrl, index: newIndex, position: oldPosition,
+            chapterTitle: progressTitle,
+            updatedAt: Int(Date().timeIntervalSince1970 * 1000))
         markersByChapter = [:]
         cardsByChapter = [:]
         textByChapter = [:]

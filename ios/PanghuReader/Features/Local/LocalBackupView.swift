@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 本地备份（1.9.115，第 2 条借鉴：备份完整度对齐模板“一键完整备份”）。
 /// v1 已有：本地书、分组、封面、书源文件、书签、替换规则、RSS、书源网络书。
@@ -317,6 +318,10 @@ struct LocalBackupView: View {
     @State private var busy = false
     @State private var message: String?
     @State private var confirmingRestore = false
+    @State private var exportFile: URL?
+    @State private var importingFile = false
+    @State private var pendingImportData: Data?
+    @State private var confirmingFileRestore = false
 
     var body: some View {
         Form {
@@ -352,6 +357,26 @@ struct LocalBackupView: View {
             } footer: {
                 Text("备份包含本地书（正文、进度、封面）、书源网络书书架、分组、书源文件、书源模块、书签、替换规则、RSS、我的主题、听书配置与朗读源、阅读设置与搜索历史；恢复会覆盖当前本地数据。")
             }
+
+            Section {
+                Button {
+                    Task { await exportToFile() }
+                } label: {
+                    Label("导出备份文件", systemImage: "doc.badge.arrow.up")
+                }
+                .disabled(busy)
+
+                Button {
+                    importingFile = true
+                } label: {
+                    Label("从备份文件恢复", systemImage: "doc.badge.arrow.down")
+                }
+                .disabled(busy)
+            } header: {
+                Text("备份文件")
+            } footer: {
+                Text("导出的文件与 WebDAV 备份同一种格式，可保存到「文件」后在任意设备从文件恢复。")
+            }
         }
         .navigationTitle("本地备份")
         .navigationBarTitleDisplayMode(.inline)
@@ -363,6 +388,57 @@ struct LocalBackupView: View {
         } message: {
             Text("恢复后当前本地书、分组、书源、书签、主题、听书与阅读设置会被覆盖。")
         }
+        .confirmationDialog("从备份文件恢复？", isPresented: $confirmingFileRestore, titleVisibility: .visible) {
+            Button("恢复并覆盖本地数据", role: .destructive) {
+                if let data = pendingImportData {
+                    pendingImportData = nil
+                    Task { await restoreFromData(data) }
+                }
+            }
+            Button("取消", role: .cancel) { pendingImportData = nil }
+        } message: {
+            Text("恢复后当前本地书、分组、书源、书签、主题、听书与阅读设置会被覆盖。")
+        }
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .success(let fileURL):
+                let scoped = fileURL.startAccessingSecurityScopedResource()
+                defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
+                do {
+                    pendingImportData = try Data(contentsOf: fileURL)
+                    confirmingFileRestore = true
+                } catch {
+                    message = "读取备份文件失败：\(error.localizedDescription)"
+                }
+            case .failure(let error):
+                message = "选择备份文件失败：\(error.localizedDescription)"
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { exportFile != nil },
+            set: { if !$0 { exportFile = nil } }
+        )) {
+            VStack(spacing: 16) {
+                Image(systemName: "doc.badge.arrow.up")
+                    .font(.system(size: 40, weight: .light))
+                    .foregroundStyle(.secondary)
+                Text("备份文件已生成").font(.headline)
+                if let exportFile {
+                    Text(exportFile.lastPathComponent)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ShareLink(item: exportFile) {
+                        Label("分享 / 保存到文件", systemImage: "square.and.arrow.up")
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.primary)
+                }
+            }
+            .padding(28)
+            .presentationDetents([.medium])
+        }
         .alert("提示", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -373,33 +449,42 @@ struct LocalBackupView: View {
         }
     }
 
+    /// 组装备份包。本地书必须带正文：内存书目是剥离正文的目录，
+    /// 逐本 fullBook 补回章节正文；补不回的（章节文件丢失/损坏）
+    /// 点名返回，不假报完整。
+    private func makePayload() -> (payload: LocalBackupPayload, missingContent: [String]) {
+        let fullBooks = library.books.map { library.fullBook($0) }
+        let missing = fullBooks.filter {
+            !$0.chapters.isEmpty && $0.chapters.allSatisfy { $0.content.isEmpty }
+        }.map(\.name)
+        let payload = LocalBackupPayload(
+            createdAt: Date().timeIntervalSince1970,
+            books: fullBooks,
+            groups: library.groups,
+            covers: library.backupCovers(),
+            sources: sources.backup(),
+            bookmarks: bookmarks.bookmarks,
+            replaceRules: replaceRules.rules,
+            rssFeeds: rss.feedURLs,
+            sourceBooks: sourceShelf.books,
+            customThemes: customThemes.themes,
+            tts: LocalBackupExtras.snapshotTTS(),
+            settings: LocalBackupExtras.snapshotSettings(),
+            searchHistory: LocalBackupExtras.snapshotSearchHistory(),
+            themeOverlays: ReaderThemeOverlayStore.shared.overlays,
+            sourceModules: SourceModuleStore.shared.modules,
+            ttsSources: TTSSourceStore.shared.sources,
+            ttsSelectedSourceID: TTSSourceStore.shared.selectedID,
+            layoutDocuments: LayoutContainerStore.shared.exportData()
+        )
+        return (payload, missing)
+    }
+
     private func backup() async {
         busy = true
         defer { busy = false }
         do {
-            let payload = LocalBackupPayload(
-                createdAt: Date().timeIntervalSince1970,
-                books: library.books,
-                groups: library.groups,
-                covers: library.backupCovers(),
-                sources: sources.backup(),
-                bookmarks: bookmarks.bookmarks,
-                replaceRules: replaceRules.rules,
-                rssFeeds: rss.feedURLs,
-                sourceBooks: sourceShelf.books,
-                customThemes: customThemes.themes.isEmpty ? nil : customThemes.themes,
-                tts: LocalBackupExtras.snapshotTTS(),
-                settings: LocalBackupExtras.snapshotSettings(),
-                searchHistory: LocalBackupExtras.snapshotSearchHistory(),
-                themeOverlays: ReaderThemeOverlayStore.shared.overlays.isEmpty
-                    ? nil : ReaderThemeOverlayStore.shared.overlays,
-                sourceModules: SourceModuleStore.shared.modules.isEmpty
-                    ? nil : SourceModuleStore.shared.modules,
-                ttsSources: TTSSourceStore.shared.sources.isEmpty
-                    ? nil : TTSSourceStore.shared.sources,
-                ttsSelectedSourceID: TTSSourceStore.shared.selectedID,
-                layoutDocuments: LayoutContainerStore.shared.exportData()
-            )
+            let (payload, missing) = makePayload()
             let data = try JSONEncoder().encode(payload)
             try await LocalWebDAVClient.upload(
                 data,
@@ -407,10 +492,36 @@ struct LocalBackupView: View {
                 username: username,
                 password: password
             )
-            message = "已备份 \(library.books.count + sourceShelf.books.count) 本书、\(sources.files.count) 个书源文件，共 \(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))"
+            message = backupSummary(bytes: data.count, missing: missing)
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func exportToFile() async {
+        busy = true
+        defer { busy = false }
+        do {
+            let (payload, missing) = makePayload()
+            let data = try JSONEncoder().encode(payload)
+            let name = "胖虎阅读本地备份-\(SharedDateFormatters.exportTimestamp()).json"
+            let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try data.write(to: fileURL, options: .atomic)
+            exportFile = fileURL
+            if !missing.isEmpty {
+                message = "注意：\(missing.joined(separator: "、")) 的章节正文文件缺失，备份里没有正文。"
+            }
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func backupSummary(bytes: Int, missing: [String]) -> String {
+        var text = "已备份 \(library.books.count + sourceShelf.books.count) 本书、\(sources.files.count) 个书源文件，共 \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))"
+        if !missing.isEmpty {
+            text += "。注意：\(missing.joined(separator: "、")) 的章节正文文件缺失，备份里没有正文"
+        }
+        return text
     }
 
     private func restore() async {
@@ -422,48 +533,98 @@ struct LocalBackupView: View {
                 username: username,
                 password: password
             )
-            let payload = try JSONDecoder().decode(LocalBackupPayload.self, from: data)
-            library.restore(books: payload.books, groups: payload.groups, covers: payload.covers)
-            sources.restore(payload.sources)
-            bookmarks.replaceAll(payload.bookmarks)
-            replaceRules.replaceAll(payload.replaceRules ?? [])
-            rss.replaceFeedURLs(payload.rssFeeds ?? [])
-            sourceShelf.restore(payload.sourceBooks ?? [])
-            if let themes = payload.customThemes { customThemes.restore(themes: themes) }
-            if let tts = payload.tts { LocalBackupExtras.restoreTTS(tts) }
-            if let settings = payload.settings { LocalBackupExtras.restoreSettings(settings) }
-            if let history = payload.searchHistory { LocalBackupExtras.restoreSearchHistory(history) }
-            if let overlays = payload.themeOverlays {
-                ReaderThemeOverlayStore.shared.restore(overlays: overlays)
-            }
-            if let modules = payload.sourceModules {
-                SourceModuleStore.shared.replaceAll(modules)
-            }
-            if let ttsSources = payload.ttsSources {
-                TTSSourceStore.shared.restore(
-                    sources: ttsSources, selectedID: payload.ttsSelectedSourceID)
-            }
-            if let layout = payload.layoutDocuments {
-                // 布局文档损坏不拖垮整份恢复：失败保留现有布局。
-                _ = try? LayoutContainerStore.shared.restore(data: layout)
-            }
-            // 正用着的自定义主题若不在恢复后的表里，切回默认主题，别留一个指不到的 custom:<id>。
-            // 放设置恢复之后：备份里的 reader.theme 若也指向缺失主题，这里一并兜底。
-            if payload.customThemes != nil || payload.settings != nil {
-                let themeRaw = UserDefaults.standard.string(forKey: "reader.theme") ?? ""
-                if let id = CustomReaderThemeStore.id(from: themeRaw), customThemes.theme(id: id) == nil {
-                    UserDefaults.standard.set(ReaderTheme.lilac.rawValue, forKey: "reader.theme")
-                }
-            }
-            OfflineSourceStore.shared.reload()
-            var restored = "已恢复 \(payload.books.count + (payload.sourceBooks?.count ?? 0)) 本书、\(payload.sources.count) 个书源文件"
-            if let themes = payload.customThemes { restored += "、\(themes.count) 个自定义主题" }
-            if payload.tts != nil || payload.settings != nil { restored += "、听书与阅读设置" }
-            if let modules = payload.sourceModules { restored += "、\(modules.count) 个书源模块" }
-            if let ttsSources = payload.ttsSources { restored += "、\(ttsSources.count) 个朗读源" }
-            message = restored
+            message = try applyRestore(data: data)
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func restoreFromData(_ data: Data) async {
+        busy = true
+        defer { busy = false }
+        do {
+            message = try applyRestore(data: data)
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    /// 应用一份备份数据（WebDAV 与文件共用）。缺字段 = 不动现有数据，
+    /// 显式空数组 = 清空；高版本备份明确拒绝，不静默部分恢复。
+    private func applyRestore(data: Data) throws -> String {
+        let payload: LocalBackupPayload
+        do {
+            payload = try JSONDecoder().decode(LocalBackupPayload.self, from: data)
+        } catch let error as DecodingError {
+            throw LocalLibraryError.message("这不是可恢复的本地备份文件（\(Self.describe(error))），现有数据未改动。")
+        }
+        guard payload.version <= 3 else {
+            throw LocalLibraryError.message("备份版本 \(payload.version) 高于本机支持的 3，请先升级 App 再恢复。现有数据未改动。")
+        }
+        let keptContent = payload.books.filter {
+            !$0.chapters.isEmpty && $0.chapters.allSatisfy { $0.content.isEmpty }
+        }.count
+        library.restore(books: payload.books, groups: payload.groups, covers: payload.covers)
+        sources.restore(payload.sources)
+        bookmarks.replaceAll(payload.bookmarks)
+        if let rules = payload.replaceRules { replaceRules.replaceAll(rules) }
+        if let feeds = payload.rssFeeds { rss.replaceFeedURLs(feeds) }
+        if let books = payload.sourceBooks { sourceShelf.restore(books) }
+        if let themes = payload.customThemes { customThemes.restore(themes: themes) }
+        if let tts = payload.tts { LocalBackupExtras.restoreTTS(tts) }
+        if let settings = payload.settings { LocalBackupExtras.restoreSettings(settings) }
+        if let history = payload.searchHistory { LocalBackupExtras.restoreSearchHistory(history) }
+        if let overlays = payload.themeOverlays {
+            ReaderThemeOverlayStore.shared.restore(overlays: overlays)
+        }
+        if let modules = payload.sourceModules {
+            SourceModuleStore.shared.replaceAll(modules)
+        }
+        if let ttsSources = payload.ttsSources {
+            TTSSourceStore.shared.restore(
+                sources: ttsSources, selectedID: payload.ttsSelectedSourceID)
+        }
+        if let layout = payload.layoutDocuments {
+            // 布局文档损坏不拖垮整份恢复：失败保留现有布局。
+            _ = try? LayoutContainerStore.shared.restore(data: layout)
+        }
+        // 正用着的自定义主题若不在恢复后的表里，切回默认主题，别留一个指不到的 custom:<id>。
+        // 放设置恢复之后：备份里的 reader.theme 若也指向缺失主题，这里一并兜底。
+        if payload.customThemes != nil || payload.settings != nil {
+            let themeRaw = UserDefaults.standard.string(forKey: "reader.theme") ?? ""
+            if let id = CustomReaderThemeStore.id(from: themeRaw), customThemes.theme(id: id) == nil {
+                UserDefaults.standard.set(ReaderTheme.lilac.rawValue, forKey: "reader.theme")
+            }
+        }
+        OfflineSourceStore.shared.reload()
+        var restored = "已恢复 \(payload.books.count + (payload.sourceBooks?.count ?? 0)) 本书、\(payload.sources.count) 个书源文件"
+        if let themes = payload.customThemes { restored += "、\(themes.count) 个自定义主题" }
+        if payload.tts != nil || payload.settings != nil { restored += "、听书与阅读设置" }
+        if let modules = payload.sourceModules { restored += "、\(modules.count) 个书源模块" }
+        if let ttsSources = payload.ttsSources { restored += "、\(ttsSources.count) 个朗读源" }
+        if keptContent > 0 {
+            restored += "。其中 \(keptContent) 本备份无正文，已保留本机已有正文"
+        }
+        return restored
+    }
+
+    private static func describe(_ error: DecodingError) -> String {
+        switch error {
+        case .keyNotFound(let key, let context):
+            return "缺少字段 \(path(context.codingPath + [key]))"
+        case .typeMismatch(_, let context), .valueNotFound(_, let context):
+            return "字段 \(path(context.codingPath)) 类型不对"
+        case .dataCorrupted(let context):
+            return context.codingPath.isEmpty ? "不是有效的 JSON" : "字段 \(path(context.codingPath)) 损坏"
+        @unknown default:
+            return "格式不对"
+        }
+    }
+
+    private static func path(_ keys: [CodingKey]) -> String {
+        keys.map { key in
+            if let index = key.intValue { return "[\(index)]" }
+            return key.stringValue
+        }.joined(separator: ".")
     }
 }

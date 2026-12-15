@@ -6685,6 +6685,9 @@ struct ReaderView: View {
 
     func switchTo(_ candidate: SwitchCandidate) async {
         guard let provider else { return }
+        // 换源前先把当前进度强制落盘（本地快照同步写），
+        // 防抖未落盘的最新进度不丢，provider 迁移时能读到。
+        saveProgress(force: true)
         sourceLoading = true
         cancelPreloadPipeline()
         commentBundlesByChapter = [:]
