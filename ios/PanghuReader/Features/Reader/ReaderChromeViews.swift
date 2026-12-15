@@ -772,7 +772,7 @@ struct ReaderBottomBar: View {
                 region: .menu, part: "row",
                 extra: ["dark": palette.isDark ? "1" : "0"],
                 baseFontSize: 13, dark: palette.isDark)
-            HStack {
+            return HStack {
                 ForEach(Array(visibleBottomMenuItems.enumerated()), id: \.offset) { i, item in
                     if i > 0 { Spacer() }
                     bottomMenuButton(for: item)

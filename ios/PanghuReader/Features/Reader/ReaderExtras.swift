@@ -2109,7 +2109,7 @@ enum ReaderCardBitmapRenderer {
         cssPageMode: String? = nil
     ) -> Top3Spec {
         let resolved = resolvedPalette(theme: theme, palette: palette)
-        let style = makeStyle(fill: fill, palette: resolved, template: template)
+        let baseStyle = makeStyle(fill: fill, palette: resolved, template: template)
         // CSS 解析与 Top3CommentsArtCard 同口径，主线程定格结果，
         // 后台绘制不再求值 CSS。
         let context = ReaderCSSContext(
@@ -2136,7 +2136,7 @@ enum ReaderCardBitmapRenderer {
                                     headerFontValue.lineHeight,
                                     countFontValue.lineHeight,
                                     moreFontValue.lineHeight)
-        var style = style
+        var style = baseStyle
         let bodyValues = values("body", base: 16)
         let overallValues = ReaderCSSRegionValues(style: overall, baseFontSize: 16)
         if let radius = bodyValues.hasShape ? bodyValues.cornerRadius
@@ -2519,11 +2519,11 @@ enum ReaderCardBitmapRenderer {
                     textColor: spec.labelColor ?? style.accent,
                     background: spec.labelBackground
                         ?? style.accent.withAlphaComponent(0.16),
-                    cornerRadius: spec.labelRadius,
                     rect: CGRect(
                         x: x, y: (spec.height - labelHeight) / 2,
                         width: labelWidth, height: labelHeight),
-                    textInset: 7)
+                    textInset: 7,
+                    cornerRadius: spec.labelRadius)
                 x += labelWidth + 8
             }
         }
