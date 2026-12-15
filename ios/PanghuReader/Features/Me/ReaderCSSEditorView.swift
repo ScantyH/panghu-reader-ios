@@ -31,6 +31,34 @@ struct ReaderCSSEditorView: View {
     private var sheet: ReaderCSSSheet {
         ReaderCSSSheet.parse(draft, region: region)
     }
+    /// 未接线子选择器警告：选择器末段类名不在本区注册表、
+    /// 也不是整体别名（card/main/body/本区名）时提示，
+    /// 写了不生效不再静默。
+    private var unwiredWarnings: [String] {
+        let known = Set(region.partNames)
+            .union(["card", "main", "body", region.rawValue])
+        var found: [String] = []
+        for rule in sheet.rules {
+            for selector in rule.selectors {
+                let last = selector
+                    .split(whereSeparator: { $0 == " " || $0 == ">" })
+                    .last.map(String.init) ?? selector
+                var rest = Substring(last)
+                while let dot = rest.firstIndex(of: ".") {
+                    let name = rest[rest.index(after: dot)...]
+                        .prefix(while: {
+                            $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_"
+                        })
+                    if !name.isEmpty, !known.contains(String(name)),
+                       !found.contains(String(name)) {
+                        found.append(String(name))
+                    }
+                    rest = rest[rest.index(after: dot)...]
+                }
+            }
+        }
+        return found.map { ".\($0) 在本区未接线，写了不生效" }
+    }
     private var previewStyle: ReaderCSSStyle {
         sheet.resolve(part: nil,
                       context: ReaderCSSContext(
@@ -38,6 +66,8 @@ struct ReaderCSSEditorView: View {
                           dark: night,
                           width: Double(UIScreen.main.bounds.width),
                           height: Double(UIScreen.main.bounds.height),
+                          pageMode: UserDefaults.standard.string(
+                              forKey: "reader.turnMode") ?? "curl",
                           region: region.rawValue, part: ""),
                       baseFontSize: 19)
     }
@@ -214,13 +244,18 @@ struct ReaderCSSEditorView: View {
                 .font(.caption)
                 .foregroundStyle(.orange)
         }
+        ForEach(unwiredWarnings, id: \.self) { warning in
+            Label(warning, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
         if !sheet.scripts.isEmpty {
             Label("@js 脚本块 \(sheet.scripts.count) 个（沙箱求值，失败回退底座）",
                   systemImage: "curlybraces")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        if sheet.errors.isEmpty && sheet.warnings.isEmpty && !draft.isEmpty {
+        if sheet.errors.isEmpty && sheet.warnings.isEmpty && unwiredWarnings.isEmpty && !draft.isEmpty {
             Label("解析通过", systemImage: "checkmark.circle.fill")
                 .font(.caption)
                 .foregroundStyle(.green)

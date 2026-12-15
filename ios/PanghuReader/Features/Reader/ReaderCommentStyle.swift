@@ -130,16 +130,78 @@ struct DpBubbleLabel: View {
     let count: Int
     let palette: ReaderPalette
     var config: BubbleStyleConfig = .current()
+    /// content.bubble 求值结果（滚动版与卷页位图同口径）：
+    /// color=填充色、-cay-bubble-number-color=数字色、
+    /// background/background-color 作填充别名、border-radius
+    /// 形状半径、font-size 缩放、-cay-bubble 形态/图片、
+    /// -cay-bubble-text 文案、display:none 隐藏。nil=预览无 CSS。
+    var cssStyle: ReaderCSSStyle? = nil
+    var cssOverall: ReaderCSSStyle? = nil
 
     private var hot: Bool { config.isHot(count: count) }
-    private var shapeStyle: String { config.effectiveStyle(count: count) }
+    private var cssShape: String? {
+        guard let value = cssStyle?["-cay-bubble"]
+            ?? cssOverall?["-cay-bubble"] else { return nil }
+        if value.contains("对话气泡") { return "dialogue" }
+        if value.contains("胶囊") { return "capsule" }
+        if value.contains("纯数字") { return "plain" }
+        return nil
+    }
+    private var shapeStyle: String {
+        cssShape ?? config.effectiveStyle(count: count)
+    }
+    private var cssLabel: String? {
+        guard let value = cssStyle?["-cay-bubble-text"]
+            ?? cssOverall?["-cay-bubble-text"] else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespaces)
+        if trimmed.lowercased() == "none" { return "" }
+        return trimmed.trimmingCharacters(
+            in: CharacterSet(charactersIn: "\"'"))
+            .replacingOccurrences(of: "{{count}}", with: String(count))
+    }
+    private var cssImageURL: String? {
+        let bubbleValue = cssStyle?["-cay-bubble"]
+            ?? cssOverall?["-cay-bubble"]
+        return ReaderCSSContent.urlInner(bubbleValue)
+            ?? ReaderCSSContent.urlInner(
+                cssStyle?["-cay-bubble-image"]
+                ?? cssOverall?["-cay-bubble-image"]
+                ?? cssStyle?["background-image"]
+                ?? cssOverall?["background-image"])
+    }
+    private var cssFontScale: CGFloat {
+        guard let size = cssStyle?.length(
+            "font-size", baseFontSize: 16,
+            viewport: UIScreen.main.bounds.size) else { return 1 }
+        return CGFloat(min(2, max(0.5, size / 12)))
+    }
+    private var cssCornerRadius: CGFloat? {
+        guard let style = cssStyle else { return nil }
+        let values = ReaderCSSRegionValues(style: style, baseFontSize: 12)
+        return values.hasShape ? values.cornerRadius : nil
+    }
+    private var cssHidden: Bool {
+        if cssStyle?.isHidden == true { return true }
+        let value = (cssStyle?["-cay-bubble"]
+            ?? cssOverall?["-cay-bubble"] ?? "")
+            .trimmingCharacters(in: .whitespaces).lowercased()
+        return value == "none"
+    }
 
     private var textColor: Color {
+        if let color = cssStyle?.swiftUIColor("-cay-bubble-number-color") {
+            return color
+        }
         if hot { return config.followTheme ? palette.onAccent : .white }
         return config.followTheme ? palette.accent
             : (palette.isDark ? Color(white: 0.85) : Color(white: 0.35))
     }
     private var tintColor: Color {
+        if let color = cssStyle?.swiftUIColor("color")
+            ?? cssStyle?.swiftUIColor("background-color")
+            ?? cssStyle?.swiftUIColor("background") {
+            return color
+        }
         if hot { return config.followTheme ? palette.accent : .orange }
         return config.followTheme ? palette.bubbleTint
             : (palette.isDark ? Color(white: 0.32) : Color(white: 0.92))
@@ -151,28 +213,63 @@ struct DpBubbleLabel: View {
     }
 
     var body: some View {
-        let text = Text(config.label(count: count))
-            .font(.caption.weight(.semibold))
+        if cssHidden {
+            EmptyView()
+        } else if let cssImageURL {
+            // 图片气泡：图作底、数字居中叠（与卷页位图同口径）。
+            ZStack {
+                Image(uiImage: ReaderCSSImageLoader.shared.image(
+                    for: cssImageURL, count: count,
+                    colorHex: UIColor(textColor).cssHexString))
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 26 * cssFontScale)
+                Text(cssLabel ?? config.label(count: count))
+                    .font(.system(size: 12 * cssFontScale,
+                                  weight: .semibold))
+                    .foregroundStyle(textColor)
+            }
+        } else {
+            bubbleBody
+        }
+    }
+
+    @ViewBuilder
+    private var bubbleBody: some View {
+        let text = Text(cssLabel ?? config.label(count: count))
+            .font(.system(size: 12 * cssFontScale, weight: .semibold))
             .foregroundStyle(textColor)
-        switch shapeStyle {
-        case "capsule":
+        if let radius = cssCornerRadius, radius < 999 {
+            // border-radius 显式半径：圆角矩形（两边都接）。
             text
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(tintColor, in: Capsule())
-                .overlay(Capsule().strokeBorder(strokeColor))
-        case "plain":
-            text
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-        default:
-            // 对话气泡：尾巴占底部 6pt，下 padding 补 6pt（与原气泡一致）。
-            text
-                .padding(.horizontal, 10)
-                .padding(.top, 5)
-                .padding(.bottom, 11)
-                .background(tintColor, in: DpBubbleShape())
-                .overlay(DpBubbleShape().strokeBorder(strokeColor))
+                .background(tintColor, in: RoundedRectangle(
+                    cornerRadius: radius, style: .continuous))
+                .overlay(RoundedRectangle(
+                    cornerRadius: radius, style: .continuous)
+                    .strokeBorder(strokeColor))
+        } else {
+            switch shapeStyle {
+            case "capsule":
+                text
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(tintColor, in: Capsule())
+                    .overlay(Capsule().strokeBorder(strokeColor))
+            case "plain":
+                text
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+            default:
+                // 对话气泡：尾巴占底部 6pt，下 padding 补 6pt（与原气泡一致）。
+                text
+                    .padding(.horizontal, 10)
+                    .padding(.top, 5)
+                    .padding(.bottom, 11)
+                    .background(tintColor, in: DpBubbleShape())
+                    .overlay(DpBubbleShape().strokeBorder(strokeColor))
+            }
         }
     }
 }

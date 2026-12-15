@@ -137,6 +137,7 @@ final class ReaderThemeOverlayStore: ObservableObject {
             comment: comment,
             replies: sheet(.replies), player: sheet(.player),
             audio: sheet(.audio), tts: sheet(.tts),
+            author: sheet(.author),
             geometryFingerprint: reading.map(\.geometryFingerprint)
                 .joined(separator: "|"),
             colorFingerprint: (reading + [comment]).map(\.colorFingerprint)

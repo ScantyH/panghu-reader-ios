@@ -302,6 +302,10 @@ struct AuthorNoteSection: View {
     /// 翻页源：provider + 章号齐全才显示「加载更多作者说评论」。
     var provider: (any ReaderDataProvider)? = nil
     var chapterIndex: Int? = nil
+    /// author 区域 CSS（直 resolve，不读 Resolver 防串主题）。
+    var css: ReaderCSSResolved = .empty
+    var cssDark: Bool = false
+    var cssPageMode: String? = nil
 
     @State private var extraComments: [DpComment] = []
     @State private var loadedPage = 1
@@ -332,13 +336,22 @@ struct AuthorNoteSection: View {
             PanghuGlassContainer {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
-                        Text("作者说")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(resolvedPalette.accent)
+                        ReaderCSSRegionText(
+                            text: "作者说", region: .author, part: "header",
+                            extra: ["user": note.user],
+                            baseFontSize: 14,
+                            fallbackFont: .system(size: 14, weight: .semibold),
+                            fallbackColor: resolvedPalette.accent,
+                            sheet: css.author, dark: cssDark,
+                            pageMode: cssPageMode)
                         if !note.user.isEmpty {
-                            Text(note.user)
-                                .font(.caption)
-                                .foregroundStyle(resolvedPalette.secondaryText)
+                            ReaderCSSRegionText(
+                                text: note.user, region: .author, part: "user",
+                                extra: ["user": note.user],
+                                baseFontSize: 12, fallbackFont: .caption,
+                                fallbackColor: resolvedPalette.secondaryText,
+                                sheet: css.author, dark: cssDark,
+                                pageMode: cssPageMode)
                         }
                         Spacer()
                         if !note.timeText.isEmpty {
@@ -348,9 +361,14 @@ struct AuthorNoteSection: View {
                         }
                     }
                     if !note.text.isEmpty {
-                        Text(note.text)
-                            .font(.system(size: 15))
-                            .foregroundStyle(resolvedPalette.text)
+                        ReaderCSSRegionText(
+                            text: note.text, region: .author, part: "text",
+                            extra: ["user": note.user],
+                            baseFontSize: 15,
+                            fallbackFont: .system(size: 15),
+                            fallbackColor: resolvedPalette.text,
+                            sheet: css.author, dark: cssDark,
+                            pageMode: cssPageMode)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     ForEach(Array(note.images.enumerated()), id: \.offset) { _, src in
@@ -387,11 +405,18 @@ struct AuthorNoteSection: View {
                                 .foregroundStyle(resolvedPalette.secondaryText)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        Button(loadFailed ? "重试加载作者说评论" : "加载更多作者说评论") {
+                        Button {
                             loadMore()
+                        } label: {
+                            ReaderCSSRegionText(
+                                text: loadFailed ? "重试加载作者说评论" : "加载更多作者说评论",
+                                region: .author, part: "more",
+                                baseFontSize: 13,
+                                fallbackFont: .footnote.weight(.medium),
+                                fallbackColor: resolvedPalette.accent,
+                                sheet: css.author, dark: cssDark,
+                                pageMode: cssPageMode)
                         }
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(resolvedPalette.accent)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                     }
@@ -400,6 +425,7 @@ struct AuthorNoteSection: View {
                 .padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .panghuGlass(cornerRadius: 16, tint: resolvedPalette.glassTint)
+                .background(authorBodyBackground)
             }
             .onChange(of: chapterIndex) { _, _ in
                 extraComments = []
@@ -409,6 +435,29 @@ struct AuthorNoteSection: View {
                 loadFailed = false
             }
         }
+    }
+
+    /// author.body 容器底色（body 优先、整体兜底）。
+    private var authorBodyBackground: some View {
+        let context = ReaderCSSContext(
+            dark: cssDark,
+            pageMode: cssPageMode
+                ?? UserDefaults.standard.string(forKey: "reader.turnMode")
+                ?? "curl",
+            region: "author", part: "body")
+        let body = ReaderCSSRegionValues(
+            style: css.author.resolve(part: "body", context: context,
+                                      baseFontSize: 16),
+            baseFontSize: 16)
+        let overall = ReaderCSSRegionValues(
+            style: css.author.resolve(part: nil, context: context,
+                                      baseFontSize: 16),
+            baseFontSize: 16)
+        let color = body.backgroundColor ?? overall.backgroundColor
+        let radius = body.hasShape ? body.cornerRadius
+            : (overall.hasShape ? overall.cornerRadius : 16)
+        return RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(color?.opacity(body.backgroundOpacity) ?? Color.clear)
     }
 
     private func loadMore() {
@@ -441,6 +490,9 @@ struct AuthorNoteFailureCard: View {
     let theme: ReaderTheme
     var palette: ReaderPalette? = nil
     var retrying: Bool = false
+    var css: ReaderCSSResolved = .empty
+    var cssDark: Bool = false
+    var cssPageMode: String? = nil
     let onRetry: () -> Void
 
     private var resolvedPalette: ReaderPalette {
@@ -453,16 +505,29 @@ struct AuthorNoteFailureCard: View {
     var body: some View {
         PanghuGlassContainer {
             VStack(alignment: .leading, spacing: 8) {
-                Text("作者说")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(resolvedPalette.accent)
-                Text("作者说加载失败：\(message)")
-                    .font(.caption)
-                    .foregroundStyle(resolvedPalette.secondaryText)
+                ReaderCSSRegionText(
+                    text: "作者说", region: .author, part: "header",
+                    baseFontSize: 14,
+                    fallbackFont: .system(size: 14, weight: .semibold),
+                    fallbackColor: resolvedPalette.accent,
+                    sheet: css.author, dark: cssDark,
+                    pageMode: cssPageMode)
+                ReaderCSSRegionText(
+                    text: "作者说加载失败：\(message)", region: .author,
+                    part: "text", baseFontSize: 12, fallbackFont: .caption,
+                    fallbackColor: resolvedPalette.secondaryText,
+                    sheet: css.author, dark: cssDark,
+                    pageMode: cssPageMode)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button(retrying ? "正在重试…" : "重试") { onRetry() }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(resolvedPalette.accent)
+                Button { onRetry() } label: {
+                    ReaderCSSRegionText(
+                        text: retrying ? "正在重试…" : "重试",
+                        region: .author, part: "more", baseFontSize: 12,
+                        fallbackFont: .caption.weight(.semibold),
+                        fallbackColor: resolvedPalette.accent,
+                        sheet: css.author, dark: cssDark,
+                        pageMode: cssPageMode)
+                }
                     .disabled(retrying)
             }
             .padding(.horizontal, 14)
@@ -529,11 +594,28 @@ struct ChapterCommentsSection: View {
     var incomplete: Bool = false
     var css: ReaderCSSResolved = .empty
     var cssDark: Bool = false
+    var cssPageMode: String? = nil
 
     private var cssContext: ReaderCSSContext {
-        ReaderCSSContext(count: total, dark: cssDark,
-                         width: Double(UIScreen.main.bounds.width),
-                         height: Double(UIScreen.main.bounds.height))
+        ReaderCSSContext(
+            count: total, dark: cssDark,
+            width: Double(UIScreen.main.bounds.width),
+            height: Double(UIScreen.main.bounds.height),
+            pageMode: cssPageMode
+                ?? UserDefaults.standard.string(forKey: "reader.turnMode")
+                ?? "curl",
+            region: "chapter")
+    }
+    private func chapterText(_ text: String, part: String,
+                             base: Double, font: Font,
+                             color: Color,
+                             lineLimit: Int? = nil) -> ReaderCSSRegionText {
+        ReaderCSSRegionText(
+            text: text, region: .chapter, part: part,
+            extra: ["count": String(total)], baseFontSize: base,
+            fallbackFont: font, fallbackColor: color,
+            fallbackLineLimit: lineLimit, sheet: css.chapter,
+            dark: cssDark, pageMode: cssPageMode)
     }
     private func cssPart(_ part: String) -> ReaderCSSStyle {
         css.chapter.resolve(part: part, context: cssContext, baseFontSize: 16)
@@ -599,12 +681,12 @@ struct ChapterCommentsSection: View {
         PanghuGlassContainer {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 6) {
-                    Text("本章说")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(resolvedPalette.accent)
-                    Text("\(total)")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(resolvedPalette.secondaryText)
+                    chapterText("本章说", part: "header", base: 14,
+                                font: .system(size: 14, weight: .semibold),
+                                color: resolvedPalette.accent)
+                    chapterText("\(total)", part: "count", base: 14,
+                                font: .system(size: 14, weight: .semibold),
+                                color: resolvedPalette.secondaryText)
                     // 「部分段未加载」指示只在有 Top-3 行时挂标题行；
                     // items 为空的部分失败由下面的空态正文显示，不重复挂两处。
                     if incomplete && !items.isEmpty {
@@ -622,11 +704,12 @@ struct ChapterCommentsSection: View {
                         if !suppressTap { onOpenAll() }
                     } label: {
                         HStack(spacing: 2) {
-                            Text("查看全部")
+                            chapterText("查看全部", part: "more", base: 11,
+                                        font: .caption2,
+                                        color: resolvedPalette.secondaryText)
                             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(resolvedPalette.secondaryText)
                         }
-                        .font(.caption2)
-                        .foregroundStyle(resolvedPalette.secondaryText)
                     }
                     .buttonStyle(.plain)
                 }
@@ -664,8 +747,23 @@ struct ChapterCommentsSection: View {
                     .strokeBorder(template.borderColor(palette: resolvedPalette),
                                   lineWidth: template.borderWidth)
             )
+            .background(chapterBodyBackground)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// chapter.body 容器底色（body 优先、整体兜底）。
+    private var chapterBodyBackground: some View {
+        let body = ReaderCSSRegionValues(
+            style: cssPart("body"), baseFontSize: 16)
+        let overall = ReaderCSSRegionValues(
+            style: cssOverall, baseFontSize: 16)
+        let color = body.backgroundColor ?? overall.backgroundColor
+        let radius = body.hasShape ? body.cornerRadius
+            : (overall.hasShape ? overall.cornerRadius
+               : template.cornerRadius)
+        return RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(color?.opacity(body.backgroundOpacity) ?? Color.clear)
     }
 
     /// 空态正文：加载中只显示进度；真空态与部分失败显示说明 + 重试。
@@ -685,9 +783,9 @@ struct ChapterCommentsSection: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         case .empty:
             VStack(alignment: .leading, spacing: 8) {
-                Text("本章还没有段评")
-                    .font(.caption)
-                    .foregroundStyle(resolvedPalette.secondaryText)
+                chapterText("本章还没有段评", part: "text", base: 12,
+                            font: .caption,
+                            color: resolvedPalette.secondaryText)
                 if let onRetry {
                     Button("重试") { if !suppressTap { onRetry() } }
                         .font(.caption.weight(.semibold))
@@ -697,9 +795,9 @@ struct ChapterCommentsSection: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         case .partial:
             VStack(alignment: .leading, spacing: 8) {
-                Text("部分段的段评没能加载")
-                    .font(.caption)
-                    .foregroundStyle(resolvedPalette.secondaryText)
+                chapterText("部分段的段评没能加载", part: "text", base: 12,
+                            font: .caption,
+                            color: resolvedPalette.secondaryText)
                 if let onRetry {
                     Button("重试") { if !suppressTap { onRetry() } }
                         .font(.caption.weight(.semibold))
@@ -756,11 +854,10 @@ struct ChapterCommentsSection: View {
                             .foregroundStyle(resolvedPalette.secondaryText)
                     }
                 }
-                Text(item.comment.displayText)
-                    .font(.footnote)
-                    .foregroundStyle(resolvedPalette.text.opacity(0.9))
-                    .lineLimit(4)
-                    .multilineTextAlignment(.leading)
+                chapterText(item.comment.displayText, part: "text",
+                            base: 13, font: .footnote,
+                            color: resolvedPalette.text.opacity(0.9),
+                            lineLimit: 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 3) {
@@ -1254,6 +1351,9 @@ struct ChapterDiscussSheet: View {
     var authorError: String? = nil
     var authorRetrying: Bool = false
     var onRetryAuthor: (() -> Void)? = nil
+    var css: ReaderCSSResolved = .empty
+    var cssDark: Bool = false
+    var cssPageMode: String? = nil
 
     @State private var panelMarker: DpMarker?
     @State private var panelQuote = ""
@@ -1276,13 +1376,17 @@ struct ChapterDiscussSheet: View {
                             comments: authorNoteComments,
                             theme: theme, palette: resolvedPalette,
                             mediaURL: { provider.mediaURL($0) },
-                            provider: provider, chapterIndex: index
+                            provider: provider, chapterIndex: index,
+                            css: css, cssDark: cssDark,
+                            cssPageMode: cssPageMode
                         )
                     } else if let authorError {
                         AuthorNoteFailureCard(
                             message: authorError, theme: theme,
                             palette: resolvedPalette,
-                            retrying: authorRetrying
+                            retrying: authorRetrying,
+                            css: css, cssDark: cssDark,
+                            cssPageMode: cssPageMode
                         ) { onRetryAuthor?() }
                     }
                     if cards.isEmpty, markers.isEmpty, !incomplete,
@@ -1319,6 +1423,8 @@ struct ChapterDiscussSheet: View {
                             chapterIndex: index,
                             palette: resolvedPalette,
                             incomplete: incomplete,
+                            css: css, cssDark: cssDark,
+                            cssPageMode: cssPageMode,
                             discussionsComplete: discussionsComplete,
                             onRetry: onRetry
                         )
@@ -1504,15 +1610,27 @@ struct GodCommentCard: View {
     var template: HotCardTemplate = HotCardTemplateStore.current()
     var css: ReaderCSSResolved = .empty
     var cssDark: Bool = false
+    var cssPageMode: String? = nil
 
     private var cssContext: ReaderCSSContext {
         ReaderCSSContext(text: comment.displayText, count: comment.agree,
                          dark: cssDark,
                          width: Double(UIScreen.main.bounds.width),
                          height: Double(UIScreen.main.bounds.height),
+                         pageMode: cssPageMode
+                            ?? UserDefaults.standard.string(
+                                forKey: "reader.turnMode") ?? "curl",
                          extra: ["user": comment.user,
                                  "likes": String(comment.agree),
-                                 "author": comment.isAuthor ? "1" : "0"])
+                                 "author": comment.isAuthor ? "1" : "0"],
+                         region: "hot")
+    }
+    private func hotValues(_ part: String?,
+                           base: Double) -> ReaderCSSRegionValues {
+        ReaderCSSRegionValues(
+            style: css.hot.resolve(part: part, context: cssContext,
+                                   baseFontSize: base),
+            baseFontSize: base)
     }
     private var cssOverall: ReaderCSSStyle {
         css.hot.resolve(part: nil, context: cssContext, baseFontSize: 16)
@@ -1537,26 +1655,43 @@ struct GodCommentCard: View {
                     CommentAvatarView(comment: comment, theme: theme, provider: provider,
                                       size: 24, palette: resolvedPalette)
                 }
-                if template.showLabel, !template.label.isEmpty, !cssPart("label").isHidden {
+                if (template.showLabel || cssPart("label").contentText != nil),
+                   !(cssPart("label").contentText ?? template.label).isEmpty,
+                   !cssPart("label").isHidden {
+                    let labelValues = hotValues("label", base: 10)
                     Text(cssPart("label").contentText ?? template.label)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(cssPart("label").swiftUIColor("color") ?? resolvedPalette.accent)
+                        .font(labelValues.font
+                              ?? .system(size: 10, weight: .semibold))
+                        .foregroundStyle(labelValues.foreground
+                                         ?? resolvedPalette.accent)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(cssPart("label").swiftUIColor("background-color")
-                                    ?? resolvedPalette.accent.opacity(0.16), in: Capsule())
+                        .background(
+                            labelValues.backgroundColor
+                                ?? resolvedPalette.accent.opacity(0.16),
+                            in: RoundedRectangle(
+                                cornerRadius: labelValues.hasShape
+                                    ? labelValues.cornerRadius : 999,
+                                style: .continuous))
                 }
                 if (template.showUser || !cssPart("user").isEmpty), !comment.user.isEmpty,
                    !cssPart("user").isHidden {
                     Text(comment.user)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(cssPart("user").swiftUIColor("color") ?? resolvedPalette.secondaryText)
+                        .font(hotValues("user", base: 11).font
+                              ?? .caption2.weight(.semibold))
+                        .foregroundStyle(hotValues("user", base: 11).foreground
+                                         ?? resolvedPalette.secondaryText)
                         .lineLimit(1)
                 }
                 Text(comment.displayText)
-                    .font(.callout)
-                    .foregroundStyle(cssOverall.swiftUIColor("color") ?? template.textColor(palette: resolvedPalette))
-                    .lineLimit(cssOverall.number("line-clamp").map { Int($0) } ?? 1)
+                    .font(hotValues("text", base: 16).font ?? .callout)
+                    .foregroundStyle(
+                        hotValues("text", base: 16).foreground
+                        ?? cssOverall.swiftUIColor("color")
+                        ?? template.textColor(palette: resolvedPalette))
+                    .lineLimit(hotValues("text", base: 16).lineLimit
+                               ?? cssOverall.number("line-clamp").map { Int($0) }
+                               ?? 1)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1682,6 +1817,15 @@ enum ReaderCardBitmapRenderer {
         var user: String?
         var text: String
         var textColor: UIColor
+        // hot 区域 CSS 定格（卷页与滚动同口径）
+        var labelColor: UIColor? = nil
+        var labelBackground: UIColor? = nil
+        var labelRadius: CGFloat? = nil
+        var labelFont: UIFont? = nil
+        var userColor: UIColor? = nil
+        var userFont: UIFont? = nil
+        var textFont: UIFont? = nil
+        var bodyBackground: UIColor? = nil
     }
 
     /// 本章说 Top-3 规格（Top3CommentsArtCard 的后台等效版）。
@@ -1714,6 +1858,15 @@ enum ReaderCardBitmapRenderer {
         var showAvatar: Bool
         var placeholderIcon: UIImage?
         var textColor: UIColor
+        var moreColor: UIColor? = nil
+        var moreFont: UIFont? = nil
+        var headerFont: UIFont? = nil
+        var countFont: UIFont? = nil
+        var textFont: UIFont? = nil
+        var rowUserColor: UIColor? = nil
+        var rowUserFont: UIFont? = nil
+        var headerHeightValue: CGFloat = 17
+        var bodyBackground: UIColor? = nil
         var lineLimit: Int
         /// 0 有行、1 加载中、2 真空态、3 部分失败
         /// （Top3EmptyState 的值类型编码，免隔离问题）。
@@ -1813,20 +1966,91 @@ enum ReaderCardBitmapRenderer {
             .withTintColor(color, renderingMode: .alwaysOriginal)
     }
 
+    /// CSS Values → UIFont（字号/字重；字体族只认系统/serif/
+    /// mono/rounded/已装字体名，与 SwiftUI 版同口径）。
+    @MainActor
+    private static func uiFont(
+        _ values: ReaderCSSRegionValues, fallback: UIFont
+    ) -> UIFont {
+        guard values.font != nil else { return fallback }
+        let size = values.fontSize ?? fallback.pointSize
+        let weight: UIFont.Weight = {
+            switch ReaderCSSRegionValues.fontWeight(values.raw("font-weight")) {
+            case .thin: return .thin
+            case .ultraLight: return .ultraLight
+            case .light: return .light
+            case .medium: return .medium
+            case .semibold: return .semibold
+            case .bold: return .bold
+            case .heavy: return .heavy
+            case .black: return .black
+            default: return .regular
+            }
+        }()
+        let family = values.raw("font-family")?
+            .split(separator: ",").first
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"' ")) }
+        switch (family ?? "").lowercased() {
+        case "", "sans-serif", "system", "-apple-system":
+            return .systemFont(ofSize: size, weight: weight)
+        case "serif", "songti", "songti sc":
+            let descriptor = UIFont.systemFont(ofSize: size, weight: weight)
+                .fontDescriptor.withDesign(.serif)
+            return descriptor.map { UIFont(descriptor: $0, size: size) }
+                ?? .systemFont(ofSize: size, weight: weight)
+        case "monospace", "mono":
+            return .monospacedSystemFont(ofSize: size, weight: weight)
+        case "rounded":
+            let descriptor = UIFont.systemFont(ofSize: size, weight: weight)
+                .fontDescriptor.withDesign(.rounded)
+            return descriptor.map { UIFont(descriptor: $0, size: size) }
+                ?? .systemFont(ofSize: size, weight: weight)
+        default:
+            return family.flatMap { UIFont(name: $0, size: size) }
+                ?? .systemFont(ofSize: size, weight: weight)
+        }
+    }
+
     @MainActor
     static func godSpec(
         comment: DpComment, theme: ReaderTheme, width: CGFloat,
         fill: Color? = nil, palette: ReaderPalette? = nil,
         avatarImage: UIImage? = nil,
-        template: HotCardTemplate = HotCardTemplateStore.current()
+        template: HotCardTemplate = HotCardTemplateStore.current(),
+        css: ReaderCSSResolved = .empty, cssDark: Bool = false,
+        cssPageMode: String? = nil
     ) -> GodSpec {
         let resolved = resolvedPalette(theme: theme, palette: palette)
-        let style = makeStyle(fill: fill, palette: resolved, template: template)
-        // 与 GodCommentArtCard 同口径：HStack 高 = 头像 24 与
-        // 正文 callout 行高 21 取大，上下各 paddingV。
-        // 注：ArtCard 版热评卡不吃 CSS（滚动版才吃），这里保持
-        // 与现有位图一致，不擅自加 CSS 效果。
-        let contentHeight: CGFloat = template.showAvatar ? 24 : calloutLeading
+        var style = makeStyle(fill: fill, palette: resolved, template: template)
+        // hot 区域 CSS 与滚动版同口径定格：label/user/text/body。
+        let context = ReaderCSSContext(
+            text: comment.displayText, count: comment.agree, dark: cssDark,
+            width: Double(UIScreen.main.bounds.width),
+            height: Double(UIScreen.main.bounds.height),
+            pageMode: cssPageMode ?? "curl",
+            extra: ["user": comment.user,
+                    "likes": String(comment.agree),
+                    "author": comment.isAuthor ? "1" : "0"],
+            region: "hot")
+        func values(_ part: String?, base: Double) -> ReaderCSSRegionValues {
+            ReaderCSSRegionValues(
+                style: css.hot.resolve(part: part, context: context,
+                                       baseFontSize: base),
+                baseFontSize: base)
+        }
+        let labelValues = values("label", base: 10)
+        let userValues = values("user", base: 11)
+        let textValues = values("text", base: 16)
+        let bodyValues = values("body", base: 16)
+        let overallValues = values(nil, base: 16)
+        if let radius = bodyValues.hasShape ? bodyValues.cornerRadius
+            : (overallValues.hasShape ? overallValues.cornerRadius : nil) {
+            style.cornerRadius = radius
+        }
+        let textFont = uiFont(textValues, fallback: calloutFont)
+        let contentHeight: CGFloat = max(
+            template.showAvatar ? 24 : 0,
+            max(calloutLeading, textFont.lineHeight))
         return GodSpec(
             width: width,
             height: contentHeight + style.paddingV * 2,
@@ -1839,12 +2063,26 @@ enum ReaderCardBitmapRenderer {
                     weight: .regular,
                     color: style.text.withAlphaComponent(0.3))
                 : nil,
-            label: template.showLabel && !template.label.isEmpty
-                ? template.label : nil,
-            user: template.showUser && !comment.user.isEmpty
+            label: (template.showLabel || labelValues.raw("content") != nil)
+                && !(labelValues.style.contentText ?? template.label).isEmpty
+                && !labelValues.isHidden
+                ? (labelValues.style.contentText ?? template.label) : nil,
+            user: (template.showUser || !userValues.isEmpty)
+                && !comment.user.isEmpty && !userValues.isHidden
                 ? comment.user : nil,
             text: comment.displayText,
-            textColor: UIColor(template.textColor(palette: resolved))
+            textColor: textValues.foreground.map { UIColor($0) }
+                ?? overallValues.foreground.map { UIColor($0) }
+                ?? UIColor(template.textColor(palette: resolved)),
+            labelColor: labelValues.foreground.map { UIColor($0) },
+            labelBackground: labelValues.backgroundColor.map { UIColor($0) },
+            labelRadius: labelValues.hasShape ? labelValues.cornerRadius : nil,
+            labelFont: uiFont(labelValues, fallback: labelFont),
+            userColor: userValues.foreground.map { UIColor($0) },
+            userFont: uiFont(userValues, fallback: caption2SemiboldFont),
+            textFont: textFont,
+            bodyBackground: (bodyValues.backgroundColor
+                ?? overallValues.backgroundColor).map { UIColor($0) }
         )
     }
 
@@ -1857,7 +2095,8 @@ enum ReaderCardBitmapRenderer {
         fill: Color? = nil, palette: ReaderPalette? = nil,
         incomplete: Bool = false,
         template: HotCardTemplate = HotCardTemplateStore.current(),
-        css: ReaderCSSResolved = .empty, cssDark: Bool = false
+        css: ReaderCSSResolved = .empty, cssDark: Bool = false,
+        cssPageMode: String? = nil
     ) -> Top3Spec {
         let resolved = resolvedPalette(theme: theme, palette: palette)
         let style = makeStyle(fill: fill, palette: resolved, template: template)
@@ -1866,10 +2105,33 @@ enum ReaderCardBitmapRenderer {
         let context = ReaderCSSContext(
             count: total, dark: cssDark,
             width: Double(UIScreen.main.bounds.width),
-            height: Double(UIScreen.main.bounds.height))
+            height: Double(UIScreen.main.bounds.height),
+            pageMode: cssPageMode ?? "curl", region: "chapter")
         let overall = css.chapter.resolve(part: nil, context: context, baseFontSize: 16)
         func part(_ name: String) -> ReaderCSSStyle {
             css.chapter.resolve(part: name, context: context, baseFontSize: 16)
+        }
+        func values(_ name: String, base: Double) -> ReaderCSSRegionValues {
+            ReaderCSSRegionValues(
+                style: css.chapter.resolve(part: name, context: context,
+                                           baseFontSize: base),
+                baseFontSize: base)
+        }
+        let headerFontValue = uiFont(values("header", base: 14), fallback: headerFont)
+        let countFontValue = uiFont(values("count", base: 14), fallback: headerFont)
+        let moreFontValue = uiFont(values("more", base: 11), fallback: caption2Font)
+        let textFontValue = uiFont(values("text", base: 13), fallback: footnoteFont)
+        let rowUserFontValue = uiFont(values("user", base: 11), fallback: caption2SemiboldFont)
+        let headerHeightValue = max(headerHeight,
+                                    headerFontValue.lineHeight,
+                                    countFontValue.lineHeight,
+                                    moreFontValue.lineHeight)
+        var style = style
+        let bodyValues = values("body", base: 16)
+        let overallValues = ReaderCSSRegionValues(style: overall, baseFontSize: 16)
+        if let radius = bodyValues.hasShape ? bodyValues.cornerRadius
+            : (overallValues.hasShape ? overallValues.cornerRadius : nil) {
+            style.cornerRadius = radius
         }
         let lineLimit = max(
             1,
@@ -1898,16 +2160,17 @@ enum ReaderCardBitmapRenderer {
                     - (template.showAvatar ? 36 : 0)
                     - likesWidth - 8)
             let textHeight = measuredTextHeight(
-                row.comment.displayText, font: footnoteFont,
-                leading: footnoteLeading, width: max(1, columnWidth),
+                row.comment.displayText, font: textFontValue,
+                leading: max(footnoteLeading, textFontValue.lineHeight),
+                width: max(1, columnWidth),
                 maxLines: lineLimit)
             // 用户名旧 SwiftUI 版无 lineLimit：长名换行计高，
             // 不单行截断（作者胶囊占宽先扣）。
             let badgeWidth = row.comment.isAuthor
                 ? singleLineWidth("作者", font: badgeFont) + 10 + 5 : 0
             let userHeight = measuredTextHeight(
-                row.comment.user, font: caption2SemiboldFont,
-                leading: caption2Leading,
+                row.comment.user, font: rowUserFontValue,
+                leading: max(caption2Leading, rowUserFontValue.lineHeight),
                 width: max(1, columnWidth - badgeWidth),
                 maxLines: 10)
             let columnHeight = max(caption2Leading, userHeight)
@@ -1946,7 +2209,7 @@ enum ReaderCardBitmapRenderer {
 
         return Top3Spec(
             width: width,
-            height: padV * 2 + headerHeight + 12 + bodyHeight,
+            height: padV * 2 + headerHeightValue + 12 + bodyHeight,
             style: style,
             headerText: part("header").isHidden
                 ? nil : (part("header").contentText ?? "本章说"),
@@ -1957,7 +2220,8 @@ enum ReaderCardBitmapRenderer {
                 part("count").swiftUIColor("color") ?? resolved.secondaryText),
             incompleteText: incomplete && !specRows.isEmpty
                 ? "部分段未加载" : nil,
-            moreText: part("more").contentText ?? "查看全部",
+            moreText: part("more").isHidden ? ""
+                : (part("more").contentText ?? "查看全部"),
             chevronIcon: symbol(
                 "chevron.right", pointSize: 9, weight: .semibold,
                 color: style.secondaryText),
@@ -1970,6 +2234,16 @@ enum ReaderCardBitmapRenderer {
                     color: style.text.withAlphaComponent(0.3))
                 : nil,
             textColor: textColor,
+            moreColor: values("more", base: 11).foreground.map { UIColor($0) },
+            moreFont: moreFontValue,
+            headerFont: headerFontValue,
+            countFont: countFontValue,
+            textFont: textFontValue,
+            rowUserColor: values("user", base: 11).foreground.map { UIColor($0) },
+            rowUserFont: rowUserFontValue,
+            headerHeightValue: headerHeightValue,
+            bodyBackground: (bodyValues.backgroundColor
+                ?? overallValues.backgroundColor).map { UIColor($0) },
             lineLimit: lineLimit,
             emptyKind: emptyKind,
             rows: specRows)
@@ -2202,6 +2476,12 @@ enum ReaderCardBitmapRenderer {
 
     private static func drawGod(_ spec: GodSpec) {
         let style = spec.style
+        if let bodyBackground = spec.bodyBackground {
+            bodyBackground.setFill()
+            continuousPath(rect: CGRect(x: 0, y: 0, width: spec.width,
+                                        height: spec.height),
+                           cornerRadius: style.cornerRadius).fill()
+        }
         drawBackground(
             rect: CGRect(x: 0, y: 0, width: spec.width, height: spec.height),
             style: style)
@@ -2215,16 +2495,18 @@ enum ReaderCardBitmapRenderer {
             x += 24 + 8
         }
         if let label = spec.label {
-            // 标签胶囊钳到右内边距内，极窄时标签文字尾截断，
-            // 不溢出卡边（旧 HStack 压缩标签同口径）。
+            let effectiveLabelFont = spec.labelFont ?? labelFont
             let labelWidth = min(
-                singleLineWidth(label, font: labelFont) + 14,
+                singleLineWidth(label, font: effectiveLabelFont) + 14,
                 max(0, rightEdge - x))
-            let labelHeight = labelFont.lineHeight + 4
+            let labelHeight = effectiveLabelFont.lineHeight + 4
             if labelWidth > 0 {
                 drawCapsule(
-                    text: label, font: labelFont, textColor: style.accent,
-                    background: style.accent.withAlphaComponent(0.16),
+                    text: label, font: effectiveLabelFont,
+                    textColor: spec.labelColor ?? style.accent,
+                    background: spec.labelBackground
+                        ?? style.accent.withAlphaComponent(0.16),
+                    cornerRadius: spec.labelRadius,
                     rect: CGRect(
                         x: x, y: (spec.height - labelHeight) / 2,
                         width: labelWidth, height: labelHeight),
@@ -2239,34 +2521,43 @@ enum ReaderCardBitmapRenderer {
             // 40%、正文 60%；用户名短→全显、正文占剩余。
             // 两边实测宽精确截断加省略号，不溢出不重叠。
             let available = max(0, rightEdge - x - 8)
+            let effectiveUserFont = spec.userFont ?? caption2SemiboldFont
+            let effectiveTextFont = spec.textFont ?? calloutFont
             let userIdeal = singleLineWidth(
-                user, font: caption2SemiboldFont)
-            let bodyIdeal = singleLineWidth(spec.text, font: calloutFont)
+                user, font: effectiveUserFont)
+            let bodyIdeal = singleLineWidth(spec.text, font: effectiveTextFont)
             let bodyReserve = min(bodyIdeal, available * 0.6)
             let userWidth = min(userIdeal, max(0, available - bodyReserve))
             if userWidth > 0 {
                 drawSingleLine(
-                    user, font: caption2SemiboldFont,
-                    color: style.secondaryText,
+                    user, font: effectiveUserFont,
+                    color: spec.userColor ?? style.secondaryText,
                     rect: CGRect(
                         x: x,
-                        y: (spec.height - caption2SemiboldFont.lineHeight) / 2,
+                        y: (spec.height - effectiveUserFont.lineHeight) / 2,
                         width: userWidth,
-                        height: caption2SemiboldFont.lineHeight))
+                        height: effectiveUserFont.lineHeight))
                 x += userWidth + 8
             }
         }
         if rightEdge > x {
+            let effectiveTextFont = spec.textFont ?? calloutFont
             drawSingleLine(
-                spec.text, font: calloutFont, color: spec.textColor,
+                spec.text, font: effectiveTextFont, color: spec.textColor,
                 rect: CGRect(
-                    x: x, y: (spec.height - calloutFont.lineHeight) / 2,
-                    width: rightEdge - x, height: calloutFont.lineHeight))
+                    x: x, y: (spec.height - effectiveTextFont.lineHeight) / 2,
+                    width: rightEdge - x, height: effectiveTextFont.lineHeight))
         }
     }
 
     private static func drawTop3(_ spec: Top3Spec, pulseCycle: Double = 0) {
         let style = spec.style
+        if let bodyBackground = spec.bodyBackground {
+            bodyBackground.setFill()
+            continuousPath(rect: CGRect(x: 0, y: 0, width: spec.width,
+                                        height: spec.height),
+                           cornerRadius: style.cornerRadius).fill()
+        }
         drawBackground(
             rect: CGRect(x: 0, y: 0, width: spec.width, height: spec.height),
             style: style)
@@ -2281,31 +2572,34 @@ enum ReaderCardBitmapRenderer {
         // 查看全部区钳到卡内：极窄时先截断它，左部再让位，
         // 两边都不溢出、不重叠。
         let moreWidth0 = min(
-            singleLineWidth(spec.moreText, font: caption2Font),
+            singleLineWidth(spec.moreText, font: spec.moreFont ?? caption2Font),
             max(0, rightEdge - padH - chevronWidth0 - 2))
         let leftLimit = rightEdge - chevronWidth0 - 2 - moreWidth0 - 6
         var x = padH
-        let headerY = padV + (headerHeight - headerFont.lineHeight) / 2
+        let effectiveHeaderFont = spec.headerFont ?? headerFont
+        let effectiveCountFont = spec.countFont ?? headerFont
+        let effectiveMoreFont = spec.moreFont ?? caption2Font
+        let headerY = padV + (spec.headerHeightValue - effectiveHeaderFont.lineHeight) / 2
         if let headerText = spec.headerText {
             let width = min(
-                singleLineWidth(headerText, font: headerFont),
+                singleLineWidth(headerText, font: effectiveHeaderFont),
                 max(0, leftLimit - x))
             drawSingleLine(
-                headerText, font: headerFont, color: spec.headerColor,
+                headerText, font: effectiveHeaderFont, color: spec.headerColor,
                 rect: CGRect(
                     x: x, y: headerY, width: width,
-                    height: headerFont.lineHeight))
+                    height: effectiveHeaderFont.lineHeight))
             x += width + 6
         }
         if let countText = spec.countText {
             let width = min(
-                singleLineWidth(countText, font: headerFont),
+                singleLineWidth(countText, font: effectiveCountFont),
                 max(0, leftLimit - x))
             drawSingleLine(
-                countText, font: headerFont, color: spec.countColor,
+                countText, font: effectiveCountFont, color: spec.countColor,
                 rect: CGRect(
-                    x: x, y: headerY, width: width,
-                    height: headerFont.lineHeight))
+                    x: x, y: padV + (spec.headerHeightValue - effectiveCountFont.lineHeight) / 2, width: width,
+                    height: effectiveCountFont.lineHeight))
             x += width + 6
         }
         if let incompleteText = spec.incompleteText {
@@ -2317,26 +2611,27 @@ enum ReaderCardBitmapRenderer {
                 color: style.secondaryText,
                 rect: CGRect(
                     x: x,
-                    y: padV + (headerHeight - caption2Font.lineHeight) / 2,
+                    y: padV + (spec.headerHeightValue - caption2Font.lineHeight) / 2,
                     width: width, height: caption2Font.lineHeight))
         }
         let moreWidth = moreWidth0
         let chevronWidth = chevronWidth0
         let moreX = rightEdge - chevronWidth - 2 - moreWidth
         drawSingleLine(
-            spec.moreText, font: caption2Font, color: style.secondaryText,
+            spec.moreText, font: effectiveMoreFont,
+            color: spec.moreColor ?? style.secondaryText,
             rect: CGRect(
                 x: moreX,
-                y: padV + (headerHeight - caption2Font.lineHeight) / 2,
-                width: moreWidth, height: caption2Font.lineHeight))
+                y: padV + (spec.headerHeightValue - effectiveMoreFont.lineHeight) / 2,
+                width: moreWidth, height: effectiveMoreFont.lineHeight))
         if let chevron = spec.chevronIcon {
             chevron.draw(in: CGRect(
                 x: rightEdge - chevronWidth,
-                y: padV + (headerHeight - chevron.size.height) / 2,
+                y: padV + (spec.headerHeightValue - chevron.size.height) / 2,
                 width: chevronWidth, height: chevron.size.height))
         }
 
-        var y = padV + headerHeight + 12
+        var y = padV + spec.headerHeightValue + 12
         if spec.emptyKind != 0 {
             drawTop3Empty(
                 spec, x: padH, y: y, rightEdge: rightEdge,
@@ -2424,9 +2719,10 @@ enum ReaderCardBitmapRenderer {
         // 用户名无行限换行（与旧 SwiftUI 版一致），
         // 高度已在工厂阶段量入 rowHeight。
         drawMultiline(
-            row.user, font: caption2SemiboldFont,
-            leading: caption2Leading,
-            color: style.secondaryText,
+            row.user, font: spec.rowUserFont ?? caption2SemiboldFont,
+            leading: max(caption2Leading,
+                         (spec.rowUserFont ?? caption2SemiboldFont).lineHeight),
+            color: spec.rowUserColor ?? style.secondaryText,
             rect: CGRect(
                 x: userX, y: y,
                 width: userWidth, height: row.userHeight))
@@ -2440,7 +2736,8 @@ enum ReaderCardBitmapRenderer {
                 rect: CGRect(
                     x: columnX + min(
                         singleLineWidth(
-                            row.user, font: caption2SemiboldFont),
+                            row.user,
+                            font: spec.rowUserFont ?? caption2SemiboldFont),
                         userWidth) + 5,
                     y: y + (row.userHeight - badgeHeight) / 2,
                     width: badgeWidth, height: badgeHeight),
@@ -2448,7 +2745,9 @@ enum ReaderCardBitmapRenderer {
         }
         // 正文：最多 lineLimit 行，末行省略号截断。
         drawMultiline(
-            row.text, font: footnoteFont, leading: footnoteLeading,
+            row.text, font: spec.textFont ?? footnoteFont,
+            leading: max(footnoteLeading,
+                         (spec.textFont ?? footnoteFont).lineHeight),
             color: spec.textColor,
             rect: CGRect(
                 x: columnX, y: y + row.userHeight + 3,
@@ -2532,11 +2831,13 @@ enum ReaderCardBitmapRenderer {
 
     private static func drawCapsule(
         text: String, font: UIFont, textColor: UIColor,
-        background: UIColor, rect: CGRect, textInset: CGFloat = 0
+        background: UIColor, rect: CGRect, textInset: CGFloat = 0,
+        cornerRadius: CGFloat? = nil
     ) {
         background.setFill()
-        // SwiftUI Capsule 是 continuous 圆角，半径取半高。
-        continuousPath(rect: rect, cornerRadius: rect.height / 2).fill()
+        continuousPath(rect: rect,
+                       cornerRadius: min(cornerRadius ?? rect.height / 2,
+                                         rect.height / 2)).fill()
         let width = min(
             singleLineWidth(text, font: font),
             max(0, rect.width - textInset * 2))

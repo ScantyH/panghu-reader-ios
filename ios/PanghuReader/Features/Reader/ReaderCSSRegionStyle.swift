@@ -499,7 +499,11 @@ struct ReaderCSSRegionValues {
             dark: dark,
             width: Double(UIScreen.main.bounds.width),
             height: Double(UIScreen.main.bounds.height),
-            pageMode: extra["pageMode"] ?? "curl",
+            // pageMode 中央注入：调用方没传时读真实翻页模式，
+            // [pageMode=scroll] 不再恒假（此前恒 "curl"）。
+            pageMode: extra["pageMode"]
+                ?? UserDefaults.standard.string(forKey: "reader.turnMode")
+                ?? "curl",
             extra: mergedExtra,
             region: region.rawValue,
             part: part ?? "")
@@ -513,6 +517,85 @@ struct ReaderCSSRegionValues {
     }
 }
 
+/// 文字处直消费组件：modifier 套外层会被内层 Text 的显式
+/// .font/.foregroundStyle 压掉（SwiftUI 环境值内层优先），
+/// 凡文字自带样式的 part 改用本组件在 Text 处取值：
+/// CSS 有声明用 CSS，没有用调用方兜底（字体/颜色/行数）。
+/// baseFontSize 必须传该文字真实字号，否则只写 font-weight
+/// 时会按默认 16 造字号撑大 caption 类小字。
+struct ReaderCSSRegionText: View {
+    let text: String
+    let region: ReaderCSSRegion
+    var part: String?
+    var extra: [String: String] = [:]
+    var baseFontSize: Double = 16
+    var fallbackFont: Font
+    var fallbackColor: Color
+    var fallbackLineLimit: Int?
+    /// 直 resolve 入口（阅读器内 css 已打包时传 sheet，
+    /// 不读 Resolver 防串 app 主题）；nil 走区域求值。
+    var sheet: ReaderCSSSheet?
+    var dark: Bool = false
+    var pageMode: String?
+
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("reader.turnMode") private var turnMode = "curl"
+    @ObservedObject private var overlays = ReaderThemeOverlayStore.shared
+
+    private var values: ReaderCSSRegionValues {
+        _ = overlays.remoteRevision
+        var merged = extra
+        if merged["pageMode"] == nil {
+            merged["pageMode"] = pageMode ?? turnMode
+        }
+        if let sheet {
+            var context = ReaderCSSContext(
+                text: merged["text"] ?? text,
+                count: Int(merged["count"] ?? "") ?? 0,
+                index: Int(merged["index"] ?? "") ?? 0,
+                total: Int(merged["total"] ?? "") ?? 1,
+                dark: dark,
+                width: Double(UIScreen.main.bounds.width),
+                height: Double(UIScreen.main.bounds.height),
+                pageMode: merged["pageMode"] ?? "curl",
+                extra: merged,
+                region: region.rawValue,
+                part: part ?? "")
+            context.extra["region"] = region.rawValue
+            context.extra["part"] = part ?? ""
+            return ReaderCSSRegionValues(
+                style: sheet.resolve(part: part, context: context,
+                                     baseFontSize: baseFontSize),
+                baseFontSize: baseFontSize)
+        }
+        let resolvedDark = merged["dark"].map {
+            $0 == "1" || $0.lowercased() == "true"
+        } ?? (colorScheme == .dark)
+        return ReaderCSSRegionValues.values(
+            region: region, part: part, extra: merged,
+            baseFontSize: baseFontSize, dark: resolvedDark)
+    }
+
+    var body: some View {
+        let values = values
+        if values.isHidden {
+            EmptyView()
+        } else {
+            Text(text)
+                .font(values.font ?? fallbackFont)
+                .foregroundStyle(values.foreground ?? fallbackColor)
+                .lineLimit(values.lineLimit ?? fallbackLineLimit)
+                .multilineTextAlignment(values.textAlignment ?? .leading)
+                .tracking(values.letterSpacing ?? 0)
+                .lineSpacing(values.lineSpacing ?? 0)
+                .opacity(values.isInvisible ? 0 : (values.opacity ?? 1))
+                .padding(values.padding ?? EdgeInsets())
+                .background(values.backgroundColor?.opacity(
+                    values.backgroundOpacity) ?? Color.clear)
+        }
+    }
+}
+
 struct ReaderCSSRegionModifier: ViewModifier {
     let region: ReaderCSSRegion
     var part: String?
@@ -520,6 +603,7 @@ struct ReaderCSSRegionModifier: ViewModifier {
     var baseFontSize: Double = 16
 
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("reader.turnMode") private var turnMode = "curl"
     /// CSS 改动 / 远程样式到数时重算（空 CSS 时只是多一次观察）。
     @ObservedObject private var overlays = ReaderThemeOverlayStore.shared
 
@@ -545,8 +629,10 @@ struct ReaderCSSRegionModifier: ViewModifier {
 
     private var currentValues: ReaderCSSRegionValues {
         _ = overlays.remoteRevision
+        var merged = extra
+        if merged["pageMode"] == nil { merged["pageMode"] = turnMode }
         return ReaderCSSRegionValues.values(
-            region: region, part: part, extra: extra,
+            region: region, part: part, extra: merged,
             baseFontSize: baseFontSize, dark: dark)
     }
 

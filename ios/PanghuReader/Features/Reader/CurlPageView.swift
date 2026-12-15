@@ -432,7 +432,7 @@ struct CurlPageConfig {
 
     /// renderScale：主线程快照的屏幕 scale（后台排版传入，避免
     /// UIGraphicsImageRenderer 默认格式读 UIScreen.main）；0 = 默认格式。
-    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26, bubble: BubbleStyleConfig = BubbleStyleConfig(), palette: ReaderPalette? = nil, isDark: Bool = false, cssLabel: String? = nil, cssStyle: String? = nil, cssFill: UIColor? = nil, cssTextColor: UIColor? = nil, cssFontScale: Double = 1, cssBubbleImage: String? = nil, renderScale: CGFloat = 0) -> NSAttributedString? {
+    static func dpAttachment(count: Int, paragraph: Int, color: UIColor, fill: UIColor, stroke: UIColor, maxHeight: CGFloat = 26, bubble: BubbleStyleConfig = BubbleStyleConfig(), palette: ReaderPalette? = nil, isDark: Bool = false, cssLabel: String? = nil, cssStyle: String? = nil, cssFill: UIColor? = nil, cssTextColor: UIColor? = nil, cssFontScale: Double = 1, cssBubbleImage: String? = nil, cssCornerRadius: CGFloat? = nil, renderScale: CGFloat = 0) -> NSAttributedString? {
         // 菜单落位：样式三选一（对话气泡/胶囊/纯数字）+ 数字模式 +
         // 热度阈值换色/换样式。尺寸随样式与 label 变，调用方已把
         // bubble.sizeKey 并入排版失效键；只改色时 recolor 按同尺寸重渲。
@@ -478,7 +478,11 @@ struct CurlPageConfig {
                                             width: width, height: height))
             } else if style != "plain" {
                 let path = UIBezierPath()
-                if style == "capsule" {
+                if let cssCornerRadius, cssCornerRadius < 999 {
+                    path.append(UIBezierPath(
+                        roundedRect: CGRect(x: 0.5, y: 0.5, width: width - 1, height: height - 1),
+                        cornerRadius: min(cssCornerRadius, height / 2)))
+                } else if style == "capsule" {
                     let radius = height / 2
                     path.append(UIBezierPath(
                         roundedRect: CGRect(x: 0.5, y: 0.5, width: width - 1, height: height - 1),
@@ -982,6 +986,7 @@ struct CurlPageConfig {
                     var cssBubbleScale = 1.0
                     var cssBubbleHidden = false
                     var cssBubbleImage: String?
+                    var cssBubbleRadius: CGFloat?
                     if cssEnabled {
                         let overall = cssStyle(forParagraph: paragraph)
                         let bubblePart = cssBubbleStyle(forParagraph: paragraph, count: count)
@@ -1019,6 +1024,12 @@ struct CurlPageConfig {
                                 ?? overall["background-image"])
                         }
                         cssBubbleFill = bubblePart.color("color")
+                            ?? bubblePart.color("background-color")
+                            ?? bubblePart.color("background")
+                        let radiusValues = ReaderCSSRegionValues(
+                            style: bubblePart, baseFontSize: 12)
+                        cssBubbleRadius = radiusValues.hasShape
+                            ? radiusValues.cornerRadius : nil
                         cssBubbleText = bubblePart.color("-cay-bubble-number-color")
                         if let fs = bubblePart.length("font-size", baseFontSize: fontSize,
                                                       viewport: effectiveViewport) {
@@ -1043,6 +1054,7 @@ struct CurlPageConfig {
                         cssTextColor: cssBubbleText,
                         cssFontScale: cssBubbleScale,
                         cssBubbleImage: cssBubbleImage,
+                        cssCornerRadius: cssBubbleRadius,
                         renderScale: effectiveScale
                     ) {
                         output.append(attachment)
@@ -1751,6 +1763,7 @@ enum CurlPaginator {
             var cssLabel: String?
             var cssStyleName: String?
             var cssImage: String?
+            var cssRadius: CGFloat?
             var cssScale = 1.0
             if !config.css.content.isEmpty {
                 let context = ReaderCSSContext(
@@ -1763,6 +1776,12 @@ enum CurlPaginator {
                 let part = config.css.content.resolve(
                     part: "bubble", context: context, baseFontSize: config.fontSize)
                 cssFill = part.color("color")
+                    ?? part.color("background-color")
+                    ?? part.color("background")
+                let radiusValues = ReaderCSSRegionValues(
+                    style: part, baseFontSize: 12)
+                cssRadius = radiusValues.hasShape
+                    ? radiusValues.cornerRadius : nil
                 cssText = part.color("-cay-bubble-number-color")
                 if let bubbleValue = part["-cay-bubble"] ?? overall["-cay-bubble"] {
                     if bubbleValue.contains("对话气泡") {
@@ -1802,6 +1821,7 @@ enum CurlPaginator {
                 cssLabel: cssLabel, cssStyle: cssStyleName,
                 cssFill: cssFill, cssTextColor: cssText,
                 cssFontScale: cssScale, cssBubbleImage: cssImage,
+                cssCornerRadius: cssRadius,
                 renderScale: config.effectiveScale
             ), let fresh = rendered.attribute(.attachment, at: 0, effectiveRange: nil) as? DpBubbleAttachment,
                // 固定行数模式字号吸附 0.5 磅，重渲高度可能差 <1pt；

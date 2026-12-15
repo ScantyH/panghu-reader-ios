@@ -45,6 +45,8 @@ struct ReaderSheetsModifier: ViewModifier {
     var authorError: String? = nil
     var authorRetrying: Bool = false
     var markersFetchFailed: Bool = false
+    var css: ReaderCSSResolved = .empty
+    var cssDark: Bool = false
     let dpFocus: Int?
     let dpPanelQuote: String
     let topParagraph: Int
@@ -226,7 +228,8 @@ struct ReaderSheetsModifier: ViewModifier {
                     authorNoteComments: authorNoteComments,
                     authorError: authorError,
                     authorRetrying: authorRetrying,
-                    onRetryAuthor: { onRetryAuthor() }
+                    onRetryAuthor: { onRetryAuthor() },
+                    css: css, cssDark: cssDark, cssPageMode: turnMode
                 )
                 .readerPanelDetents(id: "discuss")
                 .presentationDragIndicator(.visible)

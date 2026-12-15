@@ -20,6 +20,8 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable,
     // dayCSS/nightCSS 字典键不变（rawValue），主题包与编辑器
     // allCases 自动含新区域；旧包缺键 = 空 CSS，行为不变。
     case replies, player, audio, tts
+    // ⑥补齐：作者说独立区域（此前无区域、CSS 写了不生效）。
+    case author
     var id: String { rawValue }
     var displayName: String {
         switch self {
@@ -38,6 +40,7 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable,
         case .player: return "播放卡片"
         case .audio: return "有声书页"
         case .tts: return "听书页"
+        case .author: return "作者说"
         }
     }
     var sample: String {
@@ -72,6 +75,8 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable,
             return "/* 有声书页：页背景与文字色，背景图可用 url(asset:名称)（本区目前只有 body） */\nbody { background: #FFF8EC; color: #5A4632; }\n@dark { body { background: #141419; color: #D6D3D8; } }"
         case .tts:
             return "/* 听书页：页背景与正文色 */\nbody { background: #FFF8EC; color: #5A4632; }\n@dark { body { background: #141419; color: #D6D3D8; } }"
+        case .author:
+            return "/* 作者说：标题/用户名/正文分开写 */\n.header { color: #B48642; }\n.user { color: #E07B39; }\n.text { color: #5A4632; }\n@dark { .text { color: #D9A55B; } }"
         }
     }
     /// 阅读区（读 reader.theme）：正文/标题/热评/本章说/评论/
@@ -80,7 +85,7 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable,
     var isReadingRegion: Bool {
         switch self {
         case .content, .title, .hot, .chapter, .comment, .replies,
-             .menu, .header, .footer, .tts:
+             .menu, .header, .footer, .tts, .author:
             return true
         case .shelf, .detail, .explore, .player, .audio:
             return false
@@ -102,15 +107,17 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable,
         case .title:
             return [("text", "标题文字")]
         case .hot:
-            return [("label", "热评标签"), ("user", "用户名")]
+            return [("body", "热评卡整体"), ("label", "热评标签"),
+                    ("user", "用户名"), ("text", "热评正文")]
         case .chapter:
-            return [("header", "本章说标题"), ("count", "总数"),
-                    ("more", "查看全部"), ("text", "评论正文")]
+            return [("body", "本章说整体"), ("header", "本章说标题"),
+                    ("count", "总数"), ("more", "查看全部"),
+                    ("text", "评论正文")]
         case .shelf:
             return [("body", "书架页"), ("header", "书架标题"),
                     ("menu", "书架菜单"), ("capsule", "分组胶囊"),
-                    ("footer", "多选底栏"), ("title", "书名"),
-                    ("author", "作者")]
+                    ("footer", "多选底栏"), ("card", "书卡"),
+                    ("title", "书名"), ("author", "作者")]
         case .detail:
             return [("body", "详情页"), ("title", "书名"),
                     ("author", "作者"), ("intro", "简介")]
@@ -129,14 +136,18 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable,
             return [("body", "评论面板"), ("card", "评论卡"),
                     ("user", "用户名"), ("text", "评论正文")]
         case .replies:
-            return [("card", "回复卡"), ("user", "用户名"),
-                    ("text", "回复正文")]
+            return [("body", "楼中楼整体"), ("card", "回复卡"),
+                    ("user", "用户名"), ("text", "回复正文")]
         case .player:
             return [("body", "播放卡片")]
         case .audio:
             return [("body", "有声书页")]
         case .tts:
             return [("body", "听书页")]
+        case .author:
+            return [("body", "作者说整体"), ("header", "作者说标题"),
+                    ("user", "用户名"), ("text", "评论正文"),
+                    ("more", "查看全部")]
         }
     }
     /// 子选择器名清单（parts 的便捷投影）。
@@ -182,6 +193,8 @@ enum ReaderCSSRegion: String, Codable, CaseIterable, Identifiable,
             return ["title"]
         case .tts:
             return ["speaking", "paused", "engine"]
+        case .author:
+            return ["user", "likes"]
         }
     }
 }
@@ -1972,9 +1985,14 @@ struct ReaderCSSSheet: Equatable {
                     // .card/.main 兼容层：旧主题按整体写（part=nil
                     // 求值时命中，如书架卡/热评卡整体）；新接线
                     // part="card" 独立求值时也命中，且不串到
-                    // body/user/text 等其它 part。
-                    if part != nil && part != name { return nil }
-                    if part == name { sawClass = true }
+                    // user/text 等其它 part。.main 另作 body 别名：
+                    // 容器按 part="body" 求值时 .main 规则生效
+                    //（此前 body 求值漏掉 .main，写了不生效）。
+                    if part != nil && part != name
+                        && !(name == "main" && part == "body") {
+                        return nil
+                    }
+                    if part == name || part == "body" { sawClass = true }
                 } else if name == region?.rawValue {
                     // 本区名作末段（.menu/.header/.comment…）=
                     // 本区整体，同上只认 part=nil 或 body。
@@ -2208,6 +2226,7 @@ struct ReaderCSSResolved: Equatable {
     var player: ReaderCSSSheet = ReaderCSSSheet()
     var audio: ReaderCSSSheet = ReaderCSSSheet()
     var tts: ReaderCSSSheet = ReaderCSSSheet()
+    var author: ReaderCSSSheet = ReaderCSSSheet()
     var geometryFingerprint: String = ""
     var colorFingerprint: String = ""
     var isEmpty: Bool {
@@ -2215,7 +2234,7 @@ struct ReaderCSSResolved: Equatable {
             && shelf.isEmpty && detail.isEmpty && explore.isEmpty
             && menu.isEmpty && header.isEmpty && footer.isEmpty
             && comment.isEmpty && replies.isEmpty && player.isEmpty
-            && audio.isEmpty && tts.isEmpty
+            && audio.isEmpty && tts.isEmpty && author.isEmpty
     }
     func sheet(for region: ReaderCSSRegion) -> ReaderCSSSheet {
         switch region {
@@ -2234,6 +2253,7 @@ struct ReaderCSSResolved: Equatable {
         case .player: return player
         case .audio: return audio
         case .tts: return tts
+        case .author: return author
         }
     }
     static let empty = ReaderCSSResolved(

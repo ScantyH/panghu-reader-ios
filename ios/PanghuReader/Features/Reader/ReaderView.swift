@@ -1298,6 +1298,7 @@ struct ReaderView: View {
             markersFetchFailed: discussionsFetchFailedChapter == index
                 && sortedMarkers.isEmpty
                 && !markersSettledChapters.contains(index),
+            css: cssResolved, cssDark: cssDark,
             dpFocus: dpFocus,
             dpPanelQuote: dpPanelQuote,
             topParagraph: topParagraph,
@@ -1773,7 +1774,7 @@ struct ReaderView: View {
         // 占位同高换真图不改页数。
         // artv12：卷页卡等效玻璃模拟（半透明霜面+glassTint 罩色+
         // 镜面高光/内描边），几何不变、像素变，升版失效旧实色图。
-        return "artv12|" + ReaderArtIdentity.hash(parts)
+        return "artv13|" + ReaderArtIdentity.hash(parts)
     }
 
     func avatarToken(for comment: DpComment) -> String {
@@ -1809,7 +1810,8 @@ struct ReaderView: View {
             comment: comment, theme: theme, width: width,
             fill: cardArtFill, palette: palette,
             avatarImage: cachedAvatarImage(for: comment),
-            template: hotTemplate)))
+            template: hotTemplate, css: cssResolved,
+            cssDark: cssDark, cssPageMode: turnMode)))
     }
 
     func inlineArtKey(
@@ -1876,7 +1878,7 @@ struct ReaderView: View {
                     theme: theme, width: width, fill: cardArtFill,
                     palette: palette, incomplete: state.incomplete,
                     template: hotTemplate, css: cssResolved,
-                    cssDark: cssDark)))
+                    cssDark: cssDark, cssPageMode: turnMode)))
     }
 
     /// cacheOnly 贴图：只查内存，未命中 nil（占位/后台渲另走）。
@@ -2683,6 +2685,23 @@ struct ReaderView: View {
     }
 
     // 正文段落子视图拆分（防 content 大表达式类型检查超时）。
+    func bubbleCSSContext(count: Int, index: Int) -> ReaderCSSContext {
+        ReaderCSSContext(count: count, index: index, dark: cssDark,
+                         width: Double(UIScreen.main.bounds.width),
+                         height: Double(UIScreen.main.bounds.height),
+                         pageMode: "scroll", region: "content", part: "bubble")
+    }
+    func bubbleCSSStyle(count: Int, index: Int) -> ReaderCSSStyle {
+        cssResolved.content.resolve(
+            part: "bubble", context: bubbleCSSContext(count: count, index: index),
+            baseFontSize: fontSize)
+    }
+    func bubbleCSSOverall(count: Int, index: Int) -> ReaderCSSStyle {
+        cssResolved.content.resolve(
+            part: nil, context: bubbleCSSContext(count: count, index: index),
+            baseFontSize: fontSize)
+    }
+
     @ViewBuilder func justifiedParagraph(offset: Int, paragraph: String, markerCount: Int) -> some View {
             JustifiedParagraphView(
                 text: indented(paragraph),
@@ -2714,7 +2733,9 @@ struct ReaderView: View {
                     dpPanelTarget = marker
                 } label: {
                     DpBubbleLabel(count: marker.count, palette: palette,
-                                  config: bubbleConfig)
+                                  config: bubbleConfig,
+                                  cssStyle: bubbleCSSStyle(count: marker.count, index: offset),
+                                  cssOverall: bubbleCSSOverall(count: marker.count, index: offset))
                         .opacity(isCommentRevealed(offset) ? 1 : 0)
                         .scaleEffect(isCommentRevealed(offset) ? 1 : 0.6)
                         .animation(.easeOut(duration: 0.25), value: isCommentRevealed(offset))
@@ -2781,7 +2802,9 @@ struct ReaderView: View {
                                     dpPanelTarget = titleMarker
                                 } label: {
                                     DpBubbleLabel(count: titleMarker.count, palette: palette,
-                                                  config: bubbleConfig)
+                                                  config: bubbleConfig,
+                                                  cssStyle: bubbleCSSStyle(count: titleMarker.count, index: -1),
+                                                  cssOverall: bubbleCSSOverall(count: titleMarker.count, index: -1))
                                         .opacity(isCommentRevealed(-1) ? 1 : 0)
                                         .scaleEffect(isCommentRevealed(-1) ? 1 : 0.6)
                                         .animation(.easeOut(duration: 0.25), value: isCommentRevealed(-1))
@@ -2859,7 +2882,9 @@ struct ReaderView: View {
                             comments: storedAuthorResult(chapter: index)?.authorNoteComments?.comments ?? [],
                             theme: theme, palette: palette,
                             mediaURL: { provider?.mediaURL($0) },
-                            provider: provider, chapterIndex: index
+                            provider: provider, chapterIndex: index,
+                            css: cssResolved, cssDark: cssDark,
+                            cssPageMode: turnMode
                         )
                         .padding(.top, 10)
                     } else if interactionAuthor,
@@ -2870,7 +2895,9 @@ struct ReaderView: View {
                         AuthorNoteFailureCard(
                             message: authorError, theme: theme,
                             palette: palette,
-                            retrying: authorRetryingChapters.contains(index)
+                            retrying: authorRetryingChapters.contains(index),
+                            css: cssResolved, cssDark: cssDark,
+                            cssPageMode: turnMode
                         ) { retryAuthorNote(chapter: index) }
                         .padding(.top, 10)
                     }
@@ -2891,6 +2918,7 @@ struct ReaderView: View {
                                 && (!discussionsFailedParagraphs.isEmpty
                                     || discussionsFetchFailedChapter == index),
                             css: cssResolved, cssDark: cssDark,
+                            cssPageMode: turnMode,
                             discussionsComplete: discussionsCompleteChapter == index,
                             onRetry: {
                                 if sortedMarkers.isEmpty {
@@ -4051,7 +4079,9 @@ struct ReaderView: View {
                                 theme: theme, palette: palette,
                                 mediaURL: { provider?.mediaURL($0) },
                                 provider: provider,
-                                chapterIndex: section.chapterIndex
+                                chapterIndex: section.chapterIndex,
+                                css: cssResolved, cssDark: cssDark,
+                                cssPageMode: turnMode
                             )
                             .padding(.top, 10)
                         } else if interactionAuthor,
@@ -4060,7 +4090,9 @@ struct ReaderView: View {
                                 message: authorError, theme: theme,
                                 palette: palette,
                                 retrying: authorRetryingChapters
-                                    .contains(section.chapterIndex)
+                                    .contains(section.chapterIndex),
+                                css: cssResolved, cssDark: cssDark,
+                                cssPageMode: turnMode
                             ) { retryAuthorNote(chapter: section.chapterIndex) }
                             .padding(.top, 10)
                         }

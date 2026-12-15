@@ -297,6 +297,23 @@ struct ReaderSectionView: View {
                    uniquingKeysWith: { first, _ in first })
     }
 
+    private func bubbleCSSContext(count: Int, index: Int) -> ReaderCSSContext {
+        ReaderCSSContext(count: count, index: index, dark: style.cssDark,
+                         width: Double(UIScreen.main.bounds.width),
+                         height: Double(UIScreen.main.bounds.height),
+                         pageMode: "scroll", region: "content", part: "bubble")
+    }
+    private func bubbleCSSStyle(count: Int, index: Int) -> ReaderCSSStyle {
+        style.css.content.resolve(part: "bubble",
+                                  context: bubbleCSSContext(count: count, index: index),
+                                  baseFontSize: style.fontSize)
+    }
+    private func bubbleCSSOverall(count: Int, index: Int) -> ReaderCSSStyle {
+        style.css.content.resolve(part: nil,
+                                  context: bubbleCSSContext(count: count, index: index),
+                                  baseFontSize: style.fontSize)
+    }
+
     var body: some View {
         let markers = markerMap
         let cards = cardMap
@@ -314,7 +331,9 @@ struct ReaderSectionView: View {
                                      titleMarker, section.title)
                         } label: {
                             DpBubbleLabel(count: titleMarker.count, palette: style.palette,
-                                          config: style.bubbleConfig)
+                                          config: style.bubbleConfig,
+                                          cssStyle: bubbleCSSStyle(count: titleMarker.count, index: -1),
+                                          cssOverall: bubbleCSSOverall(count: titleMarker.count, index: -1))
                                 .opacity(revealed(-1) ? 1 : 0)
                         }
                         .buttonStyle(.plain)
@@ -454,7 +473,9 @@ struct ReaderSectionParagraphRow: View {
                     onBubble(anchor, marker, paragraph)
                 } label: {
                     DpBubbleLabel(count: marker.count, palette: style.palette,
-                                  config: style.bubbleConfig)
+                                  config: style.bubbleConfig,
+                                  cssStyle: bubbleCSSStyle(count: marker.count, index: anchor.paragraph),
+                                  cssOverall: bubbleCSSOverall(count: marker.count, index: anchor.paragraph))
                         .opacity(revealed ? 1 : 0)
                         .scaleEffect(revealed ? 1 : 0.6)
                         .animation(.easeOut(duration: 0.25), value: revealed)

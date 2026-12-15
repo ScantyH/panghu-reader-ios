@@ -258,7 +258,6 @@ struct DpPanelView: View {
                             ? { Task { await toggleReplies(comment) } }
                             : nil
                     )
-                    .readerCSSRegion(.comment, part: "card", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "user": comment.user, "likes": String(comment.agree), "replies": String(comment.replyCount), "author": comment.isAuthor ? "1" : "0"])
                     .onAppear {
                         if comment.id == comments.last?.id, hasMore, !loadingMore, !loading {
                             startLoad(reset: false)
@@ -383,9 +382,7 @@ struct DpPanelView: View {
                 ForEach(Array(DpReply.normalized(state.items).enumerated()), id: \.offset) { _, reply in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
-                            Text(reply.user).font(.caption2.weight(.semibold))
-                                // 优化4 replies 子选择器：用户名 .user。
-                                .readerCSSRegion(.replies, part: "user", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.user, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
+                            ReaderCSSRegionText(text: reply.user, region: .replies, part: "user", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.user, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo], baseFontSize: 11, fallbackFont: .caption2.weight(.semibold), fallbackColor: resolvedPalette.text)
                             if reply.isAuthor { authorBadge }
                             ForEach(reply.titles, id: \.self) { title in
                                 Text(title).font(.system(size: 9)).padding(.horizontal, 4)
@@ -406,9 +403,7 @@ struct DpPanelView: View {
                         if !reply.quote.isEmpty {
                             Text("「\(DpEmojiText.convert(reply.quote))」").font(.caption2).foregroundStyle(resolvedPalette.secondaryText).lineLimit(2)
                         }
-                        Text(reply.displayText).font(.footnote).foregroundStyle(resolvedPalette.text)
-                            // 优化4 replies 子选择器：正文 .text。
-                            .readerCSSRegion(.replies, part: "text", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.displayText, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
+                        ReaderCSSRegionText(text: reply.displayText, region: .replies, part: "text", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.displayText, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo], baseFontSize: 13, fallbackFont: .footnote, fallbackColor: resolvedPalette.text)
                         if !reply.images.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 6) {
@@ -682,10 +677,7 @@ struct DpCommentCard: View {
                 avatar
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
-                        Text(comment.user).font(.caption.weight(.semibold))
-                            // 优化4 comment 子选择器：用户名 .user
-                            // （.comment .user / .card .user）。
-                            .readerCSSRegion(.comment, part: "user", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": comment.user, "user": comment.user, "likes": String(comment.agree), "replies": String(comment.replyCount), "author": comment.isAuthor ? "1" : "0"])
+                        ReaderCSSRegionText(text: comment.user, region: .comment, part: "user", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": comment.user, "user": comment.user, "likes": String(comment.agree), "replies": String(comment.replyCount), "author": comment.isAuthor ? "1" : "0"], baseFontSize: 12, fallbackFont: .caption.weight(.semibold), fallbackColor: resolvedPalette.text)
                         if comment.isAuthor {
                             Text("作者")
                                 .font(.system(size: 9, weight: .semibold))
@@ -728,12 +720,8 @@ struct DpCommentCard: View {
                     .foregroundStyle(resolvedPalette.secondaryText)
                     .lineLimit(2)
             }
-            Text(comment.displayText)
-                .font(.callout)
-                .foregroundStyle(resolvedPalette.text)
+            ReaderCSSRegionText(text: comment.displayText, region: .comment, part: "text", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": comment.displayText, "user": comment.user, "likes": String(comment.agree), "replies": String(comment.replyCount), "author": comment.isAuthor ? "1" : "0"], baseFontSize: 16, fallbackFont: .callout, fallbackColor: resolvedPalette.text)
                 .textSelection(.enabled)
-                // 优化4 comment 子选择器：正文 .text。
-                .readerCSSRegion(.comment, part: "text", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": comment.displayText, "user": comment.user, "likes": String(comment.agree), "replies": String(comment.replyCount), "author": comment.isAuthor ? "1" : "0"])
             if !comment.images.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -781,6 +769,9 @@ struct DpCommentCard: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(resolvedPalette.text.opacity(0.10))
         )
+        // comment.card 挪进卡本体：段评面板/全章列表/作者说/
+        // 有声书四处复用自动吃 CSS（此前只有段评面板套）。
+        .readerCSSRegion(.comment, part: "card", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "user": comment.user, "likes": String(comment.agree), "replies": String(comment.replyCount), "author": comment.isAuthor ? "1" : "0"])
     }
 
     private var avatar: some View {
@@ -960,8 +951,7 @@ struct DpRepliesExpander: View {
     private func replyRow(_ reply: DpReply) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
-                Text(reply.user).font(.caption2.weight(.semibold))
-                    .readerCSSRegion(.replies, part: "user", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.user, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
+                ReaderCSSRegionText(text: reply.user, region: .replies, part: "user", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.user, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo], baseFontSize: 11, fallbackFont: .caption2.weight(.semibold), fallbackColor: resolvedPalette.text)
                 if reply.isAuthor {
                     Text("作者")
                         .font(.system(size: 9, weight: .semibold))
@@ -989,8 +979,7 @@ struct DpRepliesExpander: View {
             if !reply.quote.isEmpty {
                 Text("「\(DpEmojiText.convert(reply.quote))」").font(.caption2).foregroundStyle(resolvedPalette.secondaryText).lineLimit(2)
             }
-            Text(reply.displayText).font(.footnote).foregroundStyle(resolvedPalette.text)
-                .readerCSSRegion(.replies, part: "text", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.displayText, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
+            ReaderCSSRegionText(text: reply.displayText, region: .replies, part: "text", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.displayText, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo], baseFontSize: 13, fallbackFont: .footnote, fallbackColor: resolvedPalette.text)
             if !reply.images.isEmpty, let provider {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {

@@ -287,12 +287,12 @@ struct ReaderHUDView: View {
     let color: Color
 
     var body: some View {
-        Text(text)
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(color.opacity(0.55))
-            // 优化4 footer 子选择器：HUD 文字 .text，空 CSS 透传。
-            .readerCSSRegion(.footer, part: "text",
-                             extra: ["text": text])
+        // footer.text 在文字处直消费（modifier 套外层被
+        // Text 显式字体/颜色压掉）。
+        ReaderCSSRegionText(text: text, region: .footer, part: "text",
+                            extra: ["text": text], baseFontSize: 11,
+                            fallbackFont: .caption2.monospacedDigit(),
+                            fallbackColor: color.opacity(0.55))
             .padding(.horizontal, 16)
             .allowsHitTesting(false)
             // 六期 CSS-4 footer 区域（页眉页脚）消费，空 CSS 透传。
@@ -347,14 +347,19 @@ struct ReaderTopBar: View {
             // 六期 readerTop 区域：返回按钮在布局外（孤岛口径），
             // 标题/书签/三点进插槽；无自定义文档时 fallback 原生不变。
             Button { if let readerOnClose { readerOnClose() } else { dismiss() } } label: {
+                // header.back 在图标处直消费（外层 modifier 的
+                // font/color 被 Image 显式字体与 HStack 前景压掉）。
+                let backValues = ReaderCSSRegionValues.values(
+                    region: .header, part: "back",
+                    extra: ["icon": "back", "dark": palette.isDark ? "1" : "0"],
+                    baseFontSize: 20, dark: palette.isDark)
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(backValues.font ?? .system(size: 20, weight: .semibold))
+                    .foregroundStyle(backValues.foreground ?? palette.text)
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle())
+                    .opacity(backValues.isHidden ? 0 : 1)
             }
-            // 优化4 header 子选择器：返回按钮 .back，空 CSS 透传。
-            .readerCSSRegion(.header, part: "back",
-                             extra: ["icon": "back"])
             LayoutAreaHost(
                 area: .readerTop,
                 slots: [
@@ -393,51 +398,62 @@ struct ReaderTopBar: View {
     }
 
     private var titleStack: some View {
+        // header.title/.subtitle 在文字处直消费。
         VStack(alignment: .leading, spacing: 2) {
-            Text(bookName).font(.subheadline.weight(.semibold)).lineLimit(1)
-            Text(subtitle)
-                .font(.caption)
-                .opacity(0.6)
-                .lineLimit(1)
-                // 优化4 header 子选择器：副标题 .subtitle 单独可写。
-                .readerCSSRegion(.header, part: "subtitle",
-                                 extra: ["text": subtitle,
-                                         "book": bookName,
-                                         "chapter": subtitle])
+            ReaderCSSRegionText(
+                text: bookName, region: .header, part: "title",
+                extra: ["text": bookName, "book": bookName,
+                        "chapter": subtitle,
+                        "dark": palette.isDark ? "1" : "0"],
+                baseFontSize: 15,
+                fallbackFont: .subheadline.weight(.semibold),
+                fallbackColor: palette.text, fallbackLineLimit: 1)
+            ReaderCSSRegionText(
+                text: subtitle, region: .header, part: "subtitle",
+                extra: ["text": subtitle, "book": bookName,
+                        "chapter": subtitle,
+                        "dark": palette.isDark ? "1" : "0"],
+                baseFontSize: 12, fallbackFont: .caption,
+                fallbackColor: palette.text.opacity(0.6),
+                fallbackLineLimit: 1)
         }
-        // 优化4 header 子选择器：标题栈 .title（.header .title）。
-        .readerCSSRegion(.header, part: "title",
-                         extra: ["text": bookName, "book": bookName,
-                                 "chapter": subtitle])
     }
 
     private var bookmarkButton: some View {
         Button {
             onBookmark()
         } label: {
+            let iconValues = ReaderCSSRegionValues.values(
+                region: .header, part: "icon",
+                extra: ["icon": "bookmark",
+                        "bookmarked": isBookmarked ? "1" : "0",
+                        "dark": palette.isDark ? "1" : "0"],
+                baseFontSize: 19, dark: palette.isDark)
             Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
-                .font(.system(size: 19, weight: .medium))
+                .font(iconValues.font ?? .system(size: 19, weight: .medium))
+                .foregroundStyle(iconValues.foreground ?? palette.text)
                 .frame(width: 36, height: 36)
                 .contentShape(Rectangle())
+                .opacity(iconValues.isHidden ? 0 : 1)
         }
-        // 优化4 header 子选择器：图标 .icon，[icon=bookmark] 区分。
-        .readerCSSRegion(.header, part: "icon",
-                         extra: ["icon": "bookmark",
-                                 "bookmarked": isBookmarked ? "1" : "0"])
     }
 
     private var moreButton: some View {
         Button {
             showMore = true
         } label: {
+            let iconValues = ReaderCSSRegionValues.values(
+                region: .header, part: "icon",
+                extra: ["icon": "more",
+                        "dark": palette.isDark ? "1" : "0"],
+                baseFontSize: 19, dark: palette.isDark)
             Image(systemName: "ellipsis.circle")
-                .font(.system(size: 20, weight: .medium))
+                .font(iconValues.font ?? .system(size: 20, weight: .medium))
+                .foregroundStyle(iconValues.foreground ?? palette.text)
                 .frame(width: 36, height: 36)
                 .contentShape(Rectangle())
+                .opacity(iconValues.isHidden ? 0 : 1)
         }
-        // 优化4 header 子选择器：图标 .icon，[icon=more] 区分。
-        .readerCSSRegion(.header, part: "icon",
-                         extra: ["icon": "more"])
         .sheet(isPresented: $showMore) {
             morePanel
                 .readerSheet(palette: palette)
@@ -715,17 +731,27 @@ struct ReaderBottomBar: View {
             HStack(spacing: 12) {
                 // 1.9.95（第 6 条）：滚动模式显示字符位置（13/1618），
                 // 卷页模式保持页码/总页数。
-                Text(pageText)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(palette.footerText.opacity(0.6))
+                ReaderCSSRegionText(
+                    text: pageText, region: .menu, part: "progress",
+                    extra: ["text": pageText, "pageText": pageText,
+                            "dark": palette.isDark ? "1" : "0"],
+                    baseFontSize: 12,
+                    fallbackFont: .caption.monospacedDigit(),
+                    fallbackColor: palette.footerText.opacity(0.6))
                 // 1.9.95（第 10 条）：进度显示 hidden 时整段进度隐藏；
                 // chapter 模式进度条按本章走，book 模式按全书走。
                 if menuProgressMode != "hidden" {
                     ReadingProgressBar(value: progressValue)
                         .frame(maxWidth: .infinity)
-                    Text(progressPercentText)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(palette.footerText.opacity(0.6))
+                    ReaderCSSRegionText(
+                        text: progressPercentText, region: .menu,
+                        part: "progress",
+                        extra: ["text": progressPercentText,
+                                "progressPercent": progressPercentText,
+                                "dark": palette.isDark ? "1" : "0"],
+                        baseFontSize: 12,
+                        fallbackFont: .caption.monospacedDigit(),
+                        fallbackColor: palette.footerText.opacity(0.6))
                 }
             }
             .readerCSSRegion(.menu, part: "progress",
@@ -739,6 +765,13 @@ struct ReaderBottomBar: View {
     }
 
     private var menuRow: some View {
+            // menu.row 字体/颜色直取值（HStack 显式 font/
+            // foreground 会压外层 modifier）；容器 modifier
+            // 只留背景/内边距等。
+            let rowValues = ReaderCSSRegionValues.values(
+                region: .menu, part: "row",
+                extra: ["dark": palette.isDark ? "1" : "0"],
+                baseFontSize: 13, dark: palette.isDark)
             HStack {
                 ForEach(Array(visibleBottomMenuItems.enumerated()), id: \.offset) { i, item in
                     if i > 0 { Spacer() }
@@ -754,9 +787,9 @@ struct ReaderBottomBar: View {
                                                  "count": String(chapterCount)])
                 }
             }
-            .font(.system(size: 13, weight: .medium))
+            .font(rowValues.font ?? .system(size: 13, weight: .medium))
             .labelStyle(.vstack)
-            .foregroundStyle(palette.text)
+            .foregroundStyle(rowValues.foreground ?? palette.text)
             // 优化4 menu 子选择器：菜单行 .row，空 CSS 透传。
             .readerCSSRegion(.menu, part: "row",
                              extra: ["index": String(index),

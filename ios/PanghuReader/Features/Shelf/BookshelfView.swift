@@ -291,13 +291,16 @@ struct BookshelfView: View {
 
     private var shelfHeader: some View {
                 HStack(alignment: .center) {
-                    Text("书架")
-                        .font(.system(size: 34, weight: .bold))
+                    ReaderCSSRegionText(
+                        text: "书架", region: .shelf, part: "header",
+                        extra: ["count": String(books.count)],
+                        baseFontSize: 34,
+                        fallbackFont: .system(size: 34, weight: .bold),
+                        fallbackColor: .primary)
                     Spacer(minLength: 12)
                     viewModeBar
                 }
                 .padding(.top, 2)
-                .readerCSSRegion(.shelf, part: "header", extra: ["count": String(books.count)], baseFontSize: 34)
     }
 
     private var shelfBanners: some View {
@@ -745,8 +748,13 @@ struct BookshelfView: View {
 
     private var selectionBar: some View {
         HStack(spacing: 16) {
-            Text("已选 \(selected.count)")
-                .font(.subheadline.weight(.medium))
+            ReaderCSSRegionText(
+                text: "已选 \(selected.count)", region: .shelf,
+                part: "footer",
+                extra: ["selected": String(selected.count)],
+                baseFontSize: 15,
+                fallbackFont: .subheadline.weight(.medium),
+                fallbackColor: .primary)
             Spacer()
             Menu {
                 Button("未分组") { Task { await moveSelected(to: 0) } }
@@ -1305,13 +1313,13 @@ private struct BookCard: View {
                 }
                 .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
             Text(titleStyle.contentText ?? book.name)
-                .font(.footnote.weight(.semibold))
+                .font(ReaderCSSRegionValues(style: titleStyle, baseFontSize: 13).font ?? .footnote.weight(.semibold))
                 .foregroundStyle(titleStyle.swiftUIColor("color") ?? .primary)
-                .lineLimit(2, reservesSpace: true)
+                .lineLimit(ReaderCSSRegionValues(style: titleStyle, baseFontSize: 13).lineLimit ?? 2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
             Text(authorStyle.contentText
                  ?? (book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)"))
-                .font(.caption2)
+                .font(ReaderCSSRegionValues(style: authorStyle, baseFontSize: 11).font ?? .caption2)
                 .foregroundStyle(authorStyle.swiftUIColor("color") ?? .secondary)
                 .lineLimit(1)
             // 1.9.112（第 1 条）：网格卡片补“最新：”更新行，有更新时紫色；
@@ -1374,12 +1382,12 @@ private struct BookRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             VStack(alignment: .leading, spacing: 4) {
                 Text(titleStyle.contentText ?? book.name)
-                    .font(.subheadline.weight(.semibold))
+                    .font(ReaderCSSRegionValues(style: titleStyle, baseFontSize: 15).font ?? .subheadline.weight(.semibold))
                     .foregroundStyle(titleStyle.swiftUIColor("color") ?? .primary)
                     .lineLimit(1)
                 Text(authorStyle.contentText
                      ?? (book.kind.isEmpty ? book.author : "\(book.author) · \(book.kind)"))
-                    .font(.caption)
+                    .font(ReaderCSSRegionValues(style: authorStyle, baseFontSize: 12).font ?? .caption)
                     .foregroundStyle(authorStyle.swiftUIColor("color") ?? .secondary)
                     .lineLimit(1)
                 // 1.9.96（第 11 条）：当前章节行改紫色；有更新时“最新：”行

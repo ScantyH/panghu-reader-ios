@@ -343,13 +343,13 @@ struct BookDetailView: View {
                 .onTapGesture { openReader() }
             VStack(alignment: .leading, spacing: 8) {
                 Text(detailPart("title").contentText ?? detail.name)
-                    .font(.title3.weight(.semibold))
+                    .font(ReaderCSSRegionValues(style: detailPart("title"), baseFontSize: 20).font ?? .title3.weight(.semibold))
                     .foregroundStyle(detailPart("title").swiftUIColor("color")
                                      ?? detailOverallStyle.swiftUIColor("color")
                                      ?? .primary)
                     .lineLimit(2)
                 Text(detailPart("author").contentText ?? detail.author)
-                    .font(.subheadline)
+                    .font(ReaderCSSRegionValues(style: detailPart("author"), baseFontSize: 15).font ?? .subheadline)
                     .foregroundStyle(detailPart("author").swiftUIColor("color")
                                      ?? .secondary)
                 if detail.totalChapterNum > 0 {
@@ -376,8 +376,9 @@ struct BookDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("简介").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
             Text(detailPart("intro").contentText ?? detail.intro)
-                .font(.callout)
-                .lineSpacing(3)
+                .font(ReaderCSSRegionValues(style: detailPart("intro"), baseFontSize: 16).font ?? .callout)
+                .lineLimit(ReaderCSSRegionValues(style: detailPart("intro"), baseFontSize: 16).lineLimit)
+                .lineSpacing(ReaderCSSRegionValues(style: detailPart("intro"), baseFontSize: 16).lineSpacing ?? 3)
                 .foregroundStyle(detailPart("intro").swiftUIColor("color")
                                  ?? .primary)
         }
