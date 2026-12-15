@@ -385,6 +385,7 @@ struct ReaderSectionView: View {
                                                 paragraph: marker.paragraph), marker)
                         },
                         onOpenAll: { onOpenAll(section.chapterIndex) },
+                        chapterIndex: section.chapterIndex,
                         tint: style.glassTint,
                         palette: style.palette,
                         incomplete: !section.discussionsComplete && !section.failedParagraphs.isEmpty,

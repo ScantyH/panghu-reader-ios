@@ -367,9 +367,11 @@ struct AuthorNoteSection: View {
                     if !allComments.isEmpty {
                         Divider()
                         ForEach(allComments, id: \.id) { comment in
-                            DpCommentCard(
-                                comment: comment, theme: theme,
-                                palette: resolvedPalette,
+                            DpCommentCardWithReplies(
+                                comment: comment, provider: provider,
+                                chapterIndex: chapterIndex ?? 0,
+                                paragraph: (provider != nil && chapterIndex != nil) ? -11 : nil,
+                                theme: theme, palette: resolvedPalette,
                                 mediaURL: { mediaURL?($0) }
                             )
                         }
@@ -520,6 +522,7 @@ struct ChapterCommentsSection: View {
     let provider: (any ReaderDataProvider)?
     let onOpen: (DpMarker) -> Void
     let onOpenAll: () -> Void
+    var chapterIndex: Int? = nil
     var suppressTap = false
     var tint: Color? = nil
     var palette: ReaderPalette? = nil
@@ -631,12 +634,21 @@ struct ChapterCommentsSection: View {
                     top3EmptyBody
                 } else {
                     ForEach(items) { item in
-                        Button {
-                            if !suppressTap { onOpen(item.marker) }
-                        } label: {
-                            chapterCommentRow(item)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button {
+                                if !suppressTap { onOpen(item.marker) }
+                            } label: {
+                                chapterCommentRow(item)
+                            }
+                            .buttonStyle(.plain)
+                            if let chapterIndex, !suppressTap {
+                                DpRepliesExpander(
+                                    comment: item.comment, provider: provider,
+                                    chapterIndex: chapterIndex,
+                                    paragraph: item.marker.paragraph,
+                                    theme: theme, palette: resolvedPalette)
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -958,10 +970,13 @@ struct AllChapterCommentsSheet: View {
                                 .font(.caption2)
                                 .foregroundStyle(resolvedPalette.secondaryText)
                         }
-                        DpCommentCard(
-                            comment: entry.comment,
-                            theme: theme,
-                            palette: resolvedPalette,
+                        DpCommentCardWithReplies(
+                            comment: entry.comment, provider: provider,
+                            chapterIndex: index,
+                            paragraph: usingIndependentSource
+                                ? entry.comment.paragraph
+                                : entry.marker.paragraph,
+                            theme: theme, palette: resolvedPalette,
                             mediaURL: { provider.mediaURL($0) }
                         )
                     }
@@ -1055,9 +1070,13 @@ struct AllChapterCommentsSheet: View {
                 latestFailed = page.failedParagraphs
                 independentHasMore = page.hasMore
                 if page.total > 0 { total = page.total }
-                let titleMarker = DpMarker(paragraph: -1, count: page.total)
                 for comment in page.comments {
-                    let entry = Entry(marker: titleMarker, comment: comment)
+                    // 条目段号保留（后端带 paragraph 时），楼中楼按段查；
+                    // 未知段号 -1，入口不给、不猜段。
+                    let entry = Entry(
+                        marker: DpMarker(paragraph: comment.paragraph ?? -1,
+                                         count: page.total),
+                        comment: comment)
                     if seen.insert(entry.id).inserted { merged.append(entry) }
                 }
             }
@@ -1085,11 +1104,13 @@ struct AllChapterCommentsSheet: View {
                 // 1.9.181：后端部分段失败接通提示与重试。
                 failedParagraphs = page.failedParagraphs
                 if page.total > 0 { total = page.total }
-                let titleMarker = DpMarker(paragraph: -1, count: page.total)
                 var merged = reset ? [] : entries
                 var seen = Set(merged.map(\.id))
                 for comment in page.comments {
-                    let entry = Entry(marker: titleMarker, comment: comment)
+                    let entry = Entry(
+                        marker: DpMarker(paragraph: comment.paragraph ?? -1,
+                                         count: page.total),
+                        comment: comment)
                     if seen.insert(entry.id).inserted { merged.append(entry) }
                 }
                 entries = Self.sortEntries(merged)
@@ -1295,6 +1316,7 @@ struct ChapterDiscussSheet: View {
                             provider: provider,
                             onOpen: { marker in open(marker) },
                             onOpenAll: onShowAll,
+                            chapterIndex: index,
                             palette: resolvedPalette,
                             incomplete: incomplete,
                             discussionsComplete: discussionsComplete,

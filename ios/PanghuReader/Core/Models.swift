@@ -1107,11 +1107,15 @@ struct DpComment: Identifiable, Codable, Hashable {
     let timeText: String
     /// 地区（孤岛 location）；与 ip 并存，展示取 location 优先、ip 兜底。
     let location: String
+    /// 所属段号（本章说独立分页条目带段号时才有；未知为 nil，
+    /// 楼中楼入口据此决定给不给，不拿 -1 猜段查错回复）。
+    let paragraph: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, user, avatar, content, quote, agree, disagree, ip, time
         case images, audio, audioTime, audioDuration, floor, replyCount, titles, replies
         case isAuthor, authorFlag, replyTo, replyToUser, timeText, location
+        case paragraph, paragraphId
     }
 
     init(from decoder: Decoder) throws {
@@ -1160,6 +1164,15 @@ struct DpComment: Identifiable, Codable, Hashable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         location = (container.flexString(.location) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        // paragraph 直接是段号；paragraphId 是起点口径（段号+1，
+        // 作者说通道 -10 对应段号哨兵 -11），换算回段号。
+        if let value = container.flexInt(.paragraph) {
+            paragraph = value
+        } else if let value = container.flexInt(.paragraphId) {
+            paragraph = value - 1
+        } else {
+            paragraph = nil
+        }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1184,6 +1197,7 @@ struct DpComment: Identifiable, Codable, Hashable {
         if !replyTo.isEmpty { try container.encode(replyTo, forKey: .replyTo) }
         if !timeText.isEmpty { try container.encode(timeText, forKey: .timeText) }
         if !location.isEmpty { try container.encode(location, forKey: .location) }
+        if let paragraph { try container.encode(paragraph, forKey: .paragraph) }
     }
 
     /// 本地面板 HTML 解析用：直接用已解析的字段构造（后端 JSON 解码走上面的 init(from:)）。
@@ -1191,7 +1205,7 @@ struct DpComment: Identifiable, Codable, Hashable {
          agree: Int, disagree: Int, ip: String, time: Int, images: [String],
          audio: String, audioTime: Int, floor: Int, replyCount: Int, titles: [String],
          replies: [DpReply] = [], isAuthor: Bool = false, replyTo: String = "",
-         timeText: String = "", location: String = "") {
+         timeText: String = "", location: String = "", paragraph: Int? = nil) {
         self.id = id
         self.user = user
         self.avatar = avatar
@@ -1212,6 +1226,7 @@ struct DpComment: Identifiable, Codable, Hashable {
         self.replyTo = replyTo
         self.timeText = timeText
         self.location = location
+        self.paragraph = paragraph
     }
 
     /// 展示用地区：location 优先，旧数据只有 ip 时用 ip。

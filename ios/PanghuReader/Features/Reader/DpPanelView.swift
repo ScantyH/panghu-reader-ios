@@ -808,6 +808,264 @@ struct DpCommentCard: View {
     }
 }
 
+// MARK: - 楼中楼（段评面板/本章说/作者说/Top-3 共用）
+
+/// 楼中楼展开区：回复数按钮（可选）+ 回复列表（分页/失败重试）。
+/// paragraph 为 nil 表示段号未知，不给入口（不猜段查错回复）；
+/// 作者说传哨兵 -11（provider 拼 paragraphId=-10 通道）。
+/// 本地源无内嵌回复且不支持直拉时不给空入口，与段评面板同口径。
+@MainActor
+struct DpRepliesExpander: View {
+    let comment: DpComment
+    let provider: (any ReaderDataProvider)?
+    let chapterIndex: Int
+    let paragraph: Int?
+    let theme: ReaderTheme
+    var palette: ReaderPalette? = nil
+    /// 外部控制展开（如评论卡回复数按钮触发）时传 binding 并关自带按钮。
+    var externalOpen: Binding<Bool>? = nil
+    var showButton: Bool = true
+
+    @State private var openState = false
+    @State private var items: [DpReply] = []
+    @State private var page = 1
+    @State private var hasMore = false
+    @State private var loading = false
+    @State private var error: String?
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0
+        )
+    }
+
+    var canReply: Bool {
+        paragraph != nil
+            && (comment.replyCount > 0 || !comment.replies.isEmpty)
+            && (provider?.supportsCommentReplies == true || !comment.replies.isEmpty)
+    }
+
+    private var isOpen: Bool { externalOpen?.wrappedValue ?? openState }
+
+    var body: some View {
+        if canReply {
+            VStack(alignment: .leading, spacing: 8) {
+                if showButton {
+                    Button {
+                        toggle()
+                    } label: {
+                        Label(isOpen ? "收起回复" : "\(comment.replyCount) 条回复",
+                              systemImage: "text.bubble")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(resolvedPalette.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if isOpen {
+                    replyList
+                }
+            }
+            .onChange(of: externalOpen?.wrappedValue) { _, newValue in
+                if newValue == true { loadIfNeeded() }
+            }
+        }
+    }
+
+    private func toggle() {
+        if isOpen {
+            externalOpen?.wrappedValue = false
+            openState = false
+        } else {
+            externalOpen?.wrappedValue = true
+            openState = true
+            loadIfNeeded()
+        }
+    }
+
+    private func loadIfNeeded() {
+        if !comment.replies.isEmpty {
+            items = DpReply.normalized(comment.replies)
+            hasMore = false
+            return
+        }
+        guard items.isEmpty, !loading else { return }
+        Task { await fetch(page: 1, replace: true) }
+    }
+
+    private func fetch(page targetPage: Int, replace: Bool) async {
+        guard let provider, let paragraph else { return }
+        loading = true
+        do {
+            let result = try await provider.commentReplies(
+                index: chapterIndex, paragraph: paragraph,
+                rootReviewId: comment.id, page: targetPage)
+            items = DpReply.normalized(replace ? result.replies : items + result.replies)
+            hasMore = result.hasMore
+            page = targetPage
+            error = nil
+        } catch {
+            // 失败显式提示+重试，已有回复保留，不冒充真空。
+            error = error.localizedDescription
+        }
+        loading = false
+    }
+
+    @ViewBuilder
+    private var replyList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if loading && items.isEmpty {
+                ProgressView().frame(maxWidth: .infinity)
+            } else {
+                if let error {
+                    HStack(spacing: 8) {
+                        Text("回复加载失败：\(error)")
+                            .font(.caption2)
+                            .foregroundStyle(resolvedPalette.secondaryText)
+                        Button("重试") {
+                            Task {
+                                await fetch(page: items.isEmpty ? 1 : page + 1,
+                                            replace: items.isEmpty)
+                            }
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(resolvedPalette.accent)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if items.isEmpty, error == nil {
+                    Text("暂无回复")
+                        .font(.caption2)
+                        .foregroundStyle(resolvedPalette.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                ForEach(Array(DpReply.normalized(items).enumerated()), id: \.offset) { _, reply in
+                    replyRow(reply)
+                }
+                if hasMore, error == nil {
+                    Button {
+                        Task { await fetch(page: page + 1, replace: false) }
+                    } label: {
+                        Text("加载更多回复").font(.caption2)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.leading, 34)
+        .padding(.vertical, 4)
+        .readerCSSRegion(.replies, part: "body", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "user": comment.user, "replies": String(comment.replyCount)])
+    }
+
+    private func replyRow(_ reply: DpReply) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Text(reply.user).font(.caption2.weight(.semibold))
+                    .readerCSSRegion(.replies, part: "user", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.user, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
+                if reply.isAuthor {
+                    Text("作者")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(resolvedPalette.accent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(resolvedPalette.accent.opacity(0.16), in: Capsule())
+                }
+                ForEach(reply.titles, id: \.self) { title in
+                    Text(title).font(.system(size: 9)).padding(.horizontal, 4)
+                        .background(resolvedPalette.text.opacity(0.1), in: Capsule())
+                }
+                Spacer()
+                HStack(spacing: 2) {
+                    Image(systemName: "hand.thumbsup").font(.system(size: 9))
+                    Text(SharedNumberFormatters.likes(reply.agree))
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(resolvedPalette.secondaryText)
+            }
+            if !reply.replyTo.isEmpty {
+                Text("回复 @\(reply.replyTo)")
+                    .font(.caption2).foregroundStyle(resolvedPalette.accent)
+            }
+            if !reply.quote.isEmpty {
+                Text("「\(DpEmojiText.convert(reply.quote))」").font(.caption2).foregroundStyle(resolvedPalette.secondaryText).lineLimit(2)
+            }
+            Text(reply.displayText).font(.footnote).foregroundStyle(resolvedPalette.text)
+                .readerCSSRegion(.replies, part: "text", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "text": reply.displayText, "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
+            if !reply.images.isEmpty, let provider {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(reply.images.enumerated()), id: \.offset) { _, image in
+                            AsyncImage(url: provider.mediaURL(image)) { phase in
+                                if let image = phase.image {
+                                    image.resizable().scaledToFill()
+                                } else {
+                                    resolvedPalette.text.opacity(0.06)
+                                }
+                            }
+                            .frame(width: 96, height: 76)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+            }
+            if !reply.audio.isEmpty, let provider, let url = provider.mediaURL(reply.audio) {
+                DpAudioButton(url: url, seconds: reply.audioTime, tint: resolvedPalette.accent)
+            }
+            replyMeta(reply)
+        }
+        .padding(.vertical, 4)
+        .readerCSSRegion(.replies, part: "card", extra: ["dark": resolvedPalette.isDark ? "1" : "0", "user": reply.user, "likes": String(reply.agree), "author": reply.isAuthor ? "1" : "0", "replyTo": reply.replyTo])
+    }
+
+    @ViewBuilder
+    private func replyMeta(_ reply: DpReply) -> some View {
+        let parts = [reply.displayLocation,
+                     reply.timeText.isEmpty ? DpCommentCard.timeText(reply.time) : reply.timeText]
+            .filter { !$0.isEmpty }
+        if !parts.isEmpty {
+            Text(parts.joined(separator: " · "))
+                .font(.system(size: 10))
+                .foregroundStyle(resolvedPalette.secondaryText)
+        }
+    }
+}
+
+/// 评论卡 + 楼中楼：本章说全部列表/作者说共用，回复数可点开。
+@MainActor
+struct DpCommentCardWithReplies: View {
+    let comment: DpComment
+    let provider: (any ReaderDataProvider)?
+    let chapterIndex: Int
+    let paragraph: Int?
+    let theme: ReaderTheme
+    var palette: ReaderPalette? = nil
+    let mediaURL: (String) -> URL?
+
+    @State private var repliesOpen = false
+
+    private var resolvedPalette: ReaderPalette {
+        palette ?? ReaderPalette.make(
+            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
+            scrimOpacity: 0
+        )
+    }
+
+    var body: some View {
+        let expander = DpRepliesExpander(
+            comment: comment, provider: provider,
+            chapterIndex: chapterIndex, paragraph: paragraph,
+            theme: theme, palette: resolvedPalette,
+            externalOpen: $repliesOpen, showButton: false)
+        VStack(alignment: .leading, spacing: 8) {
+            DpCommentCard(
+                comment: comment, theme: theme, palette: resolvedPalette,
+                mediaURL: mediaURL,
+                onReplies: expander.canReply ? { repliesOpen.toggle() } : nil)
+            expander
+        }
+    }
+}
+
 // MARK: - 配音
 
 private struct DpAudioButton: View {

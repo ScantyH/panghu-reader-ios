@@ -2883,6 +2883,7 @@ struct ReaderView: View {
                             provider: provider,
                             onOpen: { marker in openDpPanel(marker) },
                             onOpenAll: { showAllCommentsSheet = true },
+                            chapterIndex: index,
                             tint: glassTint,
                             palette: palette,
                             incomplete: discussionsCompleteChapter != index
