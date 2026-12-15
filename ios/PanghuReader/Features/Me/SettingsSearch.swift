@@ -17,7 +17,7 @@ struct SettingsSearchItem: Identifiable {
     enum Destination {
         case account, appTheme, readerAppearance, readerSettings
         case sources, bookmarks, audiobooks, downloads, replaceRules, rss
-        case bookGroups, warehouse, storage, chapterCache, serverCache
+        case bookGroups, warehouse, storage, chapterCache
         case backup, about, diagnostics
     }
 
@@ -41,7 +41,6 @@ enum SettingsSearchRegistry {
         .init(id: "warehouse", title: "书仓管理", keywords: ["书仓", "本地书"], icon: "books.vertical", destination: .warehouse),
         .init(id: "storage", title: "存储用量", keywords: ["存储", "空间", "占用"], icon: "chart.pie", destination: .storage),
         .init(id: "chapterCache", title: "章节缓存", keywords: ["缓存", "离线"], icon: "internaldrive", destination: .chapterCache),
-        .init(id: "serverCache", title: "服务端缓存", keywords: ["服务端", "服务器缓存"], icon: "externaldrive.badge.icloud", serverOnly: true, destination: .serverCache),
         .init(id: "backup", title: "备份与恢复", keywords: ["备份", "恢复", "导入", "导出"], icon: "externaldrive", destination: .backup),
         .init(id: "about", title: "关于与版本信息", keywords: ["关于", "版本"], icon: "info.circle", destination: .about),
         .init(id: "diagnostics", title: "诊断日志", keywords: ["诊断", "日志"], icon: "list.bullet.rectangle", destination: .diagnostics),
@@ -111,7 +110,6 @@ struct SettingsSearchDestinationView: View {
             if localMode { LocalBooksView() } else { WarehouseView() }
         case .storage: StorageUsageView()
         case .chapterCache: CacheView()
-        case .serverCache: ServerCacheView()
         case .backup:
             if localMode { LocalBackupView() } else { BackupView() }
         case .about: AboutView()

@@ -108,7 +108,9 @@ final class LocalRssStore: ObservableObject {
         loading = false
     }
 
-    private static func loadFeed(_ urlString: String) async -> LocalRssFeed {
+    /// 单个订阅源本地直抓解析（后端模式 RSS 文章也走这里，
+    /// 不经后端代抓）。
+    static func loadFeed(_ urlString: String) async -> LocalRssFeed {
         guard let url = URL(string: urlString) else {
             return LocalRssFeed(url: urlString, title: urlString, articles: [], error: "地址不合法")
         }

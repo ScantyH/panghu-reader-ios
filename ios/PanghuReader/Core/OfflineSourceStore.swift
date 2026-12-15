@@ -881,35 +881,48 @@ final class OfflineSourceStore: ObservableObject {
 
     private func load() {
         var found: [String: OfflineSource] = [:]
+        func ingest(_ dict: [String: Any], fileID: String, fileName: String) {
+            let sourceUrl = Self.string(dict["bookSourceUrl"])
+            guard !sourceUrl.isEmpty else { return }
+            let raw = (try? JSONSerialization.data(withJSONObject: dict))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+            let runtime = dict["_runtime"] as? [String: Any]
+            let rewriteList = (runtime?["rewrites"] as? [[String: Any]] ?? []).compactMap { item -> String? in
+                let from = Self.string(item["from"])
+                let to = Self.string(item["to"])
+                return from.isEmpty || to.isEmpty ? nil : "\(from)=>\(to)"
+            }
+            found[sourceUrl] = OfflineSource(
+                bookSourceUrl: sourceUrl,
+                name: Self.string(dict["bookSourceName"]).isEmpty ? "未命名书源" : Self.string(dict["bookSourceName"]),
+                group: Self.string(dict["bookSourceGroup"]),
+                html: Self.string(dict["html"]),
+                searchUrl: Self.string(dict["searchUrl"]),
+                loginUrl: Self.string(dict["loginUrl"]),
+                rawJSON: raw,
+                rewrites: rewriteList,
+                fileID: fileID,
+                fileName: fileName
+            )
+        }
         for file in LocalSourcesStore.shared.files {
             let url = LocalSourcesStore.shared.fileURL(for: file)
             guard let data = try? Data(contentsOf: url),
                   let json = try? JSONSerialization.jsonObject(with: data) else { continue }
             for object in Self.flatten(json) {
                 guard let dict = object as? [String: Any] else { continue }
-                let sourceUrl = Self.string(dict["bookSourceUrl"])
-                guard !sourceUrl.isEmpty else { continue }
-                let raw = (try? JSONSerialization.data(withJSONObject: dict))
-                    .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-                let runtime = dict["_runtime"] as? [String: Any]
-                let rewriteList = (runtime?["rewrites"] as? [[String: Any]] ?? []).compactMap { item -> String? in
-                    let from = Self.string(item["from"])
-                    let to = Self.string(item["to"])
-                    return from.isEmpty || to.isEmpty ? nil : "\(from)=>\(to)"
-                }
-                let source = OfflineSource(
-                    bookSourceUrl: sourceUrl,
-                    name: Self.string(dict["bookSourceName"]).isEmpty ? "未命名书源" : Self.string(dict["bookSourceName"]),
-                    group: Self.string(dict["bookSourceGroup"]),
-                    html: Self.string(dict["html"]),
-                    searchUrl: Self.string(dict["searchUrl"]),
-                    loginUrl: Self.string(dict["loginUrl"]),
-                    rawJSON: raw,
-                    rewrites: rewriteList,
-                    fileID: file.id,
-                    fileName: file.name
-                )
-                found[source.bookSourceUrl] = source
+                ingest(dict, fileID: file.id, fileName: file.name)
+            }
+        }
+        // 后端模式全本地直连：后端拉下来落盘的书源批次只在后端模式
+        // 合并（同 URL 后端批次优先，执行的就是后端那份）；本地模式
+        // 不混入，本地导入的书源不被后端批次覆盖。
+        if !UserDefaults.standard.bool(forKey: "localMode"),
+           let data = try? Data(contentsOf: BackendSourceSync.shared.sourcesFile),
+           let json = try? JSONSerialization.jsonObject(with: data) {
+            for object in Self.flatten(json) {
+                guard let dict = object as? [String: Any] else { continue }
+                ingest(dict, fileID: "backend-sync", fileName: "后端同步书源")
             }
         }
         sources = found.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -1186,6 +1199,13 @@ final class OfflineSourceStore: ObservableObject {
             if markInvalid { setInvalid(source, true) }
             return (0, error.localizedDescription)
         }
+    }
+
+    /// 单源本地直连搜索（书源测试/调试用，不看启用状态）。
+    func searchSingle(_ source: OfflineSource, keyword: String) async
+        -> (books: [OfflineSearchBook], error: String?) {
+        let outcome = await searchOneTimed(source, word: keyword, seconds: 30)
+        return (outcome.books, outcome.error)
     }
 
     func search(_ keyword: String) async -> (results: [OfflineSearchBook], errors: [String]) {

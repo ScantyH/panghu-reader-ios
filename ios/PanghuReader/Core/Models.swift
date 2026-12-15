@@ -592,6 +592,20 @@ struct SearchHit: Identifiable, Hashable, Decodable {
         totalChapterNum = container.flexInt(.totalChapterNum) ?? 0
     }
 
+    init(bookUrl: String, name: String, author: String, kind: String = "",
+         coverUrl: String = "", origin: String, originName: String = "",
+         intro: String = "", totalChapterNum: Int = 0) {
+        self.bookUrl = bookUrl
+        self.name = name
+        self.author = author
+        self.kind = kind
+        self.coverUrl = coverUrl
+        self.origin = origin
+        self.originName = originName
+        self.intro = intro
+        self.totalChapterNum = totalChapterNum
+    }
+
     var asBook: Book {
         Book(bookUrl: bookUrl, name: name, author: author, kind: kind, intro: intro, coverUrl: coverUrl,
              origin: origin, originName: originName, totalChapterNum: totalChapterNum)
@@ -716,6 +730,12 @@ struct RssSource: Identifiable, Decodable, Hashable {
     let sourceGroup: String
     var id: String { sourceUrl }
 
+    init(sourceUrl: String, sourceName: String, sourceGroup: String) {
+        self.sourceUrl = sourceUrl
+        self.sourceName = sourceName
+        self.sourceGroup = sourceGroup
+    }
+
     enum CodingKeys: String, CodingKey { case sourceUrl, sourceName, sourceGroup }
 
     init(from decoder: Decoder) throws {
@@ -733,6 +753,15 @@ struct RssArticle: Identifiable, Decodable, Hashable {
     let pubDate: String
     let sourceName: String
     var id: String { link.isEmpty ? title : link }
+
+    init(title: String, link: String, description: String,
+         pubDate: String, sourceName: String) {
+        self.title = title
+        self.link = link
+        self.description = description
+        self.pubDate = pubDate
+        self.sourceName = sourceName
+    }
 
     enum CodingKeys: String, CodingKey { case title, link, description, pubDate, sourceName }
 
@@ -880,6 +909,16 @@ struct ExploreBook: Identifiable, Decodable, Hashable {
     let coverUrl: String
     let intro: String
     var id: String { bookUrl }
+
+    /// 本地直连探索结果构造用。
+    init(name: String, author: String, bookUrl: String,
+         coverUrl: String, intro: String) {
+        self.name = name
+        self.author = author
+        self.bookUrl = bookUrl
+        self.coverUrl = coverUrl
+        self.intro = intro
+    }
 
     enum CodingKeys: String, CodingKey { case name, author, bookUrl, coverUrl, intro }
 

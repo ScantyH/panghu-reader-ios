@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// 书源变量：起点这类源会用到 key / cookie / did 等变量，直接写进服务端。
+/// 书源变量：起点这类源会用到 key / cookie / did 等变量，存在本机
+/// 运行时变量里（密钥类同时写回后端书源库并同步回本地 Keychain）。
 struct SourceVariablesView: View {
     @EnvironmentObject private var session: Session
     let source: BookSourceRow
@@ -99,23 +100,35 @@ struct SourceVariablesView: View {
     }
 
     private func load() async {
-        guard let client = session.client else { return }
         loading = true
-        values = (try? await client.sourceVariables(url: source.bookSourceUrl)) ?? [:]
+        if let client = session.client {
+            await BackendSourceSync.shared.ensureSource(
+                client: client, url: source.bookSourceUrl)
+        }
+        values = OfflineSourceVars.load(source.bookSourceUrl)
         loading = false
     }
 
     private func save(name: String, value: String) async {
-        guard let client = session.client else { return }
-        do {
-            try await client.setSourceVariable(url: source.bookSourceUrl, name: name, value: value)
-            if value.isEmpty {
-                values.removeValue(forKey: name)
-            } else {
-                values[name] = value
+        // 运行时变量以本地为准；密钥类变量同时写回后端书源库，
+        // 再同步回本地 Keychain，两边一致。
+        OfflineSourceVars.setValue(
+            value.isEmpty ? nil : value, forKey: name,
+            sourceURL: source.bookSourceUrl)
+        if ["key", "密钥", "pyqdKey", "qdAuthKey"].contains(name),
+           let client = session.client, !value.isEmpty {
+            do {
+                _ = try await client.setSourceKey(
+                    url: source.bookSourceUrl, key: value)
+            } catch {
+                self.error = error.localizedDescription
             }
-        } catch {
-            self.error = error.localizedDescription
+        }
+        OfflineSourceStore.shared.resetRuntime(source.bookSourceUrl)
+        if value.isEmpty {
+            values.removeValue(forKey: name)
+        } else {
+            values[name] = value
         }
     }
 }
@@ -187,27 +200,41 @@ struct SourceLinesView: View {
         .task { await load() }
     }
 
+    /// 线路本地探测测速、本地选线，不经后端 getSourceLines/
+    /// setSourceLine 转发。
     private func load() async {
-        guard let client = session.client else { return }
         loading = true
-        do {
-            let result = try await client.sourceLines(url: source.bookSourceUrl)
-            lines = result.lines
-            current = result.current
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
+        if let client = session.client {
+            await BackendSourceSync.shared.ensureSource(
+                client: client, url: source.bookSourceUrl)
         }
+        guard let local = OfflineSourceStore.shared.sources
+            .first(where: { $0.bookSourceUrl == source.bookSourceUrl }) else {
+            error = "书源还没同步到本地，请检查后端连接后重试"
+            loading = false
+            return
+        }
+        let candidates = LocalSourceLineProbe.lines(for: local)
+        current = LocalSourceLineProbe.currentLine(for: local)
+        let key = OfflineSourceVars.key(for: source.bookSourceUrl)
+        var measured: [SourceLine] = []
+        for candidate in candidates {
+            let result = await LocalSourceLineProbe.measure(
+                candidate.url, key: key)
+            measured.append(SourceLine(
+                name: candidate.name, url: candidate.url,
+                latency: result.ms ?? 0, ok: result.ms != nil))
+        }
+        lines = measured
+        error = nil
         loading = false
     }
 
     private func select(_ line: SourceLine) async {
-        guard let client = session.client else { return }
-        do {
-            try await client.setSourceLine(url: source.bookSourceUrl, lineURL: line.url)
-            await load()
-        } catch {
-            self.error = error.localizedDescription
-        }
+        OfflineSourceVars.setCacheValue(
+            line.url, forKey: "qdBaseOverride",
+            sourceURL: source.bookSourceUrl)
+        OfflineSourceStore.shared.resetRuntime(source.bookSourceUrl)
+        current = line.url
     }
 }

@@ -351,14 +351,12 @@ extension ReaderView {
                 markers = DpMarker.normalized(result.markers)
                 storeCommentBundle(ChapterCommentBundle(
                     chapter: chapter, markers: markers,
-                    cards: provider.kind == .server
-                        ? DpCard.normalized(result.cards) : []))
+                    cards: DpCard.normalized(result.cards)))
                 if result.cacheSavedAt == nil, !markers.isEmpty {
                     ReaderCache.saveDPAuthoritative(
                         bookUrl: book.bookUrl, index: chapter,
                         markers: markers,
-                        cards: provider.kind == .server
-                            ? DpCard.normalized(result.cards) : [],
+                        cards: DpCard.normalized(result.cards),
                         identity: identity)
                 }
             }
@@ -474,8 +472,7 @@ extension ReaderView {
             seed.markers = DpMarker.normalized(cachedDP.markers)
             // 关气泡：cards 不进种子/排版/下载，markers 只作
             // 热评/本章说最小入参（markersOnlyForHotOrChapter）。
-            seed.cards = interactionMarkers && provider.kind == .server
-                ? DpCard.normalized(cachedDP.cards) : []
+            seed.cards = interactionMarkers ? DpCard.normalized(cachedDP.cards) : []
         }
         if let resident = sections.first(where: {
             $0.chapterIndex == next && $0.state == .ready
@@ -499,8 +496,7 @@ extension ReaderView {
             seed.merge(ChapterCommentBundle(
                 chapter: next,
                 markers: DpMarker.normalized(result.markers),
-                cards: provider.kind == .server
-                    ? DpCard.normalized(result.cards) : []))
+                cards: DpCard.normalized(result.cards)))
         }
         if interactionAuthor {
             let authorResult = storedAuthorResult(chapter: next)
@@ -922,8 +918,7 @@ extension ReaderView {
                     markers = DpMarker.normalized(result.markers)
                     storeCommentBundle(ChapterCommentBundle(
                         chapter: chapter, markers: markers,
-                        cards: provider.kind == .server
-                            ? DpCard.normalized(result.cards) : []))
+                        cards: DpCard.normalized(result.cards)))
                 }
             }
             if markers.isEmpty,
@@ -942,8 +937,7 @@ extension ReaderView {
                     markers = DpMarker.normalized(result.markers)
                     storeCommentBundle(ChapterCommentBundle(
                         chapter: chapter, markers: markers,
-                        cards: provider.kind == .server
-                            ? DpCard.normalized(result.cards) : []))
+                        cards: DpCard.normalized(result.cards)))
                 }
             }
             guard !Task.isCancelled, book.bookUrl == bookUrl,
@@ -1037,8 +1031,7 @@ extension ReaderView {
                 revalidateMarkersInBackground(
                     chapter: chapter, provider: provider, bookUrl: bookUrl,
                     seedMarkers: DpMarker.normalized(cached.markers),
-                    seedCards: provider.kind == .server
-                        ? DpCard.normalized(cached.cards) : [],
+                    seedCards: DpCard.normalized(cached.cards),
                     priority: .current)
                 return nil
             }
@@ -1076,18 +1069,17 @@ extension ReaderView {
                 ReaderCache.saveDPAuthoritative(
                     bookUrl: bookUrl, index: chapter,
                     markers: DpMarker.normalized(result.markers),
-                    cards: provider.kind == .server
-                        ? DpCard.normalized(result.cards) : [],
+                    cards: DpCard.normalized(result.cards),
                     identity: identity)
             }
             storeCommentBundle(
                 ChapterCommentBundle(
                     chapter: chapter, markers: result.markers,
-                    cards: provider.kind == .server ? result.cards : []),
+                    cards: result.cards),
                 authoritativeMarkers: result.cacheSavedAt == nil)
             mergeCommentMaterialIntoCurrent(
                 chapter: chapter, markers: result.markers,
-                cards: provider.kind == .server ? result.cards : [],
+                cards: result.cards,
                 discussions: [], discussionsComplete: false,
                 failedParagraphs: discussionsFailedParagraphs,
                 authoritativeMarkers: result.cacheSavedAt == nil)

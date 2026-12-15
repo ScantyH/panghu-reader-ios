@@ -41,7 +41,7 @@ struct BatchTestView: View {
                         }
                     }
                 } footer: {
-                    Text("每次最多 5 个书源并行检测，逐个出结果。全部跑完可能要几分钟，中途可以取消或关闭页面，已完成的标记会保留在服务端。")
+                    Text("检测在本机直连书源跑，每次最多 5 个并行，逐个出结果。全部跑完可能要几分钟，中途可以取消或关闭页面；标记失效只把启用状态写回后端书源库。")
                 }
 
                 Section("进度") {
@@ -88,10 +88,10 @@ struct BatchTestView: View {
         }
     }
 
-    /// PF-28：5 路并行检测（分片 withTaskGroup），逐个回包时增量更新
+    /// 5 路并行本地直连检测，逐个出结果增量更新
     /// finished/results；单源失败只记该源结果，不阻塞其他源。
-    /// 取消：runTask.cancel() 会取消组内在途的 testSource 请求
-    /// （Task 取消会传导到 URLSessionTask），已完成结果保留。
+    /// 标记失效：把该源在后端书源库置为停用（书源管理写回），
+    /// 检测本身不在后端跑。
     private func run() async {
         guard let client = session.client else { return }
         running = true
@@ -108,27 +108,22 @@ struct BatchTestView: View {
             index += chunk.count
             await withTaskGroup(of: (String, String?).self) { group in
                 for source in chunk {
-                    group.addTask {
-                        do {
-                            let result = try await client.testSource(
-                                url: source.bookSourceUrl,
-                                keyword: keyword,
-                                markInvalid: markInvalid
-                            )
-                            let items = result["results"] as? [[String: Any]] ?? []
-                            let first = items.first ?? [:]
-                            let valid = (first["valid"] as? Bool) ?? false
-                            if valid {
-                                return (source.bookSourceUrl, "可用")
-                            } else if let error = first["searchError"] as? String, !error.isEmpty {
-                                return (source.bookSourceUrl, "失效：\(error.prefix(30))")
-                            } else {
-                                return (source.bookSourceUrl, "失效")
-                            }
-                        } catch {
-                            if Task.isCancelled { return (source.bookSourceUrl, nil) }
-                            return (source.bookSourceUrl, "错误：\(error.localizedDescription.prefix(30))")
+                    group.addTask { @MainActor in
+                        let outcome = await LocalSourceTest.test(
+                            client: client, url: source.bookSourceUrl,
+                            keyword: keyword)
+                        if Task.isCancelled {
+                            return (source.bookSourceUrl, nil)
                         }
+                        if outcome.valid {
+                            return (source.bookSourceUrl, "可用")
+                        }
+                        if markInvalid {
+                            try? await client.setSourceEnabled(
+                                url: source.bookSourceUrl, enabled: false)
+                        }
+                        return (source.bookSourceUrl,
+                                "失效：\(outcome.message.prefix(30))")
                     }
                 }
                 for await (url, label) in group {
@@ -139,5 +134,8 @@ struct BatchTestView: View {
             }
         }
         if Task.isCancelled { cancelled = true }
+        if markInvalid {
+            await BackendSourceSync.shared.sync(client: client, force: true)
+        }
     }
 }

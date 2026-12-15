@@ -697,17 +697,6 @@ struct APIClient {
         return try await post("reader3/getBookContent", body: body, timeout: timeout, idempotent: true)
     }
 
-    func availableSources(name: String, author: String, origin: String, limit: Int = 10) async throws -> [SwitchCandidate] {
-        struct Wrapper: Decodable { let books: [SwitchCandidate] }
-        let wrapper: Wrapper = try await post("reader3/getAvailableBookSource", body: [
-            "name": name,
-            "author": author,
-            "origin": origin,
-            "resultLimit": limit,
-        ], idempotent: true)
-        return wrapper.books
-    }
-
     func switchSource(bookUrl: String, newUrl: String, bookSourceUrl: String) async throws -> Book {
         try await post("reader3/setBookSource", body: [
             "bookUrl": bookUrl,
@@ -747,10 +736,6 @@ struct APIClient {
         try await postIgnoringResult("reader3/deleteBooks", body: books.map { ["bookUrl": $0.bookUrl] })
     }
 
-    func bookInfo(url: String, origin: String) async throws -> Book {
-        try await post("reader3/getBookInfo", body: ["url": url, "bookSourceUrl": origin], idempotent: true)
-    }
-
     func saveBookGroupId(bookUrl: String, groupId: Int) async throws {
         try await postIgnoringResult("reader3/saveBookGroupId", body: ["bookUrl": bookUrl, "groupId": groupId])
     }
@@ -770,7 +755,7 @@ struct APIClient {
     }
 
     // DEAD 已删：search(key:)/search(key:bundle:) 两个 POST 搜索包装全仓零调用，
-    // 搜索实际走 SSE（SearchStream）；删于 P2 契约/清理组。
+    // 搜索本地直连书源（OfflineSourceStore.searchStreaming）。
 
     func stats() async throws -> ReadingStats {
         try await get("reader3/getReadingStats")
@@ -829,56 +814,24 @@ struct APIClient {
         try await get("reader3/getBookSourceList")
     }
 
-    /// 轻量书源详情（新端点，2.0.16）：只返回元数据（不含 html），
-    /// 比 getBookSource 少传一个 html 字段，列表/详情页展示用它就够了；
-    /// 编辑书源仍走旧 getBookSource 拿全文。
-    /// 老后端（2.0.15）没有这个端点，会返回 404——调用方捕获
-    /// `APIError.isNotFound` 后回退到 bookSourceRaw 再映射成 Lite。
-    /// 幂等读：去重 + 重试。
-    func bookSourceLite(url: String) async throws -> BookSourceLite {
-        try await post("reader3/getBookSourceLite", body: ["bookSourceUrl": url], idempotent: true)
-    }
-
     func setSourceEnabled(url: String, enabled: Bool) async throws {
         try await postIgnoringResult("reader3/setSourceEnabled", body: ["bookSourceUrl": url, "enabled": enabled])
+        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func deleteSource(url: String) async throws {
         try await postIgnoringResult("reader3/deleteBookSource", body: ["bookSourceUrl": url])
-    }
-
-    func deleteInvalidSources() async throws {
-        try await postIgnoringResult("reader3/deleteInvalidBookSources")
+        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func setBundleEnabled(bundle: String, enabled: Bool) async throws {
         try await postIgnoringResult("reader3/setBundleEnabled", body: ["bundle": bundle, "enabled": enabled])
+        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func importSources(json: Any) async throws {
         _ = try await rawPost("reader3/saveBookSources", json: json)
-    }
-
-    func readRemoteSources(url: String) async throws -> [Any] {
-        let result = try await rawPost("reader3/readRemoteSourceFile", json: ["url": url])
-        guard let list = result as? [String] else { return [] }
-        return list.compactMap { text in
-            guard let data = text.data(using: .utf8) else { return nil }
-            return try? JSONSerialization.jsonObject(with: data)
-        }
-    }
-
-    /// 给「阅读 3」客户端的订阅地址，带上 token 才能通过鉴权。
-    var subscribeURL: String {
-        var text = baseURL.absoluteString
-        while text.hasSuffix("/") { text.removeLast() }
-        var value = text + "/api/subscribe"
-        let currentToken = effectiveToken
-        if !currentToken.isEmpty {
-            let encoded = currentToken.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? currentToken
-            value += "?token=" + encoded
-        }
-        return value
+        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     // MARK: - 替换规则
@@ -1139,18 +1092,6 @@ struct APIClient {
         try await get("reader3/getRssSources")
     }
 
-    func rssArticles(sourceUrl: String, refresh: Bool = false) async throws -> [RssArticle] {
-        let feed: RssFeed = try await post("reader3/getRssArticles", body: [
-            "sourceUrl": sourceUrl,
-            "refresh": refresh,
-        ], idempotent: true)
-        return feed.first
-    }
-
-    func rssContent(link: String) async throws -> String {
-        try await post("reader3/getRssContent", body: ["link": link], idempotent: true)
-    }
-
     func saveRssSource(sourceUrl: String, name: String, group: String) async throws {
         var body: [String: Any] = ["sourceUrl": sourceUrl]
         if !name.isEmpty { body["sourceName"] = name }
@@ -1160,10 +1101,6 @@ struct APIClient {
 
     func deleteRssSource(sourceUrl: String) async throws {
         try await postIgnoringResult("reader3/deleteRssSource", body: ["sourceUrl": sourceUrl])
-    }
-
-    func refreshRss() async throws {
-        try await postIgnoringResult("reader3/refreshRss")
     }
 
     // MARK: - WebDAV
@@ -1223,45 +1160,7 @@ struct APIClient {
 
     func saveBookSourceRaw(json: Any) async throws {
         _ = try await rawPost("reader3/saveBookSource", json: json)
-    }
-
-    func debugSource(url: String, stage: String, keyword: String, target: String) async throws -> [String: Any] {
-        let result = try await rawPost("reader3/debugSource", json: [
-            "bookSourceUrl": url,
-            "stage": stage,
-            "keyword": keyword,
-            "url": target,
-        ])
-        return (result as? [String: Any]) ?? [:]
-    }
-
-    func testSource(url: String, keyword: String, markInvalid: Bool) async throws -> [String: Any] {
-        let result = try await rawPost("reader3/testBookSources", json: [
-            "bookSourceUrls": [url],
-            "keyword": keyword,
-            "markInvalid": markInvalid,
-        ], timeout: 15)
-        return (result as? [String: Any]) ?? [:]
-    }
-
-    func exploreKinds(bookSourceUrl: String) async throws -> [ExploreKind] {
-        try await post("reader3/getExploreKinds", body: ["bookSourceUrl": bookSourceUrl], idempotent: true)
-    }
-
-    func exploreBooks(bookSourceUrl: String, categoryUrl: String, page: Int = 1) async throws -> [ExploreBook] {
-        try await post("reader3/exploreBook", body: [
-            "bookSourceUrl": bookSourceUrl,
-            "url": categoryUrl,
-            "page": page,
-        ], idempotent: true)
-    }
-
-    /// 1.9.135：单次调用按孤岛 HTTP 口径 20 秒超时（原默认 15 秒）。
-    func paragraphComments(book: Book, index: Int) async throws -> DpCommentsResult {
-        try await post("reader3/getParagraphComments", body: [
-            "bookUrl": book.bookUrl,
-            "index": index,
-        ], timeout: 8, idempotent: true, attempts: 1)
+        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     /// 1.9.135：按 bookSourceUrl 取一份完整书源的密钥（2.0.18 新端点）。
@@ -1274,107 +1173,14 @@ struct APIClient {
         ], timeout: 10, idempotent: true)
     }
 
-    /// 整章热评批量接口：一次请求带回全部段的热评首条。
-    /// 老后端没有这个接口时抛错，调用方回退到逐段拉取。
-    func chapterHotComments(
-        book: Book,
-        index: Int,
-        paragraphs: [Int],
-        limit: Int = 1
-    ) async throws -> ChapterHotCommentsResult {
-        // 整章热评后端逐段签名拉取较慢：请求超时恢复到 25 秒。
-        // 交付层仍有 5 秒上限保首屏先上屏，本请求在后台跑完后落盘，
-        // 不会因为等热评把正文交付拖住。
-        try await post("reader3/getChapterHotComments", body: [
-            "bookUrl": book.bookUrl,
-            "index": index,
-            "paragraphs": paragraphs,
-            "limit": limit,
-        ], timeout: 25, idempotent: true, attempts: 1)
-    }
-
-    /// 本章说独立分页（后端 2.0.19）：服务端逐段面板合并真分页。
-    func chapterComments(book: Book, index: Int, page: Int = 1,
-                         pageSize: Int = 20) async throws -> ChapterCommentsPage {
-        try await post("reader3/getChapterComments", body: [
-            "bookUrl": book.bookUrl, "index": index,
-            "page": page, "pageSize": pageSize,
-        ], timeout: 25, idempotent: true, attempts: 1)
-    }
-
-    /// 作者说正文+评论分页（后端 2.0.19，起点 paragraphId=-10 通道）。
-    func authorNoteComments(book: Book, index: Int, page: Int = 1,
-                            pageSize: Int = 20) async throws -> AuthorNoteCommentsPage {
-        try await post("reader3/getAuthorNoteComments", body: [
-            "bookUrl": book.bookUrl, "index": index,
-            "page": page, "pageSize": pageSize,
-        ], timeout: 25, idempotent: true, attempts: 1)
-    }
-
-    func paragraphCommentPanel(
-        book: Book,
-        index: Int,
-        paragraph: Int,
-        offset: Int = 0,
-        limit: Int = 10,
-        tab: String = "all",
-        sort: String = "default"
-    ) async throws -> DpPanelResult {
-        try await post("reader3/getParagraphCommentPanel", body: [
-            "bookUrl": book.bookUrl,
-            "index": index,
-            "paragraph": paragraph,
-            "offset": offset,
-            "limit": limit,
-            "tab": tab,
-            "sort": sort,
-        ], timeout: 5, idempotent: true, attempts: 1)
-    }
-
-    func commentReplies(
-        book: Book,
-        index: Int,
-        paragraph: Int,
-        rootReviewId: String,
-        page: Int = 1,
-        limit: Int = 6
-    ) async throws -> DpRepliesResult {
-        try await post("reader3/getCommentReplies", body: [
-            "bookUrl": book.bookUrl,
-            "index": index,
-            "paragraph": paragraph,
-            "rootReviewId": rootReviewId,
-            "page": page,
-            "limit": limit,
-        ], idempotent: true)
-    }
-
-    /// 段评网页代理：后端把书源页面放同源 HTTPS 下，保留点赞、回复等全部交互。
-    func dpPageURL(panelURL: String, theme: String, background: String) -> URL? {
-        guard !panelURL.isEmpty,
-              var components = URLComponents(
-                url: baseURL.appendingPathComponent("reader3/dpPage"),
-                resolvingAgainstBaseURL: false
-              ) else { return nil }
-        var items = [
-            URLQueryItem(name: "url", value: panelURL),
-            URLQueryItem(name: "theme", value: theme),
-            URLQueryItem(name: "bg", value: background),
-        ]
-        let currentToken = effectiveToken
-        if !currentToken.isEmpty {
-            items.append(URLQueryItem(name: "token", value: currentToken))
-        }
-        components.queryItems = items
-        return components.url
-    }
-
-    /// 正文卡片图 / 段评图片：返回带 token 的绝对地址，AsyncImage 不带请求头也能取。
+    /// 后端书籍信息图片（导入 TXT 封面等）：相对地址按后端解析，
+    /// token 只加给后端同 host 的地址，第三方直链不带 token。
     func mediaURL(_ src: String) -> URL? {
         guard !src.isEmpty else { return nil }
         if src.hasPrefix("data:") { return URL(string: src) }
+        if src.hasPrefix("//") { return URL(string: "https:" + src) }
         if let direct = URL(string: src), let scheme = direct.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-            return urlWithToken(direct)
+            return direct.host == baseURL.host ? urlWithToken(direct) : direct
         }
         guard let relative = URL(string: src, relativeTo: baseURL)?.absoluteURL else { return nil }
         return urlWithToken(relative)
@@ -1382,7 +1188,7 @@ struct APIClient {
 
     private func urlWithToken(_ url: URL) -> URL {
         let currentToken = effectiveToken
-        guard !currentToken.isEmpty,
+        guard url.host == baseURL.host, !currentToken.isEmpty,
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
         var items = components.queryItems ?? []
         if !items.contains(where: { $0.name == "token" }) {
@@ -1394,37 +1200,16 @@ struct APIClient {
 
 
     func setSourceKey(url: String, key: String) async throws -> SourceKeyResult {
-        try await post("reader3/setSourceKey", body: [
-            "bookSourceUrl": url,
-            "key": key,
-        ])
-    }
-
-    func sourceVariables(url: String) async throws -> [String: String] {
-        try await get("reader3/getSourceVariables", query: ["bookSourceUrl": url])
-    }
-
-    func setSourceVariable(url: String, name: String, value: String) async throws {
-        let _: SimpleResult = try await post("reader3/setSourceVariable", body: [
-            "bookSourceUrl": url,
-            "name": name,
-            "value": value,
-        ])
-    }
-
-    func sourceLines(url: String) async throws -> SourceLinesResult {
-        try await get("reader3/getSourceLines", query: ["bookSourceUrl": url])
-    }
-
-    func setSourceLine(url: String, lineURL: String) async throws {
-        let _: SimpleResult = try await post("reader3/setSourceLine", body: [
-            "bookSourceUrl": url,
-            "url": lineURL,
-        ])
-    }
-
-    func disableUnsearchableSources() async throws {
-        let _: SimpleResult = try await post("reader3/disableUnsearchableSources", body: [:])
+        let result: SourceKeyResult = try await post(
+            "reader3/setSourceKey", body: [
+                "bookSourceUrl": url,
+                "key": key,
+            ])
+        // 密钥写回后端后同步刷新本地 Keychain 副本。
+        Task { @MainActor in
+            BackendSourceSync.shared.scheduleSync(client: self)
+        }
+        return result
     }
 
     func chapterNotes(bookUrl: String) async throws -> [ChapterNote] {
@@ -1458,18 +1243,6 @@ struct APIClient {
 
     func exportBackupData() async throws -> Data {
         try await downloadExport(path: "reader3/exportBackup", failureMessage: "导出失败")
-    }
-
-    func startChapterUpdateCheck() async throws -> UpdateStarted {
-        try await post("reader3/checkChapterUpdates", body: ["limit": 30])
-    }
-
-    func chapterUpdateStatus() async throws -> UpdateStatus {
-        try await get("reader3/getChapterUpdateStatus")
-    }
-
-    func exportBookSourcesData() async throws -> Data {
-        try await downloadExport(path: "reader3/exportBookSources", failureMessage: "导出书源失败")
     }
 
     /// 受保护下载（备份/书源导出共用一份）：token 失效时后端回
@@ -1510,7 +1283,8 @@ struct APIClient {
 
     // MARK: - 图片与网页地址
 
-    /// 封面走服务端代理，token 放查询参数（<img> 不带自定义头）。
+    /// 封面：自定义上传封面是后端书籍信息，仍从后端取（token 放
+    /// 查询参数）；书源封面原图本地直连，不再走后端 cover 代理。
     func coverURL(for book: Book) -> URL? {
         if !book.customCoverUrl.isEmpty {
             if book.customCoverUrl.hasPrefix("http") {
@@ -1531,32 +1305,11 @@ struct APIClient {
             return components.url
         }
         guard !book.coverUrl.isEmpty else { return nil }
-        return coverProxyURL(path: book.coverUrl)
-    }
-
-    func coverProxyURL(path: String) -> URL? {
-        guard var components = URLComponents(
-            url: baseURL.appendingPathComponent("reader3/cover"),
-            resolvingAgainstBaseURL: false
-        ) else { return nil }
-        var items = [URLQueryItem(name: "path", value: path)]
-        let currentToken = effectiveToken
-        if !currentToken.isEmpty { items.append(URLQueryItem(name: "token", value: currentToken)) }
-        components.queryItems = items
-        return components.url
-    }
-
-    /// 阅读器的网页版地址：换源、段评等高级功能暂时走网页。
-    func readerWebURL(book: Book) -> URL? {
-        guard var components = URLComponents(
-            url: baseURL.appendingPathComponent("read"),
-            resolvingAgainstBaseURL: false
-        ) else { return nil }
-        var items = [URLQueryItem(name: "book", value: book.bookUrl)]
-        let currentToken = effectiveToken
-        if !currentToken.isEmpty { items.append(URLQueryItem(name: "token", value: currentToken)) }
-        components.queryItems = items
-        return components.url
+        if book.coverUrl.hasPrefix("http") {
+            return URL(string: book.coverUrl)
+        }
+        // 相对封面（后端导入 TXT 的封面等）按后端地址解析。
+        return URL(string: book.coverUrl, relativeTo: baseURL)?.absoluteURL
     }
 
     /// 网页版入口（复杂管理页先用网页兜底，外层仍是原生导航）。

@@ -42,8 +42,8 @@ struct SourcesView: View {
     /// 每个书源地址上未完成的开关请求：新拨动先取消旧请求，
     /// 慢请求回包不再覆盖后拨动的状态。
     @State private var toggleTasks: [String: Task<Void, Never>] = [:]
-    /// PF-14：load() 进行中任务复用与 generation 令牌（复用 SearchStream
-    /// 的思路）：并发的 load() 只拉一次，旧响应不覆盖新状态。
+    /// PF-14：load() 进行中任务复用与 generation 令牌：
+    /// 并发的 load() 只拉一次，旧响应不覆盖新状态。
     @State private var loadTask: Task<Void, Never>?
     @State private var loadGeneration = 0
     /// PF-31：每个批次上未完成的整批开关请求，新拨动先取消旧请求。
@@ -936,7 +936,7 @@ struct SourcesView: View {
     private func resolveSourceCode(_ code: String, client: APIClient) async throws -> (items: [Any], rules: [ReplaceRule]) {
         let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("http://") || text.hasPrefix("https://") {
-            let items = try await client.readRemoteSources(url: text)
+            let items = try await RemoteSourceFetch.fetchItems(url: text)
             return SourcePack.splitItems(items)
         }
         if text.hasPrefix("legado://") {
@@ -1067,71 +1067,70 @@ struct SourcesView: View {
         }
     }
 
-    /// PF-29：密钥检测加取消与进度。新后端（2.0.16）：POST 带 runId
-    ///（concurrency 默认 5）同步跑完，客户端把 POST 放在后台 Task，
-    /// 同时每 2 秒轮询进度端点刷新 done/total；取消按钮取消本地 Task
-    /// 后还会调 cancel 端点，让服务端停掉本次检测（老后端没有取消端点，
-    /// 404 时忽略；老后端检测仍会跑完，下次刷新可见结果）。
-    /// 老后端识别：同路径老接口只返回 {checked, results}、不返回 runId——
-    /// 响应里没有 runId 就是老后端，本次检测已跑完，直接刷新列表，
-    /// 绝不能再调一次旧阻塞接口。
-    /// 分片：后端现已接受 bookSourceUrls/shardIndex/shardCount/concurrency，
-    /// 本页先做单 run 全量 + 轮询 + 真取消；只测选中源/多客户端分摊的
-    /// 分片调用后续再接。
+    /// 密钥检测本地直连：带密钥书源同步到本地后逐个在本机搜
+    /// 一次验证密钥可用；失败的在本机标失效并把停用写回后端
+    /// 书源库。不再用后端 checkSourceKeys 代测。
     private func checkKeys() async {
         guard let client = session.client else { return }
         guard !busy else { return }
         busy = true
-        keyCheckTotal = sources.filter(\.hasKey).count
+        let targets = sources.filter(\.hasKey)
+        keyCheckTotal = targets.count
         keyCheckStartedAt = Date()
-        let runId = UUID().uuidString
-        // 文案与实际行为一致：这是同步等结果的检测，不是“提交后稍后看”。
         busyMessage = "正在逐个检测书源密钥（共 \(keyCheckTotal) 个带密钥书源），请稍候"
-        // 进度轮询：每 2 秒问一次服务端 done/total；POST 跑完或取消即停。
-        // 老后端没有进度端点，第一次轮询 404 就停（检测本身还在跑，等 POST 返回）。
-        let poller = Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard !Task.isCancelled else { break }
-                do {
-                    let progress = try await client.checkSourceKeysProgress(runId: runId)
-                    if progress.total > 0 {
-                        keyCheckTotal = progress.total
-                        busyMessage = "正在检测书源密钥 \(progress.done)/\(progress.total)…"
-                    }
-                    if progress.finished || progress.cancelled { break }
-                } catch let error as APIError where error.isNotFound {
-                    break
-                } catch {
-                    // 进度查询失败不中断检测（POST 还在跑），下次再问。
-                }
-            }
-        }
         defer {
-            poller.cancel()
             busy = false
             busyMessage = nil
             keyCheckStartedAt = nil
             checkKeysTask = nil
         }
-        do {
-            let result = try await client.startCheckSourceKeys(runId: runId)
-            if result.cancelled {
-                message = "已取消密钥检测"
-            } else {
-                // 新后端返回 runId、老后端不返回：两种都已跑完，直接刷新列表。
-                await load(force: true)
-                message = "密钥检测完成，书源状态已刷新"
-            }
-        } catch {
+        await BackendSourceSync.shared.sync(client: client, force: true)
+        var done = 0
+        var failed = 0
+        var index = 0
+        while index < targets.count {
             if Task.isCancelled {
-                // 真取消：通知服务端停掉本次检测（老后端没有取消端点，404 忽略）。
-                Task { try? await client.cancelCheckSourceKeys(runId: runId) }
-                message = "已取消密钥检测，服务端正在停掉本次检测"
-            } else {
-                message = error.localizedDescription
+                message = "已取消密钥检测"
+                return
+            }
+            let chunk = Array(targets[index..<min(index + 5, targets.count)])
+            index += chunk.count
+            await withTaskGroup(of: (String, Bool).self) { group in
+                for source in chunk {
+                    group.addTask { @MainActor in
+                        let outcome = await LocalSourceTest.test(
+                            client: client, url: source.bookSourceUrl,
+                            keyword: "大奉")
+                        return (source.bookSourceUrl, outcome.valid)
+                    }
+                }
+                for await (url, valid) in group {
+                    done += 1
+                    busyMessage = "正在检测书源密钥 \(done)/\(keyCheckTotal)…"
+                    if valid {
+                        OfflineSourceVars.noteKeyRefreshed(sourceURL: url)
+                        if let local = OfflineSourceStore.shared.sources
+                            .first(where: { $0.bookSourceUrl == url }) {
+                            OfflineSourceStore.shared.setInvalid(local, false)
+                        }
+                    } else {
+                        failed += 1
+                        OfflineSourceVars.markKeyInvalid(sourceURL: url)
+                        if let local = OfflineSourceStore.shared.sources
+                            .first(where: { $0.bookSourceUrl == url }) {
+                            OfflineSourceStore.shared.setInvalid(local, true)
+                        }
+                        try? await client.setSourceEnabled(
+                            url: url, enabled: false)
+                    }
+                }
             }
         }
+        await BackendSourceSync.shared.sync(client: client, force: true)
+        await load(force: true)
+        message = failed == 0
+            ? "密钥检测完成，全部可用"
+            : "密钥检测完成，\(failed) 个密钥不可用已停用"
     }
 
     private func promptForMissingKeys() {
@@ -1256,13 +1255,27 @@ struct SourcesView: View {
 
     private func purgeInvalid() async {
         guard let client = session.client else { return }
-        do {
-            try await client.deleteInvalidSources()
-            await load(force: true)
-            message = "已清理失效书源"
-        } catch {
-            message = error.localizedDescription
+        // 清理对象以本地检测标失效 + 后端列表 invalid 标记为准，
+        // 逐源删除写回后端书源库，不用后端批量清理接口。
+        let localInvalid = Set(OfflineSourceStore.shared.invalidSources()
+            .map(\.bookSourceUrl))
+        let targets = sources.filter {
+            $0.invalid || localInvalid.contains($0.bookSourceUrl)
         }
+        guard !targets.isEmpty else {
+            message = "没有失效书源"
+            return
+        }
+        var deleted = 0
+        for source in targets {
+            if (try? await client.deleteSource(
+                url: source.bookSourceUrl)) != nil {
+                deleted += 1
+            }
+        }
+        await BackendSourceSync.shared.sync(client: client, force: true)
+        await load(force: true)
+        message = "已清理 \(deleted) 个失效书源"
     }
 
     /// 导出全部书源：原始 JSON + 当前替换规则，打成一个胖虎书源包。
@@ -1332,7 +1345,7 @@ struct SourcesView: View {
         }
         busy = true
         do {
-            let items = try await client.readRemoteSources(url: text)
+            let items = try await RemoteSourceFetch.fetchItems(url: text)
             let (normalized, rules) = SourcePack.splitItems(items)
             guard !normalized.isEmpty else {
                 busy = false

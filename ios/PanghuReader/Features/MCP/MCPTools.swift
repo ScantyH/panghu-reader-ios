@@ -357,7 +357,8 @@ enum MCPTools {
         throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
     }
 
-    /// 后端模式：SSE 多源搜索，收齐或 60 秒截止。
+    /// 后端模式：书源+密钥先同步到本地，搜索本地直连书源
+    /// （与本地模式同一套 searchStreaming），不再经后端 SSE 转发。
     private static func searchBackend(query: String, sourceId: String?, limit: Int, server: MCPServer) async throws -> [String: Any] {
         guard let session = server.session, let client = session.client else {
             throw MCPToolError.message("未登录后端，无法搜书")
@@ -373,47 +374,54 @@ enum MCPTools {
         guard !urls.isEmpty else {
             throw MCPToolError.message("没有可用的书源（都已停用或列表为空）")
         }
-        let (page, totalUnique, sourceErrors, timedOut) = try await runSearchStream(
-            query: query, urls: urls, limit: limit, timeoutSeconds: 60, server: server)
+        await BackendSourceSync.shared.sync(client: client)
+        let (page, totalUnique, sourceErrors, timedOut) = await runLocalSearch(
+            query: query, urls: urls, limit: limit, timeoutSeconds: 60)
         server.lastSearchBooks = page.map {
-            MCPBookRef(book: $0.asBook, localBook: nil, bookUrl: $0.bookUrl, name: $0.name)
+            MCPBookRef(book: Book(
+                bookUrl: $0.bookUrl, name: $0.name, author: $0.author,
+                kind: $0.kind, intro: $0.intro, coverUrl: $0.coverUrl,
+                origin: $0.sourceID, originName: $0.sourceName,
+                tocUrl: $0.tocUrl), localBook: $0,
+                       bookUrl: $0.bookUrl, name: $0.name)
         }
-        return ["ok": true, "mode": "backend",
-                "books": page.map { searchHitJSON($0) },
+        return ["ok": true, "mode": "backend", "execution": "local-direct",
+                "books": page.map { offlineBookJSON($0) },
                 "total": page.count, "truncated": totalUnique > limit,
                 "timedOut": timedOut, "sourceErrors": sourceErrors]
     }
 
-    /// SSE 搜索收集器（app_search 与 source_test search 共用）：收齐或超时截止，
-    /// 去重后截断到 limit。返回（当前页命中、去重后总数、源错误、是否超时）。
-    private static func runSearchStream(query: String, urls: [String], limit: Int, timeoutSeconds: TimeInterval, server: MCPServer) async throws -> (hits: [SearchHit], totalUnique: Int, sourceErrors: [String], timedOut: Bool) {
-        guard let session = server.session, let client = session.client else {
-            throw MCPToolError.message("未登录后端，无法搜书")
+    /// 本地多源搜索收集器：searchStreaming 回调收齐或超时截止，
+    /// 去重后截断到 limit。
+    private static func runLocalSearch(query: String, urls: [String], limit: Int, timeoutSeconds: TimeInterval) async -> (hits: [OfflineSearchBook], totalUnique: Int, sourceErrors: [String], timedOut: Bool) {
+        await withCheckedContinuation { continuation in
+            var collected: [OfflineSearchBook] = []
+            var sourceErrors: [String] = []
+            var finished = false
+            func finish(timedOut: Bool) {
+                guard !finished else { return }
+                finished = true
+                var seen = Set<String>()
+                let unique = collected.filter {
+                    seen.insert("\($0.sourceID)::\($0.bookUrl)").inserted
+                }
+                continuation.resume(returning: (
+                    Array(unique.prefix(limit)), unique.count,
+                    sourceErrors, timedOut))
+            }
+            OfflineSourceStore.shared.searchStreaming(
+                query, sourceIDs: urls, concurrency: 6,
+                timeoutSeconds: 30,
+                onBooks: { books in collected.append(contentsOf: books) },
+                onError: { message in sourceErrors.append(message) },
+                onEnd: { finish(timedOut: false) })
+            Task {
+                try? await Task.sleep(
+                    nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                OfflineSourceStore.shared.cancelSearch()
+                finish(timedOut: true)
+            }
         }
-        guard !urls.isEmpty else {
-            throw MCPToolError.message("没有可用的书源（都已停用或列表为空）")
-        }
-        let stream = SearchStream()
-        var collected: [SearchHit] = []
-        var sourceErrors: [String] = []
-        var finished = false
-        defer { stream.stop() }
-        stream.start(
-            baseURL: client.baseURL, token: client.token, key: query,
-            bundle: nil, sourceUrls: urls, concurrency: 6,
-            onBooks: { books in collected.append(contentsOf: books) },
-            onEnd: { finished = true },
-            onSourceError: { message in sourceErrors.append(message) },
-            onError: { message in sourceErrors.append(message); finished = true }
-        )
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while !finished, Date() < deadline {
-            try await Task.sleep(nanoseconds: 200_000_000)
-        }
-        // 去重（同一书源同一地址只留一条），截断到 limit。
-        var seen = Set<String>()
-        let unique = collected.filter { seen.insert("\($0.origin)::\($0.bookUrl)").inserted }
-        return (Array(unique.prefix(limit)), unique.count, sourceErrors, !finished)
     }
 
     /// 本地模式：规则源快速通道（只支持 JSON API 类书源，其余返回空）。
@@ -609,67 +617,48 @@ enum MCPTools {
         throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
     }
 
+    /// 后端模式书源测试：书源+密钥同步到本地后在本机跑
+    /// search/detail/toc/content/explore，不经后端转发。
     private static func testBackendSource(operation: String, id: String, client: APIClient, server: MCPServer, arguments: [String: Any], limit: Int, page: Int, timeout: Int, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
-        // 先确认书源已安装（source_test 不装新源，草稿请走 source 参数）。
+        _ = timeout
+        _ = server
         let rows = try await client.sourceList()
         guard rows.contains(where: { $0.bookSourceUrl == id }) else {
             throw MCPToolError.message("后端没有这个书源：\(id)")
         }
-        switch operation {
-        case "search":
-            let key = try requiredString(arguments, "key")
-            note("search", ["source": id, "key": key])
-            let (hits, totalUnique, sourceErrors, timedOut) = try await runSearchStream(
-                query: key, urls: [id], limit: limit, timeoutSeconds: TimeInterval(timeout), server: server)
-            note("searched", ["count": hits.count, "timedOut": timedOut])
-            return ["items": hits.map { searchHitJSON($0) }, "total": totalUnique, "hasMore": totalUnique > limit,
-                    "timedOut": timedOut, "sourceErrors": sourceErrors]
-        case "detail":
-            let book = try bookFromArgument(arguments)
-            note("detail", ["bookUrl": book.bookUrl])
-            let info = try await client.bookInfo(url: book.bookUrl, origin: id)
-            note("detailDone", [:])
-            return ["book": bookJSON(info)]
-        case "toc":
-            let book = try bookFromArgument(arguments, originFallback: id)
-            note("toc", ["bookUrl": book.bookUrl])
-            let chapters = try await client.chapters(book: book, timeout: TimeInterval(timeout))
-            note("tocDone", ["count": chapters.count])
-            return ["total": chapters.count, "hasMore": false,
-                    "items": chapters.prefix(limit).map { ["index": $0.index, "title": $0.title, "url": $0.url, "isVolume": $0.isVolume] }]
-        case "content":
-            let book = try bookFromArgument(arguments, originFallback: id)
-            let chapter = max(0, optionalInt(arguments, "chapter", default: 0))
-            note("content", ["bookUrl": book.bookUrl, "chapter": chapter])
-            let text = try await client.content(book: book, index: chapter, timeout: TimeInterval(timeout))
-            note("contentDone", ["length": text.count])
-            return ["index": chapter, "content": cappedContent(text), "length": text.count,
-                    "truncated": text.count > contentPreviewLimit]
-        case "explore", "exploreItems":
+        await BackendSourceSync.shared.ensureSource(client: client, url: id)
+        guard let source = OfflineSourceStore.shared.sources
+            .first(where: { $0.bookSourceUrl == id }) else {
+            throw MCPToolError.message("书源还没同步到本地：\(id)")
+        }
+        if operation == "explore" || operation == "exploreItems" {
             note("explore", ["source": id])
-            let kinds = try await client.exploreKinds(bookSourceUrl: id)
+            let kinds = NativeRuleExplore.kinds(source: source)
             guard !kinds.isEmpty else {
                 throw MCPToolError.message("这个书源没有探索分类")
             }
-            let entry = (arguments["entry"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? kinds[0].url
-            let books = try await client.exploreBooks(bookSourceUrl: id, categoryUrl: entry, page: page)
+            let entry = (arguments["entry"] as? String)
+                .flatMap { $0.isEmpty ? nil : $0 } ?? kinds[0].url
+            let books = await NativeRuleExplore.explore(
+                source: source, categoryUrl: entry, page: page) ?? []
             note("exploreDone", ["kinds": kinds.count, "books": books.count])
             return ["kinds": kinds.map { ["title": $0.title, "url": $0.url] },
                     "categoryUrl": entry,
-                    "items": books.prefix(limit).map { ["name": $0.name, "author": $0.author, "bookUrl": $0.bookUrl, "coverUrl": $0.coverUrl, "intro": $0.intro] },
+                    "items": books.prefix(limit).map { offlineBookJSON($0) },
                     "total": books.count]
-        default:
-            throw MCPToolError.message("不支持的操作：\(operation)")
         }
+        return try await testLocalSource(
+            operation: operation, source: source, isDraft: false,
+            arguments: arguments, limit: limit, page: page, note: note)
     }
 
     private static func testLocalSource(operation: String, source: OfflineSource, isDraft: Bool, arguments: [String: Any], limit: Int, page: Int, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
-        guard source.isRuleSource else {
-            throw MCPToolError.message("WebView 书源不支持 MCP 测试，请在 App 内打开书源页验证")
-        }
         let runtime: any OfflineBookRuntime
         var draftRuntime: RuleSourceRuntime?
         if isDraft {
+            guard source.isRuleSource else {
+                throw MCPToolError.message("WebView 草稿书源不支持 MCP 测试，请保存后在 App 内验证")
+            }
             // 草稿每次新建独立运行器，测完就拆（模板同款：跨调用不保留临时状态）。
             let created = try RuleSourceRuntime(source: source)
             do {

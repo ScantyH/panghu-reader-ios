@@ -131,7 +131,7 @@ extension ReaderView {
         let title = pack.title
             ?? (chapters.indices.contains(target) ? chapters[target].title : "")
         let markers = DpMarker.normalized(pack.markers ?? [])
-        let cards = provider.kind == .server ? DpCard.normalized(pack.dpCards) : []
+        let cards = DpCard.normalized(pack.dpCards)
         let discussions = ParagraphDiscussion.normalized(pack.discussions ?? [])
         let stored = await fetchCardImagesFromStoreOnly(cards: cards, provider: provider)
         guard !Task.isCancelled, book.bookUrl == bookUrl else { return }
@@ -397,8 +397,7 @@ extension ReaderView {
                identity: provider.commentCacheIdentity) {
             effectiveMarkers = DpMarker.normalized(cached.markers)
             if effectiveCards.isEmpty {
-                effectiveCards = provider.kind == .server
-                    ? DpCard.normalized(cached.cards) : []
+                effectiveCards = DpCard.normalized(cached.cards)
             }
         }
         if effectiveMarkers.isEmpty, needsMarkers, localFileBook == nil,
@@ -407,8 +406,7 @@ extension ReaderView {
                index: target, provider: provider, priority: .preload) {
             noteMarkersResult(chapter: target, markers: result.markers)
             effectiveMarkers = DpMarker.normalized(result.markers)
-            effectiveCards = provider.kind == .server
-                ? DpCard.normalized(result.cards) : []
+            effectiveCards = DpCard.normalized(result.cards)
             if result.cacheSavedAt == nil, !effectiveMarkers.isEmpty {
                 ReaderCache.saveDPAuthoritative(
                     bookUrl: currentBook.bookUrl, index: target,

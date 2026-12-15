@@ -33,6 +33,88 @@ enum LocalDpParser {
         return (clean(cleaned), markers.sorted { $0.paragraph < $1.paragraph })
     }
 
+    /// 提取正文里的普通图片卡（神评论/本章说/作者说/插图），与后端
+    /// extractCards 同口径：段落序号按清洗后的正文行对齐，行内图片
+    /// 跟随所在段落，独占一行的图片归上一段，开头归章节名（-1）。
+    /// 后端模式全本地直连后卡片也由 App 本地解析，不再经后端转发
+    /// （图片地址直连原图，不走后端 contentImage 代理缓存）。
+    static func extractCards(_ raw: String) -> [DpCard] {
+        struct Entry { let range: NSRange; let src: String; let alt: String }
+        guard let tagRegex = try? NSRegularExpression(
+            pattern: #"<img\b[^>]*>"#, options: [.caseInsensitive]) else { return [] }
+        let ns = raw as NSString
+        var entries: [Entry] = []
+        for match in tagRegex.matches(
+            in: raw, range: NSRange(location: 0, length: ns.length)) {
+            let tag = ns.substring(with: match.range)
+            guard let src = attribute("src", in: tag) else { continue }
+            var value = src.trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.isEmpty || value.lowercased().hasPrefix("dp:") { continue }
+            // src 尾部可能带 ,{"headers":{...}} 元数据，剥掉只留地址。
+            if let comma = value.range(of: #",\s*\{[\s\S]*\}\s*$"#,
+                                       options: .regularExpression) {
+                value = String(value[..<comma.lowerBound])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard value.hasPrefix("http://") || value.hasPrefix("https://")
+                    || value.hasPrefix("//") else { continue }
+            if value.hasPrefix("//") { value = "https:" + value }
+            entries.append(Entry(
+                range: match.range, src: value,
+                alt: attribute("alt", in: tag) ?? attribute("title", in: tag) ?? ""))
+        }
+        guard !entries.isEmpty else { return [] }
+        var marked = raw
+        for (index, entry) in entries.enumerated().reversed() {
+            marked = (marked as NSString).replacingCharacters(
+                in: entry.range, with: "\u{2}CARD\(index)\u{2}")
+        }
+        let lines = clean(marked)
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var cards: [DpCard] = []
+        var paragraph = -1
+        let sentinel = try? NSRegularExpression(pattern: "\u{2}CARD(\\d+)\u{2}")
+        for line in lines {
+            let lineNS = line as NSString
+            let matches = sentinel?.matches(
+                in: line, range: NSRange(location: 0, length: lineNS.length)) ?? []
+            if matches.isEmpty {
+                paragraph += 1
+                continue
+            }
+            let textOnly = sentinel?.stringByReplacingMatches(
+                in: line, range: NSRange(location: 0, length: lineNS.length),
+                withTemplate: "") ?? line
+            if !textOnly.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                paragraph += 1
+            }
+            let target = paragraph < 0 ? -1 : paragraph
+            for match in matches {
+                let id = Int(lineNS.substring(with: match.range(at: 1))) ?? -1
+                guard entries.indices.contains(id) else { continue }
+                cards.append(DpCard(
+                    paragraph: target, src: entries[id].src, alt: entries[id].alt))
+            }
+        }
+        return DpCard.normalized(cards)
+    }
+
+    private static func attribute(_ name: String, in tag: String) -> String? {
+        for quote in ["\"", "'"] {
+            let pattern = "\(name)\\s*=\\s*\(quote)([\\s\\S]*?)\(quote)"
+            if let regex = try? NSRegularExpression(
+                pattern: pattern, options: [.caseInsensitive]),
+               let match = regex.firstMatch(
+                in: tag, range: NSRange(location: 0, length: (tag as NSString).length)),
+               match.numberOfRanges > 1 {
+                return (tag as NSString).substring(with: match.range(at: 1))
+            }
+        }
+        return nil
+    }
+
     private static func extractURL(_ payload: String) -> String {
         if let range = payload.range(of: #"showCmt\('([^']+)'\)"#, options: .regularExpression) {
             return String(payload[range])

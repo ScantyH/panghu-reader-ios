@@ -263,7 +263,17 @@ struct RssView: View {
         guard !url.isEmpty else { return }
         refreshing = true
         do {
-            let list = try await client.readRemoteRssSources(url: url)
+            // 清单文件本地直抓解析，订阅源列表仍存后端同步。
+            let items = try await RemoteSourceFetch.fetchItems(url: url)
+            let list: [RssSource] = items.compactMap { item in
+                guard let dict = item as? [String: Any] else { return nil }
+                let sourceUrl = dict["sourceUrl"] as? String ?? ""
+                guard !sourceUrl.isEmpty else { return nil }
+                return RssSource(
+                    sourceUrl: sourceUrl,
+                    sourceName: dict["sourceName"] as? String ?? "未命名订阅",
+                    sourceGroup: dict["sourceGroup"] as? String ?? "")
+            }
             guard !list.isEmpty else { throw LocalLibraryError.message("清单里没有订阅源") }
             try await client.saveRssSources(list)
             message = "已导入 \(list.count) 个订阅源"
@@ -288,14 +298,16 @@ struct RssView: View {
     }
 
     private func refreshAll() async {
-        guard let client = session.client else { return }
         refreshing = true
-        do {
-            try await client.refreshRss()
-            message = "已刷新全部订阅源"
-        } catch {
-            message = error.localizedDescription
+        // 文章本地直抓刷新，不经后端代抓。
+        var failed = 0
+        for source in sources {
+            let feed = await LocalRssStore.loadFeed(source.sourceUrl)
+            if feed.error != nil { failed += 1 }
         }
+        message = failed == 0
+            ? "已刷新全部订阅源"
+            : "已刷新，\(failed) 个订阅源抓取失败"
         refreshing = false
     }
 }
@@ -366,15 +378,19 @@ struct RssArticlesView: View {
     }
 
     private func load(refresh: Bool = false) async {
-        guard let client = session.client else { return }
+        _ = refresh
         loading = true
         error = nil
-        do {
-            // CT-B07：后端不返回 sourceName，用本地已知的订阅源名补上。
-            let list = try await client.rssArticles(sourceUrl: source.sourceUrl, refresh: refresh)
-            articles = list.map { $0.fillingSourceName(source.sourceName) }
-        } catch {
-            self.error = error.localizedDescription
+        // 文章列表本地直抓订阅源解析，不经后端代抓。
+        let feed = await LocalRssStore.loadFeed(source.sourceUrl)
+        if let feedError = feed.error, feed.articles.isEmpty {
+            error = feedError
+        } else {
+            articles = feed.articles.map {
+                RssArticle(title: $0.title, link: $0.link,
+                           description: $0.summary, pubDate: $0.pubDate,
+                           sourceName: source.sourceName)
+            }
         }
         loading = false
     }
@@ -425,16 +441,58 @@ struct RssArticleView: View {
     }
 
     private func load() async {
-        guard let client = session.client, !article.link.isEmpty else {
+        guard !article.link.isEmpty,
+              let url = URL(string: article.link) else {
             loading = false
             return
         }
         loading = true
         do {
-            content = try await client.rssContent(link: article.link)
+            // 文章正文本地直抓原文页提取文本，不经后端代抓。
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 25
+            request.setValue(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
+                    + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                    + "Version/18.0 Mobile/15E148 Safari/604.1",
+                forHTTPHeaderField: "User-Agent")
+            let (data, _) = try await URLSession.shared.data(for: request)
+            let gb18030 = String.Encoding(
+                rawValue: CFStringConvertEncodingToNSStringEncoding(
+                    CFStringEncoding(0x0632)))
+            let html = String(data: data, encoding: .utf8)
+                ?? String(data: data, encoding: gb18030) ?? ""
+            content = Self.extractText(html)
+            if content.isEmpty {
+                content = article.description
+            }
         } catch {
             self.error = error.localizedDescription
         }
         loading = false
+    }
+
+    private static func extractText(_ html: String) -> String {
+        var text = html
+        for tag in ["script", "style", "nav", "header", "footer"] {
+            text = text.replacingOccurrences(
+                of: "(?is)<\(tag)\\b[^>]*>.*?</\(tag)>",
+                with: "\n", options: .regularExpression)
+        }
+        text = text.replacingOccurrences(
+            of: "(?i)<br\\s*/?>|</p>|</div>|</li>|</h[1-6]>",
+            with: "\n", options: .regularExpression)
+        text = text.replacingOccurrences(
+            of: "<[^>]+>", with: "", options: .regularExpression)
+        for (entity, value) in [
+            ("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"),
+            ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"),
+        ] {
+            text = text.replacingOccurrences(of: entity, with: value)
+        }
+        return text.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
     }
 }

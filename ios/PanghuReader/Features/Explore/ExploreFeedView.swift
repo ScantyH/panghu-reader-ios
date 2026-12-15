@@ -1,13 +1,9 @@
 import SwiftUI
 
-/// 发现页内容流（1.9.99，第 13 条）：模板 exploreItems 动态内容网格的胖虎版。
-/// 数据源 App 侧已有，不分模式各走各的同一条口径：
-/// - 后端模式：POST reader3/getExploreKinds + POST reader3/exploreBook
-///   （APIClient.exploreKinds / exploreBooks，SourceExploreView 同款）；
-/// - 本地模式：书源 exploreUrl + ruleExplore 原生解析
-///   （NativeRuleExplore.explore，LocalSourceExploreView 同款）。
-/// 书源有没有探索能力：后端靠调 getExploreKinds 探（有分类才算有），
-/// 本地直接看 rawJSON 里有没有 exploreUrl，不用后端加任何新接口。
+/// 发现页内容流：两模式同一套本地直连——书源 exploreUrl +
+/// ruleExplore 原生解析（NativeRuleExplore）。后端模式先把书源+
+/// 密钥同步到本地再探索，不再经后端 getExploreKinds/exploreBook 转发。
+/// 书源有没有探索能力直接看 rawJSON 里有没有 exploreUrl。
 @MainActor
 final class ExploreFeedLoader: ObservableObject {
     enum Phase { case idle, loading, loaded, empty, failed }
@@ -47,130 +43,69 @@ final class ExploreFeedLoader: ObservableObject {
         if books.isEmpty { phase = .loading }
         errorText = nil
         if localMode {
-            await loadLocal(localSources: localSources, selectedRaw: selectedLocalRaw, forceRefresh: forceRefresh)
+            await loadLocal(localSources: localSources, selectedRaw: selectedLocalRaw,
+                            forceRefresh: forceRefresh, modeName: "local")
         } else {
-            await loadBackend(client: client, sources: backendSources, selectedRaw: selectedBackendRaw, forceRefresh: forceRefresh)
+            // 后端模式：书源+密钥先同步到本地，探索本地直连；
+            // 只探后端启用且已同步到本地的书源。
+            if let client {
+                await BackendSourceSync.shared.sync(client: client)
+            }
+            let enabledURLs = Set(backendSources.filter(\.enabled).map(\.bookSourceUrl))
+            let synced = OfflineSourceStore.shared.sources.filter {
+                enabledURLs.isEmpty || enabledURLs.contains($0.bookSourceUrl)
+            }
+            await loadLocal(localSources: synced, selectedRaw: selectedBackendRaw,
+                            forceRefresh: forceRefresh, modeName: "backend")
         }
         if Task.isCancelled { return }
         if books.isEmpty && phase == .loading { phase = .empty }
     }
 
-    // MARK: - 后端模式
-
-    private func loadBackend(client: APIClient?, sources: [BookSourceRow], selectedRaw: String, forceRefresh: Bool) async {
-        mode = "backend"
-        guard let client else { phase = .empty; return }
-        let enabled = sources.filter { $0.enabled }
-        var ordered = orderedBackendCandidates(enabled: enabled, selectedRaw: selectedRaw)
-        if let last = ExploreFeedCache.lastSourceUrl(mode: mode),
-           let hit = enabled.first(where: { $0.bookSourceUrl == last }) {
-            ordered.removeAll { $0.bookSourceUrl == hit.bookSourceUrl }
-            ordered.insert(hit, at: 0)
-        }
-        var probed = 0
-        for source in ordered {
-            if Task.isCancelled { return }
-            guard probed < maxProbes else { break }
-            probed += 1
-            // 先读缓存：上次看的分类有新鲜快照就直接用，不发请求。
-            if !forceRefresh,
-               let kindUrl = ExploreFeedCache.lastKindUrl(mode: mode, sourceUrl: source.bookSourceUrl),
-               let snap = ExploreFeedCache.snapshot(mode: mode, sourceUrl: source.bookSourceUrl, kindUrl: kindUrl),
-               !snap.books.isEmpty {
-                applyBackendSnapshot(snap, sourceName: source.bookSourceName)
-                return
-            }
-            do {
-                let kinds = try await client.exploreKinds(bookSourceUrl: source.bookSourceUrl)
-                try Task.checkCancellation()
-                guard let first = kinds.first else { continue }
-                let kind = kinds.first { $0.url == ExploreFeedCache.lastKindUrl(mode: mode, sourceUrl: source.bookSourceUrl) } ?? first
-                let list = try await client.exploreBooks(bookSourceUrl: source.bookSourceUrl, categoryUrl: kind.url)
-                try Task.checkCancellation()
-                guard !list.isEmpty else { continue }
-                let snap = ExploreFeedCache.Snapshot(
-                    mode: mode, sourceName: source.bookSourceName, sourceUrl: source.bookSourceUrl,
-                    kindTitle: kind.title, kindUrl: kind.url,
-                    kinds: kinds.map { ExploreFeedCache.Kind(title: $0.title, url: $0.url) },
-                    books: list.map { ExploreFeedCache.FeedBook(
-                        name: $0.name, author: $0.author, bookUrl: $0.bookUrl, coverUrl: $0.coverUrl,
-                        intro: $0.intro, sourceID: source.bookSourceUrl, sourceName: source.bookSourceName,
-                        origin: source.bookSourceUrl) },
-                    fetchedAt: Date())
-                ExploreFeedCache.saveSnapshot(snap)
-                applyBackendSnapshot(snap, sourceName: source.bookSourceName)
-                return
-            } catch {
-                if Task.isCancelled { return }
-                continue
-            }
-        }
-        if books.isEmpty {
-            phase = .empty
-            errorText = "所选书源暂无探索内容，可在右上角切换书源试试"
-        }
-    }
-
-    /// 用户选中的源在前，其余可用源按列表顺序在后。
-    private func orderedBackendCandidates(enabled: [BookSourceRow], selectedRaw: String) -> [BookSourceRow] {
-        let selectedIDs = selectedRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
-        var ordered: [BookSourceRow] = []
-        for id in selectedIDs {
-            if let hit = enabled.first(where: { $0.bookSourceUrl == id }) { ordered.append(hit) }
-        }
-        for source in enabled where !ordered.contains(where: { $0.bookSourceUrl == source.bookSourceUrl }) {
-            ordered.append(source)
-        }
-        return ordered
-    }
-
-    private func applyBackendSnapshot(_ snap: ExploreFeedCache.Snapshot, sourceName: String) {
-        mode = snap.mode
-        sourceUrl = snap.sourceUrl
-        self.sourceName = sourceName
-        kinds = snap.kinds.map { ExploreKind(title: $0.title, url: $0.url) }
-        selectedKind = kinds.first { $0.url == snap.kindUrl } ?? kinds.first
-        books = snap.books
-        phase = .loaded
-    }
-
-    /// 后端分类切换：先读该分类的缓存，过期再拉；失败留旧书，不白屏。
+    /// 分类切换本地直连：先读该分类缓存，过期再本地探索；
+    /// 失败留旧书，不白屏。
     func openKind(_ kind: ExploreKind, client: APIClient?) async {
-        guard mode == "backend", !sourceUrl.isEmpty, kind.url != selectedKind?.url else { return }
-        if let snap = ExploreFeedCache.snapshot(mode: mode, sourceUrl: sourceUrl, kindUrl: kind.url) {
+        _ = client
+        guard !sourceUrl.isEmpty, kind.url != selectedKind?.url else { return }
+        if let snap = ExploreFeedCache.snapshot(
+            mode: mode, sourceUrl: sourceUrl, kindUrl: kind.url) {
             selectedKind = kind
             books = snap.books
             phase = .loaded
             return
         }
-        guard let client else { return }
+        guard let source = OfflineSourceStore.shared.sources
+            .first(where: { $0.bookSourceUrl == sourceUrl }) else { return }
         switchingKind = true
         defer { switchingKind = false }
-        do {
-            let list = try await client.exploreBooks(bookSourceUrl: sourceUrl, categoryUrl: kind.url)
-            try Task.checkCancellation()
-            guard !list.isEmpty else { return }
-            let snap = ExploreFeedCache.Snapshot(
-                mode: mode, sourceName: sourceName, sourceUrl: sourceUrl,
-                kindTitle: kind.title, kindUrl: kind.url,
-                kinds: kinds.map { ExploreFeedCache.Kind(title: $0.title, url: $0.url) },
-                books: list.map { ExploreFeedCache.FeedBook(
-                    name: $0.name, author: $0.author, bookUrl: $0.bookUrl, coverUrl: $0.coverUrl,
-                    intro: $0.intro, sourceID: sourceUrl, sourceName: sourceName, origin: sourceUrl) },
-                fetchedAt: Date())
-            ExploreFeedCache.saveSnapshot(snap)
-            selectedKind = kind
-            books = snap.books
-            phase = .loaded
-        } catch {
+        guard let list = await NativeRuleExplore.explore(
+            source: source, categoryUrl: kind.url), !list.isEmpty else {
             if !Task.isCancelled { errorText = "这个分类加载失败，稍后再试" }
+            return
         }
+        let snap = ExploreFeedCache.Snapshot(
+            mode: mode, sourceName: sourceName, sourceUrl: sourceUrl,
+            kindTitle: kind.title, kindUrl: kind.url,
+            kinds: kinds.map { ExploreFeedCache.Kind(title: $0.title, url: $0.url) },
+            books: list.map { ExploreFeedCache.FeedBook(
+                name: $0.name, author: $0.author, bookUrl: $0.bookUrl,
+                tocUrl: $0.tocUrl, coverUrl: $0.coverUrl, intro: $0.intro,
+                kind: $0.kind, lastChapter: $0.lastChapter,
+                sourceID: $0.sourceID, sourceName: $0.sourceName,
+                referer: $0.referer, mediaType: $0.mediaType,
+                origin: $0.sourceID) },
+            fetchedAt: Date())
+        ExploreFeedCache.saveSnapshot(snap)
+        selectedKind = kind
+        books = snap.books
+        phase = .loaded
     }
 
-    // MARK: - 本地模式
+    // MARK: - 本地直连探索（两模式共用）
 
-    private func loadLocal(localSources: [OfflineSource], selectedRaw: String, forceRefresh: Bool) async {
-        mode = "local"
+    private func loadLocal(localSources: [OfflineSource], selectedRaw: String,
+                           forceRefresh: Bool, modeName: String) async {
+        mode = modeName
         let withExplore = localSources.filter { !Self.exploreUrl(of: $0).isEmpty }
         var ordered = orderedLocalCandidates(sources: withExplore, selectedRaw: selectedRaw)
         if let last = ExploreFeedCache.lastSourceUrl(mode: mode),
@@ -186,12 +121,27 @@ final class ExploreFeedLoader: ObservableObject {
                 applyLocalSnapshot(snap)
                 return
             }
-            guard let list = await NativeRuleExplore.explore(source: source) else { continue }
+            let sourceKinds = NativeRuleExplore.kinds(source: source)
+            let kind = sourceKinds.first {
+                $0.url == ExploreFeedCache.lastKindUrl(
+                    mode: mode, sourceUrl: source.bookSourceUrl)
+            } ?? sourceKinds.first
+            let list: [OfflineSearchBook]?
+            if let kind, !kind.url.isEmpty {
+                list = await NativeRuleExplore.explore(
+                    source: source, categoryUrl: kind.url)
+            } else {
+                list = await NativeRuleExplore.explore(source: source)
+            }
+            guard let list else { continue }
             if Task.isCancelled { return }
             guard !list.isEmpty else { continue }
             let snap = ExploreFeedCache.Snapshot(
                 mode: mode, sourceName: source.name, sourceUrl: source.bookSourceUrl,
-                kindTitle: "", kindUrl: "", kinds: [],
+                kindTitle: kind?.title ?? "", kindUrl: kind?.url ?? "",
+                kinds: sourceKinds.map {
+                    ExploreFeedCache.Kind(title: $0.title, url: $0.url)
+                },
                 books: list.map { ExploreFeedCache.FeedBook(
                     name: $0.name, author: $0.author, bookUrl: $0.bookUrl, tocUrl: $0.tocUrl,
                     coverUrl: $0.coverUrl, intro: $0.intro, kind: $0.kind, lastChapter: $0.lastChapter,
@@ -224,8 +174,8 @@ final class ExploreFeedLoader: ObservableObject {
         mode = snap.mode
         sourceUrl = snap.sourceUrl
         sourceName = snap.sourceName
-        kinds = []
-        selectedKind = nil
+        kinds = snap.kinds.map { ExploreKind(title: $0.title, url: $0.url) }
+        selectedKind = kinds.first { $0.url == snap.kindUrl } ?? kinds.first
         books = snap.books
         phase = .loaded
     }
@@ -414,7 +364,7 @@ struct ExploreFeedSection: View {
             .buttonStyle(PressableCardStyle())
         } else {
             NavigationLink(value: feedBook.asBook()) {
-                card(feedBook, coverURL: session.client?.coverProxyURL(path: feedBook.coverUrl))
+                card(feedBook, coverURL: URL(string: feedBook.coverUrl))
             }
             .buttonStyle(PressableCardStyle())
         }

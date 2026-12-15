@@ -23,7 +23,7 @@ struct SearchView: View {
     @State private var sourceError: String?
     @State private var searched = false
     @State private var currentKey = ""
-    @State private var stream = SearchStream()
+    @ObservedObject private var sourceStore = OfflineSourceStore.shared
     // PF-13：持久化去重集合与书架索引，随 hits 增量维护，不再每批重建/
     // 线性扫。seenHitIDs 必须在新搜索开始时同步清空（见 resetResults），
     // 否则旧搜索结果会污染新搜索；书架索引与书架绑定，不随搜索清空。
@@ -92,7 +92,7 @@ struct SearchView: View {
                 if !hits.isEmpty { refilterHitsAgainstShelf() }
             }
             .onDisappear {
-                stream.stop()
+                sourceStore.cancelSearch()
                 searching = false
             }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
@@ -187,7 +187,7 @@ struct SearchView: View {
                 }
                 if searching {
                     Button("停止搜索", systemImage: "stop.fill", role: .destructive) {
-                        stream.stop()
+                        sourceStore.cancelSearch()
                         searching = false
                     }
                 }
@@ -222,7 +222,8 @@ struct SearchView: View {
     }
 
     private func coverURL(for hit: SearchHit) -> URL? {
-        session.client?.coverProxyURL(path: hit.coverUrl)
+        // 封面直连书源原图，不走后端代理。
+        URL(string: hit.coverUrl)
     }
 
     private func fetchShelfBooks() async -> [Book] {
@@ -247,6 +248,8 @@ struct SearchView: View {
         async let sourceList = client.sourceList()
         bundles = (try? await bundleList) ?? []
         sources = (try? await sourceList) ?? []
+        // 书源+密钥同步到本地，搜索在 App 本地直连执行。
+        await BackendSourceSync.shared.sync(client: client)
         // 记住的范围如果已经被删除/改名，回到“全部书源”。
         if !scope.isEmpty, !bundles.contains(where: { $0.name == scope }) {
             scope = ""
@@ -265,17 +268,12 @@ struct SearchView: View {
 
     private func runSearch(key overrideKey: String? = nil) {
         let key = (overrideKey ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
-        // PF-20：去掉 !searching 守卫——搜索中按回车直接重搜，不再静默
-        // 忽略。stream.start() 内部先调 stop()，旧会话的晚到回调由
-        // generation 令牌丢弃，不会污染新搜索。
         guard !key.isEmpty, let client = session.client else { return }
         let chosen = selectedSourceUrls
-        // 搜索范围（批次/分组/单个书源）与书源多选互斥：多选非空时走原有 sourceUrls 路径；
-        // 多选为空但选了范围时，走范围路径，把范围传给服务端。
-        let scopeBundle = scope.isEmpty ? nil : scope
-        let scopeGroup = groupScope.isEmpty ? nil : groupScope
-        let scopeSource = sourceScope.isEmpty ? nil : sourceScope
-        let useScope = chosen.isEmpty && (scopeBundle != nil || scopeGroup != nil || scopeSource != nil)
+        // 搜索范围（批次/分组/单个书源）与书源多选互斥；范围在
+        // 本地按后端拉下来的书源列表解析成 URL 集合，不再传服务端。
+        let useScope = chosen.isEmpty
+            && (!scope.isEmpty || !groupScope.isEmpty || !sourceScope.isEmpty)
         if chosen.isEmpty, !useScope {
             searched = true
             resetResults()
@@ -283,11 +281,26 @@ struct SearchView: View {
             error = "还没有选择搜索书源：请在发现页右上角 ⋯ →「书源选择」里勾选要搜的批次，再回来搜索"
             return
         }
-        let enabledURLs = Set(sources.filter(\.enabled).map(\.bookSourceUrl))
-        // 书源列表还没加载完时不做本地过滤，交给服务端按开关过滤，避免误报全部停用。
-        // 范围路径不做本地开关过滤，交给服务端按开关过滤。
-        let effective = useScope ? [] : (sources.isEmpty ? chosen : chosen.filter { enabledURLs.contains($0) })
-        if !useScope, !sources.isEmpty, !chosen.isEmpty, effective.isEmpty {
+        let enabledRows = sources.filter(\.enabled)
+        let targetURLs: [String]
+        if useScope {
+            if !scope.isEmpty {
+                targetURLs = enabledRows.filter { $0.bundle == scope }
+                    .map(\.bookSourceUrl)
+            } else if !groupScope.isEmpty {
+                targetURLs = enabledRows.filter { $0.bookSourceGroup == groupScope }
+                    .map(\.bookSourceUrl)
+            } else {
+                targetURLs = enabledRows.filter { $0.bookSourceUrl == sourceScope }
+                    .map(\.bookSourceUrl)
+            }
+        } else if sources.isEmpty {
+            targetURLs = chosen
+        } else {
+            let enabledURLs = Set(enabledRows.map(\.bookSourceUrl))
+            targetURLs = chosen.filter { enabledURLs.contains($0) }
+        }
+        if targetURLs.isEmpty {
             searched = true
             resetResults()
             searching = false
@@ -301,38 +314,40 @@ struct SearchView: View {
         resetResults()
         currentKey = key
         SearchHistoryStore.record(key, raw: &searchHistoryRaw)
-        stream.start(
-            baseURL: client.baseURL,
-            token: client.token,
-            key: key,
-            bundle: useScope ? scopeBundle : nil,
-            group: useScope ? scopeGroup : nil,
-            sourceUrl: useScope ? scopeSource : nil,
-            sourceUrls: effective,
-            concurrency: searchConcurrency,
-            onBooks: { books in
-                append(books)
-            },
-            onEnd: {
-                searching = false
-                // 有结果就保留；只有一条结果都没有时才把书源错误当成整页错误。
-                if hits.isEmpty, error == nil, let message = sourceError {
-                    error = message
-                }
-            },
-            onSourceError: { message in
-                // 单个书源连不上：只记下来，不打断其他书源，也不清掉已出的结果。
-                sourceError = message
-            },
-            onError: { message in
-                if hits.isEmpty {
-                    error = message
-                } else {
-                    sourceError = message
-                }
-                searching = false
+        // 后端模式全本地直连：先把书源+密钥同步到本地，再用本地
+        // runtime 并行搜索（与本地模式同一套 searchStreaming）。
+        Task {
+            await BackendSourceSync.shared.sync(client: client)
+            guard searching, currentKey == key else { return }
+            CookieSync.syncAll {
+                sourceStore.searchStreaming(
+                    key,
+                    sourceIDs: targetURLs,
+                    concurrency: max(1, min(30, searchConcurrency)),
+                    onBooks: { books in
+                        guard searching, currentKey == key else { return }
+                        append(books.map { book in
+                            SearchHit(
+                                bookUrl: book.bookUrl, name: book.name,
+                                author: book.author, kind: book.kind,
+                                coverUrl: book.coverUrl, origin: book.sourceID,
+                                originName: book.sourceName, intro: book.intro)
+                        })
+                    },
+                    onError: { message in
+                        guard searching, currentKey == key else { return }
+                        sourceError = message
+                    },
+                    onEnd: {
+                        guard currentKey == key else { return }
+                        searching = false
+                        if hits.isEmpty, error == nil, let message = sourceError {
+                            error = message
+                        }
+                    }
+                )
             }
-        )
+        }
     }
 
     /// PF-13：新搜索开始时清空去重集合、缓冲队列与上限标记；
@@ -455,7 +470,7 @@ struct SearchView: View {
                 Text("正在搜索其他书源…")
                 Spacer()
                 Button("停止") {
-                    stream.stop()
+                    sourceStore.cancelSearch()
                     searching = false
                 }
                 .font(.caption.weight(.medium))

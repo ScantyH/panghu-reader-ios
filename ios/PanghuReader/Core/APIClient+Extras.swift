@@ -28,10 +28,6 @@ struct ServerCacheBook: Identifiable, Decodable, Hashable {
 }
 
 extension APIClient {
-    func recentBooks(limit: Int = 6) async throws -> [Book] {
-        try await get("reader3/getRecentBooks", query: ["limit": String(limit)])
-    }
-
     func exportBookData(bookUrl: String, format: String = "txt") async throws -> Data {
         guard var components = URLComponents(
             url: baseURL.appendingPathComponent("reader3/exportBook"),
@@ -59,87 +55,24 @@ extension APIClient {
         return data
     }
 
-    func shelfCacheInfo() async throws -> [ServerCacheBook] {
-        try await get("reader3/getShelfBookWithCacheInfo")
-    }
-
-    func deleteBookCache(bookUrl: String) async throws {
-        try await postIgnoringResult("reader3/deleteBookCache", body: ["bookUrl": bookUrl])
-    }
-
-    func deleteBooksBatch(_ urls: [String]) async throws {
-        _ = try await rawPost("reader3/deleteBooks", json: urls.map { ["bookUrl": $0] })
-    }
-
-    func deleteBookSources(_ urls: [String]) async throws {
-        _ = try await rawPost("reader3/deleteBookSources", json: urls.map { ["bookSourceUrl": $0] })
-    }
-
     func deleteAllBookSources() async throws {
         try await postIgnoringResult("reader3/deleteAllBookSources")
+        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func renameBundle(from: String, to: String) async throws {
         try await postIgnoringResult("reader3/renameBundle", body: ["from": from, "to": to])
+        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func mergeBundles(names: [String], into: String) async throws {
         try await postIgnoringResult("reader3/mergeBundles", body: ["names": names, "into": into])
+        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func reorderBookSources(urls: [String]) async throws {
         try await postIgnoringResult("reader3/reorderBookSources", body: ["urls": urls])
-    }
-
-    /// 服务端同步逐个测密钥（单源最长 12 秒），带密钥的源一多就超过
-    /// 默认 40 秒超时：这里放宽到 600 秒，配合长耗时 session。
-    /// 老后端（2.0.15）专用：无参全量同步版。新后端走下面的
-    /// startCheckSourceKeys（带 runId，可轮询进度、可取消）。
-    func checkSourceKeys() async throws {
-        try await postIgnoringResult("reader3/checkSourceKeys", timeout: 600)
-    }
-
-    /// 密钥检测（新端点形态，2.0.16）：POST 带 bookSourceUrls（只测选中的源）、
-    /// shardIndex/shardCount（分片，多个客户端/多次调用分摊）、concurrency
-    ///（默认 5、上限 10）、runId（客户端生成 UUID，用于轮询进度与取消）。
-    /// 注意这个 POST 是同步跑完才返回（不是“启动即返回”）：调用方把它放
-    /// 后台 Task，同时每 2 秒轮询 checkSourceKeysProgress 刷新进度，
-    /// 取消时调 cancelCheckSourceKeys。返回 {runId, checked, cancelled, results}。
-    /// 老后端同路径也存在（无参全量同步版），但它不认 runId、也不返回
-    /// runId——调用方靠“响应里有没有 runId”区分新旧后端。
-    func startCheckSourceKeys(
-        bookSourceUrls: [String]? = nil,
-        shardIndex: Int? = nil,
-        shardCount: Int? = nil,
-        concurrency: Int = 5,
-        runId: String = UUID().uuidString,
-        timeout: TimeInterval = 600
-    ) async throws -> CheckSourceKeysResult {
-        var body: [String: Any] = ["concurrency": min(max(concurrency, 1), 10), "runId": runId]
-        if let bookSourceUrls { body["bookSourceUrls"] = bookSourceUrls }
-        if let shardIndex { body["shardIndex"] = shardIndex }
-        if let shardCount { body["shardCount"] = shardCount }
-        return try await post("reader3/checkSourceKeys", body: body, timeout: timeout)
-    }
-
-    /// 密钥检测进度轮询（新端点，2.0.16）：老后端没有这个路由，会返回 404，
-    /// 调用方捕获 isNotFound 后按老后端处理（本次检测已跑完，直接刷新列表）。
-    func checkSourceKeysProgress(runId: String) async throws -> CheckSourceKeysProgress {
-        try await get("reader3/checkSourceKeysProgress", query: ["runId": runId])
-    }
-
-    /// 取消一次密钥检测（新端点，2.0.16）：老后端没有这个路由，404 时忽略。
-    func cancelCheckSourceKeys(runId: String) async throws {
-        try await postIgnoringResult("reader3/cancelCheckSourceKeys", body: ["runId": runId])
-    }
-
-    func readRemoteRssSources(url: String) async throws -> [RssSource] {
-        let list: [String] = try await post("reader3/readRemoteRssSourceFile", body: ["url": url])
-        let decoder = JSONDecoder()
-        return list.compactMap { text in
-            guard let data = text.data(using: .utf8) else { return nil }
-            return try? decoder.decode(RssSource.self, from: data)
-        }
+        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func saveRssSources(_ sources: [RssSource]) async throws {

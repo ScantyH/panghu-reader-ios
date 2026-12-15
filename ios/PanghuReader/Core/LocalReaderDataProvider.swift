@@ -14,6 +14,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
 
     private var cachedChapters: [Chapter] = []
     private var markersByChapter: [Int: [DpMarker]] = [:]
+    private var cardsByChapter: [Int: [DpCard]] = [:]
     private var textByChapter: [Int: String] = [:]
     private var switchResults: [String: OfflineSearchBook] = [:]
 
@@ -40,8 +41,12 @@ final class LocalReaderDataProvider: ReaderDataProvider {
               capability.state == .unsupported else { return nil }
         return capability.reason
     }
-    /// 本地面板首屏可能内嵌楼中楼；没有内嵌数据时 UI 只显示回复数、不给空入口。
-    let supportsCommentReplies = false
+    /// 楼中楼本地直连：面板内嵌优先，没有内嵌按 marker 地址拼
+    /// review 接口直拉（与后端模式同一套，不经后端转发）。
+    let supportsCommentReplies = true
+    /// 本章说/作者说本地直连（逐段面板合并 + paragraphId=-10/-11），
+    /// 后端模式委托本 provider 后两模式同一套。
+    let supportsChapterInteraction = true
 
     var commentCacheIdentity: String {
         let line = localSource.map { LocalSourceLineProbe.currentLine(for: $0) } ?? ""
@@ -53,6 +58,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     }
 
     private var progressKey: String { "offline.progress.\(book.bookUrl)" }
+    private var progressUpdatedKey: String { "offline.progressUpdatedAt.\(book.bookUrl)" }
     private var positionKey: String { "offline.reader.position.\(book.bookUrl)" }
     private var notesKey: String { "offline.chapterNotes.\(book.bookUrl)" }
 
@@ -169,6 +175,9 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         markersByChapter[index] = DpMarker.normalized(parsed.markers.map {
             DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
         })
+        cardsByChapter[index] = await Task.detached(priority: .utility) {
+            LocalDpParser.extractCards(raw)
+        }.value
         // 五期模块：content 后处理作用在解析后的正文上（段评标记已抽走，
         // 不会被脚本误伤；ctx.raw 附带书源原始返回）。失败回退原文。
         let moduleText = await SourceModuleEngine.transformContent(
@@ -203,7 +212,9 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             index: index,
             position: max(0, position),
             chapterTitle: title,
-            updatedAt: Int(Date().timeIntervalSince1970),
+            // 真实保存时间（毫秒，与后端 Progress.updatedAt 同单位），
+            // 双向同步按它比新旧；老数据没存过为 0，不冒充最新。
+            updatedAt: defaults.integer(forKey: progressUpdatedKey),
             device: "app:ios-local",
             accepted: true
         )
@@ -213,6 +224,8 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         let defaults = UserDefaults.standard
         defaults.set(index, forKey: progressKey)
         defaults.set(position, forKey: positionKey)
+        defaults.set(Int(Date().timeIntervalSince1970 * 1000),
+                     forKey: progressUpdatedKey)
         let paragraph = paragraphIndex(for: position, chapterIndex: index)
         shelf.updateProgress(
             bookUrl: book.bookUrl,
@@ -306,7 +319,8 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         // 1) 本章正文刚解析出的标记最可信（含空标记=不支持），新鲜空 DP
         //    缓存不得挡住后来正文解析出的标记。
         if let markers = markersByChapter[index] {
-            return DpCommentsResult(markers: markers, cards: [])
+            return DpCommentsResult(
+                markers: markers, cards: cardsByChapter[index] ?? [])
         }
         // 2) raw 原始正文重新解析（后台），结果覆盖旧 DP 缓存。
         let identity = commentCacheIdentity
@@ -321,31 +335,503 @@ final class LocalReaderDataProvider: ReaderDataProvider {
                 DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
             })
             markersByChapter[index] = markers
-            return DpCommentsResult(markers: markers, cards: [])
+            let cards = await Task.detached(priority: .utility) {
+                LocalDpParser.extractCards(raw)
+            }.value
+            cardsByChapter[index] = cards
+            return DpCommentsResult(markers: markers, cards: cards)
         }
         // 3) 最后才用 DP 缓存，并带原始写入时间，调用方不得自续期；
-        //    本地模式永远不返回后端卡片（cards 恒空）。
+        //    卡片随 DP 缓存一并恢复（本地解析落盘的同一份）。
         if let cached = await ReaderCache.loadDPAsync(
             bookUrl: book.bookUrl, index: index, identity: identity
         ) {
             markersByChapter[index] = cached.markers
-            return DpCommentsResult(markers: cached.markers, cards: [],
+            cardsByChapter[index] = cached.cards
+            return DpCommentsResult(markers: cached.markers, cards: cached.cards,
                                     cacheSavedAt: cached.savedAt)
         }
         return DpCommentsResult(markers: [], cards: [])
     }
 
+    // MARK: - 本章说 / 作者说（本地直连，两模式共用）
+
+    /// 上游没有整章本章说接口：逐段面板（qget 签名直连 /qddp/api，
+    /// 失败落面板 HTML 首屏）合并真分页，与原后端 getChapterComments
+    /// 同口径搬到 App 本地执行，不再经后端转发。
+    /// 作者说评论走起点系特殊段 paragraphId=-10（无内容再试 -11），
+    /// 作者说正文多路提取：面板 payload 明确字段深搜/标记对象 →
+    /// 正文 alt 明说作者说的图片卡；都没有如实为空，不拿普通评论冒充。
     func chapterInteraction(index: Int) async -> ChapterInteractionResult {
         await chapterInteraction(index: index, priority: .current)
     }
 
     func chapterInteraction(index: Int,
                             priority: CommentFetchPriority) async -> ChapterInteractionResult {
-        // 本章说/作者说预留 author lane（preload 走 preload lane）：
-        // 本地书源无此接口仍返回空，不碰 runtime、不阻塞整章。
-        _ = priority
-        _ = index
-        return .empty
+        // 本章说/作者说独立成组并行拉（author lane，preload 走
+        // preload lane），单组失败留空并带失败原因，不阻塞整章、
+        // 不用空结果冒充真空。
+        async let chapterTask = chapterCommentsOutcome(
+            index: index, page: 1, priority: priority)
+        async let authorTask = authorNoteOutcome(
+            index: index, page: 1, priority: priority)
+        let (chapter, author) = await (chapterTask, authorTask)
+        var result = ChapterInteractionResult()
+        result.chapterPage = chapter.page
+        result.chapterError = chapter.error
+        result.authorNote = author.note
+        result.authorNoteComments = author.page
+        result.authorError = author.error
+        return result
+    }
+
+    func chapterCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage? {
+        await chapterCommentsOutcome(
+            index: index, page: page, priority: .current).page
+    }
+
+    func authorNoteCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage? {
+        await authorNoteOutcome(
+            index: index, page: page, priority: .current).page
+    }
+
+    private struct PanelOutcome {
+        var comments: [DpComment] = []
+        var total = 0
+        var counts = DpCounts.zero
+        var authorNote: AuthorNote?
+        var failed = false
+    }
+
+    /// 单段面板一页：qget 带签名直连 /qddp/api 优先（真分页），
+    /// qget 不通且 offset=0 时落面板 HTML 首屏解析兜底。
+    private func panelOutcome(chapterIndex: Int, markerURL: String,
+                              offset: Int, limit: Int,
+                              tab: String, sort: String,
+                              priority: CommentFetchPriority,
+                              lane: OfflineRuntimeLane) async -> PanelOutcome {
+        var outcome = PanelOutcome()
+        if let apiURL = Self.panelAPIURL(
+            markerURL: markerURL, offset: offset, limit: limit,
+            tab: tab, sort: sort),
+           let runtime = try? await store.runtime(forBook: localBook, lane: lane) {
+            let text = (try? await runtime.qget(apiURL.absoluteString)) ?? nil
+            if text == nil, runtime.isPoisoned { runtime.markPoisoned() }
+            if let text,
+               let parsed = LocalDpPanelParser.parseAPI(
+                jsonText: text, baseURL: apiURL) {
+                outcome.comments = Array(parsed.comments.prefix(limit))
+                outcome.total = max(parsed.total, outcome.comments.count)
+                outcome.counts = parsed.counts
+                if let data = text.data(using: .utf8),
+                   let payload = try? JSONSerialization.jsonObject(with: data) {
+                    outcome.authorNote = Self.extractAuthorNote(
+                        from: payload, fallbackUser: book.author)
+                }
+                return outcome
+            }
+        }
+        // HTML 首屏兜底只认第一页；翻页拿不到如实记失败，不造假页。
+        guard offset == 0 else {
+            outcome.failed = true
+            return outcome
+        }
+        // 面板 HTML 缓存按段号索引；作者说特殊段记 -11/-12，
+        // 与普通段缓存天然分开，不互相污染。
+        let paragraph = Self.paragraphID(of: markerURL).map { $0 - 1 } ?? 0
+        if paragraph >= -12,
+           let parsed = await localPanelComments(
+            index: chapterIndex, paragraph: paragraph, url: markerURL,
+            forceRefresh: false, priority: priority,
+            directTimeout: 4, allowWK: true) {
+            let filtered = applyPanelView(parsed.comments, tab: tab, sort: sort)
+            outcome.comments = Array(filtered.prefix(limit))
+            outcome.total = max(parsed.total, outcome.comments.count)
+            outcome.counts = parsed.counts
+            return outcome
+        }
+        outcome.failed = true
+        return outcome
+    }
+
+    private static func paragraphID(of markerURL: String) -> Int? {
+        guard let components = URLComponents(string: markerURL) else { return nil }
+        return components.queryItems?
+            .first { $0.name == "paragraphId" }?.value.flatMap(Int.init)
+    }
+
+    private static func panelAPIURL(markerURL: String, offset: Int, limit: Int,
+                                    tab: String, sort: String) -> URL? {
+        guard var components = URLComponents(string: markerURL) else { return nil }
+        if components.path.hasSuffix("/qddp") {
+            components.path += "/api"
+        } else if components.path.hasSuffix("/qddp/") {
+            components.path += "api"
+        } else {
+            return nil
+        }
+        var items = components.queryItems ?? []
+        items.removeAll { ["tab", "pg", "pz", "offset", "sort"].contains($0.name) }
+        items.append(URLQueryItem(name: "tab", value: tab))
+        items.append(URLQueryItem(
+            name: "pg", value: String(offset / max(1, limit) + 1)))
+        items.append(URLQueryItem(name: "pz", value: String(limit)))
+        items.append(URLQueryItem(name: "offset", value: String(offset)))
+        if sort == "new" { items.append(URLQueryItem(name: "sort", value: "0")) }
+        if sort == "hot" { items.append(URLQueryItem(name: "sort", value: "1")) }
+        components.queryItems = items
+        return components.url
+    }
+
+    private func chapterMarkers(index: Int,
+                                priority: CommentFetchPriority) async -> [DpMarker] {
+        if let markers = markersByChapter[index], !markers.isEmpty {
+            return markers
+        }
+        let result = try? await paragraphComments(index: index, priority: priority)
+        return result?.markers ?? markersByChapter[index] ?? []
+    }
+
+    private func chapterCommentsOutcome(
+        index: Int, page: Int, priority: CommentFetchPriority
+    ) async -> (page: ChapterCommentsPage?, error: String?) {
+        let pageSize = 20
+        let safePage = max(1, page)
+        let markers = await chapterMarkers(index: index, priority: priority)
+            .filter { !($0.url ?? "").isEmpty }
+        guard !markers.isEmpty else {
+            // 本章没有段评标记：本章说真空，不算失败。
+            return (ChapterCommentsPage(
+                comments: [], total: 0, page: safePage, hasMore: false), nil)
+        }
+        let needed = safePage * pageSize
+        let lane: OfflineRuntimeLane = priority == .preload ? .preload : .author
+        var groups: [[DpComment]] = []
+        var failed: [Int] = []
+        var total = 0
+        // 每段并发拉（限流器管并发），段内按 20 一片续拉到 needed。
+        await withTaskGroup(
+            of: (paragraph: Int, comments: [DpComment], panelTotal: Int, failed: Bool).self
+        ) { group in
+            for marker in markers {
+                group.addTask { @MainActor in
+                    guard let lease = await CommentRequestLimiter.qget
+                        .acquireLease(priority: priority) else {
+                        return (marker.paragraph, [], 0, true)
+                    }
+                    defer { lease.release() }
+                    guard !lease.isCancelled, let url = marker.url else {
+                        return (marker.paragraph, [], 0, true)
+                    }
+                    let want = min(needed, marker.count > 0 ? marker.count : needed)
+                    var comments: [DpComment] = []
+                    var panelTotal = 0
+                    var offset = 0
+                    var failed = false
+                    while offset < want {
+                        let limit = min(20, want - offset)
+                        let outcome = await self.panelOutcome(
+                            chapterIndex: index, markerURL: url,
+                            offset: offset, limit: limit,
+                            tab: "all", sort: "hot",
+                            priority: priority, lane: lane)
+                        if outcome.failed { failed = true; break }
+                        panelTotal = max(panelTotal, outcome.total)
+                        comments.append(contentsOf: outcome.comments)
+                        offset += outcome.comments.count
+                        if outcome.comments.isEmpty
+                            || offset >= max(panelTotal, comments.count) { break }
+                    }
+                    return (marker.paragraph, comments, panelTotal, failed)
+                }
+            }
+            for await entry in group {
+                if entry.failed { failed.append(entry.paragraph) }
+                groups.append(entry.comments)
+                let markerCount = markers
+                    .first { $0.paragraph == entry.paragraph }?.count ?? 0
+                total += max(markerCount, entry.panelTotal)
+            }
+        }
+        var seen = Set<String>()
+        var merged: [DpComment] = []
+        for comment in groups.flatMap({ $0 }) {
+            let key = comment.id.isEmpty
+                ? "\(comment.user)|\(comment.content)|\(comment.time)|\(comment.floor)"
+                : comment.id
+            if seen.insert(key).inserted { merged.append(comment) }
+        }
+        merged.sort {
+            if $0.agree != $1.agree { return $0.agree > $1.agree }
+            if $0.replyCount != $1.replyCount { return $0.replyCount > $1.replyCount }
+            return $0.time > $1.time
+        }
+        let start = (safePage - 1) * pageSize
+        let slice = Array(merged.dropFirst(start).prefix(pageSize))
+        let safeTotal = max(total, merged.count)
+        let failedSorted = Array(Set(failed)).sorted()
+        if slice.isEmpty, !failedSorted.isEmpty, safePage == 1 {
+            return (nil, "本章说加载失败，可重试")
+        }
+        return (ChapterCommentsPage(
+            comments: slice, total: safeTotal, page: safePage,
+            hasMore: start + slice.count < safeTotal,
+            failedParagraphs: failedSorted), nil)
+    }
+
+    private func authorNoteOutcome(
+        index: Int, page: Int, priority: CommentFetchPriority
+    ) async -> (page: ChapterCommentsPage?, note: AuthorNote?, error: String?) {
+        let pageSize = 20
+        let safePage = max(1, page)
+        let markers = await chapterMarkers(index: index, priority: priority)
+        let cardNote = authorNoteCard(index: index)
+        guard let base = markers.first(where: { !($0.url ?? "").isEmpty })?.url else {
+            // 没有段评标记定位不到作者说段；有图片卡就只回图片卡。
+            if let cardNote {
+                return (ChapterCommentsPage(
+                    comments: [], total: 0, page: safePage, hasMore: false),
+                    cardNote, nil)
+            }
+            return (ChapterCommentsPage(
+                comments: [], total: 0, page: safePage, hasMore: false), nil, nil)
+        }
+        let lane: OfflineRuntimeLane = priority == .preload ? .preload : .author
+        var chosen: PanelOutcome?
+        var anyFailure = false
+        for paragraphId in [-10, -11] {
+            guard var components = URLComponents(string: base) else { continue }
+            var items = components.queryItems ?? []
+            items.removeAll { $0.name == "paragraphId" }
+            items.append(URLQueryItem(
+                name: "paragraphId", value: String(paragraphId)))
+            components.queryItems = items
+            guard let url = components.url?.absoluteString else { continue }
+            let outcome = await panelOutcome(
+                chapterIndex: index, markerURL: url,
+                offset: (safePage - 1) * pageSize,
+                limit: pageSize, tab: "all", sort: "hot",
+                priority: priority, lane: lane)
+            if outcome.failed {
+                anyFailure = true
+                continue
+            }
+            let empty = outcome.comments.isEmpty
+                && outcome.authorNote == nil && outcome.total <= 0
+            if empty {
+                if chosen == nil { chosen = outcome }
+                continue
+            }
+            chosen = outcome
+            break
+        }
+        guard let chosen else {
+            if let cardNote {
+                return (ChapterCommentsPage(
+                    comments: [], total: 0, page: safePage, hasMore: false),
+                    cardNote, nil)
+            }
+            return (nil, nil, anyFailure ? "作者说加载失败，可重试" : nil)
+        }
+        let note = chosen.authorNote ?? cardNote
+        let total = max(chosen.total, (safePage - 1) * pageSize + chosen.comments.count)
+        return (ChapterCommentsPage(
+            comments: chosen.comments, total: total, page: safePage,
+            hasMore: safePage * pageSize < total), note, nil)
+    }
+
+    /// 正文图片卡里 alt 明说作者说的 → 图片型作者说（直连原图）。
+    private func authorNoteCard(index: Int) -> AuthorNote? {
+        let pattern = "作者说|作者的话|作家的话|作者感言|作家感言|作者寄语|作者留言|章末感言|写在章末"
+        guard let card = (cardsByChapter[index] ?? []).first(where: {
+            $0.alt.range(of: pattern, options: .regularExpression) != nil
+        }), !card.src.isEmpty else { return nil }
+        return AuthorNote(
+            text: "", images: [card.src], user: book.author)
+    }
+
+    /// 面板 payload 作者说提取（与原后端 extractAuthorNoteDetailed
+    /// 同口径）：明确字段深搜（跳过评论列表）→ 带标记对象。
+    private static func extractAuthorNote(from payload: Any,
+                                          fallbackUser: String) -> AuthorNote? {
+        let keys = [
+            "AuthorNote", "authorNote", "AuthorSay", "authorSay",
+            "WriterNote", "writerNote", "WriterSay", "writerSay",
+            "AuthorWords", "authorWords", "AuthorNoteContent",
+            "authorNoteContent", "ChapterAuthorNote", "chapterAuthorNote",
+            "AuthorRemark", "authorRemark", "AuthorMessage",
+            "authorMessage", "AuthorNoteInfo", "authorNoteInfo",
+        ]
+        let skip: Set<String> = [
+            "DataList", "dataList", "list", "List", "comments", "Comments",
+            "Replies", "replies", "ReviewList", "Children", "children",
+            "TitleInfoList",
+        ]
+        func walk(_ node: Any, depth: Int) -> AuthorNote? {
+            guard depth <= 5 else { return nil }
+            if let list = node as? [Any] {
+                for item in list.prefix(20) {
+                    if let hit = walk(item, depth: depth + 1) { return hit }
+                }
+                return nil
+            }
+            guard let dict = node as? [String: Any] else { return nil }
+            for key in keys {
+                guard let value = dict[key], !(value is NSNull) else { continue }
+                if let note = normalizeAuthorNote(value, fallbackUser: fallbackUser) {
+                    return note
+                }
+            }
+            let flagged = (dict["IsAuthorNote"] as? Bool) == true
+                || (dict["isAuthorNote"] as? Bool) == true
+                || (dict["AuthorNoteFlag"] as? Bool) == true
+                || ["authornote", "author_note", "作者说"].contains(
+                    ((dict["Type"] as? String) ?? (dict["type"] as? String) ?? "")
+                        .lowercased())
+            if flagged,
+               let note = normalizeAuthorNote(dict, fallbackUser: fallbackUser) {
+                return note
+            }
+            for (key, child) in dict where !skip.contains(key) {
+                if child is [String: Any] || child is [Any],
+                   let hit = walk(child, depth: depth + 1) {
+                    return hit
+                }
+            }
+            return nil
+        }
+        return walk(payload, depth: 0)
+    }
+
+    private static func normalizeAuthorNote(_ value: Any,
+                                            fallbackUser: String,
+                                            depth: Int = 0) -> AuthorNote? {
+        guard depth <= 4 else { return nil }
+        if let text = value as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("{") || trimmed.hasPrefix("["),
+               let data = trimmed.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: data),
+               let note = normalizeAuthorNote(
+                parsed, fallbackUser: fallbackUser, depth: depth + 1) {
+                return note
+            }
+            let stripped = stripTags(text)
+            return stripped.isEmpty ? nil : AuthorNote(
+                text: stripped, user: fallbackUser)
+        }
+        if let list = value as? [Any] {
+            let notes = list.compactMap {
+                normalizeAuthorNote($0, fallbackUser: fallbackUser, depth: depth + 1)
+            }
+            guard !notes.isEmpty else { return nil }
+            var images: [String] = []
+            for note in notes {
+                for image in note.images where !images.contains(image) {
+                    images.append(image)
+                }
+            }
+            return AuthorNote(
+                text: notes.map(\.text).filter { !$0.isEmpty }
+                    .joined(separator: "\n"),
+                time: notes.first { $0.time > 0 }?.time ?? 0,
+                timeText: notes.first { !$0.timeText.isEmpty }?.timeText ?? "",
+                images: Array(images.prefix(6)),
+                user: notes.first { !$0.user.isEmpty }?.user ?? fallbackUser,
+                avatar: notes.first { !$0.avatar.isEmpty }?.avatar ?? "")
+        }
+        guard let dict = value as? [String: Any] else { return nil }
+        func firstText(_ names: [String]) -> String {
+            for name in names {
+                if let text = dict[name] as? String {
+                    let stripped = stripTags(text)
+                    if !stripped.isEmpty { return stripped }
+                }
+            }
+            return ""
+        }
+        let text = firstText([
+            "Text", "text", "Content", "content", "AuthorNote", "authorNote",
+            "Note", "note", "Html", "html", "Body", "body", "Desc",
+            "Description", "Remark", "remark", "Say", "Words", "Message",
+            "message",
+        ])
+        var images: [String] = []
+        func collectImages(_ raw: Any?) {
+            guard let raw else { return }
+            if let list = raw as? [Any] {
+                list.forEach(collectImages)
+                return
+            }
+            if let item = raw as? [String: Any] {
+                if let nested = item["List"] ?? item["list"]
+                    ?? item["Items"] ?? item["items"] {
+                    collectImages(nested)
+                    return
+                }
+                collectImages(item["Url"] ?? item["url"] ?? item["Src"]
+                    ?? item["src"] ?? item["ImageUrl"] ?? item["PicUrl"])
+                return
+            }
+            if let url = raw as? String,
+               url.hasPrefix("http://") || url.hasPrefix("https://"),
+               !images.contains(url) {
+                images.append(url)
+            }
+        }
+        collectImages(dict["Images"] ?? dict["images"] ?? dict["PicList"]
+            ?? dict["ImageList"] ?? dict["Pics"] ?? dict["PictureList"]
+            ?? dict["ImgList"] ?? dict["PicUrl"] ?? dict["ImageUrl"]
+            ?? dict["Image"] ?? dict["Pic"] ?? dict["Img"])
+        if text.isEmpty, images.isEmpty {
+            for key in ["Data", "data", "Info", "info", "Detail", "detail",
+                        "NoteInfo", "AuthorNoteInfo"] {
+                if let nested = dict[key],
+                   let note = normalizeAuthorNote(
+                    nested, fallbackUser: fallbackUser, depth: depth + 1) {
+                    return note
+                }
+            }
+            return nil
+        }
+        var time = 0
+        for name in ["CreateTime", "createTime", "time", "Time",
+                     "PublishTime", "PostTime", "CreatedAt", "createdAt"] {
+            if let number = dict[name] as? NSNumber, number.doubleValue > 0 {
+                let raw = number.doubleValue
+                time = Int(raw > 1e12 ? raw / 1000 : raw)
+                break
+            }
+        }
+        let avatarRaw = firstText([
+            "UserHeadIcon", "HeadIcon", "headIcon", "HeadImg",
+            "Avatar", "avatar", "UserAvatar",
+        ])
+        let user = firstText([
+            "UserName", "userName", "AuthorName", "WriterName",
+            "NickName", "nickname", "Author", "author", "user",
+        ])
+        return AuthorNote(
+            text: text, time: time,
+            timeText: firstText([
+                "CreateTimeText", "TimeText", "timeText", "PublishTimeText"]),
+            images: Array(images.prefix(6)),
+            user: user.isEmpty ? fallbackUser : user,
+            avatar: avatarRaw.hasPrefix("http") ? avatarRaw : "")
+    }
+
+    private static func stripTags(_ raw: String) -> String {
+        raw.replacingOccurrences(
+            of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(
+                of: "(?i)</p>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(
+                of: "<[^>]*>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func chapterHotComments(index: Int, paragraphs: [Int],
@@ -510,13 +996,34 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         guard !url.isEmpty, dpPageURL(panelURL: url, theme: "light", background: "") != nil else {
             return DpPanelResult(limit: limit, unavailableReason: "unsupported")
         }
-        // 本地书源书的段评只走面板 HTML 解析，绝不调后端 reader3。
-        // 热评首条（limit=1/offset=0/tab=all/sort=hot）是整章补齐
-        // 路径，只走一层 HTML 直拉短 deadline（2.5 秒封顶、无 WK
-        // 慢兜底），失败记 htmlOnly 供上层快速重试整章补齐；
-        // 用户点开面板才走直拉+WK 两层（4+5 秒封顶）。
+        // 段评面板本地直连，绝不调后端 reader3：用户点开面板先
+        // qget 带签名直连 /qddp/api（真分页），不通再落面板 HTML
+        // 首屏解析。热评首条（limit=1/offset=0/tab=all/sort=hot）
+        // 是整章补齐路径，只走一层 HTML 直拉短 deadline（2.5 秒
+        // 封顶、无 WK 慢兜底），失败记 htmlOnly 供上层快速重试。
         let isHotFirst = limit == 1 && offset == 0
             && tab == "all" && sort == "hot" && !forceRefresh
+        if !isHotFirst {
+            let lane: OfflineRuntimeLane = priority == .preload ? .preload : .panel
+            let outcome = await panelOutcome(
+                chapterIndex: index, markerURL: url, offset: offset,
+                limit: limit, tab: tab, sort: sort,
+                priority: priority, lane: lane)
+            if !outcome.failed, !outcome.comments.isEmpty {
+                return DpPanelResult(
+                    comments: outcome.comments,
+                    total: max(outcome.total, outcome.comments.count),
+                    offset: offset, limit: limit,
+                    hasMore: offset + outcome.comments.count < outcome.total,
+                    panelURL: url,
+                    counts: outcome.counts)
+            }
+            if offset > 0, outcome.failed {
+                return DpPanelResult(
+                    limit: limit, panelURL: url,
+                    unavailableReason: "htmlOnly")
+            }
+        }
         if let parsed = await localPanelComments(
             index: index, paragraph: paragraph, url: url,
             forceRefresh: forceRefresh, priority: priority,
@@ -720,26 +1227,127 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     }
 
     func commentReplies(index: Int, paragraph: Int, rootReviewId: String, page: Int) async throws -> DpRepliesResult {
-        // 本地首屏若内嵌楼中楼则直接返回；没有内嵌数据时返回空，
-        // UI 侧 supportsCommentReplies=false，不展示可点的空入口。
-        let url = markersByChapter[index]?.first { $0.paragraph == paragraph }?.url ?? ""
-        guard !url.isEmpty,
-              let parsed = await localPanelComments(
-                  index: index, paragraph: paragraph, url: url,
-                  forceRefresh: false, priority: .current
-              ),
-              let comment = parsed.comments.first(where: { $0.id == rootReviewId }),
-              !comment.replies.isEmpty else {
-            return DpRepliesResult()
+        // 点开才拉，本地直连不经后端：先看面板首屏内嵌楼中楼，
+        // 没有就按 marker 里的 bookId/chapterId 拼 review 接口
+        // qget 签名直连，拿不到给空态。作者说段（-11/-12）用
+        // 任一 marker 改 paragraphId 定位。
+        var url = markersByChapter[index]?
+            .first { $0.paragraph == paragraph }?.url ?? ""
+        if url.isEmpty {
+            let markers = await chapterMarkers(index: index, priority: .current)
+            url = markers.first { $0.paragraph == paragraph }?.url ?? ""
+            if url.isEmpty, paragraph < 0,
+               let base = markers.first(where: { !($0.url ?? "").isEmpty })?.url,
+               var components = URLComponents(string: base) {
+                var items = components.queryItems ?? []
+                items.removeAll { $0.name == "paragraphId" }
+                items.append(URLQueryItem(
+                    name: "paragraphId", value: String(paragraph + 1)))
+                components.queryItems = items
+                url = components.url?.absoluteString ?? ""
+            }
+        }
+        guard !url.isEmpty else { return DpRepliesResult() }
+        if paragraph >= 0,
+           let parsed = await localPanelComments(
+            index: index, paragraph: paragraph, url: url,
+            forceRefresh: false, priority: .current),
+           let comment = parsed.comments.first(where: { $0.id == rootReviewId }),
+           !comment.replies.isEmpty {
+            let pageSize = 20
+            let start = max(0, page - 1) * pageSize
+            let slice = Array(comment.replies.dropFirst(start).prefix(pageSize))
+            return DpRepliesResult(
+                replies: slice,
+                total: comment.replies.count,
+                hasMore: start + slice.count < comment.replies.count)
+        }
+        return await fetchReviewListDirectly(
+            markerURLString: url, paragraph: paragraph,
+            rootReviewId: rootReviewId, page: page)
+    }
+
+    /// 从书源直接拉某条评论的回复列表：{marker 源}/book/{bookId}/
+    /// chapter/{chapterId}/comments/review?paragraphId=&rootReviewId=
+    /// &pg=&pz=20。优先 qget 带签名直连，失败再 URLSession 带 k 直拉；
+    /// k 只进这一次请求，不进缓存/日志。
+    private func fetchReviewListDirectly(
+        markerURLString: String, paragraph: Int,
+        rootReviewId: String, page: Int
+    ) async -> DpRepliesResult {
+        guard !Task.isCancelled,
+              let components = URLComponents(string: markerURLString),
+              let scheme = components.scheme,
+              let host = components.host, !host.isEmpty,
+              let bookId = components.queryItems?
+                .first(where: { $0.name == "bookId" })?.value, !bookId.isEmpty,
+              let chapterId = components.queryItems?
+                .first(where: { $0.name == "chapterId" })?.value,
+              !chapterId.isEmpty
+        else { return DpRepliesResult() }
+        let origin = components.port.map { "\(scheme)://\(host):\($0)" }
+            ?? "\(scheme)://\(host)"
+        guard var reviewComponents = URLComponents(
+            string: "\(origin)/book/\(bookId)/chapter/\(chapterId)/comments/review")
+        else { return DpRepliesResult() }
+        var queryItems = [
+            URLQueryItem(name: "paragraphId", value: String(paragraph + 1)),
+            URLQueryItem(name: "rootReviewId", value: rootReviewId),
+            URLQueryItem(name: "pg", value: String(max(1, page))),
+            URLQueryItem(name: "pz", value: "20"),
+        ]
+        let markerKey = components.queryItems?
+            .first(where: { $0.name == "k" })?.value ?? ""
+        let key = markerKey.isEmpty
+            ? (localSource.map { OfflineSourceVars.key(for: $0.bookSourceUrl) } ?? "")
+            : markerKey
+        if !key.isEmpty {
+            queryItems.append(URLQueryItem(name: "k", value: key))
+        }
+        reviewComponents.queryItems = queryItems
+        guard let reviewURL = reviewComponents.url,
+              resolveSafeURL(reviewURL.absoluteString, allowDataMedia: false) != nil
+        else { return DpRepliesResult() }
+
+        var text: String?
+        if let runtime = try? await store.runtime(forBook: localBook, lane: .panel) {
+            text = (try? await runtime.qget(reviewURL.absoluteString)) ?? nil
+            if text == nil, runtime.isPoisoned { runtime.markPoisoned() }
+        }
+        if text == nil {
+            var request = URLRequest(url: reviewURL, timeoutInterval: 20)
+            request.setValue(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+                forHTTPHeaderField: "User-Agent")
+            request.setValue("\(origin)/", forHTTPHeaderField: "Referer")
+            request.setValue(
+                "application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+            if let (data, response) = try? await URLSession.shared.data(for: request),
+               (response as? HTTPURLResponse)?.statusCode == 200 {
+                text = String(data: data, encoding: .utf8)
+            }
+        }
+        guard let text,
+              let parsed = LocalDpPanelParser.parseAPI(
+                jsonText: text, baseURL: reviewURL)
+        else { return DpRepliesResult() }
+        let replies = parsed.comments.map { comment in
+            DpReply(
+                id: comment.id, user: comment.user, avatar: comment.avatar,
+                content: comment.content, quote: comment.quote,
+                agree: comment.agree, time: comment.time, floor: comment.floor,
+                titles: comment.titles, isAuthor: comment.isAuthor,
+                replyTo: comment.replyTo, timeText: comment.timeText,
+                location: comment.location, ip: comment.ip,
+                images: comment.images, audio: comment.audio,
+                audioTime: comment.audioTime)
         }
         let pageSize = 20
-        let start = max(0, page - 1) * pageSize
-        let slice = Array(comment.replies.dropFirst(start).prefix(pageSize))
+        let total = max(parsed.total, replies.count)
         return DpRepliesResult(
-            replies: slice,
-            total: comment.replies.count,
-            hasMore: start + slice.count < comment.replies.count
-        )
+            replies: Array(replies.prefix(pageSize)),
+            total: total,
+            hasMore: max(1, page) * pageSize < total)
     }
 
     func mediaURL(_ src: String) -> URL? {
@@ -832,6 +1440,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         OfflineSourceVars.setCacheValue(lineURL, forKey: "qdBaseOverride",
                                        sourceURL: source.bookSourceUrl)
         markersByChapter = [:]
+        cardsByChapter = [:]
         textByChapter = [:]
         cachedChapters = []
         // 切线重置全部 lane：各组 JS 里的旧线路状态一并作废、按需重建。
@@ -892,6 +1501,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         let saved = shelf.add(target)
         cachedChapters = []
         markersByChapter = [:]
+        cardsByChapter = [:]
         textByChapter = [:]
         switchResults = [:]
         notesCache = nil

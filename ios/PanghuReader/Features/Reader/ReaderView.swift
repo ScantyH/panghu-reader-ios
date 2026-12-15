@@ -3376,7 +3376,7 @@ struct ReaderView: View {
                 noteMarkersResult(chapter: chapter, markers: result.markers)
                 if !result.markers.isEmpty || !result.cards.isEmpty {
                     section.markers = DpMarker.normalized(result.markers)
-                    section.cards = provider.kind == .server ? DpCard.normalized(result.cards) : []
+                    section.cards = DpCard.normalized(result.cards)
                     if result.cacheSavedAt == nil {
                         ReaderCache.saveDPAuthoritative(
                             bookUrl: book.bookUrl, index: chapter,
@@ -5173,7 +5173,10 @@ struct ReaderView: View {
                 let localBookUrl = book.bookUrl
                 let progressTask = Task { await provider.progress() }
                 let latest = await raceProgress(progressTask)
-                if let latest, latest.index != localTarget || latest.position != localPosition {
+                // 双向同步新进度为准：回包不比本地基准新就不跟随
+                // （本地更新的那份已由 provider.progress 推回后端）。
+                if let latest, latest.updatedAt > base.updatedAt,
+                   latest.index != localTarget || latest.position != localPosition {
                     // 打开时先以最新进度为准（另一台设备可能刚读过）
                     lastAcceptedAtMs = latest.updatedAt
                     target = lowestPaced(latest.index, chapters.count)
@@ -5296,8 +5299,8 @@ struct ReaderView: View {
         notice = "目录已更新，新增 \(fresh.count - cached.count) 章"
     }
 
-    /// CT-B05：目录页下拉刷新的入口。后端模式走 refreshServerTOCIfNeeded（带 refresh），
-    /// 本地模式本来每次都现拉目录，直接重拉一次即可。
+    /// 目录页下拉刷新：两模式都本地直连现拉目录（后端模式书源
+    /// 已同步到本地），走同一套前缀保护/重定位逻辑。
     func refreshTOCUserInitiated() async {
         guard let provider else { return }
         if provider.kind == .server {
@@ -5738,7 +5741,7 @@ struct ReaderView: View {
         let cached = await ReaderCache.loadDPAsync(bookUrl: bookUrl, index: chapter, identity: identity)
         if let cached, cached.isUsableAsSeed {
             let seedMarkers = DpMarker.normalized(cached.markers)
-            let seedCards = provider.kind == .server ? DpCard.normalized(cached.cards) : []
+            let seedCards = DpCard.normalized(cached.cards)
             // 过期/不完整种子也同帧返回上屏，不前台等网络；
             // 后台权威刷新（saveDPAuthoritative 先、热评后）。
             revalidateMarkersInBackground(
@@ -5769,14 +5772,13 @@ struct ReaderView: View {
             }
             if let cached {
                 return (DpMarker.normalized(cached.markers),
-                        provider.kind == .server ? DpCard.normalized(cached.cards) : [])
+                        DpCard.normalized(cached.cards))
             }
             return ([], [])
         }
         noteMarkersResult(chapter: chapter, markers: result.markers)
         let markers = DpMarker.normalized((cached?.markers ?? []) + result.markers)
-        let cards = provider.kind == .server
-            ? DpCard.normalized((cached?.cards ?? []) + result.cards) : []
+        let cards = DpCard.normalized((cached?.cards ?? []) + result.cards)
         if !markers.isEmpty || !cards.isEmpty {
             if result.cacheSavedAt == nil {
                 // 整章直拉成功：权威写（先于热评权威写），
@@ -5784,8 +5786,7 @@ struct ReaderView: View {
                 ReaderCache.saveDPAuthoritative(
                     bookUrl: bookUrl, index: chapter,
                     markers: DpMarker.normalized(result.markers),
-                    cards: provider.kind == .server
-                        ? DpCard.normalized(result.cards) : [],
+                    cards: DpCard.normalized(result.cards),
                     identity: identity)
             }
             return (markers, cards)
@@ -5810,7 +5811,7 @@ struct ReaderView: View {
         }
         noteMarkersResult(chapter: chapter, markers: retry.markers)
         let retryMarkers = DpMarker.normalized(retry.markers)
-        let retryCards = provider.kind == .server ? DpCard.normalized(retry.cards) : []
+        let retryCards = DpCard.normalized(retry.cards)
         if !retryMarkers.isEmpty || !retryCards.isEmpty {
             if retry.cacheSavedAt == nil {
                 ReaderCache.saveDPAuthoritative(
@@ -6433,8 +6434,7 @@ struct ReaderView: View {
             var seedCards: [DpCard] = []
             if let cached {
                 seedMarkers = DpMarker.normalized(cached.markers)
-                seedCards = provider.kind == .server
-                    ? DpCard.normalized(cached.cards) : []
+                seedCards = DpCard.normalized(cached.cards)
                 // 种子与 live 并集上屏，空永不覆盖非空。
                 mergeCommentMaterialIntoCurrent(
                     chapter: chapter, markers: seedMarkers, cards: seedCards,
@@ -6492,9 +6492,7 @@ struct ReaderView: View {
             noteMarkersResult(chapter: chapter, markers: result.markers)
             let mergedMarkers = DpMarker.normalized(
                 currentHotMarkers + seedMarkers + result.markers)
-            let mergedCards = provider.kind == .server
-                ? DpCard.normalized(dpCards + seedCards + result.cards)
-                : dpCards
+            let mergedCards = DpCard.normalized(dpCards + seedCards + result.cards)
             let authoritative = result.cacheSavedAt == nil
                 && (!result.markers.isEmpty || !result.cards.isEmpty
                     || markersSettledChapters.contains(chapter))
@@ -6503,8 +6501,7 @@ struct ReaderView: View {
                 ReaderCache.saveDPAuthoritative(
                     bookUrl: currentBook.bookUrl, index: chapter,
                     markers: DpMarker.normalized(result.markers),
-                    cards: provider.kind == .server
-                        ? DpCard.normalized(result.cards) : [],
+                    cards: DpCard.normalized(result.cards),
                     identity: identity)
             }
             mergeCommentMaterialIntoCurrent(
@@ -6512,8 +6509,7 @@ struct ReaderView: View {
                 markers: authoritative
                     ? DpMarker.normalized(result.markers) : mergedMarkers,
                 cards: authoritative
-                    ? (provider.kind == .server
-                        ? DpCard.normalized(result.cards) : [])
+                    ? (DpCard.normalized(result.cards))
                     : mergedCards,
                 discussions: [], discussionsComplete: false,
                 failedParagraphs: discussionsFailedParagraphs,

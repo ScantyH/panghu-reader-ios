@@ -157,13 +157,6 @@ struct MeView: View {
                     } label: {
                         Label("章节缓存", systemImage: "internaldrive")
                     }
-                    if !session.localMode {
-                        NavigationLink {
-                            ServerCacheView()
-                        } label: {
-                            Label("服务端缓存", systemImage: "externaldrive.badge.icloud")
-                        }
-                    }
                     NavigationLink {
                         if session.localMode { LocalBackupView() } else { BackupView() }
                     } label: {

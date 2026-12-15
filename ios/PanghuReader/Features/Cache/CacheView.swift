@@ -98,7 +98,7 @@ struct CacheView: View {
                         LabeledContent("已缓存章节", value: "\(totalCached) 章")
                         LabeledContent("书籍", value: "\(bookCount) 本")
                     } footer: {
-                        Text("这是本机缓存；服务端缓存请在「服务端缓存」里管理。")
+                        Text("这是本机缓存：点开看才缓存到手机，与后端缓存互不影响。")
                     }
 
                     ForEach(sections) { section in
@@ -243,34 +243,54 @@ struct CacheView: View {
         loading = false
     }
 
-    /// 后端模式：把章节下载到本机，不调用后端的缓存接口。
+    /// 后端模式：章节本地直连书源下载到本机（导入 TXT 书走后端
+    /// 书籍内容），不拉后端缓存、不用后端缓存接口。
     private func cache(_ book: Book, count: Int) async {
         guard let client = session.client else { return }
-        let total = max(book.totalChapterNum, 1)
-        let start = min(max(0, book.durChapterIndex), total - 1)
-        let end = min(total, start + count)
-        guard end > start else { return }
-        busy = "缓存《\(book.name)》后 \(end - start) 章…"
-        var done = 0
-        for index in start..<end {
-            if ReaderCache.loadChapter(bookUrl: book.bookUrl, index: index) != nil {
-                done += 1
-                continue
-            }
-            do {
-                let text = try await client.content(book: book, index: index)
-                ReaderCache.saveChapter(bookUrl: book.bookUrl, index: index, title: "", text: text)
-                done += 1
-            } catch {
+        let provider = BackendReaderDataProvider(book: book, client: client)
+        busy = "缓存《\(book.name)》后 \(count) 章…"
+        do {
+            let chapters = try await provider.chapters()
+            let total = chapters.count
+            guard total > 0 else {
                 busy = nil
-                counts = await Task.detached(priority: .userInitiated) { ReaderCache.chapterCounts() }.value
-                message = "缓存中断：\(error.localizedDescription)（已完成 \(done) 章）"
+                message = "没有拉到目录，缓存未开始"
                 return
             }
+            let start = min(max(0, book.durChapterIndex), total - 1)
+            let end = min(total, start + count)
+            var done = 0
+            for index in start..<end {
+                if ReaderCache.loadChapter(
+                    bookUrl: book.bookUrl, index: index) != nil {
+                    done += 1
+                    continue
+                }
+                do {
+                    let text = try await provider.content(
+                        index: index, convert: nil)
+                    ReaderCache.saveChapter(
+                        bookUrl: book.bookUrl, index: index,
+                        title: chapters[index].title, text: text)
+                    done += 1
+                } catch {
+                    busy = nil
+                    counts = await Task.detached(priority: .userInitiated) {
+                        ReaderCache.chapterCounts()
+                    }.value
+                    message = "缓存中断：\(error.localizedDescription)（已完成 \(done) 章）"
+                    return
+                }
+            }
+            counts = await Task.detached(priority: .userInitiated) {
+                ReaderCache.chapterCounts()
+            }.value
+            busy = nil
+            message = "已缓存 \(done) 章到本机"
+        } catch {
+            busy = nil
+            message = "缓存中断：\(error.localizedDescription)"
         }
-        counts = await Task.detached(priority: .userInitiated) { ReaderCache.chapterCounts() }.value
-        busy = nil
-        message = "已缓存 \(done) 章到本机"
     }
 
     private func clear(_ book: Book) {

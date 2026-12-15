@@ -901,8 +901,10 @@ private struct EpisodeCommentsView: View {
     }
 
     private func mediaURL(_ src: String) -> URL? {
+        // 评论图片直连原图，不经后端代理、不带后端 token。
+        if src.hasPrefix("//") { return URL(string: "https:" + src) }
         if let url = URL(string: src), url.scheme != nil { return url }
-        return client?.mediaURL(src)
+        return nil
     }
 
     private func startLoad(reset: Bool) {
@@ -933,27 +935,39 @@ private struct EpisodeCommentsView: View {
                 loadingMore = false
             }
         }
-        guard let client else {
+        // 单集评论本地直连书源：后端模式先同步书源+密钥再走本地
+        // provider，本地模式直接用本地书源；都不经后端转发。
+        let origin = book.commentOrigin ?? book.sourceID ?? ""
+        let provider: any ReaderDataProvider
+        if let client {
+            provider = BackendReaderDataProvider(
+                book: Book(bookUrl: bookUrl, name: book.title,
+                           author: book.author, coverUrl: book.coverURL,
+                           origin: origin),
+                client: client)
+        } else if let source = OfflineSourceStore.shared.sources
+            .first(where: { $0.bookSourceUrl == origin }) {
+            provider = LocalReaderDataProvider(localBook: OfflineSearchBook(
+                name: book.title, author: book.author, bookUrl: bookUrl,
+                tocUrl: "", coverUrl: book.coverURL, intro: "", kind: "",
+                lastChapter: "", sourceID: source.id,
+                sourceName: source.name, referer: "",
+                mediaType: source.mediaType))
+        } else {
             if reset {
                 if inlineComments.isEmpty {
-                    emptyMessage = "未连接后端，单集评论不可用（书源未提供内嵌评论）。"
+                    emptyMessage = "书源还没同步到本地，单集评论不可用（书源未提供内嵌评论）。"
                 } else {
                     comments = inlineComments
                 }
             }
             return
         }
-        let provider = BackendReaderDataProvider(
-            book: Book(bookUrl: bookUrl, name: book.title,
-                       author: book.author, coverUrl: book.coverURL,
-                       origin: book.commentOrigin ?? book.sourceID ?? ""),
-            client: client)
         let result = await provider.chapterCommentsPage(
             index: chapterIndex, page: nextPage)
         guard loadGeneration == generation else { return }
         guard let result else {
-            // 优化2：后端通道返回 nil 是拉取失败（后端已有
-            // 本章说接口），不是真空：内嵌评论兜底时保留
+            // 本地直连返回 nil 是拉取失败，不是真空：内嵌评论兜底时保留
             // 内嵌并提示失败，无兜底显式失败态+重新加载；
             // 加载更多失败保留已有评论与 hasMore 可重试。
             if reset {

@@ -172,10 +172,27 @@ struct BookDetailView: View {
     }
 
     private func exportBook(_ format: String) async {
-        guard let client = session.client else { return }
         busy = true
+        defer { busy = false }
         do {
-            let data = try await client.exportBookData(bookUrl: detail.bookUrl, format: format)
+            let data: Data
+            if detail.isLocalUpload {
+                // 导入后端的 TXT 书：书籍内容在后端，导出仍走后端。
+                guard let client = session.client else { return }
+                data = try await client.exportBookData(
+                    bookUrl: detail.bookUrl, format: format)
+            } else {
+                // 网络书源书：只拼 App 本机已缓存章节，不拉后端缓存。
+                let chapters = LocalBookExport.cachedChapters(
+                    bookUrl: detail.bookUrl)
+                guard !chapters.isEmpty else {
+                    infoMessage = "本机还没有缓存章节，先在阅读器里缓存后再导出"
+                    return
+                }
+                data = format == "epub"
+                    ? LocalBookExport.epub(book: detail, chapters: chapters)
+                    : LocalBookExport.txt(book: detail, chapters: chapters)
+            }
             let safe = detail.name.replacingOccurrences(of: "/", with: "_")
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent("\(safe).\(format)")
@@ -184,7 +201,6 @@ struct BookDetailView: View {
         } catch {
             infoMessage = error.localizedDescription
         }
-        busy = false
     }
 
     private func reparseTOC() async {
@@ -418,12 +434,51 @@ struct BookDetailView: View {
                 // 单本查询失败：保持 inShelf = false，不再全量拉取。
             }
         }
-        if detail.totalChapterNum == 0, !detail.origin.isEmpty {
-            if let info = try? await client.bookInfo(url: detail.bookUrl, origin: detail.origin) {
-                var merged = info
-                merged.bookUrl = detail.bookUrl
-                if merged.origin.isEmpty { merged.origin = detail.origin }
-                detail = merged
+        if detail.totalChapterNum == 0, !detail.origin.isEmpty,
+           !detail.isLocalUpload {
+            // 详情补全本地直连书源 info，不再经后端 getBookInfo 转发；
+            // 只补空字段，书架已有信息（书籍信息）不被覆盖。
+            await BackendSourceSync.shared.ensureSource(
+                client: client, url: detail.origin)
+            if let source = OfflineSourceStore.shared.sources
+                .first(where: { $0.bookSourceUrl == detail.origin }),
+               let runtime = try? await OfflineSourceStore.shared
+                .runtime(for: source),
+               let info = try? await runtime.info(detail.bookUrl),
+               let dict = info as? [String: Any] {
+                func text(_ keys: [String]) -> String {
+                    for key in keys {
+                        if let value = dict[key] as? String,
+                           !value.isEmpty { return value }
+                    }
+                    return ""
+                }
+                if detail.author.isEmpty {
+                    detail.author = text(["author", "authorName"])
+                }
+                if detail.intro.isEmpty {
+                    detail.intro = text(["intro", "desc", "description"])
+                }
+                if detail.kind.isEmpty {
+                    detail.kind = text(["kind", "category", "class"])
+                }
+                if detail.coverUrl.isEmpty {
+                    detail.coverUrl = OfflineSourceStore.shared.resolve(
+                        text(["coverUrl", "cover", "img"]),
+                        base: source.bookSourceUrl)
+                }
+                if detail.tocUrl.isEmpty {
+                    detail.tocUrl = OfflineSourceStore.shared.resolve(
+                        text(["tocUrl", "toc"]), base: source.bookSourceUrl)
+                }
+                if detail.latestChapterTitle.isEmpty {
+                    detail.latestChapterTitle = text(
+                        ["lastChapter", "latestChapter",
+                         "latestChapterTitle", "lastChapterName"])
+                }
+                if let total = dict["totalChapterNum"] as? NSNumber {
+                    detail.totalChapterNum = total.intValue
+                }
             }
         }
     }

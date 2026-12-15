@@ -566,8 +566,7 @@ extension ReaderView {
             }
             noteMarkersResult(chapter: chapter, markers: result.markers)
             let freshMarkers = DpMarker.normalized(result.markers)
-            let freshCards = provider.kind == .server
-                ? DpCard.normalized(result.cards) : seedCards
+            let freshCards = DpCard.normalized(result.cards)
             // 权威口径：整章直拉成功且非空（或两次空确证真空）
             // 才整份替换；缓存回包/单次空不删种子。
             let authoritative = result.cacheSavedAt == nil
@@ -576,8 +575,7 @@ extension ReaderView {
             let mergedMarkers = authoritative ? freshMarkers
                 : DpMarker.normalized(seedMarkers + result.markers)
             let mergedCards = authoritative ? freshCards
-                : (provider.kind == .server
-                    ? DpCard.normalized(seedCards + result.cards) : seedCards)
+                : DpCard.normalized(seedCards + result.cards)
             if authoritative {
                 ReaderCache.saveDPAuthoritative(
                     bookUrl: bookUrl, index: chapter,

@@ -93,7 +93,7 @@ struct SourceExploreView: View {
 
     private func card(_ book: ExploreBook) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            CoverImage(url: session.client?.coverProxyURL(path: book.coverUrl), name: book.name)
+            CoverImage(url: URL(string: book.coverUrl), name: book.name)
                 .aspectRatio(3.0 / 4.0, contentMode: .fill)
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -123,39 +123,50 @@ struct SourceExploreView: View {
         error = "已停止加载"
     }
 
+    /// 探索本地直连：先把该书源+密钥同步到本地，分类与书单
+    /// 都在本机解析，不再经后端转发。
+    private func localSource() async -> OfflineSource? {
+        if let client = session.client {
+            await BackendSourceSync.shared.ensureSource(
+                client: client, url: source.bookSourceUrl)
+        }
+        return OfflineSourceStore.shared.sources
+            .first { $0.bookSourceUrl == source.bookSourceUrl }
+    }
+
     private func loadKinds() async {
-        guard let client = session.client else { return }
         loadingKinds = true
         error = nil
-        do {
-            let loaded = try await client.exploreKinds(bookSourceUrl: source.bookSourceUrl)
-            try Task.checkCancellation()
-            kinds = loaded
-            if let first = kinds.first {
-                await open(first)
-            }
-        } catch {
-            if !Task.isCancelled, !(error is CancellationError) {
-                self.error = error.localizedDescription
-            }
+        guard let local = await localSource() else {
+            error = "书源还没同步到本地，请检查后端连接后重试"
+            loadingKinds = false
+            return
+        }
+        kinds = NativeRuleExplore.kinds(source: local)
+        if let first = kinds.first {
+            await open(first)
         }
         loadingKinds = false
     }
 
     private func open(_ kind: ExploreKind) async {
-        guard let client = session.client else { return }
         selected = kind
         loadingBooks = true
         error = nil
-        do {
-            let loaded = try await client.exploreBooks(bookSourceUrl: source.bookSourceUrl, categoryUrl: kind.url)
-            try Task.checkCancellation()
-            books = loaded
-        } catch {
-            if !Task.isCancelled, !(error is CancellationError) {
+        guard let local = await localSource(),
+              let loaded = await NativeRuleExplore.explore(
+                source: local, categoryUrl: kind.url) else {
+            if !Task.isCancelled {
                 books = []
-                self.error = error.localizedDescription
+                error = "这个分类加载失败，稍后再试"
             }
+            loadingBooks = false
+            return
+        }
+        books = loaded.map {
+            ExploreBook(name: $0.name, author: $0.author,
+                        bookUrl: $0.bookUrl, coverUrl: $0.coverUrl,
+                        intro: $0.intro)
         }
         loadingBooks = false
     }

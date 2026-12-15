@@ -265,25 +265,14 @@ struct SourceDetailView: View {
     }
 
     private func runTest() async {
-        guard let client = session.client else { return }
         testing = true
         testSummary = nil
-        do {
-            let result = try await client.testSource(url: source.bookSourceUrl, keyword: "大奉", markInvalid: false)
-            let total = result["total"] as? Int ?? 0
-            let valid = result["valid"] as? Int ?? 0
-            if let items = result["results"] as? [[String: Any]], let first = items.first {
-                if let error = first["searchError"] as? String, !error.isEmpty {
-                    testSummary = "检测完成：\(valid)/\(total) 可用 · \(error)"
-                } else {
-                    testSummary = "检测完成：\(valid)/\(total) 可用"
-                }
-            } else {
-                testSummary = "检测完成：\(valid)/\(total) 可用"
-            }
-        } catch {
-            testSummary = error.localizedDescription
-        }
+        let outcome = await LocalSourceTest.test(
+            client: session.client, url: source.bookSourceUrl,
+            keyword: "大奉")
+        testSummary = outcome.valid
+            ? "检测完成：可用（搜到 \(outcome.count) 本）"
+            : "检测完成：不可用 · \(outcome.message)"
         testing = false
     }
 
@@ -489,20 +478,12 @@ struct SourceDebugView: View {
     }
 
     private func run() async {
-        guard let client = session.client else { return }
         running = true
         result = [:]
         hasResult = false
-        do {
-            result = try await client.debugSource(
-                url: source.bookSourceUrl,
-                stage: stage,
-                keyword: keyword,
-                target: targetURL
-            )
-        } catch {
-            result = ["ok": false, "error": error.localizedDescription]
-        }
+        result = await LocalSourceTest.debug(
+            client: session.client, url: source.bookSourceUrl,
+            stage: stage, keyword: keyword, bookUrl: targetURL)
         hasResult = true
         running = false
     }

@@ -950,90 +950,88 @@ struct BookshelfView: View {
         await checkUpdates()
     }
 
+    /// 检查更新本地直连：逐书本地拉目录与书架总章数对比，
+    /// 结果（总章数/最新章节/更新标记）写回后端书籍信息；
+    /// 不再用后端 checkChapterUpdates 代扫。
     private func checkUpdates() async {
         guard let client = session.client else { return }
-        // 重复点击只跑一条轮询：入口处直接返回，菜单按钮本身也已禁用。
         guard !updateChecking else { return }
         updateChecking = true
         updateMessage = nil
         updateProgress = "正在检查更新…"
-        do {
-            let started = try await client.startChapterUpdateCheck()
-            guard started.started else {
-                updateChecking = false
-                updateProgress = nil
-                updateMessage = started.reason == "already-running"
-                    ? "已经在检查了，稍等一下"
-                    : "书架里没有可检查更新的连载书"
-                return
-            }
-            for _ in 0..<120 {
-                // 不用 try? 吞取消：页面消失/任务取消时 sleep 抛错，直接退出，
-                // 否则最长空跑 4 分钟，还往已消失的视图写状态。
-                try await Task.sleep(nanoseconds: 2_000_000_000)
-                let status = try await client.chapterUpdateStatus()
-                // CT-B11：轮询时用 checked/total 显示“已检查 X/Y 本”，
-                // 30 本书的检查不用只干等一句“更新中…”。
-                if status.running {
-                    updateProgress = status.total > 0
-                        ? "正在检查更新：已检查 \(status.checked)/\(status.total) 本"
-                        : "正在检查更新…"
-                    continue
-                }
-                updateChecking = false
-                updateProgress = nil
-                var lines: [String] = []
-                if status.updatedBooks.isEmpty {
-                    lines.append("没有发现新章节")
-                } else {
-                    lines.append("\(status.updatedBooks.count) 本有更新：")
-                    for book in status.updatedBooks.prefix(6) {
-                        lines.append("· \(book.name) +\(book.added) 章")
+        defer {
+            updateChecking = false
+            updateProgress = nil
+        }
+        await BackendSourceSync.shared.sync(client: client)
+        let targets = Array(books.filter {
+            !$0.isLocalUpload && !$0.origin.isEmpty
+        }.prefix(30))
+        guard !targets.isEmpty else {
+            updateMessage = "书架里没有可检查更新的连载书"
+            return
+        }
+        var updated: [(name: String, added: Int)] = []
+        var failed = 0
+        var checked = 0
+        // 每批 4 本并发本地拉目录。
+        for batchStart in stride(from: 0, to: targets.count, by: 4) {
+            if Task.isCancelled { return }
+            let batch = Array(targets[batchStart..<min(batchStart + 4, targets.count)])
+            let results = await withTaskGroup(
+                of: (Book, Int, String)?.self
+            ) { group in
+                for book in batch {
+                    group.addTask { @MainActor in
+                        let provider = BackendReaderDataProvider(
+                            book: book, client: client)
+                        guard let chapters = try? await provider.chapters(),
+                              !chapters.isEmpty else { return nil }
+                        return (book, chapters.count,
+                                chapters.last?.title ?? "")
                     }
                 }
-                if !status.failedBooks.isEmpty {
-                    lines.append("\(status.failedBooks.count) 本检查失败")
-                }
-                updateMessage = lines.joined(separator: "\n")
-                await load()
-                return
+                var collected: [(Book, Int, String)?] = []
+                for await result in group { collected.append(result) }
+                return collected
             }
-            updateChecking = false
-            updateProgress = nil
-            updateMessage = "检查超时，稍后下拉刷新书架看结果"
-        } catch is CancellationError {
-            updateChecking = false
-            updateProgress = nil
-            return
-        } catch {
-            updateChecking = false
-            updateProgress = nil
-            updateMessage = error.localizedDescription
+            for result in results {
+                checked += 1
+                updateProgress = "正在检查更新：已检查 \(checked)/\(targets.count) 本"
+                guard let (book, total, latest) = result else {
+                    failed += 1
+                    continue
+                }
+                let added = total - book.totalChapterNum
+                if added > 0 || book.totalChapterNum == 0 {
+                    var changed = book
+                    changed.totalChapterNum = total
+                    if !latest.isEmpty {
+                        changed.latestChapterTitle = latest
+                    }
+                    changed.hasUpdate = added > 0
+                    changed.newChapterCount = max(0, added)
+                    _ = try? await client.saveBook(changed)
+                    if added > 0 {
+                        updated.append((book.name, added))
+                    }
+                }
+            }
         }
-    }
-
-    private var ungroupedCount: Int { cachedUngroupedCount }
-
-    private var visibleBooks: [Book] { cachedVisibleBooks }
-
-    /// PF-11/PF-41：只在 books/activeGroup/shelfQuery 变化时重算一次。
-    private static func computeVisibleBooks(books: [Book], activeGroup: Int, query: String) -> [Book] {
-        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let grouped: [Book]
-        if activeGroup == 0 {
-            grouped = books
-        } else if activeGroup == -1 {
-            grouped = books.filter { $0.group == 0 }
+        var lines: [String] = []
+        if updated.isEmpty {
+            lines.append("没有发现新章节")
         } else {
-            grouped = books.filter { $0.group == activeGroup }
+            lines.append("\(updated.count) 本有更新：")
+            for book in updated.prefix(6) {
+                lines.append("· \(book.name) +\(book.added) 章")
+            }
         }
-        let filtered = key.isEmpty ? grouped : grouped.filter {
-            $0.name.localizedCaseInsensitiveContains(key) || $0.author.localizedCaseInsensitiveContains(key)
+        if failed > 0 {
+            lines.append("\(failed) 本检查失败")
         }
-        return filtered.sorted {
-            if $0.durChapterTime != $1.durChapterTime { return $0.durChapterTime > $1.durChapterTime }
-            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-        }
+        updateMessage = lines.joined(separator: "\n")
+        await load()
     }
 
     private func recomputeVisibleBooks() {
