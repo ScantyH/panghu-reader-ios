@@ -463,6 +463,23 @@ struct ReaderSectionParagraphRow: View {
     let onRetryComments: () -> Void
     let onQuote: (String) -> Void
 
+    private func bubbleCSSContext(count: Int, index: Int) -> ReaderCSSContext {
+        ReaderCSSContext(count: count, index: index, dark: style.cssDark,
+                         width: Double(UIScreen.main.bounds.width),
+                         height: Double(UIScreen.main.bounds.height),
+                         pageMode: "scroll", region: "content", part: "bubble")
+    }
+    private func bubbleCSSStyle(count: Int, index: Int) -> ReaderCSSStyle {
+        style.css.content.resolve(part: "bubble",
+                                  context: bubbleCSSContext(count: count, index: index),
+                                  baseFontSize: style.fontSize)
+    }
+    private func bubbleCSSOverall(count: Int, index: Int) -> ReaderCSSStyle {
+        style.css.content.resolve(part: nil,
+                                  context: bubbleCSSContext(count: count, index: index),
+                                  baseFontSize: style.fontSize)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             JustifiedParagraphView(

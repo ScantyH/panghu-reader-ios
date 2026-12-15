@@ -1042,6 +1042,30 @@ struct BookshelfView: View {
         await load()
     }
 
+    private var ungroupedCount: Int { cachedUngroupedCount }
+
+    private var visibleBooks: [Book] { cachedVisibleBooks }
+
+    /// PF-11/PF-41：只在 books/activeGroup/shelfQuery 变化时重算一次。
+    private static func computeVisibleBooks(books: [Book], activeGroup: Int, query: String) -> [Book] {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let grouped: [Book]
+        if activeGroup == 0 {
+            grouped = books
+        } else if activeGroup == -1 {
+            grouped = books.filter { $0.group == 0 }
+        } else {
+            grouped = books.filter { $0.group == activeGroup }
+        }
+        let filtered = key.isEmpty ? grouped : grouped.filter {
+            $0.name.localizedCaseInsensitiveContains(key) || $0.author.localizedCaseInsensitiveContains(key)
+        }
+        return filtered.sorted {
+            if $0.durChapterTime != $1.durChapterTime { return $0.durChapterTime > $1.durChapterTime }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
     private func recomputeVisibleBooks() {
         cachedVisibleBooks = Self.computeVisibleBooks(books: books, activeGroup: activeGroup, query: shelfQuery)
         cachedUngroupedCount = books.reduce(0) { $0 + ($1.group == 0 ? 1 : 0) }

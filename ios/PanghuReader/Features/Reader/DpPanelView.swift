@@ -895,9 +895,9 @@ struct DpRepliesExpander: View {
             hasMore = result.hasMore
             page = targetPage
             error = nil
-        } catch {
+        } catch let fetchError {
             // 失败显式提示+重试，已有回复保留，不冒充真空。
-            error = error.localizedDescription
+            error = fetchError.localizedDescription
         }
         loading = false
     }
