@@ -189,6 +189,9 @@ extension ReaderView {
         authorFetchErrorsByChapter = authorFetchErrorsByChapter.filter {
             $0.key == chapter || targets.contains($0.key)
         }
+        authorSettledChapters = authorSettledChapters.filter {
+            $0 == chapter || targets.contains($0)
+        }
         let currentBook = book
         let titles = chapters
         let providerBookUrl = provider.book.bookUrl
@@ -383,7 +386,9 @@ extension ReaderView {
         let authorTask: Task<ChapterInteractionResult, Never>? =
             (interactionAuthor && provider.supportsChapterInteraction
              && localFileBook == nil
-             && commentBundlesByChapter[target] == nil)
+             && !authorSettledChapters.contains(target)
+             && commentBundlesByChapter[target]?.authorNote == nil
+             && (commentBundlesByChapter[target]?.authorNoteComments.isEmpty ?? true))
             ? Task { await provider.chapterInteraction(index: target, priority: .preload) }
             : nil
         // 快相 markers 为空时补读缓存种子供热评/本章说差集；

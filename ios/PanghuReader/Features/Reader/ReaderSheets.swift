@@ -58,6 +58,8 @@ struct ReaderSheetsModifier: ViewModifier {
     let onSelectSource: (SwitchCandidate) -> Void
     let onRetryDiscuss: () -> Void
     var onRetryAuthor: () -> Void = {}
+    /// markers 整组失败重试（重拉段评标记，与热评重试分开）。
+    var onRetryMarkers: () -> Void = {}
 
     // 屏幕设置面板（与 ReaderView 同 key）
     @AppStorage("reader.screen.orientation") private var screenOrientation = ReaderSettingsDefaults.screenOrientationRaw
@@ -217,9 +219,9 @@ struct ReaderSheetsModifier: ViewModifier {
                         }
                     },
                     palette: palette,
-                    incomplete: discussionsCompleteChapter != index && !discussionsFailedParagraphs.isEmpty,
+                    incomplete: discussionsCompleteChapter != index && (!discussionsFailedParagraphs.isEmpty || markersFetchFailed),
                     discussionsComplete: discussionsCompleteChapter == index,
-                    onRetry: { onRetryDiscuss() },
+                    onRetry: { markersFetchFailed ? onRetryMarkers() : onRetryDiscuss() },
                     authorNote: authorNote,
                     authorNoteComments: authorNoteComments,
                     authorError: authorError,
@@ -245,7 +247,7 @@ struct ReaderSheetsModifier: ViewModifier {
                     provider: provider,
                     palette: palette,
                     markersFetchFailed: markersFetchFailed,
-                    onRetryMarkers: { onRetryDiscuss() }
+                    onRetryMarkers: { onRetryMarkers() }
                 )
                 .readerPanelDetents(id: "dp")
                 .readerSheet(palette: palette)

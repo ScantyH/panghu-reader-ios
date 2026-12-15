@@ -1264,7 +1264,7 @@ struct ChapterDiscussSheet: View {
                             retrying: authorRetrying
                         ) { onRetryAuthor?() }
                     }
-                    if cards.isEmpty, markers.isEmpty,
+                    if cards.isEmpty, markers.isEmpty, !incomplete,
                        authorNote?.isEmpty ?? true,
                        authorNoteComments.isEmpty, authorError == nil {
                         if provider.commentCapabilityState == .unsupported {
@@ -1287,7 +1287,7 @@ struct ChapterDiscussSheet: View {
                         DpCardView(card: card, theme: theme, provider: provider,
                                    palette: resolvedPalette)
                     }
-                    if !markers.isEmpty {
+                    if !markers.isEmpty || incomplete {
                         ChapterCommentsSection(
                             discussions: discussions,
                             markers: markers,

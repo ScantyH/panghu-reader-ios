@@ -368,17 +368,14 @@ final class LocalReaderDataProvider: ReaderDataProvider {
 
     func chapterInteraction(index: Int,
                             priority: CommentFetchPriority) async -> ChapterInteractionResult {
-        // 本章说/作者说独立成组并行拉（author lane，preload 走
-        // preload lane），单组失败留空并带失败原因，不阻塞整章、
-        // 不用空结果冒充真空。
-        async let chapterTask = chapterCommentsOutcome(
+        // 作者说组只拉作者说（author lane，preload 走 preload
+        // lane），失败留空并带失败原因，不阻塞整章、不用空结果
+        // 冒充真空。本章说 Top-3 派生自 discussions、「查看全部」
+        // 打开时按需拉 chapterCommentsPage；此前这里并行拉本章说
+        // 等齐后结果零消费者直接丢弃，作者说白等（修复③）。
+        let author = await authorNoteOutcome(
             index: index, page: 1, priority: priority)
-        async let authorTask = authorNoteOutcome(
-            index: index, page: 1, priority: priority)
-        let (chapter, author) = await (chapterTask, authorTask)
         var result = ChapterInteractionResult()
-        result.chapterPage = chapter.page
-        result.chapterError = chapter.error
         result.authorNote = author.note
         result.authorNoteComments = author.page
         result.authorError = author.error

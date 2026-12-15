@@ -1373,14 +1373,11 @@ struct AuthorNoteCommentsPage: Decodable {
 /// 四组互动里「本章说/作者说」组的结果：单项失败留空，
 /// 不阻塞整章交付（孤岛 parallel 口径）。
 struct ChapterInteractionResult {
-    var chapterPage: ChapterCommentsPage? = nil
     var authorNote: AuthorNote? = nil
     var authorNoteComments: ChapterCommentsPage? = nil
-    /// 优化2 评论链路容错：两组各自的失败原因。失败与真空必须
-    /// 可区分——失败只空那一块并显式提示可重试，不许用空结果
-    /// 冒充「本章没有本章说/作者说」。无接口/不支持不算失败，
-    /// 仍为 nil，界面按能力标注明说不支持。
-    var chapterError: String? = nil
+    /// 作者说失败原因。失败与真空必须可区分——失败只空那一块并
+    /// 显式提示可重试，不许用空结果冒充「本章没有作者说」。
+    /// 无接口/不支持不算失败，仍为 nil，界面按能力标注明说不支持。
     var authorError: String? = nil
     static let empty = ChapterInteractionResult()
 

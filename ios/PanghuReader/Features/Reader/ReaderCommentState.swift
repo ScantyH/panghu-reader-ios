@@ -147,8 +147,15 @@ extension ReaderView {
             snapshot.top3State = Top3DiscussionState(
                 complete: cached.complete,
                 failedParagraphs: cached.failedParagraphs,
-                fetchFailed: discussionsFetchFailedChapter == chapter
+                fetchFailed: interactionChapter
+                    && discussionsFetchFailedChapter == chapter
             )
+        }
+        // markers 整组失败且无讨论缓存时失败态也要进快照，
+        // 卷页首帧出失败卡，不伪装真空/无卡。
+        if interactionChapter, discussionsFetchFailedChapter == chapter,
+           !snapshot.top3State.complete {
+            snapshot.top3State.fetchFailed = true
         }
         // bundle 单一真相并入：邻章/预载提前备齐的材料同读一份。
         if let bundle = commentBundlesByChapter[chapter] {
@@ -220,7 +227,8 @@ extension ReaderView {
                 : discussionsFailedParagraphs,
             // 优化2：整组拉取失败（markers 未知等）也要显式
             // 部分失败+重试，不许卡在「段评加载中…」假加载。
-            fetchFailed: discussionsFetchFailedChapter == chapter
+            fetchFailed: interactionChapter
+                && discussionsFetchFailedChapter == chapter
         )
         let reference = UIColor(palette.hotCardFill)
         let accent = UIColor(palette.accent)
@@ -267,6 +275,7 @@ extension ReaderView {
         // 不无限等（重登/手动重试开启新一轮）。
         let markersSettled = !needsMarkers || !markers.isEmpty
             || markersSettledChapters.contains(chapter)
+            || discussionsFetchFailedChapter == chapter
             || (discussionsRetryAttempt >= 3 && discussionsRetryTask == nil
                 && paragraphCommentsTask == nil)
         let cardsSettled = !interactionMarkers || dpCards.allSatisfy {
@@ -559,6 +568,10 @@ extension ReaderView {
             guard let result else {
                 markersRevalidatedKeys.remove(key)
                 if chapter == index {
+                    if seedMarkers.isEmpty {
+                        discussionsFetchFailedChapter = chapter
+                        scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
+                    }
                     scheduleHotRetry(chapter: chapter, markers: seedMarkers,
                                      forceMarkers: true)
                 }

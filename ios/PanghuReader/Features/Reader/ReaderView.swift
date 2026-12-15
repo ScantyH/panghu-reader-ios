@@ -205,6 +205,10 @@ struct ReaderView: View {
     /// 章末/讨论页显式提示+重试；成功或已有内容时清除。
     /// 换源清空、预加载窗口外淘汰，与 bundle 同口径防串章。
     @State var authorFetchErrorsByChapter: [Int: String] = [:]
+    /// 作者说真拉取已结算的章（成功含真空/失败都算）：就绪判定
+    /// 查此集，不再拿 bundle 有条目冒充——段评/热评先到建的
+    /// bundle 条目曾误判作者说就绪、种子空交付后迟到被门挡。
+    @State var authorSettledChapters: Set<Int> = []
     @State var authorRetryingChapters: Set<Int> = []
     /// 头像预取句柄：当前章与预加载分开存，抢占时只取消预加载那批，
     /// 不误杀当前章正在下的头像。
@@ -900,8 +904,8 @@ struct ReaderView: View {
                     // 优化6：书源不支持段评/本章说时入口也保留，
                     // 点开是「该书源不支持」说明页，不无声消失
                     // （卷页章末不排说明卡，靠入口+说明页覆盖）。
-                    showDpEntry: interactionMarkers && (provider?.hasNativeComments == true || !dpMarkers.isEmpty || !dpCards.isEmpty || provider?.commentCapabilityState == .unsupported),
-                    showDiscussEntry: interactionChapter && (!dpMarkers.isEmpty || !dpCards.isEmpty || provider?.commentCapabilityState == .unsupported),
+                    showDpEntry: interactionMarkers && (provider?.hasNativeComments == true || !dpMarkers.isEmpty || !dpCards.isEmpty || discussionsFetchFailedChapter == index || provider?.commentCapabilityState == .unsupported),
+                    showDiscussEntry: interactionChapter && (!dpMarkers.isEmpty || !dpCards.isEmpty || discussionsFetchFailedChapter == index || provider?.commentCapabilityState == .unsupported),
                     ttsSpeaking: tts.speaking,
                     showCacheEntry: localFileBook == nil,
                     supportsSourceLines: provider?.supportsSourceLines == true,
@@ -1099,9 +1103,11 @@ struct ReaderView: View {
             }
             // 1.9.152 孤岛口径：严格交付默认开，老设备存量 false 一次性
             // 迁移为 true，之后用户在设置里关掉不再被改回。
-            if commentsWaitAllVersion < 1 {
-                commentsWaitAll = true
-                commentsWaitAllVersion = 1
+            if commentsWaitAllVersion < 2 {
+                // 冷章评论不再默认阻塞正文：存量强制开一并改回关，
+                // 之后用户在设置里主动打开才等齐（5 秒封顶）。
+                commentsWaitAll = false
+                commentsWaitAllVersion = 2
             }
             // 1.9.167 阶段0：预加载窗口 5→2 一次性迁移（下章+上章足够
             // 切章常驻，5 章全量评论/面板与当前章抢同一通道是卡顿来源）。
@@ -1302,7 +1308,8 @@ struct ReaderView: View {
             onSearchSelect: { restoreTarget = $0 },
             onSelectSource: { candidate in Task { await switchTo(candidate) } },
             onRetryDiscuss: { fetchChapterComments(sortedMarkers, force: true) },
-            onRetryAuthor: { retryAuthorNote(chapter: index) }
+            onRetryAuthor: { retryAuthorNote(chapter: index) },
+            onRetryMarkers: { refreshParagraphComments(forceRefresh: true) }
         ))
         .onChange(of: tts.currentParagraphIndex) { _, target in
             // 跟读：读到哪段，阅读器就跟到哪段。scroll 模式走 onChange 里的
@@ -1855,7 +1862,7 @@ struct ReaderView: View {
         discussions: [ParagraphDiscussion], markers: [DpMarker],
         width: CGFloat, chapter: Int, state: Top3DiscussionState
     ) -> (key: String, job: ReaderCardBitmapRenderer.Job)? {
-        guard width > 0, !markers.isEmpty else { return nil }
+        guard width > 0, !markers.isEmpty || state.fetchFailed else { return nil }
         let items = top3Items(discussions: discussions)
         let total = DpMarker.normalized(markers).reduce(0) { $0 + $1.count }
         let rows: [(comment: DpComment, avatarImage: UIImage?)] = items.map {
@@ -1890,7 +1897,7 @@ struct ReaderView: View {
     /// discussionState，不得用本章 state 猜目标章。空态进 artKey，
     /// 状态变了位图必重渲，不会复用旧的空态图。
     func top3CommentsImage(discussions: [ParagraphDiscussion], markers: [DpMarker], width: CGFloat, chapter: Int, state: Top3DiscussionState) -> UIImage? {
-        guard width > 0, !markers.isEmpty else { return nil }
+        guard width > 0, !markers.isEmpty || state.fetchFailed else { return nil }
         return cachedArtImage(key: top3ArtKey(
             discussions: discussions, markers: markers, width: width,
             chapter: chapter, state: state))
@@ -2032,11 +2039,11 @@ struct ReaderView: View {
         //（恒越界，不与真实段落冲突）；点按走 panghu-top3://。
         let chapterDiscussions = top3Discussions ?? discussions
         let sortedInputMarkers = DpMarker.normalized(top3Markers ?? markers).sorted { $0.paragraph < $1.paragraph }
-        let top3Image = sortedInputMarkers.isEmpty ? nil
+        let top3Image = (sortedInputMarkers.isEmpty && !top3State.fetchFailed) ? nil
             : top3CommentsImage(
                 discussions: chapterDiscussions, markers: sortedInputMarkers,
                 width: cardWidth, chapter: chapter, state: top3State)
-        if !sortedInputMarkers.isEmpty,
+        if !sortedInputMarkers.isEmpty || top3State.fetchFailed,
            let image = top3Image ?? placeholderCardImages[paragraphs.count] {
             if top3Image == nil { cardsPending = true }
             let top3Paragraph = paragraphs.count
@@ -2050,7 +2057,7 @@ struct ReaderView: View {
             appendText("\n\u{0003}CARD\(top3Paragraph)\u{0003}", paragraph: top3Paragraph)
             // Top-3 未定稿（加载中/部分失败）时，这次排的是临时空态版，别写入磁盘缓存。
             if !top3State.isFinal { cardsPending = true }
-        } else if !sortedInputMarkers.isEmpty {
+        } else if !sortedInputMarkers.isEmpty || top3State.fetchFailed {
             // Top-3 卡片图没出来：这次排的是无卡片版，别写入磁盘缓存。
             cardsPending = true
         }
@@ -2097,7 +2104,7 @@ struct ReaderView: View {
             }
         }
         let chapterMarkers = DpMarker.normalized(top3Markers ?? markers)
-        if !chapterMarkers.isEmpty,
+        if !chapterMarkers.isEmpty || top3State.fetchFailed,
            let item = top3CardJob(
             discussions: top3Discussions ?? discussions,
             markers: chapterMarkers, width: cardWidth,
@@ -2866,7 +2873,9 @@ struct ReaderView: View {
                         ) { retryAuthorNote(chapter: index) }
                         .padding(.top, 10)
                     }
-                    if interactionChapter, !(sortedMarkers.isEmpty ? layoutExtrasSnapshot.top3Markers : sortedMarkers).isEmpty {
+                    if interactionChapter, !(sortedMarkers.isEmpty ? layoutExtrasSnapshot.top3Markers : sortedMarkers).isEmpty
+                        || (interactionChapter && discussionsFetchFailedChapter == index
+                            && !markersSettledChapters.contains(index)) {
                         ChapterCommentsSection(
                             discussions: discussions,
                             markers: sortedMarkers.isEmpty ? layoutExtrasSnapshot.top3Markers : sortedMarkers,
@@ -2881,7 +2890,13 @@ struct ReaderView: View {
                                     || discussionsFetchFailedChapter == index),
                             css: cssResolved, cssDark: cssDark,
                             discussionsComplete: discussionsCompleteChapter == index,
-                            onRetry: { fetchChapterComments(sortedMarkers, force: true) },
+                            onRetry: {
+                                if sortedMarkers.isEmpty {
+                                    refreshParagraphComments(forceRefresh: true)
+                                } else {
+                                    fetchChapterComments(sortedMarkers, force: true)
+                                }
+                            },
                             template: hotTemplate
                         )
                         // 1.9.133 13b：本章说锚点，回翻落章末后评论后到时补滚到这里。
@@ -3305,7 +3320,9 @@ struct ReaderView: View {
         let authorTask: Task<ChapterInteractionResult, Never>? =
             (interactionAuthor && provider.supportsChapterInteraction
              && localFileBook == nil
-             && commentBundlesByChapter[chapter] == nil)
+             && !authorSettledChapters.contains(chapter)
+             && commentBundlesByChapter[chapter]?.authorNote == nil
+             && (commentBundlesByChapter[chapter]?.authorNoteComments.isEmpty ?? true))
             ? Task { await provider.chapterInteraction(index: chapter, priority: .preload) }
             : nil
         var text: String?
@@ -5423,7 +5440,11 @@ struct ReaderView: View {
         discussions = []
         discussionsFetchedChapter = -1
         discussionsFetchingChapter = -1
-        discussionsFetchFailedChapter = -1
+        // 本章失败登记（交付前已登记）不抹掉，否则 markers 失败
+        // 又伪装成真空；旧章登记随换章清。
+        if discussionsFetchFailedChapter != index {
+            discussionsFetchFailedChapter = -1
+        }
         discussionsCompleteChapter = -1
         discussionsFailedParagraphs = []
         discussionsMarkerFingerprint = ""
@@ -6483,8 +6504,13 @@ struct ReaderView: View {
             guard isCurrent() else { return }
             guard let result else {
                 // 失败/超时/401：markers 未知，不 settled、不定稿，
-                // 统一重试补拉；有种子保持种子上屏。
+                // 统一重试补拉；有种子保持种子上屏。无种子时登记
+                // 失败，段评页/章末/顶栏显式失败+重试，不伪装真空。
                 discussionsCompleteChapter = -1
+                if currentHotMarkers.isEmpty, seedMarkers.isEmpty {
+                    discussionsFetchFailedChapter = chapter
+                    scheduleLayoutExtrasSnapshotRefresh(chapter: chapter)
+                }
                 scheduleHotRetry(chapter: chapter, markers: currentHotMarkers,
                                  forceMarkers: true)
                 return
@@ -6516,6 +6542,9 @@ struct ReaderView: View {
                 authoritativeMarkers: authoritative)
             let effectiveMarkers = authoritative
                 ? DpMarker.normalized(result.markers) : mergedMarkers
+            if !effectiveMarkers.isEmpty, discussionsFetchFailedChapter == chapter {
+                discussionsFetchFailedChapter = -1
+            }
             prefetchDpWebPages(for: effectiveMarkers, provider: provider)
             if effectiveMarkers.isEmpty {
                 discussionsLoadedChapter = chapter
@@ -6692,6 +6721,7 @@ struct ReaderView: View {
         cancelPreloadPipeline()
         commentBundlesByChapter = [:]
         authorFetchErrorsByChapter = [:]
+        authorSettledChapters = []
         authorRetryingChapters = []
         deliveryState = ReaderDeliveryState()
         markersSettledChapters = []

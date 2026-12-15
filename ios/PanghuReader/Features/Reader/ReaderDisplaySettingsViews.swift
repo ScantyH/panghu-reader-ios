@@ -1588,14 +1588,14 @@ struct ReaderScreenPanel: View {
             ReaderSheetSection(
                 title: "评论",
                 palette: palette,
-                footer: "「评论齐了再显示」默认开：冷章正文与仍开着的评论组并行等齐一次上屏、只分页一次，单项失败留空不拖其他组，冷章绝对上限 5 秒超时正文先上、缺组后台补齐只重排一次（补齐上限 5 秒、慢组留空），正常等齐上屏后不再重排；已缓存章零等待同帧显示、后台刷新。关=正文先上屏，评论齐了只重排一次。下面四组各自独立：关掉的组不拉、不显示、也不等待（关气泡开热评时只取段评标记作热评入参，不拉气泡展示数据）；作者说后端暂无接口，开关保留但不发请求、不显示。"
+                footer: "「评论齐了再显示」默认关：冷章正文先上屏，评论齐了只重排一次，不让评论阻塞正文。打开后冷章等评论组齐了再一次上屏，最多等 5 秒，超时正文先上、缺组后台补齐；已缓存章零等待同帧显示、后台刷新。下面四组各自独立：关掉的组不拉、不显示、也不等待（关气泡开热评时只取段评标记作热评入参，不拉气泡展示数据）；作者说后端模式真拉取，本地模式无此接口不发请求。"
             ) {
                 VStack(spacing: 14) {
                     Toggle("评论齐了再显示", isOn: $commentsWaitAll)
                     Toggle("段评气泡", isOn: $interactionMarkers)
                     Toggle("神评热评", isOn: $interactionHot)
                     Toggle("本章说", isOn: $interactionChapter)
-                    Toggle("作者说（后端暂无接口）", isOn: $interactionAuthor)
+                    Toggle("作者说", isOn: $interactionAuthor)
                 }
                 .font(.subheadline)
             }

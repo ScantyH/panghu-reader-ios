@@ -20,9 +20,9 @@ enum ReaderSettingsDefaults {
     /// 存量 90% 一律按 75% 执行并在设置页回写。
     static let preloadThreshold = 0.75
     static let preloadThresholdCap = 0.75
-    /// 整章齐了才上屏（孤岛口径）默认开。
-    static let commentsWaitAll = true
-    /// 冷章绝对等齐：无交付时间上限，组结算（齐/真无/彻底失败）才交付。
+    /// 整章齐了才上屏默认关：冷章正文先上、评论后补只重排一次，
+    /// 不让评论阻塞正文；用户可在设置里主动打开等齐（5 秒封顶）。
+    static let commentsWaitAll = false
 
     // 四组互动开关（默认全开；关=不拉/不显示/不等待）
     static let interactionMarkers = true
