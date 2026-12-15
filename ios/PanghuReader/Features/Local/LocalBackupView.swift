@@ -456,7 +456,7 @@ struct LocalBackupView: View {
         let fullBooks = library.books.map { library.fullBook($0) }
         let missing = fullBooks.filter {
             !$0.chapters.isEmpty && $0.chapters.allSatisfy { $0.content.isEmpty }
-        }.map(\.name)
+        }.map(\.title)
         let payload = LocalBackupPayload(
             createdAt: Date().timeIntervalSince1970,
             books: fullBooks,
