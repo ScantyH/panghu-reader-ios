@@ -101,7 +101,9 @@ struct LayoutExtrasSnapshot {
         let covered = ParagraphDiscussion.hotCoveredParagraphs(mergedDiscussions)
         let markersKnown = !bundle.markers.isEmpty || markersSettled
         if bundle.discussionsComplete, markersKnown,
-           bundle.markers.allSatisfy({ covered.contains($0.paragraph) }) {
+           bundle.markers.allSatisfy({
+               covered.union(bundle.failedParagraphs).contains($0.paragraph)
+           }) {
             top3State = Top3DiscussionState(
                 complete: true, failedParagraphs: bundle.failedParagraphs)
         } else if top3State.failedParagraphs.isEmpty,

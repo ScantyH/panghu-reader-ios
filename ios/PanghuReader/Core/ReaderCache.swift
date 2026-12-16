@@ -316,7 +316,7 @@ enum ReaderCache {
         /// 后台重拉整章 markers 补齐（权威结果走 saveDPAuthoritative）。
         func freshness(now: Date = Date()) -> CacheFreshness {
             ReaderCache.freshness(kind: .dp, savedAt: savedAt,
-                                  hasContent: !markers.isEmpty,
+                                  hasContent: !markers.isEmpty || complete,
                                   isComplete: complete, now: now)
         }
         func isFresh(now: Date = Date()) -> Bool { freshness(now: now).isFresh }
@@ -507,13 +507,15 @@ enum ReaderCache {
         }
         func dpFreshness(now: Date = Date()) -> CacheFreshness {
             ReaderCache.freshness(kind: .dp, savedAt: dpSavedAt,
-                                  hasContent: !(markers ?? []).isEmpty,
+                                  hasContent: !(markers ?? []).isEmpty
+                                      || dpComplete == true,
                                   isComplete: dpComplete == true, now: now)
         }
         func discussionsFreshness(now: Date = Date()) -> CacheFreshness {
             ReaderCache.freshness(
                 kind: .discussions, savedAt: discussionsSavedAt,
-                hasContent: !(discussions ?? []).isEmpty,
+                hasContent: !(discussions ?? []).isEmpty
+                    || discussionsComplete,
                 isComplete: discussionsComplete,
                 now: now)
         }
@@ -1901,8 +1903,8 @@ enum ReaderCache {
         let newCovered = ParagraphDiscussion.hotCoveredParagraphs(newDiscussions)
         let carriedFailed: [Int]
         if mode == .authoritative {
-            // 权威结果自带完整失败口径（入口已保证无失败段），
-            // 旧失败段不携带，删除/补齐都以本次为准。
+            // 权威结果自带完整失败口径，旧失败段不携带，
+            // 删除/补齐都以本次为准（本次失败段照常登记）。
             carriedFailed = []
         } else if let existing, existing.markerFingerprint == markerFingerprint {
             carriedFailed = existing.failedParagraphs.filter {
@@ -1925,9 +1927,11 @@ enum ReaderCache {
         // 权威替换的 complete 只认本次覆盖：包 markers 已知时仍要
         // 全覆盖（防调用方拿子集冒充整章把后段卡删掉），覆盖不全
         // 时条目降不完整继续补拉；但内容已整份替换，删除已反映。
-        let mergedComplete = mergedFailed.isEmpty && !discussions.isEmpty
-            && (packMarkers.isEmpty ? complete
-                : Set(packMarkers).isSubset(of: coveredAll))
+        // 孤岛结算：覆盖∪失败登记全段即 complete。
+        let settledAll = coveredAll.union(mergedFailed)
+        let mergedComplete = packMarkers.isEmpty
+            ? complete
+            : Set(packMarkers).isSubset(of: settledAll)
         let savedAt = Date().timeIntervalSince1970
         let scope = generationScope(bookUrl: bookUrl, identity: identity)
         let generation = generationStore.current(scope)

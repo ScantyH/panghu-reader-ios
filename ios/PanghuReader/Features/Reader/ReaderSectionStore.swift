@@ -180,7 +180,11 @@ struct ChapterCommentBundle {
         // 并集合并：空条目永不挤掉已有非空热评。
         discussions = ParagraphDiscussion.normalized(discussions + other.discussions)
         discussionsComplete = discussionsComplete || other.discussionsComplete
-        if failedParagraphs.isEmpty { failedParagraphs = other.failedParagraphs }
+        // 失败登记并集后减已覆盖段：补齐段不残留失败记录。
+        let coveredNow = ParagraphDiscussion.hotCoveredParagraphs(discussions)
+        failedParagraphs = Array(Set(
+            failedParagraphs + other.failedParagraphs)
+            .subtracting(coveredNow)).sorted()
         if authorNote == nil { authorNote = other.authorNote }
         if authorNoteComments.isEmpty {
             authorNoteComments = other.authorNoteComments

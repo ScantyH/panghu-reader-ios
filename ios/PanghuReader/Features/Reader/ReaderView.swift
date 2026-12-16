@@ -2665,6 +2665,14 @@ struct ReaderView: View {
         if paragraph >= paragraphs.count {
             return max(0, pages.count - 1)
         }
+        // 段后哨兵（charOffset=段长+1，停在热评/图卡页）：
+        // 落该段最后一页（卡页），不回退卡前正文页。
+        if paragraphs.indices.contains(paragraph),
+           charOffset > (paragraphs[paragraph] as NSString).length {
+            return pages.lastIndex(where: {
+                $0.paragraph <= paragraph
+            }) ?? 0
+        }
         return pages.lastIndex(where: {
             $0.paragraph < paragraph
                 || ($0.paragraph == paragraph && $0.charOffset <= charOffset)
@@ -2705,7 +2713,12 @@ struct ReaderView: View {
             case .anchor(let anchor):
                 // 按四级锚点找页：段+段内偏移定位（评论卡
                 // 入流改分页不漂）；章末哨兵段按距末页定位。
-                if anchor.paragraph >= paragraphs.count,
+                if anchor.page >= 0, anchor.page < pages.count,
+                   anchor.pageCount == pages.count,
+                   pages[anchor.page].paragraph == anchor.paragraph {
+                    // 分页未变：页提示精确回原页（含卡页）。
+                    landCurlPage(pages, page: anchor.page)
+                } else if anchor.paragraph >= paragraphs.count,
                    anchor.pageCount > 0, anchor.page >= 0 {
                     let fromEnd = max(0, anchor.pageCount - 1 - anchor.page)
                     landCurlPage(pages, page: pages.count - 1 - fromEnd)
@@ -4857,7 +4870,20 @@ struct ReaderView: View {
         if turnMode == "scroll" {
             curlAnchorChapter = index
             curlAnchorParagraph = candidate
-            curlAnchorCharOffset = 0
+            // 滚动保存带段内偏移（旋转同公式）：顶段已滚
+            // 比例换算段内 UTF-16，长段中部位置不丢。
+            if let anchorTop = values[candidate],
+               let nextTop = values.filter({ $0.key > candidate })
+                   .values.min(),
+               nextTop > anchorTop,
+               paragraphs.indices.contains(candidate) {
+                let fraction = min(1, max(0, -anchorTop)
+                    / (nextTop - anchorTop))
+                curlAnchorCharOffset = Int(fraction * Double(
+                    (paragraphs[candidate] as NSString).length))
+            } else {
+                curlAnchorCharOffset = 0
+            }
             curlAnchorPageCount = 0
         }
         scheduleSave()
@@ -4938,10 +4964,29 @@ struct ReaderView: View {
         // position 派生段锚点。服务端进度仍只存 position
         // （/reader3 契约不变），锚点为本机恢复增强。
         let derived = paragraphAnchor(for: position)
-        let anchorParagraph = min(max(0, topParagraph), paragraphs.count)
-        let anchorCharOffset = (curlAnchorChapter == chapterIndex
-            && curlAnchorParagraph == anchorParagraph)
-            ? curlAnchorCharOffset : derived.charOffset
+        // 卷页原始锚点归一化：卡页（段内偏移超段长）记
+        // 段后哨兵段长+1、本章说页记段号=段数，恢复能
+        // 选中卡页/末页，不被 topParagraph 钳制丢掉。
+        let anchorParagraph: Int
+        let anchorCharOffset: Int
+        if curlAnchorChapter == chapterIndex, turnMode != "scroll" {
+            anchorParagraph = min(max(0, curlAnchorParagraph),
+                                  paragraphs.count)
+            if anchorParagraph >= paragraphs.count {
+                anchorCharOffset = 0
+            } else {
+                let paragraphLength =
+                    (paragraphs[anchorParagraph] as NSString).length
+                anchorCharOffset = curlAnchorCharOffset > paragraphLength
+                    ? paragraphLength + 1
+                    : max(0, curlAnchorCharOffset)
+            }
+        } else {
+            anchorParagraph = min(max(0, topParagraph), paragraphs.count)
+            anchorCharOffset = (curlAnchorChapter == chapterIndex
+                && curlAnchorParagraph == anchorParagraph)
+                ? curlAnchorCharOffset : derived.charOffset
+        }
         ReaderCache.saveLocalProgress(
             bookUrl: bookUrl, index: chapterIndex, position: position,
             chapterTitle: title, updatedAt: nowMs,
