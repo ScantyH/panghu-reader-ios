@@ -799,7 +799,10 @@ extension ReaderView {
         Diagnostics.shared.record("LOAD",
             "第\(next + 1)章交付 来源=\(textFromCache ? "缓存首帧" : (deliveredEarly ? "提前交付(\(earlyReason))" : (waitedGroups ? (whole ? "预算内等齐" : "组结算失败留空") : "材料已齐"))) settled=\(bundleCompleteness.all) 气泡=\(seed.markers.count)/\(bundleCompleteness.bubble) 热评=\(seed.discussions.count)/\(bundleCompleteness.hot) 本章说Top3=\(seed.top3Items.count)/\(bundleCompleteness.chapter) 作者说=\(seed.authorNoteComments.count)/\(bundleCompleteness.author) 完整=\(bundleCompleteness.all) markers最小化=\(markersOnlyForHotOrChapter)")
         index = next
-        if boundaryLoadTarget == nil { displayedChapterTitle = chapterTitle }
+        // 交付同帧结算标题（问题2）：index 已切新章、正文
+        // 同帧上屏，标题此刻才切，不再等待期先切、也不
+        // 因边界翻页把新标题压到落点回调才切。
+        settleDisplayedTitle()
         showingCache = cacheFallback
         titleScrolledOut = false
         // 1.9.129：换章复位大标题首帧门控——chapterPage 还是旧章页码，
@@ -817,6 +820,24 @@ extension ReaderView {
         // 不 await 分页拖住交付（缓存章空白三点的一段来源）。
         loading = false
         let offset = startAtEnd ? Int.max / 4 : (restorePosition ?? (restoring ? book.durChapterPos : 0))
+        // 恢复锚点一致性校验（问题1 根除）：position 是
+        // 跨端权威进度，锚点只是本机找页增强。章首进度
+        // （offset<=0）恒落第一页，绝不认残留锚点；锚点
+        // 段与 position 派生段差超过 1 段（章末哨兵段=
+        // 段数、派生=末段，差 1 合法）即错源旧锚点，
+        // 丢弃按 position 派生，不落章末/错页。
+        var validatedRestoreAnchor: ChapterAnchor? = nil
+        if !startAtEnd, offset > 0, let restoreAnchor,
+           restoreAnchor.chapter == next {
+            let derivedParagraph = paragraphAnchor(for: offset).paragraph
+            if abs(restoreAnchor.paragraph - derivedParagraph) <= 1 {
+                validatedRestoreAnchor = restoreAnchor
+            } else {
+                Diagnostics.shared.record(
+                    "RESTORE",
+                    "丢弃错源锚点 章=\(next) pos=\(offset) 锚点段=\(restoreAnchor.paragraph) 派生段=\(derivedParagraph) 页=\(restoreAnchor.page)/\(restoreAnchor.pageCount)")
+            }
+        }
         topParagraph = startAtEnd
             ? max(0, paragraphs.count - 1)
             : paragraphIndex(for: offset)
@@ -839,13 +860,13 @@ extension ReaderView {
         // 落点并一次性消费，用户手动翻页也清除。
         if startAtEnd {
             landingIntent = ReaderLandingIntent(chapter: next, kind: .last)
-        } else if offset > 0 || restoreAnchor?.chapter == next {
+        } else if offset > 0 {
             // 四级锚点优先：存的段+段内偏移+页直接找页，
             // 评论卡入流改变分页也不漂；无锚点（旧进度）
             // 按 position 派生段锚点迁移，口径一致。
             let anchor: ChapterAnchor
-            if let restoreAnchor, restoreAnchor.chapter == next {
-                anchor = restoreAnchor
+            if let validatedRestoreAnchor {
+                anchor = validatedRestoreAnchor
             } else {
                 let derived = paragraphAnchor(for: offset)
                 anchor = ChapterAnchor(
@@ -869,14 +890,14 @@ extension ReaderView {
             } else {
                 restoreTarget = nil
             }
-        } else if offset > 0 || restoreAnchor?.chapter == next {
+        } else if offset > 0 {
             // 四级锚点恢复：滚动带段内偏移复用旋转锚点机制
             // 一次定位，长段不偏到段首；分页落点只认
             // landingIntent 锚点，不再双写 restoreTarget
             // （意图消费后残留目标会把人拽回去）。
             let anchor: ChapterAnchor
-            if let restoreAnchor, restoreAnchor.chapter == next {
-                anchor = restoreAnchor
+            if let validatedRestoreAnchor {
+                anchor = validatedRestoreAnchor
             } else {
                 let derived = paragraphAnchor(for: offset)
                 anchor = ChapterAnchor(
@@ -918,7 +939,7 @@ extension ReaderView {
     /// （正文与四组评论并行）。缓存正文命中零等待首帧
     /// 上屏；冷章预算内组齐一次交付，超时正文先上后台
     /// 补齐（见 presentChapterWithExtras）。等待期占位
-    /// 显示目标章名+状态+出口，顶部标题同步切目标章；
+    /// 显示目标章名+状态+出口，顶部标题停旧章同源；
     /// 新请求抢占旧等待并真取消旧组任务，defer 接上
     /// 最新请求。
     func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false, ignoringCache: Bool = false, restoreAnchor: ChapterAnchor? = nil, requestedAt: Date = Date()) async {
@@ -938,10 +959,12 @@ extension ReaderView {
             chapterInteractionTask?.cancel()
             discussionsRetryTask?.cancel()
             discussionsRetryTask = nil
-            if chapters.indices.contains(pendingTarget) {
-                // 目标章名先立账，透明度仍走跨章淡出/落点淡入。
-                displayedChapterTitle = chapters[pendingTarget].title
-            }
+            // 问题2 同源同切：旧正文还在屏上，顶部标题钉
+            // 旧章，目标章名只在占位卡明示；无旧正文（进
+            // 书首开）才显目标章。交付同帧再切新标题。
+            displayedChapterTitle = paragraphs.isEmpty
+                && chapters.indices.contains(pendingTarget)
+                ? chapters[pendingTarget].title : chapterTitle
             loading = true
             loadingTarget = pendingTarget
             pendingChapter = ChapterLoadRequest(
@@ -1008,15 +1031,16 @@ extension ReaderView {
         let deadline = requestedAt.addingTimeInterval(
             ReaderSettingsDefaults.deliveryWaitBudgetSeconds)
         // 等待占位先行：缓存命中同帧交付不渲染占位帧；
-        // 冷章等待期中间三点+目标章名+状态+出口明确，
-        // 顶部标题同步切目标章，不再停在上一章名。
+        // 冷章等待期中间三点+目标章名+状态+出口明确；
+        // 顶部标题/页码停旧章与旧正文同源（问题2），
+        // 无旧正文（进书首开）才显目标章，交付同帧切。
         deliveryState.beginWaiting(
             chapter: next,
             title: chapters.indices.contains(next) ? chapters[next].title : "",
             status: "正在加载正文与评论…")
-        if chapters.indices.contains(next) {
-            displayedChapterTitle = chapters[next].title
-        }
+        displayedChapterTitle = paragraphs.isEmpty
+            && chapters.indices.contains(next)
+            ? chapters[next].title : chapterTitle
         // PF-03：段评请求与正文并行发出（仅服务端书源；本地书源的段评
         // 是本地解析、依赖缓存正文，不并行）。
         // 1.9.94：预取必须在第一个缓存正文检查之前启动——旧位置在第一个

@@ -227,8 +227,9 @@ struct ReaderView: View {
     /// 快照/页表后记该章号，尾部不再 scheduleCurlLayoutPrepare
     /// 按 live 快照重排；每次晋升开头清零。
     @State var promotedFlowBundleChapter = -1
-    /// 可见页所属章（1.9.180）：页眉只认它。落到邻章占位页
-    /// 同一帧切到目标章，不再等晋升结算才切、页眉挂旧章。
+    /// 可见页所属章（1.9.180）：真实落页才更新；邻章占位
+    /// 页不更新（问题2：标题/页码与可见正文同源同切，
+    /// 晋升交付同帧才切到目标章）。
     @State var visibleChapterIndex = -1
     /// 后台排版准备的去重盒（引用类型，body 里只读/登记不写 @State）。
     @State var curlLayoutPrepareBox = CurlLayoutPrepareBox()
@@ -802,20 +803,13 @@ struct ReaderView: View {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
     }
 
-    /// 标题行实际显示的章节名：等待期显示目标章，与中间
-    /// 占位章名一致，不出现顶部旧章+占位目标章两章并存；
-    /// 平时与 chapterTitle 一致。失败/抢占后 waiting 清除
-    /// 自动回落旧章；同章重载不触发。
+    /// 标题行实际显示的章节名（问题2 同源同切）：只认
+    /// 当前可见正文所属章——等待交付/邻章占位期正文仍是
+    /// 旧章，顶部标题就停旧章，目标章名只在中间占位卡/
+    /// 占位页明示；交付同帧 index 切换后才切新章标题。
+    /// 不再等待期先切目标章（标题新章+正文旧章末页错位）。
     var titleForDisplay: String {
-        if let waiting = deliveryState.waiting,
-           waiting.chapter != index {
-            return waiting.title
-        }
-        if visibleChapterIndex >= 0, visibleChapterIndex != index,
-           chapters.indices.contains(visibleChapterIndex) {
-            return chapters[visibleChapterIndex].title
-        }
-        return displayedChapterTitle ?? chapterTitle
+        displayedChapterTitle ?? chapterTitle
     }
 
     /// 段评标记去重并按段落顺序排好，气泡/章末/全部段评都用它，避免重复段落导致顺序乱。
@@ -924,7 +918,7 @@ struct ReaderView: View {
             if showChrome {
                 ReaderTopBar(
                     bookName: book.name,
-                    subtitle: chapters.isEmpty ? chapterTitle : "\(showingCache ? "离线 · " : "")\(titleForDisplay) · \((deliveryState.waiting.flatMap { $0.chapter >= 0 ? $0.chapter : nil } ?? index) + 1)/\(chapters.count)",
+                    subtitle: chapters.isEmpty ? chapterTitle : "\(showingCache ? "离线 · " : "")\(titleForDisplay) · \(index + 1)/\(chapters.count)",
                     palette: palette,
                     // 优化6：书源不支持段评/本章说时入口也保留，
                     // 点开是「该书源不支持」说明页，不无声消失
@@ -2567,10 +2561,10 @@ struct ReaderView: View {
                         showAllCommentsSheet = true
                     },
                     onFlowPlaceholder: { chapter in
-                        // 占位页原地等待（1.9.180）：页眉同一帧跟
-                        // 目标章；只 join 在途装配，绝不 force 重启
-                        // 把已备一半的上一章打断重来。
-                        visibleChapterIndex = chapter
+                        // 占位页原地等待（问题2 同源同切）：占位页
+                        // 本身明示目标章，页眉标题/页码仍停旧章，
+                        // 备齐晋升同帧才一起切；只 join 在途装配，
+                        // 绝不 force 重启打断已备一半的上一章。
                         loadSectionIfNeeded(chapter: chapter)
                     }
                 )
@@ -2799,7 +2793,10 @@ struct ReaderView: View {
             case .anchor(let anchor):
                 // 按四级锚点找页：段+段内偏移定位（评论卡
                 // 入流改分页不漂）；章末哨兵段按距末页定位。
-                if anchor.page >= 0, anchor.page < pages.count,
+                // 章首锚点恒落第一页，不认可能残留的页提示。
+                if anchor.paragraph == 0, anchor.charOffset == 0 {
+                    landCurlPage(pages, page: 0)
+                } else if anchor.page >= 0, anchor.page < pages.count,
                    anchor.pageCount == pages.count,
                    pages[anchor.page].paragraph == anchor.paragraph {
                     // 分页未变：页提示精确回原页（含卡页）。

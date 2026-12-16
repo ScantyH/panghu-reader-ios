@@ -924,13 +924,17 @@ enum ReaderCache {
     static func saveLocalProgress(bookUrl: String, index: Int, position: Int, chapterTitle: String, updatedAt: Int,
                                   anchorParagraph: Int? = nil, anchorCharOffset: Int? = nil,
                                   anchorPage: Int? = nil, anchorPageCount: Int? = nil) {
-        // 无锚点调用方（provider 双写等）同章不冲掉已有锚点。
+        // 无锚点调用方（provider 双写等）同章同 position 才
+        // 保留已有锚点：position 已变（远端/书架进度落到
+        // 章首等）还留旧锚点，快照就成了 position=0 +
+        // 章末锚点错源，书架显 0% 进书却落最后一页。
         let existing = loadLocalProgress(bookUrl: bookUrl)
         // 单调守卫（问题1）：旧时间戳不覆盖新记录。服务端
         // 旧进度/拒写回包不能把本地快照拉回旧章，恢复目标
         // 不被一份过期记录改写；同戳允许（锚点补写）。
         if let existing, updatedAt < existing.updatedAt { return }
-        let keep = (anchorParagraph == nil && existing?.index == index) ? existing : nil
+        let keep = (anchorParagraph == nil && existing?.index == index
+                    && existing?.position == position) ? existing : nil
         let progress = LocalProgress(
             index: index, position: position, chapterTitle: chapterTitle, updatedAt: updatedAt,
             anchorParagraph: anchorParagraph ?? keep?.anchorParagraph,
