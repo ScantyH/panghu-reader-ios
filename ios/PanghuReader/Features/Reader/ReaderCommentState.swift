@@ -98,6 +98,12 @@ struct LayoutExtrasSnapshot {
         }
         let mergedDiscussions = ParagraphDiscussion.normalized(
             discussions + top3Discussions)
+        // 问题7：实际材料推翻静态不支持判定——快照里已有
+        // 标记/热评就不许再标 unsupported 压本章说卡。
+        if !markers.isEmpty || !top3Markers.isEmpty
+            || !mergedDiscussions.isEmpty {
+            top3State.unsupported = false
+        }
         let covered = ParagraphDiscussion.hotCoveredParagraphs(mergedDiscussions)
         let markersKnown = !bundle.markers.isEmpty || markersSettled
         if bundle.discussionsComplete, markersKnown,
@@ -151,9 +157,11 @@ extension ReaderView {
                 failedParagraphs: cached.failedParagraphs,
                 fetchFailed: interactionChapter
                     && discussionsFetchFailedChapter == chapter,
-                unsupported: provider.commentCapabilityState == .unsupported
+                // 有热评材料即按支持显示（问题7）。
+                unsupported: false
             )
-        } else if provider.commentCapabilityState == .unsupported {
+        } else if provider.commentCapabilityState == .unsupported,
+                  rawMarkers.isEmpty {
             snapshot.top3State = Top3DiscussionState(
                 complete: false, failedParagraphs: [], unsupported: true)
         } else if discussionsFetchFailedChapter == chapter {
@@ -240,7 +248,9 @@ extension ReaderView {
             // 部分失败+重试，不许卡在「段评加载中…」假加载。
             fetchFailed: interactionChapter
                 && discussionsFetchFailedChapter == chapter,
+            // 有标记/热评材料即按支持显示（问题7）。
             unsupported: provider.commentCapabilityState == .unsupported
+                && rawMarkers.isEmpty && mergedDiscussions.isEmpty
         )
         let reference = UIColor(palette.hotCardFill)
         let accent = UIColor(palette.accent)
@@ -531,6 +541,20 @@ extension ReaderView {
         authoritativeDiscussions: Bool = false
     ) {
         guard chapter == index else { return }
+        // 问题7 解冻例外：冻结章 live 尚无任何评论材料、
+        // 后到材料非空时解冻一次合并上屏（锚点对齐不跳
+        // 页走快照写回链）。旧口径材料只进 bundle，本章
+        // 气泡/热评/本章说全程不显示且无失败入口。
+        if (wholeDeliveredChapter == chapter
+            || deliveryState.snapshotSettledChapter == chapter),
+           dpMarkers.isEmpty, discussions.isEmpty,
+           !markers.isEmpty || !newDiscussions.isEmpty {
+            wholeDeliveredChapter = -1
+            deliveryState.snapshotSettledChapter = -1
+            deliveryState.backfillChapter = chapter
+            Diagnostics.shared.record("LOAD",
+                "第\(chapter + 1)章冻结后到评论材料，解冻合并上屏")
+        }
         // 交付冻结章：回填材料只进 bundle 单一真相（重进
         // 章时整包上屏），不改 live 显示、不顶走正文。
         if wholeDeliveredChapter == chapter
@@ -641,7 +665,7 @@ extension ReaderView {
             let result = await fetchParagraphCommentsDirect(
                 index: chapter, provider: provider, priority: priority)
             guard book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else { return }
+                  ReaderCache.sameCommentSource(provider.commentCacheIdentity, identity) else { return }
             guard let result else {
                 markersRevalidatedKeys.remove(key)
                 if chapter == index {
@@ -731,7 +755,7 @@ extension ReaderView {
                 markers: markers, chapter: chapter,
                 provider: provider, priority: priority)
             guard book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else { return }
+                  ReaderCache.sameCommentSource(provider.commentCacheIdentity, identity) else { return }
             let resultCovered = ParagraphDiscussion.hotCoveredParagraphs(result.discussions)
             let resultComplete = !result.discussions.isEmpty
                 && result.failedParagraphs.isEmpty
@@ -755,7 +779,7 @@ extension ReaderView {
             await waitForMarkersAuthoritativeWrite(
                 bookUrl: bookUrl, chapter: chapter, identity: identity)
             guard book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else { return }
+                  ReaderCache.sameCommentSource(provider.commentCacheIdentity, identity) else { return }
             ReaderCache.saveDiscussionsAuthoritative(
                 bookUrl: bookUrl, index: chapter, discussions: merged,
                 identity: identity, markerFingerprint: fingerprint,

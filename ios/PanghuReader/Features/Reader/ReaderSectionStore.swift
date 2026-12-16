@@ -423,9 +423,10 @@ struct ReaderSectionView: View {
                         onQuote: onQuote
                     )
                 }
-                // 问题5：不支持不显示本章说卡（残留 markers 也不出卡）。
-                if showChapterComments, !section.sortedMarkers.isEmpty,
-                   provider?.commentCapabilityState != .unsupported {
+                // 问题5+7：不支持且无材料不显示本章说卡；
+                // 本章确有标记材料即按支持显示，静态误判
+                // 不支持不压卡。
+                if showChapterComments, !section.sortedMarkers.isEmpty {
                     ChapterCommentsSection(
                         discussions: section.discussions,
                         markers: section.sortedMarkers,

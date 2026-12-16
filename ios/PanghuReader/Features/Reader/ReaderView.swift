@@ -1764,7 +1764,12 @@ struct ReaderView: View {
             complete: discussionsCompleteChapter == index,
             failedParagraphs: discussionsFailedParagraphs,
             fetchFailed: discussionsFetchFailedChapter == index,
+            // 问题7：有标记/热评材料即按支持显示，静态
+            // 误判不支持不压卡；无材料不支持仍不显示卡。
             unsupported: provider?.commentCapabilityState == .unsupported
+                && dpMarkers.isEmpty
+                && layoutExtrasSnapshot.top3Markers.isEmpty
+                && discussions.isEmpty
         )
     }
 
@@ -3059,7 +3064,9 @@ struct ReaderView: View {
                         ) { retryAuthorNote(chapter: index) }
                         .padding(.top, 10)
                     }
-                    if interactionChapter, provider?.commentCapabilityState != .unsupported,
+                    // 问题7：有标记材料即显示本章说（静态误判
+                    // 不支持不压卡）；无标记且无失败仍无卡。
+                    if interactionChapter,
                        (!(sortedMarkers.isEmpty ? layoutExtrasSnapshot.top3Markers : sortedMarkers).isEmpty
                         || (discussionsFetchFailedChapter == index
                             && !markersSettledChapters.contains(index))) {
@@ -3209,8 +3216,10 @@ struct ReaderView: View {
                 // 不存在，scrollTo 是空操作，用户仍停在末段。
                 if target >= paragraphs.count {
                     pendingRestoreTarget = nil
-                    if provider?.commentCapabilityState == .unsupported {
-                        // 问题5：无本章说卡就没有 chapter-end 锚点，
+                    if provider?.commentCapabilityState == .unsupported,
+                       dpMarkers.isEmpty, discussions.isEmpty {
+                        // 问题5+7：不支持且无材料无本章说卡/
+                        // chapter-end 锚点，
                         // 章末落点改落最后一段，不 scrollTo 不存在的 id。
                         proxy.scrollTo(max(0, paragraphs.count - 1), anchor: .top)
                     } else {
@@ -3792,7 +3801,8 @@ struct ReaderView: View {
                     complete: section.discussionsComplete
                         && markersKnown(chapter: chapter, markers: section.markers),
                     failedParagraphs: section.failedParagraphs,
-                    unsupported: provider?.commentCapabilityState == .unsupported)
+                    unsupported: provider?.commentCapabilityState == .unsupported
+                        && section.markers.isEmpty)
             }
             layoutExtrasSnapshot = promoted
         }
@@ -3974,6 +3984,7 @@ struct ReaderView: View {
             fetchFailed: discussionsFetchFailedChapter
                 == section.chapterIndex,
             unsupported: provider?.commentCapabilityState == .unsupported
+                && section.markers.isEmpty && section.discussions.isEmpty
         )
         // 邻章包带已清洗卡图，图卡在邻章页不再恒 pending。
         snapshot.cardImages = cleanedCardImages(for: gated.cards)
@@ -6564,10 +6575,12 @@ struct ReaderView: View {
     /// 门控：落章末后的程序化复位滚动会刷 lastScrollAt，容忍 1 秒内的
     /// 这一次；之后用户再滚，lastScrollAt 就会晚于它，补滚不再触发。
     func scrollToChapterEndIfArrived() {
-        // 问题5：不支持无本章说卡/锚点，不补滚章末，停在末段。
+        // 问题5+7：不支持且无材料无本章说卡/锚点，不补滚
+        // 章末，停在末段；有材料按支持补滚。
         guard turnMode == "scroll", let arrivedAt = endArrivalAt,
               !paragraphs.isEmpty,
-              provider?.commentCapabilityState != .unsupported else { return }
+              provider?.commentCapabilityState != .unsupported
+                || !dpMarkers.isEmpty || !discussions.isEmpty else { return }
         // 落点意图粘性：章末卡后到/重排后仍补滚到本章说；
         // 用户手动滚动（lastScrollAt 明显晚于到达）才放弃。
         if lastScrollAt > arrivedAt.addingTimeInterval(1) {
@@ -6582,6 +6595,18 @@ struct ReaderView: View {
     }
 
     func fetchChapterComments(_ rawMarkers: [DpMarker], force: Bool = false) {
+        // 问题7 解冻例外：冻结章确有标记但热评未覆盖时
+        // 解冻补拉合并，不停在有气泡无热评/本章说。
+        if !force,
+           wholeDeliveredChapter == index
+            || deliveryState.snapshotSettledChapter == index,
+           !rawMarkers.isEmpty,
+           !hotCoverageComplete(markers: DpMarker.normalized(rawMarkers),
+                                discussions: discussions) {
+            wholeDeliveredChapter = -1
+            deliveryState.snapshotSettledChapter = -1
+            deliveryState.backfillChapter = index
+        }
         // 已交付冻结章后台回填不改 live 显示；提前交付章
         // （backfillChapter）照常补齐合并。点失败卡的
         // force 重试是显式新一轮，下面会解冻。
@@ -6688,7 +6713,7 @@ struct ReaderView: View {
                     && discussionsGeneration == generation
                     && chapter == index
                     && currentBook.bookUrl == book.bookUrl
-                    && provider.commentCacheIdentity == identity
+                    && ReaderCache.sameCommentSource(provider.commentCacheIdentity, identity)
             }
             var base = existing
             var retryParagraphs = failedBefore
@@ -6945,7 +6970,7 @@ struct ReaderView: View {
                     && paragraphCommentsGeneration == generation
                     && chapter == index
                     && currentBook.bookUrl == book.bookUrl
-                    && provider.commentCacheIdentity == identity
+                    && ReaderCache.sameCommentSource(provider.commentCacheIdentity, identity)
             }
             let cached = await ReaderCache.loadDPAsync(
                 bookUrl: currentBook.bookUrl, index: chapter, identity: identity

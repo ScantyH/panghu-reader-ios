@@ -407,7 +407,7 @@ extension ReaderView {
                 index: chapter, priority: .current)
             authorRetryingChapters.remove(chapter)
             guard book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else { return }
+                  ReaderCache.sameCommentSource(provider.commentCacheIdentity, identity) else { return }
             storeAuthorResult(result, chapter: chapter,
                               authorFetchSettled: true)
             if chapter == index {
@@ -564,7 +564,11 @@ extension ReaderView {
             case .value: break
             }
         }
-        if !authorGroupSettled(chapter: chapter) {
+        // 作者说组已结算但带失败（问题7：冷章 markers 未知
+        // 时先结算失败、正文到手后 markers 已知）也要差集
+        // 重拉一次，不停在失败留空等手动重试。
+        if !authorGroupSettled(chapter: chapter)
+            || authorFetchErrorsByChapter[chapter] != nil {
             switch await awaitDelivery(
                 generation: generation, deadline: deadline,
                 skipChapter: chapter,
@@ -637,6 +641,9 @@ extension ReaderView {
         // 不记冻结结算，后台补齐合并（backfillChapter）。
         var deliveredEarly = false
         var earlyReason = "组未齐"
+        // 问题7：空作者说毒包/标记复核后发现有标记时，
+        // applyContent 后重拉作者说组一次。
+        var authorRevalidateAfterApply = false
         let waitDeadline = deadline
             ?? Date().addingTimeInterval(
                 ReaderSettingsDefaults.deliveryWaitBudgetSeconds)
@@ -651,11 +658,11 @@ extension ReaderView {
                 deliveryState.textReadyChapter = next
                 deliveryState.updateStatus(
                     "正在加载段评、神评与本章说…", chapter: next)
-                // 本地书源 markers 依赖正文 raw 解析：正文到手后
-                // 热评组才有入参，此时重发一组（后端组已并行跑）。
-                if provider.kind == .local {
-                    startChapterInteractionPrefetch(for: next)
-                }
+                // 问题7：两模式评论都本地直连、markers 来自
+                // 正文 raw 解析。段评组未知时自拉正文走 markers
+                // lane 与正文并行确证，不再正文到手后重发一组
+                // （重发会取消在途热评/作者说组）；组结算未齐
+                // 由下面 fetchCommentGroupsOnce 直拉差集一轮。
                 var outcome = await waitForChapterInteractionGroups(
                     chapter: next, generation: generation,
                     deadline: waitDeadline)
@@ -666,7 +673,8 @@ extension ReaderView {
                 if outcome == .settled,
                    (needsMarkers
                         && !deliveryCompleteness(chapter: next).all)
-                    || !authorGroupSettled(chapter: next) {
+                    || !authorGroupSettled(chapter: next)
+                    || authorFetchErrorsByChapter[next] != nil {
                     outcome = await fetchCommentGroupsOnce(
                         chapter: next, generation: generation,
                         deadline: waitDeadline, provider: provider)
@@ -730,6 +738,85 @@ extension ReaderView {
             seed.authorNote = nil
             seed.authorNoteComments = []
         }
+        // 问题7 存量毒包复核：空 DP 结算（dpComplete=true、
+        // markers 空）且结算时间早于 raw 保存时间（或无
+        // raw）= 正文解析前假空落盘，不认真空，开章复核
+        // 一次。复核确证真空则刷新结算时间，之后不再复核；
+        // 复核出标记则种子带标记交付、热评差集与作者说
+        // 重拉随后补齐；复核失败/超时不冻结、失败明示。
+        let chapterPack = ReaderCache.loadChapterPack(
+            bookUrl: book.bookUrl, index: next)
+        let rawSavedAt = ReaderCache.rawChapterSavedAt(
+            bookUrl: book.bookUrl, index: next, identity: identity)
+        let emptyDpSuspect = needsMarkers && localFileBook == nil
+            && !unsupported && seed.markers.isEmpty
+            && seed.discussions.isEmpty
+            && chapterPack?.dpComplete == true
+            && (chapterPack?.markers ?? []).isEmpty
+            && (rawSavedAt == nil
+                || (chapterPack?.dpSavedAt ?? 0) < (rawSavedAt ?? 0))
+        if emptyDpSuspect {
+            markersSettledChapters.remove(next)
+            Diagnostics.shared.record("LOAD",
+                "第\(next + 1)章空段评结算疑似毒包（结算早于 raw/无 raw），开章复核一次")
+            // 缓存首帧只给复核 1.5 秒（raw 解析通常远快于
+            // 此），超时正文先上、回填链合并复核结果，不拖
+            // 问题3 的缓存秒开。
+            let suspectDeadline = textFromCache
+                ? min(waitDeadline, Date().addingTimeInterval(1.5))
+                : waitDeadline
+            switch await awaitDelivery(
+                generation: generation, deadline: suspectDeadline,
+                skipChapter: next,
+                operation: {
+                    await fetchParagraphCommentsDirect(
+                        index: next, provider: provider)
+                }) {
+            case .superseded:
+                return false
+            case .timedOut, .skipped:
+                deliveredEarly = true
+                earlyReason = "评论复核未齐"
+                discussionsFetchFailedChapter = next
+            case .value(let wrapped):
+                if let result = wrapped {
+                    noteMarkersResult(
+                        chapter: next, markers: result.markers)
+                    seed.merge(ChapterCommentBundle(
+                        chapter: next,
+                        markers: DpMarker.normalized(result.markers),
+                        cards: DpCard.normalized(result.cards)))
+                    if result.cacheSavedAt == nil {
+                        ReaderCache.saveDPAuthoritative(
+                            bookUrl: book.bookUrl, index: next,
+                            markers: DpMarker.normalized(result.markers),
+                            cards: DpCard.normalized(result.cards),
+                            identity: identity)
+                    }
+                } else {
+                    deliveredEarly = true
+                    earlyReason = "评论复核未齐"
+                    discussionsFetchFailedChapter = next
+                }
+            }
+            guard generation == loadGeneration,
+                  targetBookUrl == book.bookUrl,
+                  provider.book.bookUrl == targetProviderBookUrl else {
+                return false
+            }
+        }
+        // 空作者说结算同样疑似毒包（结算早于 raw/无 raw）
+        // 且本章确有标记：applyContent 后重拉作者说一次，
+        // 不认空结算整章无作者说。
+        if interactionAuthor, localFileBook == nil,
+           !seed.markers.isEmpty, seed.authorNote == nil,
+           seed.authorNoteComments.isEmpty,
+           let authorSavedAt = chapterPack?.authorSavedAt,
+           emptyDpSuspect
+            || (rawSavedAt != nil && authorSavedAt < (rawSavedAt ?? 0)) {
+            authorRevalidateAfterApply = true
+            authorSettledChapters.remove(next)
+        }
         if !interactionMarkers { seed.cards = [] }
         storeCommentBundle(seed)
         deliveryState.seed = seed
@@ -768,7 +855,13 @@ extension ReaderView {
             chapterOn: interactionChapter, authorOn: interactionAuthor,
             markersSettled: markersSettledChapters.contains(next),
             authorSettled: authorGroupSettled(chapter: next))
-        let whole = localFileBook != nil || unsupported || bundleCompleteness.all
+        // 问题7：冻结只冻真齐。不支持且无任何材料才按不
+        // 支持冻结（无卡口径）；静态误判不支持但种子有
+        // 材料时认完整性，未齐不冻结、后台补齐合并上屏，
+        // 不许后到材料被冻结丢弃整章无评论。
+        let whole = localFileBook != nil || bundleCompleteness.all
+            || (unsupported && seed.markers.isEmpty
+                && seed.discussions.isEmpty)
         wholeDeliveredChapter = whole ? next : -1
         if whole {
             deliveryState.snapshotSettledChapter = -1
@@ -809,6 +902,9 @@ extension ReaderView {
         // 首帧不按它判断，等本章 syncCurlPage / onPageChanged 刷新后再定。
         titlePageSynced = false
         applyContent(text)
+        if authorRevalidateAfterApply {
+            retryAuthorNote(chapter: next)
+        }
         // 种子已同帧进快照+live；applyContent 回填只补未齐组
         // 差集（整包章零回填），不负责首帧可见。
         loadedBookUrl = book.bookUrl
@@ -1253,7 +1349,7 @@ extension ReaderView {
                 // 取消等待/退出后代次已变：不写状态、不复活重试。
                 guard !Task.isCancelled, generation == loadGeneration,
                       book.bookUrl == bookUrl,
-                      provider.commentCacheIdentity == identity else { return }
+                      ReaderCache.sameCommentSource(provider.commentCacheIdentity, identity) else { return }
                 storeAuthorResult(result, chapter: chapter,
                                   authorFetchSettled: true)
                 // 预取完成且是当前章：主动合并上屏，不等重进。
@@ -1306,7 +1402,7 @@ extension ReaderView {
             }
             guard !Task.isCancelled, generation == loadGeneration,
                   book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else { return }
+                  ReaderCache.sameCommentSource(provider.commentCacheIdentity, identity) else { return }
             if markers.isEmpty {
                 // markers 未知空/真空未确认：当前章排统一重试补拉，
                 // 不定稿、不停在无气泡无本章说。
@@ -1428,7 +1524,7 @@ extension ReaderView {
             // 取消等待/退出后代次已变：不合并、不排重试复活。
             guard generation == loadGeneration else { return }
             guard let result, chapter == index, book.bookUrl == bookUrl,
-                  provider.commentCacheIdentity == identity else {
+                  ReaderCache.sameCommentSource(provider.commentCacheIdentity, identity) else {
                 if result == nil, chapter == index,
                    !markersRevalidateInFlightKeys.contains(
                     "\(bookUrl)#\(chapter)#\(identity)") {

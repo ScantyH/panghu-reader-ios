@@ -315,8 +315,11 @@ enum ReaderCache {
         /// 消失）；非空子集/过期条目同样不新鲜，但种子照常上屏、
         /// 后台重拉整章 markers 补齐（权威结果走 saveDPAuthoritative）。
         func freshness(now: Date = Date()) -> CacheFreshness {
+            // 问题7：空条目永不新鲜——complete 的空包可能是
+            // 正文到达前假空落盘的毒包，算 fresh 会挡住复核、
+            // 整章评论消失。与上方注释口径一致。
             ReaderCache.freshness(kind: .dp, savedAt: savedAt,
-                                  hasContent: !markers.isEmpty || complete,
+                                  hasContent: !markers.isEmpty,
                                   isComplete: complete, now: now)
         }
         func isFresh(now: Date = Date()) -> Bool { freshness(now: now).isFresh }
@@ -1042,6 +1045,26 @@ enum ReaderCache {
         }
         return freshness(kind: .rawChapter, savedAt: nil,
                          hasContent: false, now: now)
+    }
+
+    /// raw 保存时间（问题7 毒包判别）：空 DP/作者说结算
+    /// 时间早于 raw 保存时间 = 结算发生在正文解析之前，
+    /// 是假空毒包，开章须复核一次。无 raw 返回 nil。
+    static func rawChapterSavedAt(bookUrl: String, index: Int,
+                                  identity: String) -> TimeInterval? {
+        for candidate in [identity] + identityAliases(for: identity) {
+            let key = rawKey(bookUrl: bookUrl, index: index, identity: candidate)
+            if let box = memoryCache.object(forKey: key as NSString) as? StringBox,
+               !box.value.isEmpty, box.savedAt > 0 {
+                return box.savedAt
+            }
+            if let hit = readRawChapterFile(bookUrl: bookUrl, index: index,
+                                            storedIdentity: candidate),
+               !hit.raw.isEmpty, hit.savedAt > 0 {
+                return hit.savedAt
+            }
+        }
+        return nil
     }
 
     static func loadRawChapter(bookUrl: String, index: Int, identity: String) -> String? {

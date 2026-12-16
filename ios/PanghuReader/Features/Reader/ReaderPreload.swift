@@ -186,6 +186,7 @@ extension ReaderView {
                 complete: pack.discussionsComplete,
                 failedParagraphs: pack.failedParagraphs,
                 unsupported: provider.commentCapabilityState == .unsupported
+                    && markers.isEmpty && discussions.isEmpty
             ),
             sourceImages: stored.images
         )
@@ -511,7 +512,8 @@ extension ReaderView {
             discussions: hot.discussions,
             discussionState: Top3DiscussionState(
                 complete: hot.complete, failedParagraphs: hot.failedParagraphs,
-                unsupported: provider.commentCapabilityState == .unsupported),
+                unsupported: provider.commentCapabilityState == .unsupported
+                    && effectiveMarkers.isEmpty && hot.discussions.isEmpty),
             provider: provider
         )
         if Task.isCancelled { return }

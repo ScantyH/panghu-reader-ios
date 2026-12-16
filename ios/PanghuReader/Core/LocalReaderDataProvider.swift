@@ -15,6 +15,14 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     private var cachedChapters: [Chapter] = []
     private var markersByChapter: [Int: [DpMarker]] = [:]
     private var cardsByChapter: [Int: [DpCard]] = [:]
+    /// 问题7：本会话实际解析到过段评标记。静态能力判定
+    /// （规则源/html 缺失）误判不支持时，实际材料推翻静态
+    /// 判定——有标记就必须显示气泡/热评/本章说。
+    private var observedCommentMarkers = false
+    /// 问题7：markers 未知时自拉正文解析的在途合并（同章
+    /// 只拉一次，段评组/热评组/作者说组共用同一份结果）。
+    private var markersFetchTasks: [Int: Task<DpCommentsResult, Error>] = [:]
+    private var markersFetchTokens: [Int: UUID] = [:]
     private var textByChapter: [Int: String] = [:]
     private var switchResults: [String: OfflineSearchBook] = [:]
 
@@ -34,10 +42,15 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     /// qget 未验证（判定口径见 OfflineSource.commentCapability）。
     /// 书源已被删时无从判定，标未验证不冒充。
     var commentCapabilityState: SourceCapabilityState {
-        localSource?.commentCapability.state ?? .unverified
+        // 问题7：实际材料推翻静态判定。正文/缓存里真有段评
+        // 标记时一律按支持，静态误判（规则源带标记、同步
+        // 下来的 html 字段缺失）不许把评论整组压掉。
+        if observedCommentMarkers { return .supported }
+        return localSource?.commentCapability.state ?? .unverified
     }
     var commentsUnsupportedReason: String? {
-        guard let capability = localSource?.commentCapability,
+        guard !observedCommentMarkers,
+              let capability = localSource?.commentCapability,
               capability.state == .unsupported else { return nil }
         return capability.reason
     }
@@ -128,9 +141,20 @@ final class LocalReaderDataProvider: ReaderDataProvider {
 
     func content(index: Int, convert: String?,
                  priority: CommentFetchPriority) async throws -> String {
+        try await content(index: index, convert: convert,
+                          priority: priority, laneOverride: nil)
+    }
+
+    /// laneOverride：段评组 markers 未知时自拉正文走 markers
+    /// lane（与正文 content lane 并行、互不抢 WKWebView，
+    /// 孤岛分组口径），其余与正文拉取完全同路。
+    func content(index: Int, convert: String?,
+                 priority: CommentFetchPriority,
+                 laneOverride: OfflineRuntimeLane?) async throws -> String {
         // 孤岛分组：当前章正文走 content lane，邻章预加载走 preload lane，
         // 预加载的 content() 不抢当前章的 WKWebView、组内各自串行。
-        let lane: OfflineRuntimeLane = priority == .preload ? .preload : .content
+        let lane: OfflineRuntimeLane = laneOverride
+            ?? (priority == .preload ? .preload : .content)
         if cachedChapters.isEmpty {
             // 断网时 ReaderView 会从 ReaderCache 恢复目录，这里沿用同一份目录，
             // 不再重复请求书源。
@@ -181,6 +205,9 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         markersByChapter[index] = DpMarker.normalized(parsed.markers.map {
             DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
         })
+        if !(markersByChapter[index] ?? []).isEmpty {
+            observedCommentMarkers = true
+        }
         cardsByChapter[index] = await Task.detached(priority: .utility) {
             LocalDpParser.extractCards(raw)
         }.value
@@ -319,20 +346,58 @@ final class LocalReaderDataProvider: ReaderDataProvider {
 
     func paragraphComments(index: Int,
                            priority: CommentFetchPriority) async throws -> DpCommentsResult {
-        // 本地段评只读正文解析出的 markers/raw/DP 缓存，不碰 runtime，
-        // 优先级不分 lane（保持原链路）。
-        _ = priority
-        // 1) 本章正文刚解析出的标记最可信（含空标记=不支持），新鲜空 DP
-        //    缓存不得挡住后来正文解析出的标记。
+        // 问题7 三态：确证真空（本次正文/raw 解析为空）才回
+        // 空成功；未知（正文还没解析、raw 缺失、只有纯文本
+        // 章节缓存或空 DP 缓存）绝不回空成功冒充真空——旧
+        // 写法在冷章正文到达前被并行预取调用，空结果被结算
+        // 成真空并权威落盘，整章气泡/热评/本章说全无且不
+        // 恢复。未知时走 markers lane 自拉正文解析（孤岛
+        // 分组：段评组与正文组并行、各占 lane），拉不到抛错
+        // 留空明示、统一重试，不 settled。
         if let markers = markersByChapter[index] {
             return DpCommentsResult(
                 markers: markers, cards: cardsByChapter[index] ?? [])
         }
-        // 2) raw 原始正文重新解析（后台），结果覆盖旧 DP 缓存。
+        if let task = markersFetchTasks[index] {
+            return try await task.value
+        }
+        let token = UUID()
+        let task = Task {
+            try await self.resolveParagraphComments(
+                index: index, priority: priority)
+        }
+        markersFetchTasks[index] = task
+        markersFetchTokens[index] = token
+        defer {
+            if markersFetchTokens[index] == token {
+                markersFetchTasks[index] = nil
+                markersFetchTokens[index] = nil
+            }
+        }
+        return try await task.value
+    }
+
+    private func resolveParagraphComments(
+        index: Int, priority: CommentFetchPriority
+    ) async throws -> DpCommentsResult {
+        if let markers = markersByChapter[index] {
+            return DpCommentsResult(
+                markers: markers, cards: cardsByChapter[index] ?? [])
+        }
         let identity = commentCacheIdentity
-        let raw = await ReaderCache.loadRawChapterAsync(
-            bookUrl: book.bookUrl, index: index, identity: identity
-        ) ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: index)?.text
+        // 1) raw 原始正文重新解析（后台），结果覆盖旧 DP 缓存。
+        //    章节文本缓存是清洗后的纯文本、标记已被抽走，拿它
+        //    解析必然为空，不能作真空证据；只有仍带 dp 标记
+        //    的原始形态才认。
+        var raw = await ReaderCache.loadRawChapterAsync(
+            bookUrl: book.bookUrl, index: index, identity: identity)
+        if raw == nil,
+           let cachedText = ReaderCache.loadChapter(
+               bookUrl: book.bookUrl, index: index)?.text,
+           cachedText.contains("src=\"dp:")
+               || cachedText.contains("src='dp:") {
+            raw = cachedText
+        }
         if let raw {
             let parsed = await Task.detached(priority: .utility) {
                 LocalDpParser.parse(raw)
@@ -341,23 +406,39 @@ final class LocalReaderDataProvider: ReaderDataProvider {
                 DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
             })
             markersByChapter[index] = markers
+            if !markers.isEmpty { observedCommentMarkers = true }
             let cards = await Task.detached(priority: .utility) {
                 LocalDpParser.extractCards(raw)
             }.value
             cardsByChapter[index] = cards
             return DpCommentsResult(markers: markers, cards: cards)
         }
-        // 3) 最后才用 DP 缓存，并带原始写入时间，调用方不得自续期；
-        //    卡片随 DP 缓存一并恢复（本地解析落盘的同一份）。
+        // 2) DP 缓存非空作种子，并带原始写入时间，调用方不得
+        //    自续期；空 DP 缓存不是真空证据（可能是旧版正文
+        //    到达前假空落盘的毒包），不认、继续往下确证。
         if let cached = await ReaderCache.loadDPAsync(
             bookUrl: book.bookUrl, index: index, identity: identity
-        ) {
+        ), !cached.markers.isEmpty || !cached.cards.isEmpty {
             markersByChapter[index] = cached.markers
             cardsByChapter[index] = cached.cards
+            if !cached.markers.isEmpty { observedCommentMarkers = true }
             return DpCommentsResult(markers: cached.markers, cards: cached.cards,
                                     cacheSavedAt: cached.savedAt)
         }
-        return DpCommentsResult(markers: [], cards: [])
+        // 3) 未知：自拉正文解析确证。markers lane 与正文
+        //    content lane 并行，冷章段评组不再等正文组结算
+        //    也不再抢正文的 WKWebView；预加载走 preload lane。
+        Diagnostics.shared.record(
+            "LOAD",
+            "第\(index + 1)章段评标记未知（无 raw/非空缓存），自拉正文解析确证")
+        _ = try await content(
+            index: index, convert: nil, priority: priority,
+            laneOverride: priority == .preload ? .preload : .markers)
+        guard let markers = markersByChapter[index] else {
+            throw LocalReaderProviderError.markersUnknown
+        }
+        return DpCommentsResult(
+            markers: markers, cards: cardsByChapter[index] ?? [])
     }
 
     // MARK: - 本章说 / 作者说（本地直连，两模式共用）
@@ -486,13 +567,17 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         return components.url
     }
 
+    /// nil = markers 未知（正文还没确证/拉取失败），与确证
+    /// 真空的空数组严格区分：未知不许当真空结算本章说/
+    /// 作者说（问题7 冷章并行组先于正文结算的毒链）。
     private func chapterMarkers(index: Int,
-                                priority: CommentFetchPriority) async -> [DpMarker] {
+                                priority: CommentFetchPriority) async -> [DpMarker]? {
         if let markers = markersByChapter[index], !markers.isEmpty {
             return markers
         }
         let result = try? await paragraphComments(index: index, priority: priority)
-        return result?.markers ?? markersByChapter[index] ?? []
+        if let result { return result.markers }
+        return markersByChapter[index]
     }
 
     private func chapterCommentsOutcome(
@@ -500,10 +585,14 @@ final class LocalReaderDataProvider: ReaderDataProvider {
     ) async -> (page: ChapterCommentsPage?, error: String?) {
         let pageSize = 20
         let safePage = max(1, page)
-        let markers = await chapterMarkers(index: index, priority: priority)
-            .filter { !($0.url ?? "").isEmpty }
+        guard let knownMarkers = await chapterMarkers(
+            index: index, priority: priority) else {
+            // markers 未知：本章说失败留空明示，不冒充真空。
+            return (nil, "本章说加载失败，可重试")
+        }
+        let markers = knownMarkers.filter { !($0.url ?? "").isEmpty }
         guard !markers.isEmpty else {
-            // 本章没有段评标记：本章说真空，不算失败。
+            // 本章确证没有段评标记：本章说真空，不算失败。
             return (ChapterCommentsPage(
                 comments: [], total: 0, page: safePage, hasMore: false), nil)
         }
@@ -589,8 +678,18 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         let safePage = max(1, page)
         let markers = await chapterMarkers(index: index, priority: priority)
         let cardNote = authorNoteCard(index: index)
+        guard let markers else {
+            // markers 未知：作者说失败留空明示，不冒充真空
+            // 结算（有图片卡先回图片卡，不带失败）。
+            if let cardNote {
+                return (ChapterCommentsPage(
+                    comments: [], total: 0, page: safePage, hasMore: false),
+                    cardNote, nil)
+            }
+            return (nil, nil, "作者说加载失败，可重试")
+        }
         guard let base = markers.first(where: { !($0.url ?? "").isEmpty })?.url else {
-            // 没有段评标记定位不到作者说段；有图片卡就只回图片卡。
+            // 确证没有段评标记定位不到作者说段；有图片卡就只回图片卡。
             if let cardNote {
                 return (ChapterCommentsPage(
                     comments: [], total: 0, page: safePage, hasMore: false),
@@ -975,11 +1074,12 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             url = markersByChapter[index]?.first { $0.paragraph == paragraph }?.url ?? ""
         }
         if url.isEmpty {
+            // 问题7：只认 raw 原始正文；纯文本章节缓存标记已被
+            // 清洗，解析出的空不许写回 markersByChapter 毒化
+            // 后续段评组。raw 缺失走 paragraphComments 确证。
             let identity = commentCacheIdentity
-            let raw = await ReaderCache.loadRawChapterAsync(
-                bookUrl: book.bookUrl, index: index, identity: identity
-            ) ?? ReaderCache.loadChapter(bookUrl: book.bookUrl, index: index)?.text
-            if let raw {
+            if let raw = await ReaderCache.loadRawChapterAsync(
+                bookUrl: book.bookUrl, index: index, identity: identity) {
                 let parsed = await Task.detached(priority: .utility) {
                     LocalDpParser.parse(raw)
                 }.value
@@ -987,7 +1087,11 @@ final class LocalReaderDataProvider: ReaderDataProvider {
                     DpMarker(paragraph: $0.paragraph, count: $0.count, url: $0.url)
                 })
                 markersByChapter[index] = markers
+                if !markers.isEmpty { observedCommentMarkers = true }
                 url = markers.first { $0.paragraph == paragraph }?.url ?? ""
+            } else if let result = try? await paragraphComments(
+                index: index, priority: priority) {
+                url = result.markers.first { $0.paragraph == paragraph }?.url ?? ""
             }
         }
         if url.isEmpty,
@@ -1237,7 +1341,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         var url = markersByChapter[index]?
             .first { $0.paragraph == paragraph }?.url ?? ""
         if url.isEmpty {
-            let markers = await chapterMarkers(index: index, priority: .current)
+            let markers = await chapterMarkers(index: index, priority: .current) ?? []
             url = markers.first { $0.paragraph == paragraph }?.url ?? ""
             if url.isEmpty, paragraph < 0,
                let base = markers.first(where: { !($0.url ?? "").isEmpty })?.url,
@@ -1566,6 +1670,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         markersByChapter = [:]
         cardsByChapter = [:]
         textByChapter = [:]
+        observedCommentMarkers = false
         switchResults = [:]
         notesCache = nil
         book = Self.makeBook(for: target)
@@ -1620,6 +1725,7 @@ enum LocalReaderProviderError: LocalizedError {
     case missingSource
     case missingBookSource
     case noSourceLines
+    case markersUnknown
 
     var errorDescription: String? {
         switch self {
@@ -1628,6 +1734,7 @@ enum LocalReaderProviderError: LocalizedError {
         case .missingSource: return "换源结果已失效，请重新搜索"
         case .missingBookSource: return "找不到当前书源，无法切换线路"
         case .noSourceLines: return "本地书源没有线路切换"
+        case .markersUnknown: return "段评标记还没取到，可重试"
         }
     }
 }
