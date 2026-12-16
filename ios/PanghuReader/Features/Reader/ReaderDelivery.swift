@@ -78,6 +78,10 @@ struct ReaderDeliveryState {
     enum Phase: Equatable {
         case idle
         case waiting(chapter: Int, title: String, status: String)
+        /// 总预算超时/正文失败的终态占位（问题3/4）：不再
+        /// 无限转圈，占位卡给重试/返回书架/上一章出口，
+        /// 新请求 beginWaiting 直接覆盖本相位。
+        case failed(chapter: Int, title: String, message: String)
         case delivered(chapter: Int, whole: Bool)
     }
 
@@ -110,6 +114,13 @@ struct ReaderDeliveryState {
         return nil
     }
 
+    var failed: (chapter: Int, title: String, message: String)? {
+        if case .failed(let chapter, let title, let message) = phase {
+            return (chapter, title, message)
+        }
+        return nil
+    }
+
     mutating func beginWaiting(chapter: Int, title: String, status: String) {
         phase = .waiting(chapter: chapter, title: title, status: status)
         // 新一轮等待：旧章的「先看正文」请求/正文就绪标记
@@ -123,9 +134,18 @@ struct ReaderDeliveryState {
         phase = .waiting(chapter: chapter, title: current.title, status: status)
     }
 
-    /// 只清对应章的等待相位：已被新请求抢占时不误清新章占位。
+    /// 只清对应章的等待/失败相位：已被新请求抢占时不误清新章占位。
     mutating func finishWaiting(chapter: Int) {
-        if waiting?.chapter == chapter { phase = .idle }
+        if waiting?.chapter == chapter || failed?.chapter == chapter {
+            phase = .idle
+        }
+    }
+
+    /// 等待转失败终态：清先看正文标记，占位卡出重试出口。
+    mutating func failWaiting(chapter: Int, title: String, message: String) {
+        phase = .failed(chapter: chapter, title: title, message: message)
+        if textReadyChapter == chapter { textReadyChapter = -1 }
+        if earlyTextChapter == chapter { earlyTextChapter = -1 }
     }
 }
 
@@ -146,6 +166,8 @@ struct ReaderDeliveryPlaceholderView: View {
     var loadingStyle: String = "pulse"
     var canShowTextEarly = false
     var onBack: (() -> Void)? = nil
+    var onPrevChapter: (() -> Void)? = nil
+    var onRetry: (() -> Void)? = nil
     var onShowTextEarly: (() -> Void)? = nil
 
     var body: some View {
@@ -165,15 +187,31 @@ struct ReaderDeliveryPlaceholderView: View {
                     .foregroundStyle(secondaryColor)
                     .multilineTextAlignment(.center)
             }
-            if onBack != nil || (canShowTextEarly && onShowTextEarly != nil) {
-                HStack(spacing: 12) {
-                    if let onBack {
-                        Button("返回书架", action: onBack)
-                            .buttonStyle(.bordered)
+            // 加载页常驻出口（问题4）：返回书架/上一章恒显，
+            // 正文到手另显先看正文，失败终态另显重试本章；
+            // 任一时刻可离开，不只能干等。
+            if onBack != nil || onPrevChapter != nil || onRetry != nil
+                || (canShowTextEarly && onShowTextEarly != nil) {
+                VStack(spacing: 10) {
+                    HStack(spacing: 12) {
+                        if let onBack {
+                            Button("返回书架", action: onBack)
+                                .buttonStyle(.bordered)
+                        }
+                        if let onPrevChapter {
+                            Button("上一章", action: onPrevChapter)
+                                .buttonStyle(.bordered)
+                        }
                     }
-                    if canShowTextEarly, let onShowTextEarly {
-                        Button("先看正文", action: onShowTextEarly)
-                            .buttonStyle(.borderedProminent)
+                    HStack(spacing: 12) {
+                        if canShowTextEarly, let onShowTextEarly {
+                            Button("先看正文", action: onShowTextEarly)
+                                .buttonStyle(.borderedProminent)
+                        }
+                        if let onRetry {
+                            Button("重试本章", action: onRetry)
+                                .buttonStyle(.borderedProminent)
+                        }
                     }
                 }
                 .font(.callout)
@@ -439,6 +477,7 @@ extension ReaderView {
         generation: Int,
         deadline: Date? = nil,
         skipChapter: Int? = nil,
+        cancelOnTimeout: Bool = false,
         operation: @escaping () async -> T
     ) async -> DeliveryAwaitOutcome<T> {
         let box = ReaderAwaitBox<T>()
@@ -456,6 +495,11 @@ extension ReaderView {
                 return .skipped
             }
             if let deadline, Date() >= deadline {
+                // 正文等待超时真取消在途请求（问题3）：底层
+                // 15 秒×3 次幂等重试不再叠加成分钟级等待，
+                // 取消链随等待者引用计数真停共享请求。
+                // 评论等待不传此标记，超时只停等待、后台补齐。
+                if cancelOnTimeout { task.cancel() }
                 return .timedOut
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
@@ -464,6 +508,44 @@ extension ReaderView {
             return .superseded
         }
         return .value(value)
+    }
+
+    /// 无缝邻章装配的预算等待（问题3）：deadline 到点只
+    /// 触发一次 onTimeout（正文先上/失败留空），operation
+    /// 继续后台跑完补齐材料，不整轮重拉；cancelOnTimeout
+    /// 时到点真取消并返回 nil（正文未到手转失败占位）。
+    /// 外层任务取消（退出/换书/窗口淘汰）真取消 operation
+    /// 并返回 nil，不留孤儿请求。
+    func awaitWithBudget<T>(
+        deadline: Date,
+        cancelOnTimeout: Bool = false,
+        onTimeout: (() -> Void)? = nil,
+        operation: @escaping () async -> T
+    ) async -> T? {
+        let box = ReaderAwaitBox<T>()
+        let task = Task {
+            box.value = await operation()
+            box.done = true
+        }
+        var notified = false
+        while !box.done {
+            if Task.isCancelled {
+                task.cancel()
+                return nil
+            }
+            if Date() >= deadline {
+                if cancelOnTimeout {
+                    task.cancel()
+                    return nil
+                }
+                if !notified {
+                    notified = true
+                    onTimeout?()
+                }
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return box.value
     }
 
     /// 占位卡「先看正文」：正文已到手才生效，等待循环
@@ -484,6 +566,9 @@ extension ReaderView {
         pendingChapter = nil
         if let waiting = deliveryState.waiting {
             deliveryState.finishWaiting(chapter: waiting.chapter)
+        }
+        if let failed = deliveryState.failed {
+            deliveryState.finishWaiting(chapter: failed.chapter)
         }
         deliveryState.textReadyChapter = -1
         deliveryState.earlyTextChapter = -1
@@ -720,10 +805,14 @@ extension ReaderView {
         }
         if waitedGroups, !deliveredEarly,
            let task = dpFetchTask, dpFetchChapter == next,
-           let result = (try? await task.value) ?? nil {
-            // 已等结算，这里只是认领段评组结果进种子。提前
-            // 交付时任务可能还在跑，不在这里无上限等它，
-            // 结果由预取完成合并链后台补进。
+           case .value(let wrapped) = await awaitDelivery(
+               generation: generation, deadline: waitDeadline,
+               skipChapter: next,
+               operation: { (try? await task.value) ?? nil }),
+           let result = wrapped {
+            // 已等结算，这里只是认领段评组结果进种子；认领
+            // 同样认 waitDeadline 上限（问题3），提前交付/
+            // 超时不无上限等它，结果由预取完成链后台补进。
             noteMarkersResult(chapter: next, markers: result.markers)
             seed.merge(ChapterCommentBundle(
                 chapter: next,
@@ -1182,19 +1271,40 @@ extension ReaderView {
                 return
             }
         }
-        // 冷章正文等请求自身结算（没正文无从先上，底层
-        // 超时/失败才收尾）；等待可被新换章/返回书架抢占
-        // 且真取消正文请求。预算只管评论等待：正文慢于
-        // 预算时到手即交付、不再等评论。正文失败用缓存
-        // 兜底，没有就报错+重试，占位随之清。
+        // 冷章正文认整章总预算（问题3）：从发起起算 8 秒
+        // 硬上限，正文与评论并行跑；到点正文未到手真取消
+        // 在途请求（底层 15 秒×3 次重试不再叠加），先查
+        // 缓存兜底，没有就转失败占位给重试/返回/上一章，
+        // 不再无限加载。评论等待预算 5 秒含在总预算内：
+        // 正文在 5–8 秒到手时评论已超时留空、正文即上。
         let contentOutcome = await awaitDelivery(
             generation: generation,
+            deadline: requestedAt.addingTimeInterval(
+                ReaderSettingsDefaults.chapterLoadBudgetSeconds),
+            cancelOnTimeout: true,
             operation: {
                 await fetchContentSettled(
                     index: next,
                     convert: convertMode.isEmpty ? nil : convertMode,
                     provider: provider)
             })
+        if case .timedOut = contentOutcome {
+            guard generation == loadGeneration else { return }
+            if await presentCacheFallback(
+                next: next, generation: generation, expectedTitle: expectedTitle,
+                targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
+                startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
+                provider: provider, noticeMessage: "本章加载超时，已显示本地缓存的本章"
+            ) { return }
+            let message = "本章加载超时（\(Int(ReaderSettingsDefaults.chapterLoadBudgetSeconds)) 秒），网络或书源无响应，可重试或返回"
+            deliveryState.failWaiting(
+                chapter: next, title: expectedTitle, message: message)
+            loading = false
+            notice = message
+            Diagnostics.shared.record("LOAD",
+                "第\(next + 1)章正文总预算超时转失败占位")
+            return
+        }
         guard case .value(let contentResult) = contentOutcome else {
             return
         }
@@ -1207,8 +1317,11 @@ extension ReaderView {
             }
             if ReaderKeyPrompt.isPrompt(text) {
                 loading = false
-                deliveryState.finishWaiting(chapter: next)
                 self.error = "这个书源需要密钥，请到书源管理填写后再阅读"
+                deliveryState.failWaiting(
+                    chapter: next,
+                    title: chapters.indices.contains(next) ? chapters[next].title : "",
+                    message: self.error ?? "")
                 notice = self.error
                 return
             }
@@ -1239,7 +1352,11 @@ extension ReaderView {
             } else {
                 notice = "本章加载失败：\(error.localizedDescription)"
             }
-            deliveryState.finishWaiting(chapter: next)
+            // 失败转终态占位（问题3/4）：重试/返回书架/
+            // 上一章常驻，不只闪一条 notice 就困在旧章。
+            deliveryState.failWaiting(
+                chapter: next, title: expectedTitle,
+                message: "本章加载失败：\(error.localizedDescription)")
             loading = false
         }
     }

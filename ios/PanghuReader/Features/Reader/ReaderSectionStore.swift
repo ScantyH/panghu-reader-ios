@@ -314,6 +314,13 @@ struct ReaderSectionView: View {
     /// 气泡独立开关：关气泡开本章说时 markers 仍保留供章末组，
     /// 只隐藏气泡按钮，不连带清掉本章说。默认开兼容旧调用。
     var showBubbles: Bool = true
+    /// 加载/失败占位常驻出口（问题4）：返回书架恒显；
+    /// 上一章/先看正文由调用方按章号与正文就绪态传 nil
+    /// 隐藏。先看正文只在正文已到手、评论未齐时出现，
+    /// 点按发布正文先上、评论后台补齐。
+    var onBack: (() -> Void)? = nil
+    var onPrevChapter: (() -> Void)? = nil
+    var onShowTextEarly: (() -> Void)? = nil
 
     private var markerMap: [Int: DpMarker] {
         Dictionary(DpMarker.normalized(section.markers).map { ($0.paragraph, $0) },
@@ -342,6 +349,46 @@ struct ReaderSectionView: View {
         style.css.content.resolve(part: nil,
                                   context: bubbleCSSContext(count: count, index: index),
                                   baseFontSize: style.fontSize)
+    }
+
+    /// 占位出口按钮行：重试（失败态）/先看正文（正文就绪）
+    /// 为主按钮，返回书架/上一章恒显为次按钮。
+    @ViewBuilder
+    private func placeholderButtons(showRetry: Bool) -> some View {
+        HStack(spacing: 12) {
+            if showRetry {
+                Button("重试本章") { onRetrySection(section.chapterIndex) }
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(style.palette.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(style.palette.accent.opacity(0.14), in: Capsule())
+            }
+            if let onShowTextEarly {
+                Button("先看正文", action: onShowTextEarly)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(style.palette.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(style.palette.accent.opacity(0.14), in: Capsule())
+            }
+            if let onBack {
+                Button("返回书架", action: onBack)
+                    .font(.callout)
+                    .foregroundStyle(style.palette.secondaryText)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(style.palette.secondaryText.opacity(0.12), in: Capsule())
+            }
+            if let onPrevChapter {
+                Button("上一章", action: onPrevChapter)
+                    .font(.callout)
+                    .foregroundStyle(style.palette.secondaryText)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(style.palette.secondaryText.opacity(0.12), in: Capsule())
+            }
+        }
     }
 
     var body: some View {
@@ -375,25 +422,30 @@ struct ReaderSectionView: View {
             }
             switch section.state {
             case .loading:
-                HStack(spacing: 10) {
-                    ProgressView().tint(style.palette.accent)
-                    Text("正在加载本章…")
-                        .font(.callout)
+                // 加载占位常驻出口（问题3/4）：整章总预算
+                // 8 秒到点正文先上/失败留空，等待期也可
+                // 返回书架/上一章，正文到手可先看正文，
+                // 不再只有一行「正在加载本章…」干等。
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(style.palette.accent)
+                        Text("正在加载本章…")
+                            .font(.callout)
+                            .foregroundStyle(style.palette.secondaryText)
+                    }
+                    Text("超过 \(Int(ReaderSettingsDefaults.chapterLoadBudgetSeconds)) 秒将先显示正文，评论后台补齐")
+                        .font(.footnote)
                         .foregroundStyle(style.palette.secondaryText)
+                    placeholderButtons(showRetry: false)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 28)
             case .failed(let message):
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
                     Text(message)
                         .font(.callout)
                         .foregroundStyle(style.palette.secondaryText)
-                    Button("重试本章") { onRetrySection(section.chapterIndex) }
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(style.palette.accent)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(style.palette.accent.opacity(0.14), in: Capsule())
+                    placeholderButtons(showRetry: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 24)

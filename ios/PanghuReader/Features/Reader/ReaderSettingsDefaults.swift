@@ -28,6 +28,13 @@ enum ReaderSettingsDefaults {
     /// 不跳页），不再无上限等齐、不再整组重拉三轮。
     /// 正文缓存命中不占预算：首帧上屏，评论后台补齐。
     static let deliveryWaitBudgetSeconds = 5.0
+    /// 整章加载总预算（秒，问题3/4）：从发起加载起算的
+    /// 硬上限，覆盖正文等待与无缝邻章装配两条路。预算内
+    /// 整章并行交付；到点正文已到手则正文先上、未齐评论
+    /// 组留空后台补齐，正文未到手则真取消在途请求并转
+    /// 失败占位（重试/返回书架/上一章），不再无限加载。
+    /// 评论组等待预算（上，5 秒）含在本总预算之内。
+    static let chapterLoadBudgetSeconds = 8.0
 
     // 四组互动开关（默认全开；关=不拉/不显示/不等待）
     static let interactionMarkers = true
