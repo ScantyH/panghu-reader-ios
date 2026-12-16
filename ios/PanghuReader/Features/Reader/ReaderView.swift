@@ -1872,8 +1872,10 @@ struct ReaderView: View {
         discussions: [ParagraphDiscussion], markers: [DpMarker],
         width: CGFloat, chapter: Int, state: Top3DiscussionState
     ) -> (key: String, job: ReaderCardBitmapRenderer.Job)? {
-        // markers 整组失败也出章末失败卡，不静默留空。
-        guard width > 0, !markers.isEmpty || state.fetchFailed || state.unsupported else { return nil }
+        // markers 整组失败也出章末失败卡，不静默留空。书源不支持
+        // 段评/本章说时主人定案直接不显示本章说卡（问题5），不造占位卡。
+        guard width > 0, !state.unsupported,
+              !markers.isEmpty || state.fetchFailed else { return nil }
         let items = top3Items(discussions: discussions)
         let total = DpMarker.normalized(markers).reduce(0) { $0 + $1.count }
         let rows: [(comment: DpComment, avatarImage: UIImage?)] = items.map {
@@ -1908,7 +1910,8 @@ struct ReaderView: View {
     /// discussionState，不得用本章 state 猜目标章。空态进 artKey，
     /// 状态变了位图必重渲，不会复用旧的空态图。
     func top3CommentsImage(discussions: [ParagraphDiscussion], markers: [DpMarker], width: CGFloat, chapter: Int, state: Top3DiscussionState) -> UIImage? {
-        guard width > 0, !markers.isEmpty || state.fetchFailed || state.unsupported else { return nil }
+        guard width > 0, !state.unsupported,
+              !markers.isEmpty || state.fetchFailed else { return nil }
         return cachedArtImage(key: top3ArtKey(
             discussions: discussions, markers: markers, width: width,
             chapter: chapter, state: state))
@@ -2050,7 +2053,10 @@ struct ReaderView: View {
         //（恒越界，不与真实段落冲突）；点按走 panghu-top3://。
         let chapterDiscussions = top3Discussions ?? discussions
         let sortedInputMarkers = DpMarker.normalized(top3Markers ?? markers).sorted { $0.paragraph < $1.paragraph }
-        let showTop3Card = !sortedInputMarkers.isEmpty || top3State.fetchFailed || top3State.unsupported
+        // 问题5：不支持直接无卡——不拼 CARD 标记进分页流，末页即正文末页，
+        // .last/wantsLastPage 落 pages.count-1 口径不变、落点不漂。
+        let showTop3Card = !top3State.unsupported
+            && (!sortedInputMarkers.isEmpty || top3State.fetchFailed)
         let top3Image = !showTop3Card ? nil
             : top3CommentsImage(
                 discussions: chapterDiscussions, markers: sortedInputMarkers,
@@ -2116,7 +2122,8 @@ struct ReaderView: View {
             }
         }
         let chapterMarkers = DpMarker.normalized(top3Markers ?? markers)
-        if !chapterMarkers.isEmpty || top3State.fetchFailed || top3State.unsupported,
+        if !top3State.unsupported,
+           !chapterMarkers.isEmpty || top3State.fetchFailed,
            let item = top3CardJob(
             discussions: top3Discussions ?? discussions,
             markers: chapterMarkers, width: cardWidth,
@@ -2950,9 +2957,10 @@ struct ReaderView: View {
                         ) { retryAuthorNote(chapter: index) }
                         .padding(.top, 10)
                     }
-                    if interactionChapter, !(sortedMarkers.isEmpty ? layoutExtrasSnapshot.top3Markers : sortedMarkers).isEmpty
-                        || (interactionChapter && discussionsFetchFailedChapter == index
-                            && !markersSettledChapters.contains(index)) {
+                    if interactionChapter, provider?.commentCapabilityState != .unsupported,
+                       (!(sortedMarkers.isEmpty ? layoutExtrasSnapshot.top3Markers : sortedMarkers).isEmpty
+                        || (discussionsFetchFailedChapter == index
+                            && !markersSettledChapters.contains(index))) {
                         ChapterCommentsSection(
                             discussions: discussions,
                             markers: sortedMarkers.isEmpty ? layoutExtrasSnapshot.top3Markers : sortedMarkers,
@@ -2985,6 +2993,7 @@ struct ReaderView: View {
                         .scaleEffect(isCommentRevealed(paragraphs.count) ? 1 : 0.98)
                         .animation(.easeOut(duration: 0.25), value: isCommentRevealed(paragraphs.count))
                     } else if interactionChapter,
+                              provider?.commentCapabilityState != .unsupported,
                               discussionsFetchFailedChapter == index {
                         // markers 整组失败：章末显式失败卡+重试，
                         // 不静默留空（整章交付工单失败留空口径）。
@@ -3009,18 +3018,10 @@ struct ReaderView: View {
                         )
                         .id("chapter-end")
                         .padding(.top, 10)
-                    } else if interactionChapter,
-                              provider?.commentCapabilityState == .unsupported {
-                        // 优化6：书源不支持段评/本章说时章末明说
-                        // 原因，不无声消失冒充真没评论。
-                        UnsupportedCommentsCard(
-                            reason: provider?.commentsUnsupportedReason
-                                ?? "该书源没有评论数据",
-                            theme: theme, palette: palette, tint: glassTint
-                        )
-                        .id("chapter-end")
-                        .padding(.top, 10)
                     }
+                    // 问题5：书源不支持段评/本章说时滚动章末同样不显示
+                    // 本章说卡（原 UnsupportedCommentsCard 占位已删）；
+                    // 顶栏入口保留，点开仍是「该书源不支持」说明页。
                     Button {
                         lastDPTap = Date()
                         Task { await loadChapter(index + 1) }
@@ -3106,7 +3107,13 @@ struct ReaderView: View {
                 // 不存在，scrollTo 是空操作，用户仍停在末段。
                 if target >= paragraphs.count {
                     pendingRestoreTarget = nil
-                    proxy.scrollTo("chapter-end", anchor: .top)
+                    if provider?.commentCapabilityState == .unsupported {
+                        // 问题5：无本章说卡就没有 chapter-end 锚点，
+                        // 章末落点改落最后一段，不 scrollTo 不存在的 id。
+                        proxy.scrollTo(max(0, paragraphs.count - 1), anchor: .top)
+                    } else {
+                        proxy.scrollTo("chapter-end", anchor: .top)
+                    }
                     return
                 }
                 // PF-37：旋转恢复若已被 updateTopParagraph 提前应用过（偏好更新
@@ -6323,8 +6330,10 @@ struct ReaderView: View {
     /// 门控：落章末后的程序化复位滚动会刷 lastScrollAt，容忍 1 秒内的
     /// 这一次；之后用户再滚，lastScrollAt 就会晚于它，补滚不再触发。
     func scrollToChapterEndIfArrived() {
+        // 问题5：不支持无本章说卡/锚点，不补滚章末，停在末段。
         guard turnMode == "scroll", let arrivedAt = endArrivalAt,
-              !paragraphs.isEmpty else { return }
+              !paragraphs.isEmpty,
+              provider?.commentCapabilityState != .unsupported else { return }
         // 落点意图粘性：章末卡后到/重排后仍补滚到本章说；
         // 用户手动滚动（lastScrollAt 明显晚于到达）才放弃。
         if lastScrollAt > arrivedAt.addingTimeInterval(1) {

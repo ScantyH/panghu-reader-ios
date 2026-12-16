@@ -418,7 +418,9 @@ struct ReaderSectionView: View {
                         onQuote: onQuote
                     )
                 }
-                if showChapterComments, !section.sortedMarkers.isEmpty {
+                // 问题5：不支持不显示本章说卡（残留 markers 也不出卡）。
+                if showChapterComments, !section.sortedMarkers.isEmpty,
+                   provider?.commentCapabilityState != .unsupported {
                     ChapterCommentsSection(
                         discussions: section.discussions,
                         markers: section.sortedMarkers,

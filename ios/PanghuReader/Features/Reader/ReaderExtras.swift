@@ -263,7 +263,8 @@ struct Top3DiscussionState {
     /// 优化2：整组拉取失败（markers 未知、重试耗尽等）且无
     /// 具体失败段时同样是部分失败，不许停在加载中假状态。
     var fetchFailed: Bool = false
-    /// 书源明确不支持讨论：章末明说，不冒充真空/失败。
+    /// 书源明确不支持讨论：问题5 主人定案章末不显示本章说卡；
+    /// 状态保留供 isFinal/keyPart 定稿口径，不再渲染占位卡。
     var unsupported: Bool = false
     /// 标题行「部分段未加载」指示：未完成且有失败段/整组失败。
     var incomplete: Bool {
@@ -539,45 +540,6 @@ struct AuthorNoteFailureCard: View {
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .panghuGlass(cornerRadius: 16, tint: resolvedPalette.glassTint)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// 优化6 章末不支持说明卡：书源不支持段评/本章说时，章末
-/// 明确显示「该书源不支持」及原因，替代无声消失（用户分不清
-/// 是不支持、没加载还是真没评论）。与本章说卡同皮，不带
-/// 「查看全部」和重试——点进去也不会有数据，不冒充可恢复。
-@MainActor
-struct UnsupportedCommentsCard: View {
-    let reason: String
-    let theme: ReaderTheme
-    var palette: ReaderPalette? = nil
-    var tint: Color? = nil
-
-    private var resolvedPalette: ReaderPalette {
-        palette ?? ReaderPalette.make(
-            base: theme.tintBaseColor, text: theme.text, isDark: theme.isDark,
-            scrimOpacity: 0
-        )
-    }
-    private var resolvedTint: Color { tint ?? resolvedPalette.glassTint }
-
-    var body: some View {
-        PanghuGlassContainer {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("本章说")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(resolvedPalette.accent)
-                Text("该书源不支持段评/本章说：\(reason)")
-                    .font(.caption)
-                    .foregroundStyle(resolvedPalette.secondaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .panghuGlass(cornerRadius: 16, tint: resolvedTint)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
