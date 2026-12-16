@@ -297,7 +297,6 @@ struct ReaderView: View {
     @State var readSeconds = 0
     @State var pendingChapters = 0
     @State var boundaryLoadTarget: Int?
-    @State var wantsLastPage = false
     @State var offsetsBox = OffsetsBox()
     @State var lastScrollY: CGFloat = 0
     @State var scrollDownAccum: CGFloat = 0
@@ -344,8 +343,9 @@ struct ReaderView: View {
     @State var curlAnchorFromEnd = 0
     /// 锚点段内 UTF-16 偏移（长段跨页区分同段各页）。
     @State var curlAnchorCharOffset = 0
-    /// 章作用域落点意图：只被用户手动翻页/滚动清除，
-    /// 评论回填/重排永不覆盖（见 ReaderLandingIntent）。
+    /// 章作用域落点意图（唯一落点轨，问题4）：定型分页
+    /// 后落点一次性消费，用户手动翻页/滚动也清除；评论
+    /// 回填重排按页首锚点对齐，不再靠意图/双轨重演。
     @State var landingIntent: ReaderLandingIntent?
     /// 开章远程进度后台复核未结算：期间抑制自动保存，
     /// 防旧位置顶水位吞掉迟到的更新进度。
@@ -940,7 +940,12 @@ struct ReaderView: View {
                     onToggleConvert: { toggleConvert() },
                     onRefreshLinesManual: { Task { await refreshSourceLines(manual: true) } },
                     onSwitchLine: { line in Task { await switchLine(line) } },
-                    onOpenWeb: { openWebReader() }
+                    onOpenWeb: { openWebReader() },
+                    onBack: deliveryState.waiting == nil ? nil : {
+                        cancelDeliveryWaiting()
+                        if let readerOnClose { readerOnClose() }
+                        else { dismiss() }
+                    }
                 )
                     .frame(maxWidth: .infinity, alignment: .top)
                     .safeAreaPadding(.top, 6)
@@ -1052,9 +1057,9 @@ struct ReaderView: View {
                 }
             }
 
-            // 冷章绝对等齐等待占位：中间三点 + 目标章名 + 状态
-            // 文案，不空白假死；顶部不叠三点。占位不挡点按，
-            // 等待中仍可开菜单/切章（新请求抢占旧等待）。
+            // 等待占位（问题1）：中间三点 + 目标章名 + 状态 +
+            // 「返回书架/先看正文」出口，不空白假死、不困人；
+            // 卡外点按不挡菜单/切章（新请求抢占旧等待）。
             if let waiting = deliveryState.waiting {
                 ReaderDeliveryPlaceholderView(
                     title: waiting.title,
@@ -1064,11 +1069,40 @@ struct ReaderView: View {
                     secondaryColor: palette.secondaryText,
                     loadingSize: loadingSize,
                     loadingSpeed: loadingSpeed,
-                    loadingStyle: loadingStyle
+                    loadingStyle: loadingStyle,
+                    canShowTextEarly:
+                        deliveryState.textReadyChapter == waiting.chapter,
+                    onBack: {
+                        cancelDeliveryWaiting()
+                        if let readerOnClose { readerOnClose() }
+                        else { dismiss() }
+                    },
+                    onShowTextEarly: { requestEarlyText() }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .allowsHitTesting(false)
                 .zIndex(2)
+                // 等待期返回箭头常显：不随标题淡出、44pt 热区，
+                // 任意时刻可返回书架（取消等待真停重试）。
+                // 菜单打开时顶栏已有返回箭头，不重复叠。
+                if !showChrome {
+                    Button {
+                        cancelDeliveryWaiting()
+                        if let readerOnClose { readerOnClose() }
+                        else { dismiss() }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(palette.text.opacity(0.85))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: .topLeading)
+                    .safeAreaPadding(.top, 2)
+                    .padding(.leading, 4)
+                    .zIndex(4)
+                }
             }
             if let error, paragraphs.isEmpty {
                 ErrorState(message: error) { Task { await loadChapters() } }
@@ -1222,6 +1256,12 @@ struct ReaderView: View {
         .onDisappear {
             stream.stop()
             pollTask?.cancel()
+            // 退出真停本轮交付/重试：代次+1 使在途等待与
+            // 预取完成合并全部失效，不在书架后台复活重试。
+            loadGeneration += 1
+            pendingChapter = nil
+            discussionsTask?.cancel()
+            paragraphCommentsTask?.cancel()
             // 1.9.156：退出阅读器预加载不取消，后台继续跑完整窗
             // （正文+气泡+热评+本章说+卡片图+排版+面板首页）。
             if preloadTask != nil { PreloadBackgroundKeeper.shared.begin() }
@@ -1311,7 +1351,7 @@ struct ReaderView: View {
             onSelectChapter: { target in Task { await loadChapter(target) } },
             onApplyScreenSettings: { applyScreenSettingsFromPanel() },
             onApplyAppearance: { applyAppearanceIfChanged() },
-            onSearchSelect: { restoreTarget = $0 },
+            onSearchSelect: { jumpToParagraphAnchor($0) },
             onSelectSource: { candidate in Task { await switchTo(candidate) } },
             onRetryDiscuss: { fetchChapterComments(sortedMarkers, force: true) },
             onRetryAuthor: { retryAuthorNote(chapter: index) },
@@ -1319,9 +1359,9 @@ struct ReaderView: View {
         ))
         .onChange(of: tts.currentParagraphIndex) { _, target in
             // 跟读：读到哪段，阅读器就跟到哪段。scroll 模式走 onChange 里的
-            // scrollTo，卷页模式走 restoreTarget 的 task 定位页码，两边同一口。
+            // scrollTo，卷页模式走 landingIntent 锚点落页，两边同一口。
             guard tts.speaking, tts.followReading, let target else { return }
-            restoreTarget = target
+            jumpToParagraphAnchor(target)
         }
         .onChange(of: tts.chapterFinishedToken) { _ in
             // 连续朗读：本章读完，自动进下一章继续读。
@@ -2054,7 +2094,7 @@ struct ReaderView: View {
         let chapterDiscussions = top3Discussions ?? discussions
         let sortedInputMarkers = DpMarker.normalized(top3Markers ?? markers).sorted { $0.paragraph < $1.paragraph }
         // 问题5：不支持直接无卡——不拼 CARD 标记进分页流，末页即正文末页，
-        // .last/wantsLastPage 落 pages.count-1 口径不变、落点不漂。
+        // .last 意图落 pages.count-1 口径不变、落点不漂。
         let showTop3Card = !top3State.unsupported
             && (!sortedInputMarkers.isEmpty || top3State.fetchFailed)
         let top3Image = !showTop3Card ? nil
@@ -2348,15 +2388,9 @@ struct ReaderView: View {
                     boundaryRequest: $boundaryRequest,
                     cancelBoundaryRequest: $cancelBoundaryRequest,
                     onPageChanged: { page, _, isUserGesture in
-                        // 章末意图只认用户手势清零：程序定位/rebuild/
-                        // 重排落到中间页（评论未齐时页表先短）不许清，
-                        // 否则本章说页长出来后不再落最后一页。
-                        if isUserGesture, wantsLastPage,
-                           page < displayPages.count - 1 {
-                            wantsLastPage = false
-                        }
                         // 落点意图只认用户手势清零：手动翻页后
-                        // 锚点接管，回填重排不再拽回意图落点。
+                        // 页首锚点接管，回填重排按锚点对齐当前
+                        // 页、不拽回意图落点、不跳页（问题4）。
                         if isUserGesture {
                             landingIntent = nil
                             lastScrollAt = Date()
@@ -2456,9 +2490,9 @@ struct ReaderView: View {
                     flowNeighbors: flowNeighbors,
                     flowRevision: flowRevision,
                     onFlowPageChanged: { chapter, localPage, start, paragraph, pageCount, _ in
-                        // 落点是该章末页且方向向后（回上一章）才记章末意图：
-                        // 重排后 .task 凭 wantsLastPage 仍落本章说最后一页；
-                        // 向前落下章末页不记，避免粘住末页。
+                        // 落点是该章末页且方向向后（回上一章）才记章末意图
+                        // （landingIntent .last 一轨）；向前落下章末页
+                        // 不记，避免粘住末页。
                         promotePagedChapter(chapter: chapter, localPage: localPage,
                                             paragraph: paragraph, pageCount: pageCount,
                                             pageCharOffset: start,
@@ -2507,11 +2541,12 @@ struct ReaderView: View {
                         loadSectionIfNeeded(chapter: chapter)
                     }
                 )
-                .task(id: "\(index)-\(displayPages.count)-\(restoreTarget ?? -1)-\(curlReflowRevision)-\(dpLayoutFingerprint)-\(styleRevision)") {
-                    // 落点只认页面下标（1.9.180）：章末意图/恢复段/
-                    // 下标锚点三选一，syncCurlPage 幂等结算。
-                    // wantsLastPage 不进 task id——用户往回翻清掉
-                    // 章末意图时不重跑定位、不跳页。
+                .task(id: "\(index)-\(curlReflowRevision)-\(styleRevision)") {
+                    // 落点只认锚点一轨（问题4）：交付/排版定型/
+                    // 快照结算/尺寸外观变化 bump reflow 时按
+                    // landingIntent（一次性消费）或页首锚点
+                    // 结算；不再用页数/恢复段/排版指纹重演落点，
+                    // 评论回填只补槽位、重排按同一锚点对齐。
                     syncCurlPage(displayPages)
                 }
                 .simultaneousGesture(
@@ -2698,10 +2733,28 @@ struct ReaderView: View {
         settleDisplayedTitle()
     }
 
-    /// 分页落点结算（幂等）：先认本章落点意图（第一页/
-    /// 本章说最后一页/锚点页，不一次性消费——评论回填
-    /// 重排后同意图重演、落点不漂）；意图被用户手势清掉
-    /// 后按锚点（段+段内偏移，章末区按距末）落页。
+    /// 同章跳段（搜索/TTS 跟读/进度跟随）统一走锚点一轨：
+    /// 分页模式立 landingIntent 并 bump reflow 触发落点
+    /// 一次性消费；滚动模式仍走 restoreTarget scrollTo。
+    func jumpToParagraphAnchor(_ paragraph: Int) {
+        if turnMode == "scroll" {
+            restoreTarget = paragraph
+        } else {
+            landingIntent = ReaderLandingIntent(
+                chapter: index,
+                kind: .anchor(ChapterAnchor(
+                    chapter: index, paragraph: paragraph)))
+            curlReflowRevision += 1
+        }
+    }
+
+    /// 分页落点结算（锚点一轨，问题4）：整章包定型分页
+    /// 后才结算——先认本章落点意图（第一页/本章说最后
+    /// 一页/续读锚点页）落点并一次性消费，残留
+    /// restoreTarget 同清；之后评论回填重排只按页首锚点
+    /// （段+段内偏移，章末区按距末）静默对齐当前页，
+    /// 不跳页。交付前等待期只占位、旧页表不结算新章
+    /// 落点（意图章号与当前章不一致时不消费）。
     func syncCurlPage(_ pages: [CurlPage]) {
         guard !pages.isEmpty else { return }
         if let intent = landingIntent, intent.chapter == index {
@@ -2728,10 +2781,16 @@ struct ReaderView: View {
                         charOffset: anchor.charOffset, pages: pages))
                 }
             }
-            return
-        }
-        if wantsLastPage {
-            landCurlPage(pages, page: pages.count - 1)
+            // 评论还在后台补齐时锚点/末页意图暂不消费：
+            // 页表未定型就消费会把续读段内偏移降级成页首
+            // 段、回填插入卡片后差一页；补齐定型后落点
+            // 一次性消费。用户手动翻页（手势/点按）清意图，
+            // 不会被拽回。第一页恒定，立即消费。
+            if intent.kind == .first
+                || deliveryState.backfillChapter != index {
+                landingIntent = nil
+            }
+            restoreTarget = nil
             return
         }
         if let target = restoreTarget {
@@ -3621,9 +3680,9 @@ struct ReaderView: View {
         discussionsLoadedChapter = discussions.isEmpty ? -1 : chapter
         discussionsFetchingChapter = -1
         discussionsFetchFailedChapter = -1
-        // 换章快速重试档位清零；章末意图先清，分页晋升再按落点写。
+        // 换章快速重试档位清零；落点意图先清，晋升再按落点写。
         resetHotRetry()
-        wantsLastPage = false
+        landingIntent = nil
         discussionsMarkerFingerprint = ReaderCache.markerFingerprint(section.markers)
         revealedCommentParagraphs = interactionMarkers
             ? Set(section.markers.map(\.paragraph)) : []
@@ -3933,10 +3992,9 @@ struct ReaderView: View {
         noteCurlLanding(chapter: chapter, page: landed,
                         pageCount: pageCount, paragraph: paragraph,
                         charOffset: pageCharOffset)
-        // 落点意图：往回落末页记 .last（本章说页）、向前落
-        // 第一页记 .first、其余记锚点；回填重排不覆盖，
-        // 用户手动翻页才清（onPageChanged 手势分支）。
-        wantsLastPage = atChapterEnd
+        // 落点意图一轨：往回落末页记 .last（本章说页）、
+        // 向前落第一页记 .first、其余记锚点；定型分页后
+        // 一次性消费，用户手动翻页也清。
         if atChapterEnd {
             landingIntent = ReaderLandingIntent(chapter: chapter, kind: .last)
         } else if landed == 0 {
@@ -4755,7 +4813,7 @@ struct ReaderView: View {
             .filter { $0.value > viewport * 0.72 }
             .sorted { $0.value < $1.value }
         if let next = candidates.first?.key, next != topParagraph {
-            restoreTarget = next
+            jumpToParagraphAnchor(next)
         } else if index + 1 < chapters.count {
             Task { await loadChapter(index + 1) }
         }
@@ -4768,9 +4826,9 @@ struct ReaderView: View {
             .filter { $0.value < -viewport * 0.35 }
             .sorted { $0.value > $1.value }
         if let previous = candidates.first?.key {
-            restoreTarget = previous
+            jumpToParagraphAnchor(previous)
         } else if index > 0 {
-            // 1.9.133 13b：回翻落上一章最后一页（卷页由 wantsLastPage 接手）。
+            // 1.9.133 13b：回翻落上一章最后一页（卷页由 landingIntent .last 接手）。
             Task { await loadChapter(index - 1, startAtEnd: true) }
         }
     }
@@ -5498,7 +5556,9 @@ struct ReaderView: View {
                                     chapter: index,
                                     paragraph: anchor.paragraph,
                                     charOffset: anchor.charOffset)))
-                            restoreTarget = anchor.paragraph
+                            if turnMode == "scroll" {
+                                restoreTarget = anchor.paragraph
+                            }
                             curlReflowRevision += 1
                         }
                     }
@@ -5830,7 +5890,8 @@ struct ReaderView: View {
             && localFileBook == nil
         // 交付冻结（整包齐/失败留空结算）零回填：后台材料
         // 只更新缓存，重进章整包上屏；失败卡手动重试是
-        // 当章唯一更新入口。
+        // 当章唯一更新入口。提前交付章（缓存首帧/超时）
+        // 不冻结：下面回填差集后台补齐合并。
         if deliveryState.snapshotSettledChapter == index {
             discussionsFetchedChapter = index
         } else if wholeDeliveredChapter != index || !liveCompleteness.all {
@@ -6393,7 +6454,8 @@ struct ReaderView: View {
     }
 
     func fetchChapterComments(_ rawMarkers: [DpMarker], force: Bool = false) {
-        // 已交付冻结章后台回填不改 live 显示；点失败卡的
+        // 已交付冻结章后台回填不改 live 显示；提前交付章
+        // （backfillChapter）照常补齐合并。点失败卡的
         // force 重试是显式新一轮，下面会解冻。
         if !force, wholeDeliveredChapter == index
             || deliveryState.snapshotSettledChapter == index {
@@ -6928,7 +6990,7 @@ struct ReaderView: View {
         guard target != topParagraph else { return }
         lastAcceptedAtMs = progress.updatedAt
         showSyncBanner("已同步\(label)阅读位置")
-        restoreTarget = target
+        jumpToParagraphAnchor(target)
     }
 
     /// 服务端拒写了本次进度（本机时钟比服务端慢、或别处已有更新进度）：
@@ -6938,7 +7000,7 @@ struct ReaderView: View {
             let target = paragraphIndex(for: progress.position)
             guard target != topParagraph else { return }
             showSyncBanner("服务端已有更新的进度，已同步阅读位置")
-            restoreTarget = target
+            jumpToParagraphAnchor(target)
             return
         }
         showSyncBanner("服务端已有更新的进度，已同步到第 \(progress.index + 1) 章")

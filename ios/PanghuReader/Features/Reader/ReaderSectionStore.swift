@@ -38,10 +38,11 @@ struct ChapterAnchor: Hashable {
     }
 }
 
-/// 章作用域落点意图（整章交付工单）：下一章落第一页、往回翻
-/// 落本章说最后一页、续读落锚点页。意图只被用户手动翻页/
-/// 滚动清除；评论回填、快照重排、程序性落页永不覆盖落点，
-/// syncCurlPage 每次重排都按同意图重演、不一次性消费。
+/// 章作用域落点意图（唯一落点轨，问题4）：下一章落第一
+/// 页、往回翻落本章说最后一页、续读落锚点页。整章包
+/// 定型分页后 syncCurlPage 落点并一次性消费，用户手动
+/// 翻页/滚动也清除；评论回填重排按页首锚点对齐不跳页，
+/// 不再靠意图重演/wantsLastPage 双轨。
 struct ReaderLandingIntent: Equatable {
     enum Kind: Equatable {
         case first

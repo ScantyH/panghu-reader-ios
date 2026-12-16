@@ -332,6 +332,8 @@ struct ReaderTopBar: View {
     let onRefreshLinesManual: () -> Void
     let onSwitchLine: (SourceLine) -> Void
     let onOpenWeb: () -> Void
+    /// 等待期返回（取消等待真停重试后退出）；nil 走默认关闭。
+    var onBack: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     /// 1.9.142：关闭走封面缩小动画（BookOpeningView 注入），没注入回落 dismiss。
@@ -346,7 +348,11 @@ struct ReaderTopBar: View {
         HStack(spacing: 12) {
             // 六期 readerTop 区域：返回按钮在布局外（孤岛口径），
             // 标题/书签/三点进插槽；无自定义文档时 fallback 原生不变。
-            Button { if let readerOnClose { readerOnClose() } else { dismiss() } } label: {
+            Button {
+                if let onBack { onBack() }
+                else if let readerOnClose { readerOnClose() }
+                else { dismiss() }
+            } label: {
                 // header.back 在图标处直消费（外层 modifier 的
                 // font/color 被 Image 显式字体与 HStack 前景压掉）。
                 let backValues = ReaderCSSRegionValues.values(
@@ -356,7 +362,7 @@ struct ReaderTopBar: View {
                 Image(systemName: "chevron.left")
                     .font(backValues.font ?? .system(size: 20, weight: .semibold))
                     .foregroundStyle(backValues.foreground ?? palette.text)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
                     .opacity(backValues.isHidden ? 0 : 1)
             }

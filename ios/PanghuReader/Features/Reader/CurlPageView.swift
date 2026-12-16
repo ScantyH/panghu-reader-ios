@@ -2476,6 +2476,36 @@ struct CurlPagerView: UIViewControllerRepresentable {
             } else {
                 parent.onPageChanged(entry.localIndex, entry.page.start, isUserGesture)
             }
+            preheatAdjacentPages(around: composite)
+        }
+
+        /// 下一页/上一页预热（孤岛口径，问题4）：落点结算后
+        /// 空闲时预建相邻页控制器并预载视图，翻页时直接
+        /// 复用（pageControllers ±3 窗口内），不现建页；
+        /// 邻章首页/末页同在页流里一并预热，翻章不现加载。
+        /// 只预建不改落点/页码，页流已换则放弃。
+        private func preheatAdjacentPages(around composite: Int) {
+            let flowCount = flowList.count
+            let key = chapterKey
+            let identity = layoutIdentity
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.current == composite,
+                      self.flowList.count == flowCount,
+                      self.chapterKey == key,
+                      self.layoutIdentity == identity,
+                      !self.turning else { return }
+                for target in [composite + 1, composite - 1]
+                where self.flowList.indices.contains(target)
+                    && !self.flowList[target].isPlaceholder {
+                    let vc = self.pageController(for: target)
+                    vc.loadViewIfNeeded()
+                    if let bounds = self.controller?.view.bounds,
+                       bounds.width > 1, bounds.height > 1 {
+                        vc.view.frame = bounds
+                        vc.view.layoutIfNeeded()
+                    }
+                }
+            }
         }
 
         init(_ parent: CurlPagerView) {

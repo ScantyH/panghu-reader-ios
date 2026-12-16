@@ -261,21 +261,32 @@ extension ReaderView {
 
     /// 评论组结算后把 live 态一次写回排版快照：只认组结算
     /// （齐、真无段评、或快速重试耗尽彻底失败留空）+ 卡图
-    /// 结算（到齐或下载失败留空），不设时间上限先上后补，
-    /// 部分到达只合并 live/落盘、不写快照反复重排。整包
-    /// 交付章绝不二次重排；已结算章只在组真正齐了时再写
-    /// 最后一次。滚动模式不用（live 态已直接展示）。
+    /// 结算（到齐或下载失败留空），部分到达只合并 live/
+    /// 落盘、不写快照反复重排。整包/失败留空冻结章绝不
+    /// 二次重排；提前交付的 backfillChapter 在此结算时
+    /// 只写一次、按页首锚点对齐不跳页（问题1/3/4）。
+    /// 滚动模式不用（live 态已直接展示）。
     func scheduleLayoutExtrasSnapshotRefresh(chapter: Int) {
-        guard turnMode != "scroll", chapter == index else { return }
+        guard chapter == index else { return }
+        if turnMode == "scroll" {
+            // 滚动模式 live 态直接展示、不写快照；组齐后
+            // 清补齐标记，免 .last 意图永不消费反复拽回。
+            if deliveryState.backfillChapter == chapter,
+               deliveryCompleteness(chapter: chapter).all {
+                deliveryState.backfillChapter = -1
+            }
+            return
+        }
         let markers = currentHotMarkers
         let liveCompleteness = completeness(
             chapter: chapter, markers: markers,
             discussions: discussions,
             completeFlag: discussionsCompleteChapter == chapter)
-        // 交付冻结（整章交付工单）：已交付章（整包齐或
-        // 失败留空结算）后台回填只更新缓存/bundle，不写
-        // 快照、不重排、不改落点。显式动作（点失败卡重试/
-        // 四组开关变化/重登）会先清标记开启新一轮。
+        // 交付冻结：整包齐/失败留空结算章后台回填只更新
+        // 缓存/bundle，不写快照、不重排、不改落点。提前
+        // 交付章（backfillChapter）不在冻结之列，组结算
+        // 时在此合并写一次。显式动作（点失败卡重试/四组
+        // 开关变化/重登）会先清标记开启新一轮。
         if wholeDeliveredChapter == chapter
             || deliveryState.snapshotSettledChapter == chapter {
             return
@@ -299,6 +310,9 @@ extension ReaderView {
         }
         guard hotSettled, markersSettled, cardsSettled else { return }
         refreshLayoutExtrasSnapshotIfChanged(chapter: chapter)
+        if deliveryState.backfillChapter == chapter {
+            deliveryState.backfillChapter = -1
+        }
         if liveCompleteness.all {
             wholeDeliveredChapter = chapter
             deliveryState.snapshotSettledChapter = -1

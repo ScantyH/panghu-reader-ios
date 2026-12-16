@@ -21,7 +21,13 @@ enum ReaderSettingsDefaults {
     static let preloadThreshold = 0.75
     static let preloadThresholdCap = 0.75
     /// 整章交付固定口径，无等齐总开关。
-    /// 冷章绝对等齐：无交付时间上限，组结算（齐/真无/彻底失败）才交付。
+    /// 冷章等待总预算（秒）：正文与四组评论并行拉取，从
+    /// loadChapter 发起计时，整章照孤岛三五秒完毕；预算内
+    /// 组齐一次交付定型分页，超时/用户点「先看正文」正文
+    /// 先上、未齐组留空显式提示、后台补齐合并（锚点对齐
+    /// 不跳页），不再无上限等齐、不再整组重拉三轮。
+    /// 正文缓存命中不占预算：首帧上屏，评论后台补齐。
+    static let deliveryWaitBudgetSeconds = 5.0
 
     // 四组互动开关（默认全开；关=不拉/不显示/不等待）
     static let interactionMarkers = true
