@@ -66,6 +66,11 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         let defaults = UserDefaults.standard
         let index = defaults.object(forKey: "offline.progress.\(localBook.bookUrl)") as? Int ?? 0
         let position = defaults.object(forKey: "offline.reader.position.\(localBook.bookUrl)") as? Int ?? 0
+        // 问题1：补真实保存时间（毫秒）。旧版恒 0，恢复目标
+        // 竞选里任何本地快照恒胜书架 progressIndex，卡片显
+        // 第1章、继续阅读进快照章。
+        let updatedAt = defaults.integer(
+            forKey: "offline.progressUpdatedAt.\(localBook.bookUrl)")
         return Book(
             bookUrl: localBook.bookUrl,
             name: localBook.name,
@@ -79,6 +84,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
             totalChapterNum: 0,
             durChapterIndex: max(0, index),
             durChapterPos: max(0, position),
+            durChapterTime: max(0, updatedAt),
             durChapterTitle: "",
             latestChapterTitle: localBook.lastChapter
         )

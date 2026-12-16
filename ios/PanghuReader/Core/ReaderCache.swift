@@ -926,6 +926,10 @@ enum ReaderCache {
                                   anchorPage: Int? = nil, anchorPageCount: Int? = nil) {
         // 无锚点调用方（provider 双写等）同章不冲掉已有锚点。
         let existing = loadLocalProgress(bookUrl: bookUrl)
+        // 单调守卫（问题1）：旧时间戳不覆盖新记录。服务端
+        // 旧进度/拒写回包不能把本地快照拉回旧章，恢复目标
+        // 不被一份过期记录改写；同戳允许（锚点补写）。
+        if let existing, updatedAt < existing.updatedAt { return }
         let keep = (anchorParagraph == nil && existing?.index == index) ? existing : nil
         let progress = LocalProgress(
             index: index, position: position, chapterTitle: chapterTitle, updatedAt: updatedAt,

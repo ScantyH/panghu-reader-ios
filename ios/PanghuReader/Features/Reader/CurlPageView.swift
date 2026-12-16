@@ -2176,6 +2176,15 @@ struct CurlFlowChapter {
     var title: String = ""
     /// 材料指纹短码：邻章讨论更新但页数不变时也触发页流重组。
     var revision: String = ""
+    /// 备包时同一次拼装的排版快照（问题4 同页表）：晋升时原样
+    /// 过户给当前章 layoutExtrasSnapshot，邻章包与晋升后当前章
+    /// 共用同一快照/同一页表，晋升不按 live 快照重排。占位包
+    /// 与材料对不上的降级包为 nil，晋升走旧合并兜底。
+    var snapshot: LayoutExtrasSnapshot? = nil
+    /// 备包分页尺寸与样式代次：晋升过户前校验，旋转/换样式后
+    /// 旧尺寸包不冒充当前页表（走兜底重排 + 锚点对齐）。
+    var layoutSize: CGSize = .zero
+    var styleRevision: Int = -1
 }
 
 struct CurlPagerView: UIViewControllerRepresentable {

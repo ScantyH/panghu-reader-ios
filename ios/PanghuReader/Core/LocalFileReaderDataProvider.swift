@@ -79,7 +79,10 @@ final class LocalFileReaderDataProvider: ReaderDataProvider {
             index: index,
             position: max(0, position),
             chapterTitle: latest.chapters.indices.contains(index) ? latest.chapters[index].title : "",
-            updatedAt: Int(Date().timeIntervalSince1970),
+            // 问题1：毫秒口径 + 真实最近阅读时间。旧版写秒
+            // 且冒充当前时间，与基准毫秒时间戳比恒为旧、
+            // 纠偏永不触发，恢复目标与记录对不上无从核对。
+            updatedAt: Int((latest.lastReadAt ?? 0) * 1000),
             device: "app:ios-localfile",
             accepted: true
         )

@@ -1131,12 +1131,39 @@ struct BookshelfView: View {
         }
     }
 
+    /// 问题1 恢复目标同源：书架卡显示与继续阅读恢复目标
+    /// 必须同一份进度。旧版书架只显 getBookshelf 的
+    /// durChapterIndex，恢复目标却由本地快照/远端按时间戳
+    /// 竞选，卡片显第1章、点进去跳第5章。加载时按恢复
+    /// 竞选同口径（快照 updatedAt >= 书架时间）把本地
+    /// 快照合并进书架记录，卡片即恢复目标；远端更新时
+    /// 开章横幅跟随属跨设备同步，保留。
+    private func mergingLocalProgressSnapshots(
+        _ input: [Book]
+    ) -> [Book] {
+        input.map { book in
+            guard let snap = ReaderCache.loadLocalProgress(
+                      bookUrl: book.bookUrl),
+                  snap.updatedAt >= book.durChapterTime else {
+                return book
+            }
+            var merged = book
+            merged.durChapterIndex = max(0, snap.index)
+            merged.durChapterPos = snap.position
+            merged.durChapterTime = snap.updatedAt
+            if !snap.chapterTitle.isEmpty {
+                merged.durChapterTitle = snap.chapterTitle
+            }
+            return merged
+        }
+    }
+
     private func performLoad(generation: Int) async {
         guard !Task.isCancelled else { return }
         if session.localMode {
             if generation == loadGeneration { loading = books.isEmpty }
             let snapshot = ShelfBridge.snapshot()
-            books = snapshot.books
+            books = mergingLocalProgressSnapshots(snapshot.books)
             localLookup = snapshot.lookup
             sourceLookup = snapshot.sources
             resetEmptyUngroupedSelection(books)
@@ -1159,7 +1186,7 @@ struct BookshelfView: View {
             // 分组后回再补，分组失败用缓存分组或空分组兜底，不丢已回的书架。
             let fetchedBooks = try await withShelfTimeout { try await client.bookshelf() }
             guard !Task.isCancelled, generation == loadGeneration else { return }
-            books = fetchedBooks
+            books = mergingLocalProgressSnapshots(fetchedBooks)
             resetEmptyUngroupedSelection(books)
             recomputeVisibleBooks()
             do {

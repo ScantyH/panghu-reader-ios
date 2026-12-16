@@ -377,19 +377,35 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     private func pushProgress(_ progress: Progress) async {
+        // 问题1：推回后端保留快照原时间戳。旧写法走
+        // saveProgress 把 updatedAt 重刷为当前时间，一份旧
+        // 快照每次开章都被刷新成「最新」，长期压过书架
+        // 记录、恢复目标跳章且自我 perpetuating。
         await saveProgress(
             index: progress.index, position: progress.position,
-            chapterTitle: progress.chapterTitle)
+            chapterTitle: progress.chapterTitle,
+            preservingUpdatedAt: progress.updatedAt)
     }
 
     func saveProgress(index: Int, position: Int, chapterTitle: String) async {
+        await saveProgress(
+            index: index, position: position,
+            chapterTitle: chapterTitle, preservingUpdatedAt: nil)
+    }
+
+    private func saveProgress(index: Int, position: Int,
+                              chapterTitle: String,
+                              preservingUpdatedAt: Int?) async {
         // 本地先落快照（ReaderView 已双写，这里再保一份同口径），
         // 本地委托的离线进度键同步更新，两模式同一本书进度一致。
-        let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+        // preservingUpdatedAt 非空 = 推旧快照：本地快照/离线键
+        // 时间戳都不重刷，只把原记录原样推回后端。
+        let nowMs = preservingUpdatedAt
+            ?? Int(Date().timeIntervalSince1970 * 1000)
         ReaderCache.saveLocalProgress(
             bookUrl: book.bookUrl, index: index, position: position,
             chapterTitle: chapterTitle, updatedAt: nowMs)
-        if let local = await ensureLocal() {
+        if preservingUpdatedAt == nil, let local = await ensureLocal() {
             await local.saveProgress(
                 index: index, position: position, chapterTitle: chapterTitle)
         }
