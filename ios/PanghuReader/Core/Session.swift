@@ -300,17 +300,11 @@ final class Session: ObservableObject {
         await task.value
     }
 
-    // MARK: - 自动重登
+    // MARK: - 会话失效（禁止静默自动重登）
 
-    /// 自动重登单飞标记：并发 NEED_LOGIN 只跑一次 authenticate。
-    private var reloginInFlight = false
-    /// 上次自动重登尝试的旧 token 哈希与时间：同一旧 token 60 秒只试一次。
-    private var lastReloginAttempt: (tokenHash: String, at: Date)?
-
-    /// 处理 NEED_LOGIN 广播：能自动重登就直接换新 token，不先 signOut，
-    /// 界面不闪回登录页；条件不满足或重登失败才走现有 signOut() 回填。
-    /// 网络类失败退避重试（首次失败后隔 1/2/4 秒再试，共重试 3 次），
-    /// 凭据错误立即 signOut 不重试。每条分支都记 AUTH 日志
+    /// 处理 NEED_LOGIN 广播（主人定案）：不静默自动重登，
+    /// 直接 signOut 回登录页，记住的账号密码只预填，
+    /// 用户手动点登录。每条分支都记 AUTH 日志
     /// （只记原因，不记账号密码/token 原文），方便真机排查。
     /// - Parameter tokenHash: 广播时失效 token 的哈希（APIClient.tokenHash），
     ///   与当前 token 哈希不符说明是迟到的旧通知（已换过 token），直接忽略；
@@ -321,123 +315,19 @@ final class Session: ObservableObject {
             Diagnostics.shared.record("AUTH", "忽略迟到的 NEED_LOGIN（失效 token 已被换掉）")
             return
         }
-        // 单飞：已有重登在跑，后续并发通知直接丢弃，结果由那一次决定；
-        // 等待中的请求靠共享 token 变化拿到新 token，不靠这次通知。
-        if reloginInFlight {
-            Diagnostics.shared.record("AUTH", "NEED_LOGIN 到达时自动重登已在进行，忽略本次")
-            return
-        }
-
-        let trimmedInstance = instance.trimmingCharacters(in: .whitespacesAndNewlines)
         // 本地模式/未登录收到失效通知与后端会话无关，直接忽略不踢出。
         guard signedIn, !localMode else {
             Diagnostics.shared.record("AUTH", "未登录或本地模式收到 NEED_LOGIN，忽略")
             return
         }
-        guard rememberPassword, !trimmedInstance.isEmpty else {
-            Diagnostics.shared.record(
-                "AUTH",
-                "无法自动重登（记住密码=\(rememberPassword) 实例地址为空=\(trimmedInstance.isEmpty)），回登录页回填"
-            )
-            APIClient.noteReloginFailure()
-            signOut()
-            return
-        }
-        let saved = Keychain.readAll()
-        let savedUsername = saved["savedUsername"] ?? ""
-        let savedPassword = saved["password"] ?? ""
-        guard !savedUsername.isEmpty, !savedPassword.isEmpty else {
-            Diagnostics.shared.record(
-                "AUTH",
-                "无法自动重登（Keychain 缺\(savedUsername.isEmpty ? "保存的用户名" : "保存的密码")），回登录页回填"
-            )
-            APIClient.noteReloginFailure()
-            signOut()
-            return
-        }
-
-        // 同一旧 token 60 秒内只试一次：刚试过又报失效，说明重登没解决问题，
-        // 不再循环重试，回登录页让用户处理。
-        if let last = lastReloginAttempt,
-           last.tokenHash == currentHash,
-           Date().timeIntervalSince(last.at) < 60 {
-            Diagnostics.shared.record("AUTH", "同一失效 token 60 秒内已试过自动重登，回登录页回填")
-            APIClient.noteReloginFailure()
-            signOut()
-            return
-        }
-        lastReloginAttempt = (tokenHash: currentHash, at: Date())
-        reloginInFlight = true
-        Diagnostics.shared.record("AUTH", "开始自动重登（用记住的凭据换新 token）")
-
-        let instanceToUse = instance
-        Task {
-            defer { reloginInFlight = false }
-            // 首次 + 退避重试 3 次（间隔 1/2/4 秒）：后端重启中途
-            // 连不上/超时是常态，一次失败就踢回登录页正是要修的问题。
-            let retryDelays: [UInt64] = [1, 2, 4]
-            for attempt in 0...retryDelays.count {
-                if attempt > 0 {
-                    Diagnostics.shared.record("AUTH", "自动重登第 \(attempt) 次重试（退避 \(retryDelays[attempt - 1]) 秒后）")
-                    try? await Task.sleep(nanoseconds: retryDelays[attempt - 1] * 1_000_000_000)
-                    // 等待期间 token 已被换掉（用户手动登录等）：会话已恢复，不再重试。
-                    guard APIClient.tokenHash(token) == currentHash else {
-                        Diagnostics.shared.record("AUTH", "自动重登重试前 token 已更新，放弃重试")
-                        return
-                    }
-                }
-                do {
-                    try await authenticate(
-                        instance: instanceToUse,
-                        username: savedUsername,
-                        password: savedPassword
-                    )
-                    // authenticate 成功已换新 token 并同步共享存储、保持
-                    // signedIn，不回登录页；广播供上层刷新，
-                    // 等待中的请求靠共享 token 变化自行重发。
-                    Diagnostics.shared.record("AUTH", "自动重登成功（第 \(attempt + 1) 次尝试）")
-                    NotificationCenter.default.post(name: .panghuDidRelogin, object: nil)
-                    return
-                } catch {
-                    // 期间 token 已被换掉说明会话已不是失效的那个，不误踢新会话。
-                    guard APIClient.tokenHash(token) == currentHash else {
-                        Diagnostics.shared.record("AUTH", "自动重登失败但 token 已更新，不踢新会话")
-                        return
-                    }
-                    if Self.isFatalAuthError(error) {
-                        // 凭据错误/地址不合法：重试也不会好，立即回登录页回填。
-                        Diagnostics.shared.record("AUTH", "自动重登凭据错误，立即回登录页：\(error.localizedDescription)")
-                        APIClient.noteReloginFailure()
-                        signOut()
-                        return
-                    }
-                    Diagnostics.shared.record(
-                        "AUTH",
-                        "自动重登第 \(attempt + 1) 次尝试失败（网络类\(attempt < retryDelays.count ? "，将退避重试" : "，重试耗尽")）：\(error.localizedDescription)"
-                    )
-                }
-            }
-            // 重试耗尽才 signOut 回填。
-            Diagnostics.shared.record("AUTH", "自动重登重试耗尽，回登录页回填")
-            APIClient.noteReloginFailure()
-            if APIClient.tokenHash(token) == currentHash {
-                signOut()
-            }
-        }
-    }
-
-    /// 自动重登是否不该重试：凭据错误（401/403 或账号密码类信息）、
-    /// 实例地址不合法。其余（网络抖动、超时、服务端 5xx）都按
-    /// 暂时失败退避重试。
-    private static func isFatalAuthError(_ error: Error) -> Bool {
-        guard let apiError = error as? APIError else { return false }
-        if apiError.statusCode == 401 || apiError.statusCode == 403 { return true }
-        let message = apiError.message.lowercased()
-        let fatalPhrases = [
-            "账号", "密码", "用户名", "凭据", "用户不存在", "实例地址不合法",
-            "unauthorized", "invalid credentials", "incorrect password", "user not found",
-        ]
-        return fatalPhrases.contains { message.contains($0.lowercased()) }
+        // 主人定案：后端重启/更新/设备重启后 token 失效，
+        // 必须掉登录手动重登，禁止静默自动重登；记住密码
+        // 只在登录页预填（signOut 保留 Keychain 凭据）。
+        // noteReloginFailure 必须先于 signOut，在途请求
+        // 立刻放弃等待抛 NEED_LOGIN，不白等。
+        Diagnostics.shared.record("AUTH", "会话失效，掉登录手动重登（不自动重登）")
+        APIClient.noteReloginFailure()
+        signOut()
     }
 
     func signOutRemotely() async {

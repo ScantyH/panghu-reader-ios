@@ -790,8 +790,15 @@ struct ReaderView: View {
         chapters.indices.contains(index) ? chapters[index].title : book.durChapterTitle
     }
 
-    /// 标题行实际显示的章节名：跨章卷页等待期显示旧章，平时与 chapterTitle 一致。
+    /// 标题行实际显示的章节名：等待期显示目标章，与中间
+    /// 占位章名一致，不出现顶部旧章+占位目标章两章并存；
+    /// 平时与 chapterTitle 一致。失败/抢占后 waiting 清除
+    /// 自动回落旧章；同章重载不触发。
     var titleForDisplay: String {
+        if let waiting = deliveryState.waiting,
+           waiting.chapter != index {
+            return waiting.title
+        }
         if visibleChapterIndex >= 0, visibleChapterIndex != index,
            chapters.indices.contains(visibleChapterIndex) {
             return chapters[visibleChapterIndex].title
@@ -905,7 +912,7 @@ struct ReaderView: View {
             if showChrome {
                 ReaderTopBar(
                     bookName: book.name,
-                    subtitle: chapters.isEmpty ? chapterTitle : "\(showingCache ? "离线 · " : "")\(chapterTitle) · \(index + 1)/\(chapters.count)",
+                    subtitle: chapters.isEmpty ? chapterTitle : "\(showingCache ? "离线 · " : "")\(titleForDisplay) · \((deliveryState.waiting.flatMap { $0.chapter >= 0 ? $0.chapter : nil } ?? index) + 1)/\(chapters.count)",
                     palette: palette,
                     // 优化6：书源不支持段评/本章说时入口也保留，
                     // 点开是「该书源不支持」说明页，不无声消失
@@ -994,7 +1001,7 @@ struct ReaderView: View {
                     palette: palette,
                     themeBackgroundColor: theme.background,
                     isScrollMode: turnMode == "scroll",
-                    titleMarker: interactionMarkers ? sortedMarkers.first(where: { $0.paragraph == -1 }) : nil,
+                    titleMarker: interactionMarkers && deliveryState.waiting == nil ? sortedMarkers.first(where: { $0.paragraph == -1 }) : nil,
                     titleFont: bodyFont(size: fontSize * titleScale),
                     cssStyle: titleCSSStyle,
                     onOpenDpPanel: { openDpPanel($0) },
@@ -2689,9 +2696,17 @@ struct ReaderView: View {
             case .last:
                 landCurlPage(pages, page: pages.count - 1)
             case .anchor(let anchor):
-                landCurlPage(pages, page: pageIndex(
-                    forAnchorParagraph: anchor.paragraph,
-                    charOffset: anchor.charOffset, pages: pages))
+                // 按四级锚点找页：段+段内偏移定位（评论卡
+                // 入流改分页不漂）；章末哨兵段按距末页定位。
+                if anchor.paragraph >= paragraphs.count,
+                   anchor.pageCount > 0, anchor.page >= 0 {
+                    let fromEnd = max(0, anchor.pageCount - 1 - anchor.page)
+                    landCurlPage(pages, page: pages.count - 1 - fromEnd)
+                } else {
+                    landCurlPage(pages, page: pageIndex(
+                        forAnchorParagraph: anchor.paragraph,
+                        charOffset: anchor.charOffset, pages: pages))
+                }
             }
             return
         }
@@ -3579,7 +3594,8 @@ struct ReaderView: View {
         discussionsCompleteChapter = discussionsGroupComplete(
             chapter: chapter, markers: section.markers,
             discussions: section.discussions,
-            completeFlag: section.discussionsComplete)
+            completeFlag: section.discussionsComplete,
+            failedParagraphs: section.failedParagraphs)
             ? chapter : -1
         discussionsFailedParagraphs = section.failedParagraphs
         discussionsLoadedChapter = discussions.isEmpty ? -1 : chapter
@@ -3688,7 +3704,8 @@ struct ReaderView: View {
         let bundleComplete = discussionsGroupComplete(
             chapter: chapter, markers: section.markers,
             discussions: section.discussions,
-            completeFlag: section.discussionsComplete)
+            completeFlag: section.discussionsComplete,
+            failedParagraphs: section.failedParagraphs)
         deliveryState.snapshotSettledChapter = bundleComplete ? -1 : chapter
         deliveryState.phase = .delivered(chapter: chapter, whole: bundleComplete)
         wholeDeliveredChapter = bundleComplete ? chapter : -1
@@ -3963,6 +3980,39 @@ struct ReaderView: View {
                 }
                 pendingPrependAnchor = nil
                 pendingPrependOffset = nil
+            }
+        }
+        // 无缝滚动恢复带段内偏移：锚点段布局后按段内
+        // UTF-16 比例一次定位（与非无缝旋转锚点同口径），
+        // 长段恢复不偏到段首；2 秒过期退回段首。
+        if let pending = pendingRestoreTarget,
+           rotationAnchorParagraph == pending {
+            if Date().timeIntervalSince(pendingRestoreTargetArmedAt) > 2 {
+                pendingRestoreTarget = nil
+                rotationAnchorParagraph = nil
+            } else {
+                let key = ChapterAnchor(chapter: index, paragraph: pending)
+                if let anchorTop = values[key],
+                   let nextTop = values.filter({
+                       $0.key.chapter == index
+                           && $0.key.paragraph > pending
+                   }).values.min(),
+                   nextTop > anchorTop,
+                   paragraphs.indices.contains(pending),
+                   let point = scrollPosition.point {
+                    let paragraphLength = max(
+                        1, (paragraphs[pending] as NSString).length)
+                    let yInto = CGFloat(rotationAnchorUTF16Offset)
+                        / CGFloat(paragraphLength) * (nextTop - anchorTop)
+                    if yInto > 0.5 {
+                        scrollPosition = ScrollPosition(point: CGPoint(
+                            x: point.x, y: point.y + anchorTop + yInto))
+                    }
+                    pendingRestoreTarget = nil
+                    rotationAnchorParagraph = nil
+                    rotationAppliedParagraph = pending
+                    rotationAppliedAt = Date()
+                }
             }
         }
         let visible = values.filter { $0.value <= 140 && $0.value > -500 }
@@ -4876,7 +4926,24 @@ struct ReaderView: View {
         // 手机本地先落一份快照再发服务端：App 被杀、断网、服务端拒写时，
         // 下次打开仍能回到这章；服务端更新时再以服务端为准。
         let nowMs = Int(Date().timeIntervalSince1970 * 1000)
-        ReaderCache.saveLocalProgress(bookUrl: bookUrl, index: chapterIndex, position: position, chapterTitle: title, updatedAt: nowMs)
+        // 四级锚点随本地快照落盘：章+段+段内偏移+页。
+        // 卷页锚点同章同段时认 curlAnchor；滚动/其他按
+        // position 派生段锚点。服务端进度仍只存 position
+        // （/reader3 契约不变），锚点为本机恢复增强。
+        let derived = paragraphAnchor(for: position)
+        let anchorParagraph = min(max(0, topParagraph), paragraphs.count)
+        let anchorCharOffset = (curlAnchorChapter == chapterIndex
+            && curlAnchorParagraph == anchorParagraph)
+            ? curlAnchorCharOffset : derived.charOffset
+        ReaderCache.saveLocalProgress(
+            bookUrl: bookUrl, index: chapterIndex, position: position,
+            chapterTitle: title, updatedAt: nowMs,
+            anchorParagraph: anchorParagraph,
+            anchorCharOffset: anchorCharOffset,
+            anchorPage: curlAnchorChapter == chapterIndex
+                ? curlAnchorPage : max(0, chapterPage - 1),
+            anchorPageCount: curlAnchorChapter == chapterIndex
+                ? curlAnchorPageCount : chapterPageCount)
         lastLocalSaveAtMs = max(lastLocalSaveAtMs, nowMs)
         Task {
             // 后台任务只在 force 时申请；过期后系统会挂起进程，defer 负责收尾。
@@ -5254,18 +5321,30 @@ struct ReaderView: View {
     /// 打开时的本地基准进度：书架快照与手机本地快照取较新的那个
     /// （按 updatedAt 比）。手机快照是 saveProgress 双写的那份，服务端
     /// 保存失败/被拒时仍能回到上次那章；服务端更新时再以服务端为准。
-    func localBaseProgress() -> (index: Int, position: Int, updatedAt: Int) {
-        let fallback = (
+    func localBaseProgress() -> (index: Int, position: Int, updatedAt: Int, anchor: ChapterAnchor?) {
+        let fallback: (index: Int, position: Int, updatedAt: Int, anchor: ChapterAnchor?) = (
             index: min(max(0, book.durChapterIndex), max(0, chapters.count - 1)),
             position: book.durChapterPos,
-            updatedAt: book.durChapterTime
+            updatedAt: book.durChapterTime,
+            anchor: nil
         )
         guard let snap = ReaderCache.loadLocalProgress(bookUrl: book.bookUrl),
               snap.updatedAt >= book.durChapterTime else { return fallback }
+        let chapter = min(max(0, snap.index), max(0, chapters.count - 1))
+        // 旧格式无锚点字段：anchor=nil，恢复按 position
+        // 派生段锚点迁移；新格式四级锚点直接恢复找页。
+        let anchor = snap.anchorParagraph.map {
+            ChapterAnchor(
+                chapter: chapter, paragraph: $0,
+                charOffset: snap.anchorCharOffset ?? 0,
+                page: snap.anchorPage ?? -1,
+                pageCount: snap.anchorPageCount ?? 0)
+        }
         return (
-            index: min(max(0, snap.index), max(0, chapters.count - 1)),
+            index: chapter,
             position: snap.position,
-            updatedAt: snap.updatedAt
+            updatedAt: snap.updatedAt,
+            anchor: anchor
         )
     }
 
@@ -5334,7 +5413,7 @@ struct ReaderView: View {
                         showSyncBanner("已跟随最新进度：第 \(target + 1) 章")
                     }
                 } else {
-                    await loadChapter(localTarget, restorePosition: localPosition, restoring: true)
+                    await loadChapter(localTarget, restorePosition: localPosition, restoring: true, restoreAnchor: base.anchor)
                     // 进度随后回包：只在位置确实不同、且用户停手 3 秒以上时才静默纠偏。
                     // 跨章用 loadChapter 跳变，同章只改 restoreTarget、不重载正文；
                     // 还要过远程进度水位，避免一份比本地还旧的进度把人拉回去。
@@ -5383,7 +5462,7 @@ struct ReaderView: View {
                 showingCache = true
                 notice = "网络不可用，已使用本地缓存的目录"
                 let base = localBaseProgress()
-                await loadChapter(base.index, restorePosition: base.position, restoring: true)
+                await loadChapter(base.index, restorePosition: base.position, restoring: true, restoreAnchor: base.anchor)
                 startPolling()
                 Task { await refreshServerTOCIfNeeded() }
             } else {
@@ -6040,11 +6119,12 @@ struct ReaderView: View {
         }
         let cacheValid = !(cached?.discussions.isEmpty ?? true)
         let retryParagraphs = cacheValid ? (cached?.failedParagraphs ?? []) : []
-        // 1.9.171 差集 = 失败段 ∪ 从未拉到的段（后段不漏）。
+        // 孤岛结算：失败段算已结算，差集只补从未拉到且
+        // 未记失败的段，二次打开不重试等待失败段。
         let cachedParagraphs = ParagraphDiscussion.hotCoveredParagraphs(cached?.discussions ?? [])
         let targets = markers.filter {
-            retryParagraphs.contains($0.paragraph)
-                || !cachedParagraphs.contains($0.paragraph)
+            !cachedParagraphs.contains($0.paragraph)
+                && !retryParagraphs.contains($0.paragraph)
         }
         if targets.isEmpty, let cached, !cached.discussions.isEmpty {
             // complete 认实际覆盖，不只认缓存旧标记；未齐排重试。
@@ -6066,11 +6146,16 @@ struct ReaderView: View {
             }
             return (cached.discussions, false, markers.map(\.paragraph))
         }
-        // 1.9.171：空/部分永不 complete；缺段全记失败段待重试。
+        // 孤岛结算：覆盖∪失败登记全段即 complete，单段
+        // 失败留空不拖整章未齐。
         let covered = ParagraphDiscussion.hotCoveredParagraphs(merged)
         let missing = markers.map(\.paragraph).filter { !covered.contains($0) }
-        let failedAll = Array(Set(result.failedParagraphs + missing)).sorted()
-        let complete = missing.isEmpty && !merged.isEmpty
+        let failedAll = Array(Set(
+            result.failedParagraphs + missing + retryParagraphs)).sorted()
+        let settledAll = covered.union(failedAll)
+        let complete = markers.allSatisfy {
+            settledAll.contains($0.paragraph)
+        }
         Diagnostics.shared.record("HOT",
             "第\(chapter + 1)章热评 \(merged.count)/\(markers.count) 完整=\(complete)")
         // 顺序门 + 权威写：段评先落盘；complete 且无失败段
@@ -6449,16 +6534,18 @@ struct ReaderView: View {
             // 只补差集：已有讨论的段不重拉（markers 后到新增段+失败段才拉）。
             let baseParagraphs = ParagraphDiscussion.hotCoveredParagraphs(base)
             // 1.9.171 差集含从未拉到的后段，不只失败段。
+            // 非 force：失败段算结算不重拉；force（手动
+            // 重试/显式刷新）才重拉失败段。
             let targets: [DpMarker] = force && retryParagraphs.isEmpty
                 ? markers
                 : markers.filter {
-                    retryParagraphs.contains($0.paragraph)
-                        || !baseParagraphs.contains($0.paragraph)
+                    (force && retryParagraphs.contains($0.paragraph))
+                        || (!baseParagraphs.contains($0.paragraph)
+                            && !retryParagraphs.contains($0.paragraph))
                 }
             if targets.isEmpty {
                 discussionsLoadedChapter = chapter
-                if discussionsFailedParagraphs.isEmpty,
-                   hotCoverageComplete(markers: markers, discussions: base) {
+                if hotCoverageComplete(markers: markers, discussions: base) {
                     discussionsCompleteChapter = chapter
                     discussionsFetchedChapter = chapter
                     resetHotRetry()
@@ -6503,13 +6590,19 @@ struct ReaderView: View {
             }
             if discussions != merged { discussions = merged }
             discussionsLoadedChapter = chapter
-            // 1.9.171：缺段即不完整，空/部分不许定稿。
+            // 孤岛结算：覆盖∪失败登记全段即定稿，单段
+            // 失败留空不判未齐反复重试。
             let mergedCovered = ParagraphDiscussion.hotCoveredParagraphs(merged)
             let mergedMissing = markers.map(\.paragraph).filter {
                 !mergedCovered.contains($0)
             }
-            let hotComplete = mergedMissing.isEmpty && !merged.isEmpty
-            let hotFailed = Array(Set(result.failedParagraphs + mergedMissing)).sorted()
+            let hotFailed = Array(Set(
+                result.failedParagraphs + mergedMissing
+                    + retryParagraphs)).sorted()
+            let settledAll = mergedCovered.union(hotFailed)
+            let hotComplete = markers.allSatisfy {
+                settledAll.contains($0.paragraph)
+            }
             discussionsFailedParagraphs = hotFailed
             if hotComplete {
                 discussionsCompleteChapter = chapter

@@ -17,6 +17,7 @@ struct ChapterLoadRequest {
     let restoring: Bool
     let startAtEnd: Bool
     let ignoringCache: Bool
+    var restoreAnchor: ChapterAnchor? = nil
 }
 
 /// 在途评论请求等待者的单次续体盒：等待者被取消时立刻以
@@ -295,12 +296,22 @@ extension ReaderView {
             // 供交付门判定；成功（含真空）落章包，整包首帧
             // 含作者说。失败不落包，下次开章仍可重试。
             authorSettledChapters.insert(chapter)
-            if result.authorError == nil, let provider {
-                ReaderCache.saveAuthorNote(
-                    bookUrl: book.bookUrl, index: chapter,
-                    identity: provider.commentCacheIdentity,
-                    note: result.authorNote,
-                    comments: result.authorNoteComments?.comments ?? [])
+            if let provider {
+                // 失败/真空也落结算记录（孤岛单项失败留空）：
+                // 二次打开认 authorSavedAt 不再反复等；失败卡
+                // 本会话仍显式显示+手动重试。包里已有作者说
+                // 内容时失败不冲掉内容，只成功才整份更新。
+                let pack = ReaderCache.loadChapterPack(
+                    bookUrl: book.bookUrl, index: chapter)
+                let packHasContent = pack?.authorNote != nil
+                    || !(pack?.authorNoteComments ?? []).isEmpty
+                if result.authorError == nil || !packHasContent {
+                    ReaderCache.saveAuthorNote(
+                        bookUrl: book.bookUrl, index: chapter,
+                        identity: provider.commentCacheIdentity,
+                        note: result.authorNote,
+                        comments: result.authorNoteComments?.comments ?? [])
+                }
             }
         }
     }
@@ -403,7 +414,9 @@ extension ReaderView {
                 storeCommentBundle(ChapterCommentBundle(
                     chapter: chapter, markers: markers,
                     cards: DpCard.normalized(result.cards)))
-                if result.cacheSavedAt == nil, !markers.isEmpty {
+                if result.cacheSavedAt == nil {
+                    // 真空也权威落盘结算（dpComplete=true 空
+                    // markers），二次打开不等待重试。
                     ReaderCache.saveDPAuthoritative(
                         bookUrl: book.bookUrl, index: chapter,
                         markers: markers,
@@ -467,7 +480,8 @@ extension ReaderView {
         restoring: Bool,
         cacheFallback: Bool,
         noticeMessage: String? = nil,
-        textFromCache: Bool = false
+        textFromCache: Bool = false,
+        restoreAnchor: ChapterAnchor? = nil
     ) async -> Bool {
         guard let provider else { return false }
         guard generation == loadGeneration,
@@ -648,13 +662,21 @@ extension ReaderView {
         // 意图只被用户手动翻页清除，回填重排不覆盖。
         if startAtEnd {
             landingIntent = ReaderLandingIntent(chapter: next, kind: .last)
-        } else if offset > 0 {
-            let anchor = paragraphAnchor(for: offset)
+        } else if offset > 0 || restoreAnchor?.chapter == next {
+            // 四级锚点优先：存的段+段内偏移+页直接找页，
+            // 评论卡入流改变分页也不漂；无锚点（旧进度）
+            // 按 position 派生段锚点迁移，口径一致。
+            let anchor: ChapterAnchor
+            if let restoreAnchor, restoreAnchor.chapter == next {
+                anchor = restoreAnchor
+            } else {
+                let derived = paragraphAnchor(for: offset)
+                anchor = ChapterAnchor(
+                    chapter: next, paragraph: derived.paragraph,
+                    charOffset: derived.charOffset)
+            }
             landingIntent = ReaderLandingIntent(
-                chapter: next,
-                kind: .anchor(ChapterAnchor(
-                    chapter: next, paragraph: anchor.paragraph,
-                    charOffset: anchor.charOffset)))
+                chapter: next, kind: .anchor(anchor))
         } else {
             landingIntent = ReaderLandingIntent(chapter: next, kind: .first)
         }
@@ -670,11 +692,29 @@ extension ReaderView {
             } else {
                 restoreTarget = nil
             }
-        } else if offset > 0 {
+        } else if offset > 0 || restoreAnchor?.chapter == next {
             // 先还原到上次位置；如果还在第一段，就保留大章节标题，
-            // 否则开头只剩正文、章节名被滚出屏幕。
-            let paragraph = paragraphIndex(for: offset)
-            restoreTarget = paragraph > 0 ? paragraph : -1
+            // 否则开头只剩正文、章节名被滚出屏幕。滚动恢复带
+            // 段内偏移：复用旋转锚点机制按段内比例一次定位，
+            // 长段恢复不偏到段首。
+            let anchor: ChapterAnchor
+            if let restoreAnchor, restoreAnchor.chapter == next {
+                anchor = restoreAnchor
+            } else {
+                let derived = paragraphAnchor(for: offset)
+                anchor = ChapterAnchor(
+                    chapter: next, paragraph: derived.paragraph,
+                    charOffset: derived.charOffset)
+            }
+            if turnMode == "scroll", anchor.paragraph > 0,
+               anchor.charOffset > 0 {
+                rotationAnchorParagraph = anchor.paragraph
+                rotationAnchorUTF16Offset = anchor.charOffset
+                rotationAnchorArmedAt = Date()
+                pendingRestoreTarget = anchor.paragraph
+                pendingRestoreTargetArmedAt = Date()
+            }
+            restoreTarget = anchor.paragraph > 0 ? anchor.paragraph : -1
         } else {
             // 新章节必须回到顶部（连章节标题一起），否则会停在上一章的滚动位置
             restoreTarget = -1
@@ -700,7 +740,7 @@ extension ReaderView {
     /// 后一次交付（见 presentChapterWithExtras）。等待期
     /// 中间占位显示目标章名+状态；新请求抢占旧等待，旧
     /// 请求在代次守卫处收尾，defer 接上最新请求。
-    func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false, ignoringCache: Bool = false) async {
+    func loadChapter(_ target: Int, restorePosition: Int? = nil, restoring: Bool = false, startAtEnd: Bool = false, ignoringCache: Bool = false, restoreAnchor: ChapterAnchor? = nil) async {
         guard let provider, !chapters.isEmpty else { return }
         guard !loadingChapter else {
             loadGeneration += 1
@@ -717,7 +757,8 @@ extension ReaderView {
                 restorePosition: restorePosition,
                 restoring: restoring,
                 startAtEnd: startAtEnd,
-                ignoringCache: ignoringCache
+                ignoringCache: ignoringCache,
+                restoreAnchor: restoreAnchor
             )
             return
         }
@@ -747,7 +788,8 @@ extension ReaderView {
                         restorePosition: pending.restorePosition,
                         restoring: pending.restoring,
                         startAtEnd: pending.startAtEnd,
-                        ignoringCache: pending.ignoringCache
+                        ignoringCache: pending.ignoringCache,
+                        restoreAnchor: pending.restoreAnchor
                     )
                 }
             }
@@ -807,7 +849,8 @@ extension ReaderView {
                     text: cachedText, next: next, generation: generation,
                     targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
                     startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-                    cacheFallback: false, textFromCache: true
+                    cacheFallback: false, textFromCache: true,
+                    restoreAnchor: restoreAnchor
                 )
                 if presented {
                     loadDpCardImages()
@@ -850,7 +893,8 @@ extension ReaderView {
                 text: text, next: next, generation: generation,
                 targetBookUrl: targetBookUrl, targetProviderBookUrl: targetProviderBookUrl,
                 startAtEnd: startAtEnd, restorePosition: restorePosition, restoring: restoring,
-                cacheFallback: false, textFromCache: false
+                cacheFallback: false, textFromCache: false,
+                restoreAnchor: restoreAnchor
             )
             if presented { loadDpCardImages() }
             return
@@ -1144,8 +1188,12 @@ extension ReaderView {
             }
             noteMarkersResult(chapter: chapter, markers: result.markers)
             if result.markers.isEmpty {
-                if !markersSettledChapters.contains(chapter) {
-                    scheduleHotRetry(chapter: chapter, markers: [])
+                // 真空一次结算落盘，不再统一重试等待。
+                if result.cacheSavedAt == nil {
+                    ReaderCache.saveDPAuthoritative(
+                        bookUrl: bookUrl, index: chapter,
+                        markers: [], cards: [],
+                        identity: identity)
                 }
                 return
             }

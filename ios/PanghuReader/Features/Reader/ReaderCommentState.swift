@@ -325,8 +325,9 @@ extension ReaderView {
         scheduleCurlLayoutPrepare()
     }
 
-    /// markers 结果三态登记：非空清真空计数；空成功间隔 1 秒
-    /// 以上两次才记 settled 真空（并行同请求多路消费只算一次）；
+    /// markers 结果三态登记（孤岛口径）：非空清真空计数；
+    /// 空成功一次即记 settled 真空并落盘（调用方权威保存空
+    /// markers，dpComplete=true），真空章二次打开不等待；
     /// 失败/超时/401 调用方不调这里，永不 settled。
     func noteMarkersResult(chapter: Int, markers: [DpMarker]) {
         if !markers.isEmpty {
@@ -343,39 +344,56 @@ extension ReaderView {
         markersEmptyLastAt[chapter] = now
         let streak = (markersEmptyStreak[chapter] ?? 0) + 1
         markersEmptyStreak[chapter] = streak
-        if streak >= 2 {
+        if streak >= 1 {
             markersSettledChapters.insert(chapter)
         }
     }
 
-    /// 整包/整组齐判定统一口径：气泡/神评/本章说任一组开，
-    /// markers 未知空不算齐；神评/本章说任一组开，discussions
-    /// 须 complete 且覆盖全部 markers 段；真空 settled 算齐，
-    /// 不要求段评/热评非空。关掉的组不算未齐。
-    /// 完整性一处表达：全部入口委托 bundle 四组判定，
-    /// 关组恒齐、markers 未知空不算齐、作者说空不占等待。
+    /// markers 真空结算的落盘认领：章包 dpComplete=true 且
+    /// markers 为空 = 已结算真空（同源），冷启动/二次打开
+    /// 直接算齐不等待；非空 markers 不走此路。
+    func markersSettledPersisted(chapter: Int) -> Bool {
+        guard let provider,
+              let pack = ReaderCache.loadChapterPack(
+                bookUrl: book.bookUrl, index: chapter),
+              pack.dpComplete == true, pack.dpSavedAt != nil,
+              (pack.markers ?? []).isEmpty,
+              ReaderCache.sameCommentSource(
+                pack.identity, provider.commentCacheIdentity)
+        else { return false }
+        return true
+    }
+
+    /// 整包/整组齐判定统一口径：全部入口委托 bundle 四组
+    /// 判定；关组恒齐、markers 未知空不算齐（真空 settled
+    /// 算齐）、单段失败登记算该段结算、作者说以结算为准。
     func completeness(
         chapter: Int, markers: [DpMarker],
-        discussions: [ParagraphDiscussion], completeFlag: Bool
+        discussions: [ParagraphDiscussion], completeFlag: Bool,
+        failedParagraphs: [Int] = []
     ) -> ChapterCommentBundle.Completeness {
         ChapterCommentBundle(
             chapter: chapter, markers: markers,
             discussions: discussions,
-            discussionsComplete: completeFlag
+            discussionsComplete: completeFlag,
+            failedParagraphs: failedParagraphs
         ).completeness(
             bubbleOn: interactionMarkers, hotOn: interactionHot,
             chapterOn: interactionChapter, authorOn: interactionAuthor,
-            markersSettled: markersSettledChapters.contains(chapter),
+            markersSettled: markersSettledChapters.contains(chapter)
+                || markersSettledPersisted(chapter: chapter),
             authorSettled: authorGroupSettled(chapter: chapter))
     }
 
     func discussionsGroupComplete(
         chapter: Int, markers: [DpMarker],
-        discussions: [ParagraphDiscussion], completeFlag: Bool
+        discussions: [ParagraphDiscussion], completeFlag: Bool,
+        failedParagraphs: [Int] = []
     ) -> Bool {
         completeness(
             chapter: chapter, markers: markers,
-            discussions: discussions, completeFlag: completeFlag
+            discussions: discussions, completeFlag: completeFlag,
+            failedParagraphs: failedParagraphs
         ).all
     }
 
@@ -407,9 +425,14 @@ extension ReaderView {
         let completeFlag = (cachedDiscussions?.complete ?? false)
             || (resident?.discussionsComplete ?? false)
             || (bundle?.discussionsComplete ?? false)
+        let failed = Array(Set(
+            (cachedDiscussions?.failedParagraphs ?? [])
+                + (resident?.failedParagraphs ?? [])
+                + (bundle?.failedParagraphs ?? []))).sorted()
         return completeness(
             chapter: chapter, markers: markers,
-            discussions: discussions, completeFlag: completeFlag)
+            discussions: discussions, completeFlag: completeFlag,
+            failedParagraphs: failed)
     }
 
     /// 热评/本章说直拉差集并等结算：缺段批量+逐段兜底
@@ -433,7 +456,15 @@ extension ReaderView {
         let seed = ParagraphDiscussion.normalized(
             (cached?.discussions ?? []) + bundleDiscussions)
         let covered = ParagraphDiscussion.hotCoveredParagraphs(seed)
-        let targets = markers.filter { !covered.contains($0.paragraph) }
+        // 已记失败段算结算（孤岛单项失败留空）：二次打开
+        // 不再重试等待，手动重试走显式入口清失败再拉。
+        let settledFailed = Set(
+            (cached?.failedParagraphs ?? [])
+                + (commentBundlesByChapter[chapter]?.failedParagraphs ?? []))
+        let targets = markers.filter {
+            !covered.contains($0.paragraph)
+                && !settledFailed.contains($0.paragraph)
+        }
         var merged = seed
         var failed: [Int] = []
         if !targets.isEmpty {
@@ -450,8 +481,14 @@ extension ReaderView {
         let missing = markers.map(\.paragraph).filter {
             !mergedCovered.contains($0)
         }
-        let failedAll = Array(Set(failed + missing)).sorted()
-        let complete = missing.isEmpty && !merged.isEmpty
+        let failedAll = Array(Set(
+            failed + missing + Array(settledFailed))).sorted()
+        // 结算口径：每段或覆盖或失败登记即 complete，
+        // 不要求全覆盖、不要求非空（全段失败也结算留空）。
+        let settledAll = mergedCovered.union(failedAll)
+        let complete = markers.allSatisfy {
+            settledAll.contains($0.paragraph)
+        }
         await waitForMarkersAuthoritativeWrite(
             bookUrl: bookUrl, chapter: chapter, identity: identity)
         ReaderCache.saveDiscussionsAuthoritative(
@@ -526,7 +563,8 @@ extension ReaderView {
             chapter: chapter, markers: mergedMarkers,
             discussions: discussions,
             completeFlag: discussionsComplete
-                || discussionsCompleteChapter == chapter) {
+                || discussionsCompleteChapter == chapter,
+            failedParagraphs: discussionsFailedParagraphs) {
             if needsDiscussions, !mergedMarkers.isEmpty {
                 discussionsCompleteChapter = chapter
                 discussionsFetchedChapter = chapter
@@ -605,9 +643,12 @@ extension ReaderView {
             let freshCards = DpCard.normalized(result.cards)
             // 权威口径：整章直拉成功且非空（或两次空确证真空）
             // 才整份替换；缓存回包/单次空不删种子。
+            // 真空一次结算落盘；但种子非空时单次空不权威清
+            // 种子（防假空删气泡），种子空时空结果即真空结算。
             let authoritative = result.cacheSavedAt == nil
                 && (!freshMarkers.isEmpty || !freshCards.isEmpty
-                    || markersSettledChapters.contains(chapter))
+                    || (seedMarkers.isEmpty
+                        && markersSettledChapters.contains(chapter)))
             let mergedMarkers = authoritative ? freshMarkers
                 : DpMarker.normalized(seedMarkers + result.markers)
             let mergedCards = authoritative ? freshCards
@@ -686,11 +727,14 @@ extension ReaderView {
             let missing = markers.map(\.paragraph).filter {
                 !covered.contains($0)
             }
-            let complete = resultComplete
-                || (missing.isEmpty && !merged.isEmpty
-                    && result.failedParagraphs.isEmpty)
             let failed = resultComplete ? []
                 : Array(Set(result.failedParagraphs + missing)).sorted()
+            // 孤岛结算：覆盖∪失败登记全段即 complete，
+            // 单段失败留空不再后台反复重试等待。
+            let settledAll = covered.union(failed)
+            let complete = markers.allSatisfy {
+                settledAll.contains($0.paragraph)
+            }
             // 顺序门：段评权威写先落盘，热评权威写后。
             await waitForMarkersAuthoritativeWrite(
                 bookUrl: bookUrl, chapter: chapter, identity: identity)
@@ -699,8 +743,8 @@ extension ReaderView {
             ReaderCache.saveDiscussionsAuthoritative(
                 bookUrl: bookUrl, index: chapter, discussions: merged,
                 identity: identity, markerFingerprint: fingerprint,
-                complete: resultComplete, failedParagraphs: failed)
-            if !resultComplete {
+                complete: complete, failedParagraphs: failed)
+            if !complete {
                 // 部分结果不清种子，但允许统一重试再复核补齐。
                 discussionsRevalidatedKeys.remove(key)
             }
@@ -744,8 +788,12 @@ extension ReaderView {
     /// 调用方须先用 markersKnown 排除未知空）。
     func hotCoverageComplete(markers: [DpMarker],
                                      discussions: [ParagraphDiscussion]) -> Bool {
-        let covered = ParagraphDiscussion.hotCoveredParagraphs(discussions)
-        return markers.allSatisfy { covered.contains($0.paragraph) }
+        // 结算口径：覆盖∪失败登记全段即齐，单段失败不
+        // 再判未齐触发后台反复重试。
+        let settled = ParagraphDiscussion
+            .hotCoveredParagraphs(discussions)
+            .union(discussionsFailedParagraphs)
+        return markers.allSatisfy { settled.contains($0.paragraph) }
     }
 
     /// 当前章热评入参 markers（live 优先，快照 Top-3 兜底）。
@@ -761,13 +809,16 @@ extension ReaderView {
         // 未齐，神评/本章说关时不误报热评未齐由判定内门控。
         let markers = currentHotMarkers
         if markers.isEmpty {
-            return needsMarkers && !markersSettledChapters.contains(index)
+            return needsMarkers
+                && !markersSettledChapters.contains(index)
+                && !markersSettledPersisted(chapter: index)
         }
         guard needsDiscussions else { return false }
         return !completeness(
             chapter: index, markers: markers,
             discussions: discussions,
-            completeFlag: discussionsCompleteChapter == index
+            completeFlag: discussionsCompleteChapter == index,
+            failedParagraphs: discussionsFailedParagraphs
         ).all
     }
 

@@ -346,7 +346,7 @@ enum ReaderCache {
             ReaderCache.freshness(
                 kind: .discussions, savedAt: savedAt,
                 hasContent: !discussions.isEmpty,
-                isComplete: complete && failedParagraphs.isEmpty, now: now)
+                isComplete: complete, now: now)
         }
         func isFresh(now: Date = Date()) -> Bool { freshness(now: now).isFresh }
         var isUsableAsSeed: Bool { !discussions.isEmpty }
@@ -479,18 +479,22 @@ enum ReaderCache {
             // 只认实际覆盖升降：覆盖全段+无失败升完整（后台批量补齐
             // 落盘后旧标记不挡定稿），覆盖不全/有失败降不完整。
             // markers 未知时不凭空升降，只查非空与 failed。
+            // 孤岛结算口径：单段失败记 failedParagraphs 即算
+            // 该段结算，complete 不要求全覆盖、不要求无失败段；
+            // 每段或覆盖或失败登记即齐。markers 真空已结算
+            // （dpComplete 且空）同样算齐，不永久未齐。
             let covered = ParagraphDiscussion.hotCoveredParagraphs(discussions ?? [])
+            let settled = covered.union(failedParagraphs)
             let expected = Set((markers ?? []).map(\.paragraph))
-            if discussionsSavedAt == nil || covered.isEmpty
-                || !failedParagraphs.isEmpty
-                || (!expected.isEmpty && !expected.isSubset(of: covered)) {
+            if discussionsSavedAt == nil {
                 discussionsComplete = false
-            } else if !expected.isEmpty {
-                discussionsComplete = true
+            } else if expected.isEmpty {
+                discussionsComplete = dpComplete == true
+            } else {
+                discussionsComplete = expected.isSubset(of: settled)
             }
             complete = (text?.isEmpty == false) && dpComplete == true
                 && discussionsSavedAt != nil && discussionsComplete
-                && failedParagraphs.isEmpty
         }
 
         // 章包各部分新鲜度（集成者同帧上屏后据此排后台刷新）：
@@ -510,7 +514,7 @@ enum ReaderCache {
             ReaderCache.freshness(
                 kind: .discussions, savedAt: discussionsSavedAt,
                 hasContent: !(discussions ?? []).isEmpty,
-                isComplete: discussionsComplete && failedParagraphs.isEmpty,
+                isComplete: discussionsComplete,
                 now: now)
         }
         /// 整包新鲜：齐全且正文/段评/热评都未过期，才可跳过后台刷新。
@@ -903,12 +907,30 @@ enum ReaderCache {
         var position: Int
         var chapterTitle: String
         var updatedAt: Int
+        /// 四级进度锚点（章=index + 段 + 段内 UTF-16 偏移 + 页）：
+        /// 可选字段，旧格式无此四项照常解码（兼容），恢复时
+        /// 按 position 派生段锚点迁移；新保存必写，之后以
+        /// 锚点找页，不受评论卡入流改变分页影响。
+        var anchorParagraph: Int?
+        var anchorCharOffset: Int?
+        var anchorPage: Int?
+        var anchorPageCount: Int?
     }
 
     private static let localProgressPrefix = "ReaderLocalProgress."
 
-    static func saveLocalProgress(bookUrl: String, index: Int, position: Int, chapterTitle: String, updatedAt: Int) {
-        let progress = LocalProgress(index: index, position: position, chapterTitle: chapterTitle, updatedAt: updatedAt)
+    static func saveLocalProgress(bookUrl: String, index: Int, position: Int, chapterTitle: String, updatedAt: Int,
+                                  anchorParagraph: Int? = nil, anchorCharOffset: Int? = nil,
+                                  anchorPage: Int? = nil, anchorPageCount: Int? = nil) {
+        // 无锚点调用方（provider 双写等）同章不冲掉已有锚点。
+        let existing = loadLocalProgress(bookUrl: bookUrl)
+        let keep = (anchorParagraph == nil && existing?.index == index) ? existing : nil
+        let progress = LocalProgress(
+            index: index, position: position, chapterTitle: chapterTitle, updatedAt: updatedAt,
+            anchorParagraph: anchorParagraph ?? keep?.anchorParagraph,
+            anchorCharOffset: anchorCharOffset ?? keep?.anchorCharOffset,
+            anchorPage: anchorPage ?? keep?.anchorPage,
+            anchorPageCount: anchorPageCount ?? keep?.anchorPageCount)
         guard let data = try? JSONEncoder().encode(progress) else { return }
         UserDefaults.standard.set(data, forKey: localProgressPrefix + hash([bookUrl]))
     }
@@ -1798,11 +1820,15 @@ enum ReaderCache {
         _ entry: DiscussionsCacheEntry,
         expectedParagraphs: [Int] = []
     ) -> DiscussionsCacheEntry {
-        let covered = ParagraphDiscussion.hotCoveredParagraphs(entry.discussions)
+        // 孤岛结算口径：覆盖∪失败登记全段即 complete，
+        // 单段失败不降级、不要求非空（全段失败也结算）。
+        let settled = ParagraphDiscussion
+            .hotCoveredParagraphs(entry.discussions)
+            .union(entry.failedParagraphs)
         let expected = Set(expectedParagraphs)
-        let complete = !covered.isEmpty && entry.failedParagraphs.isEmpty
-            && (expected.isEmpty ? entry.complete
-                : expected.isSubset(of: covered))
+        let complete = expected.isEmpty
+            ? entry.complete && !settled.isEmpty
+            : expected.isSubset(of: settled)
         guard complete != entry.complete else { return entry }
         return DiscussionsCacheEntry(
             discussions: entry.discussions, savedAt: entry.savedAt,
@@ -1844,8 +1870,7 @@ enum ReaderCache {
             bookUrl: bookUrl, index: index, discussions: rawDiscussions,
             identity: identity, markerFingerprint: markerFingerprint,
             complete: complete, failedParagraphs: failedParagraphs,
-            mode: complete && failedParagraphs.isEmpty
-                ? .authoritative : .mergeSeed)
+            mode: complete ? .authoritative : .mergeSeed)
     }
 
     private static func saveDiscussionsInternal(

@@ -20,6 +20,11 @@ struct ChapterAnchor: Hashable {
     var chapter: Int
     var paragraph: Int
     var charOffset: Int = 0
+    /// 四级锚点第四级：保存时所在页（0 起，-1=未知）与总页数。
+    /// 恢复以段+段内偏移找页为准（评论卡入流改变分页时页号
+    /// 会漂，段锚点不漂）；页/总页数作章末哨兵距末定位与核对。
+    var page: Int = -1
+    var pageCount: Int = 0
 
     /// ScrollView 定位 id（段行）。
     var id: String { "sec-\(chapter)-p-\(paragraph)" }
@@ -136,10 +141,12 @@ struct ChapterCommentBundle {
         }.prefix(3).map { $0 }
     }
 
-    /// 四组完整性一处表达：关掉的组恒齐（不拉/不显示/不等待）；
-    /// markers 未知空不算齐（真空 settled 才算）；神评/本章说
-    /// 任一组开，discussions 须 complete 且覆盖全部 markers 段；
-    /// 作者说空不算未齐（后端恒空不占等待）。
+    /// 四组完整性一处表达（孤岛结算口径）：关掉的组恒齐
+    /// （不拉/不显示/不等待）；markers 未知空不算齐（真空
+    /// settled 才算）；神评/本章说任一组开，discussions 须
+    /// complete 且每段或已覆盖或已记 failedParagraphs——
+    /// 单段失败留空即算该段结算，complete 不要求全覆盖，
+    /// 不因一段失败永久未齐反复等待；作者说以结算登记为准。
     struct Completeness {
         var bubble: Bool
         var hot: Bool
@@ -154,10 +161,11 @@ struct ChapterCommentBundle {
         let markersKnown = !(bubbleOn || hotOn || chapterOn)
             || !markers.isEmpty || markersSettled
         let covered = ParagraphDiscussion.hotCoveredParagraphs(discussions)
+        let settled = covered.union(failedParagraphs)
         let discussionsDone = markers.isEmpty
             ? markersKnown
             : (discussionsComplete
-               && markers.allSatisfy { covered.contains($0.paragraph) })
+               && markers.allSatisfy { settled.contains($0.paragraph) })
         return Completeness(
             bubble: !bubbleOn || markersKnown,
             hot: !hotOn || discussionsDone,
