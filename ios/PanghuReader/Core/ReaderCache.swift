@@ -1328,22 +1328,37 @@ enum ReaderCache {
         return a == b
     }
 
-    /// sameCommentSource 的等价键：剥掉易变段（后端地址/线路），
-    /// 只留同书源判定段。server|<地址>|<origin>|<bookUrl>|<线路>
-    /// -> server|<origin>|<bookUrl>；local-source|<sourceID>|
-    /// <bookSourceUrl>|<线路>|<bookUrl> -> local-source|<sourceID>|
-    /// <bookSourceUrl>|<bookUrl>。未知格式返回 nil：只认严格相等，
-    /// 不进别名表（降级严格匹配，宁可重拉不串源）。
+    /// sameCommentSource 的等价键：剥掉易变段（后端地址/线路/
+    /// sourceID），只留同书源判定段，且 server 与 local-source
+    /// 两种格式共用同一键空间（全本地直连改造换 identity 格式
+    /// 后，旧版 server 格式攒的段评/热评/作者说章包与 DP/
+    /// discussions 文件必须能被 local-source 格式认领，否则
+    /// 评论缓存等于清零重拉）：
+    /// server|<地址>|<origin>|<bookUrl>[|<线路>]
+    ///   -> src|<origin>|<bookUrl>
+    /// local-source|<sourceID>|<bookSourceUrl>|<线路>|<bookUrl>
+    ///   -> src|<bookSourceUrl>|<bookUrl>
+    /// 即 origin == bookSourceUrl 且 bookUrl 相同才同源；
+    /// 不同书源（origin/bookSourceUrl 不同）或不同 bookUrl
+    /// 键必然不同，绝不误认。书源段或 bookUrl 为空（来源
+    /// 不明）返回 nil：只认严格相等、不进别名表，宁可重拉
+    /// 不串源。未知格式同样返回 nil。
     static func commentSourceCanonicalKey(_ identity: String) -> String? {
         let parts = identity.split(separator: "|", omittingEmptySubsequences: false)
             .map(String.init)
+        let source: String
+        let bookUrl: String
         if parts.first == "server", parts.count >= 4 {
-            return "server|\(parts[2])|\(parts[3])"
+            source = parts[2]
+            bookUrl = parts[3]
+        } else if parts.first == "local-source", parts.count >= 5 {
+            source = parts[2]
+            bookUrl = parts[4]
+        } else {
+            return nil
         }
-        if parts.first == "local-source", parts.count >= 5 {
-            return "local-source|\(parts[1])|\(parts[2])|\(parts[4])"
-        }
-        return nil
+        guard !source.isEmpty, !bookUrl.isEmpty else { return nil }
+        return "src|\(source)|\(bookUrl)"
     }
 
     /// 别名表存储：Caches/ReaderCache/.identity-aliases.json（隐藏名，
@@ -1354,7 +1369,10 @@ enum ReaderCache {
         private let lock = NSLock()
         /// nil = 还没从盘上加载。
         private var map: [String: [String]]?
-        private static let maxAliasesPerSource = 8
+        // 16：跨格式统一后同一本书的 server 旧 identity 与
+        // local-source 新 identity 合并进同一 canonical 列表，
+        // 上限太小会把旧 identity 挤掉、旧文件试读不到。
+        private static let maxAliasesPerSource = 16
         private static let maxSources = 512
 
         private var fileURL: URL {
@@ -1365,21 +1383,31 @@ enum ReaderCache {
                 .appendingPathComponent(".identity-aliases.json")
         }
 
-        /// 锁内加载并校验：canonical 与 identity 对不上的条目丢弃，
+        /// 锁内加载并校验：每条 identity 按当前 canonical 口径
+        /// 重新归键（不信任盘上旧键）。旧版别名表以
+        /// server|<origin>|<bookUrl> / local-source|<sourceID>|
+        /// <bookSourceUrl>|<bookUrl> 为键，跨格式统一后旧键与
+        /// 新键对不上，若按旧口径校验会把旧 server identity
+        /// 整表丢弃、旧 DP/discussions/panel 文件再也试读不到；
+        /// 重算归键后旧 identity 落到 src|<origin>|<bookUrl>
+        /// 下，与新 local-source identity 同键可认领。算不出
+        /// canonical 的 identity（未知格式/书源段为空）丢弃；
         /// 解码失败返回空表（降级严格匹配，旧文件本身不受影响）。
         private func loadLocked() -> [String: [String]] {
             if let map { return map }
             var cleaned: [String: [String]] = [:]
             if let data = try? Data(contentsOf: fileURL),
                let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) {
-                for (canonical, identities) in decoded {
-                    var seen = Set<String>()
-                    let valid = identities.filter {
-                        ReaderCache.commentSourceCanonicalKey($0) == canonical
-                            && seen.insert($0).inserted
-                    }
-                    if !valid.isEmpty {
-                        cleaned[canonical] = Array(valid.prefix(Self.maxAliasesPerSource))
+                for identities in decoded.values {
+                    for identity in identities {
+                        guard let canonical =
+                                ReaderCache.commentSourceCanonicalKey(identity)
+                        else { continue }
+                        var list = cleaned[canonical] ?? []
+                        guard !list.contains(identity),
+                              list.count < Self.maxAliasesPerSource else { continue }
+                        list.append(identity)
+                        cleaned[canonical] = list
                     }
                 }
             }

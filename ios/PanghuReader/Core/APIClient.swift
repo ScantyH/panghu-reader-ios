@@ -8,7 +8,7 @@ struct APIClient {
     /// 构造时传什么就用什么，绝不读共享 token，避免登录请求带上旧会话。
     private let fixedToken: String
     /// 会话客户端标记：true 时每次请求现取共享 token（见 effectiveToken），
-    /// 阅读页等长驻 provider 冻住的旧 APIClient 也能跟上自动重登换的新 token。
+    /// 阅读页等长驻 provider 冻住的旧 APIClient 也能跟上手动重登换的新 token。
     private let useSharedToken: Bool
 
     /// 会话 token 的进程级共享存储。Session 是唯一写入方
@@ -17,7 +17,6 @@ struct APIClient {
     private final class SharedTokenStore: @unchecked Sendable {
         private let lock = NSLock()
         private var token = ""
-        private var reloginFailedAt: Date?
 
         var currentToken: String {
             lock.lock()
@@ -25,22 +24,10 @@ struct APIClient {
             return token
         }
 
-        var reloginFailureDate: Date? {
-            lock.lock()
-            defer { lock.unlock() }
-            return reloginFailedAt
-        }
-
         func update(_ newToken: String) {
             lock.lock()
             defer { lock.unlock() }
             token = newToken
-        }
-
-        func noteReloginFailure() {
-            lock.lock()
-            defer { lock.unlock() }
-            reloginFailedAt = Date()
         }
     }
 
@@ -49,12 +36,6 @@ struct APIClient {
     /// Session 同步最新 token 到共享存储（唯一入口）。
     static func updateSharedToken(_ token: String) {
         sharedTokenStore.update(token)
-    }
-
-    /// Session 自动重登最终失败（将 signOut）时打标记：
-    /// 正在等重登的请求据此立刻放弃，不必等满等待上限。
-    static func noteReloginFailure() {
-        sharedTokenStore.noteReloginFailure()
     }
 
     /// 本客户端当前应使用的 token：会话客户端现取共享最新值，
@@ -234,11 +215,11 @@ struct APIClient {
 
     /// 广播 NEED_LOGIN，userInfo 带本请求实际所用 token 的哈希，
     /// 供 Session 判断是不是当前 token 失效（还是迟到的旧通知）。
-    /// 必须带实际所用 token 而非广播瞬间的 effectiveToken：若重登已
-    /// 先一步换了新 token，带新 token 哈希会让 Session 误以为新 token
-    /// 也失效、再触发一轮重登；带旧 token 哈希则会被正确忽略。
+    /// 必须带实际所用 token 而非广播瞬间的 effectiveToken：若用户
+    /// 已手动重登换了新 token，带新 token 哈希会让 Session 误以为
+    /// 新 token 也失效、误踢新会话；带旧 token 哈希则会被正确忽略。
     /// 探测/登录客户端（useSharedToken == false）不广播：登录本身
-    /// 失败不该触发自动重登，否则重登会递归触发自己。
+    /// 失败不该触发清登录态处理，否则会递归触发自己。
     private func postNeedsLogin(usedToken: String, broadcast: Bool = true) {
         guard useSharedToken, broadcast else { return }
         NotificationCenter.default.post(
@@ -254,77 +235,11 @@ struct APIClient {
         request.value(forHTTPHeaderField: "x-auth-token") ?? ""
     }
 
-    /// 把请求里的 token 换成新 token（请求头 + 查询参数里的 token），
-    /// 其余原样保留，供重登后重发同一请求。
-    private static func requestByReplacingToken(_ request: URLRequest, with newToken: String) -> URLRequest {
-        var rebuilt = request
-        rebuilt.setValue(newToken, forHTTPHeaderField: "x-auth-token")
-        if let url = request.url,
-           var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-           var items = components.queryItems,
-           items.contains(where: { $0.name == "token" }) {
-            items = items.map { $0.name == "token" ? URLQueryItem(name: "token", value: newToken) : $0 }
-            components.queryItems = items
-            rebuilt.url = components.url
-        }
-        return rebuilt
-    }
-
-    /// 等自动重登换新 token：轮询共享 token，上限约 15 秒。
-    /// 返回与失效 token 不同的新 token；已 signOut（共享 token 被清）、
-    /// Session 已宣告重登失败、任务取消或超时则返回 nil，调用方抛原错误。
-    /// 探测/登录客户端不等待（不参与自动重登）。
-    private func waitForReloginToken(after usedToken: String) async -> String? {
-        guard useSharedToken else { return nil }
-        let startedAt = Date()
-        let deadline = startedAt.addingTimeInterval(15)
-        while true {
-            let current = effectiveToken
-            if !current.isEmpty, current != usedToken { return current }
-            // 失效 token 非空而共享 token 已被清：已 signOut，不再等。
-            if current.isEmpty, !usedToken.isEmpty { return nil }
-            if let failedAt = Self.sharedTokenStore.reloginFailureDate, failedAt >= startedAt {
-                return nil
-            }
-            if Task.isCancelled || Date() >= deadline { return nil }
-            do {
-                try await Task.sleep(nanoseconds: 200_000_000)
-            } catch {
-                return nil
-            }
-        }
-    }
-
-    /// NEED_LOGIN / 401 后等重登并用新 token 重发一次的统一包装。
-    /// 只重发明确被鉴权层拒绝的请求：NEED_LOGIN 信封与 HTTP 401 都是
-    /// 服务端在业务处理前拒绝、请求未执行，写请求重发也不会重复执行；
-    /// 网络超时/断连等“可能已执行”的失败不在此重发（原样抛出）。
-    /// 重发只一次：第二次仍 NEED_LOGIN 直接抛错，不递归。
-    /// 广播由各路径的信封检查在抛错前完成（见 checkEnvelopeFailure /
-    /// decodeEnvelope / 下载路径），这里只负责等与重发。
-    private func withReloginRetry<T>(
-        _ request: URLRequest,
-        operation: (URLRequest) async throws -> T
-    ) async throws -> T {
-        do {
-            return try await operation(request)
-        } catch let error as APIError where error.isNeedLogin {
-            guard let newToken = await waitForReloginToken(after: Self.usedToken(from: request)) else {
-                throw error
-            }
-            Diagnostics.shared.record(
-                "AUTH",
-                "重登完成，用新 token 重发 \(request.httpMethod ?? "GET") \(request.url?.path ?? "?")"
-            )
-            return try await operation(Self.requestByReplacingToken(request, with: newToken))
-        }
-    }
-
     /// 信封失败检查（postIgnoringResult / performRaw / decodeEnvelope 共用）：
     /// isSuccess == false 时抛错，NEED_LOGIN 或 HTTP 401 先广播再抛；
     /// 非信封体时只处理 401，其余交回调用方按状态码处理。
     /// broadcast 为 false 时不广播 NEED_LOGIN（登出请求专用：
-    /// 用户主动登出不该反手触发自动重登）。
+    /// 用户主动登出不该反手触发清登录态处理）。
     private func checkEnvelopeFailure(data: Data, statusCode: Int, usedToken: String, broadcast: Bool = true) throws {
         let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if let object, let success = object["isSuccess"] as? Bool, !success {
@@ -426,16 +341,14 @@ struct APIClient {
     }
 
     /// PF-23：幂等读请求（GET 与标记为 idempotent 的 POST）走去重 + 重试；
-    /// 写请求（idempotent == false）只发一次，永不重试、永不去重——
-    /// 唯一例外是被鉴权层明确拒绝（NEED_LOGIN / 401、未执行）时，
-    /// 等自动重登后用新 token 重发一次（见 withReloginRetry）。
+    /// 写请求（idempotent == false）只发一次，永不重试、永不去重。
+    /// NEED_LOGIN / 401（会话失效）只广播给 Session 清登录态
+    /// 回登录页手动重登，不等不重发（主人定案禁止静默自动
+    /// 重登）；网络抖动/超时/5xx 不广播、不掉登录。
     private func perform<T: Decodable>(_ request: URLRequest, idempotent: Bool = false, attempts: Int = 3) async throws -> T {
         do {
-            return try await withReloginRetry(request) { rebuilt in
-                let (data, statusCode) = try await performData(rebuilt, idempotent: idempotent, attempts: attempts)
-                let value: T = try decodeEnvelope(data: data, statusCode: statusCode, usedToken: Self.usedToken(from: rebuilt))
-                return value
-            }
+            let (data, statusCode) = try await performData(request, idempotent: idempotent, attempts: attempts)
+            return try decodeEnvelope(data: data, statusCode: statusCode, usedToken: Self.usedToken(from: request))
         } catch let error as APIError {
             logFailure(request, error.message)
             throw error
@@ -552,15 +465,10 @@ struct APIClient {
     func postIgnoringResult(_ path: String, body: Any = [:], timeout: TimeInterval? = nil, reloginRetry: Bool = true) async throws -> Bool {
         let request = try makeRequest(path: path, method: "POST", query: [:], body: body, timeout: timeout)
         do {
-            // 写请求同 perform 口径：只有 NEED_LOGIN / 401（未执行）才
-            // 等重登重发一次，其余失败原样抛，不重复执行。
-            // reloginRetry == false（登出）时不广播、不等待、不重发。
-            guard reloginRetry else {
-                return try await postIgnoringOnce(request, timeout: timeout, broadcast: false)
-            }
-            return try await withReloginRetry(request) { rebuilt in
-                try await postIgnoringOnce(rebuilt, timeout: timeout)
-            }
+            // 写请求只发一次：NEED_LOGIN / 401 只广播清登录态，
+            // 不等手动重登、不重发，其余失败原样抛，不重复执行。
+            // reloginRetry == false（登出）时连广播也不发。
+            return try await postIgnoringOnce(request, timeout: timeout, broadcast: reloginRetry)
         } catch let error as APIError {
             logFailure(request, error.message)
             throw error
@@ -591,10 +499,8 @@ struct APIClient {
 
     /// 原始 JSON 版本：用于书源导入/导出这类需要原样透传结构的接口。
     private func performRaw(_ request: URLRequest) async throws -> Any {
-        // 同 perform 口径：NEED_LOGIN / 401 等重登重发一次，其余原样抛。
-        try await withReloginRetry(request) { rebuilt in
-            try await performRawOnce(rebuilt)
-        }
+        // 同 perform 口径：NEED_LOGIN / 401 只广播清登录态，不重发。
+        try await performRawOnce(request)
     }
 
     private func performRawOnce(_ request: URLRequest) async throws -> Any {
@@ -639,8 +545,8 @@ struct APIClient {
     }
 
     func logout() async {
-        // 主动登出：token 已失效也不广播 NEED_LOGIN、不等重登，
-        // 否则登出会反手触发自动重登把会话续上。
+        // 主动登出：token 已失效也不广播 NEED_LOGIN，
+        // 否则登出会反手触发清登录态处理。
         try? await postIgnoringResult("reader3/logout", reloginRetry: false)
     }
 
@@ -978,8 +884,8 @@ struct APIClient {
         //（含 URLError）记日志后包成 APIError，调用方行为与原来一致。
         do {
             let (data, response) = try await APIClient.session.upload(for: request, fromFile: tempURL)
-            // 上传不做重登重发：大文件重传代价高，NEED_LOGIN 已广播，
-            // 重登后由用户重试即可（与下载/导出不同，见 downloadExport）。
+            // 上传不重发：大文件重传代价高，NEED_LOGIN 已广播
+            // 清登录态，手动重登后由用户重试即可。
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             return try decodeEnvelope(data: data, statusCode: statusCode, usedToken: Self.usedToken(from: request))
         } catch let error as APIError {
@@ -1302,8 +1208,8 @@ struct APIClient {
     }
 
     /// 受保护下载（备份/书源导出共用一份）：token 失效时后端回
-    /// 401 / NEED_LOGIN 信封，广播触发自动重登，并等重登后用新
-    /// token 重发一次（GET 幂等，重发无副作用），而不是只报导出失败。
+    /// 401 / NEED_LOGIN 信封，广播清登录态回登录页手动重登，
+    /// 本次下载直接抛错、不等不重发（禁止静默自动重登）。
     private func downloadExport(path: String, failureMessage: String) async throws -> Data {
         guard var components = URLComponents(
             url: baseURL.appendingPathComponent(path),
@@ -1317,24 +1223,22 @@ struct APIClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = 120
         if !currentToken.isEmpty { request.setValue(currentToken, forHTTPHeaderField: "x-auth-token") }
-        return try await withReloginRetry(request) { rebuilt in
-            // PF-43 流式下载：响应先落临时文件，不再整包进内存；返回的 Data
-            // 仍是调用方要写盘的那一份（调用方随即写文件），峰值约减半。
-            let (tempURL, response) = try await APIClient.session.download(for: rebuilt)
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard let data = try? Data(contentsOf: tempURL) else {
-                throw APIError(message: "\(failureMessage)（无法读取下载文件）", statusCode: statusCode)
-            }
-            if statusCode == 401 || Self.isNeedLoginEnvelope(data) {
-                postNeedsLogin(usedToken: Self.usedToken(from: rebuilt))
-                throw APIError(message: "NEED_LOGIN", statusCode: statusCode)
-            }
-            guard (200..<300).contains(statusCode) else {
-                throw APIError(message: "\(failureMessage)（HTTP \(statusCode)）", statusCode: statusCode)
-            }
-            return data
+        // PF-43 流式下载：响应先落临时文件，不再整包进内存；返回的 Data
+        // 仍是调用方要写盘的那一份（调用方随即写文件），峰值约减半。
+        let (tempURL, response) = try await APIClient.session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard let data = try? Data(contentsOf: tempURL) else {
+            throw APIError(message: "\(failureMessage)（无法读取下载文件）", statusCode: statusCode)
         }
+        if statusCode == 401 || Self.isNeedLoginEnvelope(data) {
+            postNeedsLogin(usedToken: Self.usedToken(from: request))
+            throw APIError(message: "NEED_LOGIN", statusCode: statusCode)
+        }
+        guard (200..<300).contains(statusCode) else {
+            throw APIError(message: "\(failureMessage)（HTTP \(statusCode)）", statusCode: statusCode)
+        }
+        return data
     }
 
     // MARK: - 图片与网页地址
@@ -1457,7 +1361,7 @@ struct Bookmark: Identifiable, Decodable, Hashable {
 
 extension APIError {
     /// 是否登录失效（后端 NEED_LOGIN 或 HTTP 401），供上层与普通失败区分，
-    /// 例如决定走自动重登/回登录页而不是只弹错误提示。
+    /// 例如决定回登录页手动重登而不是只弹错误提示。
     var isNeedLogin: Bool {
         message == "NEED_LOGIN" || statusCode == 401
     }

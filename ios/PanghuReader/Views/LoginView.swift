@@ -294,10 +294,6 @@ struct LoginView: View {
 
     private var toggles: some View {
         VStack(spacing: 14) {
-            Toggle(isOn: $session.keepSignedIn) {
-                Text("保持登录").font(.subheadline).foregroundStyle(.white.opacity(0.85))
-            }
-            .tint(Color(red: 0.95, green: 0.83, blue: 0.48))
             Toggle(isOn: $session.rememberPassword) {
                 Text("记住账号密码").font(.subheadline).foregroundStyle(.white.opacity(0.85))
             }

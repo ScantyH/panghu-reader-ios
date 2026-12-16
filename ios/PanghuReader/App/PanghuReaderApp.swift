@@ -56,15 +56,15 @@ struct PanghuReaderApp: App {
                         LocalLibrary.shared.flushPendingSave()
                     }
                     // 回到前台时确认会话还在；后端重启后旧 token 会返回 NEED_LOGIN，
-                    // 由下方 onReceive 走自动重登（失败才回登录页）
+                    // 由下方 onReceive 清登录态回登录页手动重登（禁止静默自动重登）
                     if phase == .active {
                         Task { await session.refreshUserInfo() }
                         Task.detached(priority: .utility) { AppCache.enforceLimitIfNeeded() }
                     }
                 }
-                // NEED_LOGIN 不再直接 signOut：交给 Session 自动重登换新 token，
-                // 带上失效 token 哈希以忽略迟到的旧通知；重登成功广播
-                // .panghuDidRelogin，条件不满足或失败才回登录页回填。
+                // NEED_LOGIN 交给 Session 立即清登录态回登录页：
+                // 记住密码只预填、必须手动重登，禁止静默自动重登。
+                // 带上失效 token 哈希以忽略迟到的旧通知，不误踢新会话。
                 .onReceive(NotificationCenter.default.publisher(for: .panghuNeedsLogin)) { note in
                     session.handleNeedsLogin(tokenHash: note.userInfo?["tokenHash"] as? String)
                 }

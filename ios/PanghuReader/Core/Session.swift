@@ -2,8 +2,9 @@ import Foundation
 import Combine
 
 extension Notification.Name {
-    /// 自动重登成功（已换新 token、保持 signedIn）后广播，
-    /// 供上层刷新书架/重拉刚才因 NEED_LOGIN 失败的数据。
+    /// 历史通知名（原自动重登成功广播）。主人定案后禁止静默
+    /// 自动重登、已无发送方；保留名字仅为兼容既有监听方，
+    /// 手动登录成功后上层靠 signedIn 变化自行刷新。
     static let panghuDidRelogin = Notification.Name("panghu.didRelogin")
 }
 
@@ -28,27 +29,30 @@ final class Session: ObservableObject {
         didSet {
             // 同步到 APIClient 共享存储：所有会话客户端（含阅读页长驻
             // provider 冻住的旧实例）下一次请求现取的就是这个最新值，
-            // 自动重登换 token 后不用重建任何客户端。
+            // 手动重登换 token 后不用重建任何客户端。
             APIClient.updateSharedToken(token)
-            if keepSignedIn, !token.isEmpty {
-                tagKeychain()
-                Keychain.save(token, for: "token")
-            } else {
-                Keychain.delete("token")
-            }
+            // 主人定案：后端模式登录态只活在本进程内，token
+            // 永不落盘（冷启动/设备重启必须手动重登，记住密码
+            // 只预填）。顺带清掉旧版本写进 Keychain 的 token。
+            Keychain.delete("token")
         }
     }
     @Published var username: String {
         didSet { UserDefaults.standard.set(username, forKey: "username") }
     }
     @Published var signedIn: Bool {
-        didSet { UserDefaults.standard.set(keepSignedIn ? signedIn : false, forKey: "signedIn") }
+        // 登录态不持久化：盘上恒为 false，冷启动后端模式
+        // 必须手动登录（本地模式靠 localMode 标志恢复）。
+        didSet { UserDefaults.standard.set(false, forKey: "signedIn") }
     }
+    /// 历史「保持登录」开关，已退役：主人定案后端模式冷启动/
+    /// 后端重启必须手动重登，不再有跨进程保持登录。保留
+    /// 属性仅为兼容旧存档读取，恒不影响登录态恢复。
     @Published var keepSignedIn: Bool {
         didSet {
             UserDefaults.standard.set(keepSignedIn, forKey: "keepSignedIn")
-            UserDefaults.standard.set(keepSignedIn ? signedIn : false, forKey: "signedIn")
-            if !keepSignedIn { Keychain.delete("token") }
+            UserDefaults.standard.set(false, forKey: "signedIn")
+            Keychain.delete("token")
         }
     }
     @Published var rememberPassword: Bool {
@@ -112,14 +116,24 @@ final class Session: ObservableObject {
         keepSignedIn = keep
         rememberPassword = remember
         localMode = local
-        token = keep ? (keychainValues["token"] ?? "") : ""
         username = defaults.string(forKey: "username") ?? ""
-        signedIn = keep && defaults.bool(forKey: "signedIn")
         if local {
+            // 本地模式与后端会话无关，冷启动照常进本地书库。
+            token = ""
             signedIn = true
             username = "本地用户"
+        } else {
+            // 主人定案：后端模式冷启动不恢复登录态——设备关机
+            // 重启、杀进程重开都停在登录页，记住的账号密码只
+            // 预填（LoginView 从 Keychain 回填）、必须手动点
+            // 登录。旧版本持久化的 token/signedIn 一律清掉，
+            // 不留复活入口。username 保留供登录页预填。
+            token = ""
+            signedIn = false
+            Keychain.delete("token")
+            defaults.set(false, forKey: "signedIn")
         }
-        // init 内赋值不触发 didSet，手动把恢复出的 token 同步到共享存储。
+        // init 内赋值不触发 didSet，手动把 token（冷启动恒为空）同步到共享存储。
         APIClient.updateSharedToken(token)
     }
 
@@ -215,7 +229,7 @@ final class Session: ObservableObject {
         tagKeychain()
         let usernameSaved = Keychain.save(username, for: "savedUsername")
         let passwordSaved = Keychain.save(password, for: "password")
-        // 回读校验：写完立刻读回比对，确认自动重登将来能取到这份凭据；
+        // 回读校验：写完立刻读回比对，确认登录页预填将来能取到这份凭据；
         // 只记成败与哪一步不一致，绝不记账号密码原文。
         let saved = Keychain.readAll()
         let readBackMatches = saved["savedUsername"] == username && saved["password"] == password
@@ -232,7 +246,7 @@ final class Session: ObservableObject {
     func signOut() {
         Diagnostics.shared.record("AUTH", "signOut：清登录态（记住密码时保留凭据供回填）")
         token = ""
-        // 同 signIn：显式清共享 token，等重登的请求据此立刻放弃等待。
+        // 同 signIn：显式清共享 token，后续请求不再带旧会话。
         APIClient.updateSharedToken("")
         username = ""
         signedIn = false
@@ -250,7 +264,7 @@ final class Session: ObservableObject {
         localMode = false
 
         // 探测/登录客户端固定空 token、绝不读共享 token：
-        // 登录请求不能带旧会话 token，失败也不触发自动重登递归。
+        // 登录请求不能带旧会话 token，失败也不触发 NEED_LOGIN 处理递归。
         let probe = APIClient(baseURL: url, token: "", useSharedToken: false)
         let mode = try await probe.authMode()
         authEnabled = mode.enabled
@@ -266,8 +280,9 @@ final class Session: ObservableObject {
         }
         let payload = try await probe.login(username: trimmedName, password: password)
         signIn(instance: url.absoluteString, username: payload.username, token: payload.token)
-        // 凭据写入挪进登录成功路径：手动登录与自动重登都走这里，
+        // 凭据写入挪进登录成功路径：手动登录走这里，
         // 不再依赖登录页记得调 persistCredentials（重复写无妨）。
+        // 记住的凭据只供登录页预填，永不用于静默自动重登。
         // 记住密码且密码非空才写；写入失败只记日志（persist 内已记），
         // 不推翻已成功的登录。
         if rememberPassword, !password.isEmpty {
@@ -283,7 +298,9 @@ final class Session: ObservableObject {
     private var userInfoInFlight: Task<Void, Never>?
 
     func refreshUserInfo() async {
-        guard let client else { return }
+        // 未手动登录（冷启动停登录页）不发请求、不预同步：
+        // 后端模式必须先手动登录，登录成功后登录页会再调这里。
+        guard signedIn, !localMode, let client else { return }
         if userInfoInFlight != nil { return }
         if let last = lastUserInfoSuccessAt, Date().timeIntervalSince(last) < 300 { return }
         let task = Task {
@@ -323,10 +340,9 @@ final class Session: ObservableObject {
         // 主人定案：后端重启/更新/设备重启后 token 失效，
         // 必须掉登录手动重登，禁止静默自动重登；记住密码
         // 只在登录页预填（signOut 保留 Keychain 凭据）。
-        // noteReloginFailure 必须先于 signOut，在途请求
-        // 立刻放弃等待抛 NEED_LOGIN，不白等。
+        // APIClient 已删等重登重发：在途请求命中 NEED_LOGIN
+        // 直接抛错，不等不重发，这里只清登录态回登录页。
         Diagnostics.shared.record("AUTH", "会话失效，掉登录手动重登（不自动重登）")
-        APIClient.noteReloginFailure()
         signOut()
     }
 
