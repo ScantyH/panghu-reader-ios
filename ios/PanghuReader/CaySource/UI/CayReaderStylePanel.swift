@@ -69,6 +69,17 @@ struct CayReaderStylePanel: View {
                     .frame(width: 36, height: 5)
                     .padding(.top, 8)
                     .padding(.bottom, 8)
+                HStack {
+                    Text("阅读设置")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(theme.text)
+                    Spacer()
+                    Button("完成") { onClose() }
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         fontSizeRow

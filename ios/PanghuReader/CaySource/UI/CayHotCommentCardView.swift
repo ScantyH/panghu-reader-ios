@@ -64,9 +64,14 @@ struct CayHotCommentCardView: View {
     private var background: some View {
         switch style {
         case .glass:
-            RoundedRectangle(cornerRadius: 10).fill(.ultraThinMaterial)
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.ultraThinMaterial)
         case .card:
-            RoundedRectangle(cornerRadius: 10).fill(theme.card)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(theme.card)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(theme.secondary.opacity(0.12), lineWidth: 0.8)
+                )
         case .line, .custom:
             Color.clear
         case .hidden:

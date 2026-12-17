@@ -9,12 +9,22 @@ struct CayParagraphBubbleView: View {
 
     var body: some View {
         Button(action: onTap) {
-            Text("\(count)评")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(theme.bubble)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(theme.card.opacity(0.8), in: Capsule())
+            HStack(spacing: 4) {
+                Image(systemName: "bubble.left.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("\(count)")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("评")
+                    .font(.system(size: 10, weight: .medium))
+                    .opacity(0.85)
+            }
+            .foregroundStyle(theme.accent)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3.5)
+            .background(theme.accent.opacity(0.10), in: Capsule())
+            .overlay(
+                Capsule().stroke(theme.accent.opacity(0.22), lineWidth: 0.8)
+            )
         }
         .buttonStyle(.plain)
     }

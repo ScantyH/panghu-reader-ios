@@ -209,45 +209,23 @@ final class CaySourceEngine {
         guard let spec = source.comments, !spec.isEmpty else { return CayChapterInteractions() }
         var result = CayChapterInteractions()
         result.titleParagraph = spec.titleParagraph
-        if spec.parallel {
-            async let countsTask = parallelCounts(book: book, chapter: chapter, op: spec.paragraphCounts)
-            async let hotTask = parallelHot(book: book, chapter: chapter, op: spec.hot)
-            async let chapterTask = parallelChapter(book: book, chapter: chapter, op: spec.chapter)
-            async let noteTask = parallelNote(book: book, chapter: chapter, op: spec.authorNote)
-            async let noteCommentsTask = parallelNoteComments(book: book, chapter: chapter,
-                                                              op: spec.authorNoteComments)
-            result.paragraphCounts = await countsTask
-            result.hasParagraphCounts = spec.paragraphCounts != nil
-            result.hotComments = await hotTask
-            result.hasHot = spec.hot != nil
-            result.chapterComments = await chapterTask
-            result.hasChapter = spec.chapter != nil
-            result.authorNote = await noteTask
-            result.hasAuthorNote = spec.authorNote != nil
-            result.authorNoteComments = await noteCommentsTask
-            result.hasAuthorNoteComments = spec.authorNoteComments != nil
-            return result
-        }
-        if let op = spec.paragraphCounts {
-            result.paragraphCounts = await paragraphCounts(book: book, chapter: chapter, using: op)
-            result.hasParagraphCounts = true
-        }
-        if let op = spec.hot {
-            result.hotComments = await hotCommentsList(book: book, chapter: chapter, using: op)
-            result.hasHot = true
-        }
-        if let op = spec.chapter {
-            result.chapterComments = await chapterCommentsPage(book: book, chapter: chapter, using: op)
-            result.hasChapter = true
-        }
-        if let op = spec.authorNote {
-            result.authorNote = await authorNoteValue(book: book, chapter: chapter, using: op)
-            result.hasAuthorNote = true
-        }
-        if let op = spec.authorNoteComments {
-            result.authorNoteComments = await authorCommentsPage(book: book, chapter: chapter, using: op)
-            result.hasAuthorNoteComments = true
-        }
+        // 段评计数 / 热评 / 本章说 / 作者说 / 作者说评论 全部并发（原来按 spec.parallel 走串行时耗 5 个 RTT）。
+        async let countsTask = parallelCounts(book: book, chapter: chapter, op: spec.paragraphCounts)
+        async let hotTask = parallelHot(book: book, chapter: chapter, op: spec.hot)
+        async let chapterTask = parallelChapter(book: book, chapter: chapter, op: spec.chapter)
+        async let noteTask = parallelNote(book: book, chapter: chapter, op: spec.authorNote)
+        async let noteCommentsTask = parallelNoteComments(book: book, chapter: chapter,
+                                                          op: spec.authorNoteComments)
+        result.paragraphCounts = await countsTask
+        result.hasParagraphCounts = spec.paragraphCounts != nil
+        result.hotComments = await hotTask
+        result.hasHot = spec.hot != nil
+        result.chapterComments = await chapterTask
+        result.hasChapter = spec.chapter != nil
+        result.authorNote = await noteTask
+        result.hasAuthorNote = spec.authorNote != nil
+        result.authorNoteComments = await noteCommentsTask
+        result.hasAuthorNoteComments = spec.authorNoteComments != nil
         return result
     }
 

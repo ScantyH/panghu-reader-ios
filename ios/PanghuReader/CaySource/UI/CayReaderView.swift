@@ -26,6 +26,55 @@ final class CayReaderModel: ObservableObject {
     private var progressKey: String { "cay.reader.chapter.\(sourceId).\(book.id)" }
     private var chapterURLs: [String] = []
 
+    // 会话内缓存 + 邻章预取：切章秒开
+    private var contentCache: [Int: CayContentResult] = [:]
+    private var interactionsCache: [Int: CayChapterInteractions] = [:]
+    private var prefetchTask: Task<Void, Never>?
+    private var loadToken = UUID()
+
+    // 磁盘缓存：目录 + 已读章节正文（重开秒出）
+    private struct CachedChapter: Codable {
+        let id: String
+        let title: String
+        let urlField: String
+    }
+
+    private var bookCacheDir: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = base.appendingPathComponent("CayReader/\(sourceId)_\(book.id)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func tocCacheURL() -> URL { bookCacheDir.appendingPathComponent("toc.json") }
+    private func contentCacheURL(_ index: Int) -> URL { bookCacheDir.appendingPathComponent("c\(index).txt") }
+
+    private func loadCachedTOC() -> [CayChapterMeta]? {
+        guard let data = try? Data(contentsOf: tocCacheURL()),
+              let list = try? JSONDecoder().decode([CachedChapter].self, from: data),
+              !list.isEmpty else { return nil }
+        return list.map { CayChapterMeta(id: $0.id, title: $0.title, urlField: $0.urlField) }
+    }
+
+    private func saveCachedTOC(_ list: [CayChapterMeta]) {
+        let simple = list.map { CachedChapter(id: $0.id, title: $0.title, urlField: $0.urlField) }
+        if let data = try? JSONEncoder().encode(simple) {
+            try? data.write(to: tocCacheURL(), options: .atomic)
+        }
+    }
+
+    private func loadCachedContent(_ index: Int, title: String) -> CayContentResult? {
+        guard let data = try? Data(contentsOf: contentCacheURL(index)),
+              let text = String(data: data, encoding: .utf8), !text.isEmpty else { return nil }
+        return Self.textResult(title: title, text: text)
+    }
+
+    private func saveCachedContent(_ result: CayContentResult, index: Int) {
+        guard !result.text.isEmpty else { return }
+        try? result.text.data(using: .utf8)?.write(to: contentCacheURL(index), options: .atomic)
+    }
+
     var paragraphBase: Int { engine?.paragraphBase ?? 1 }
 
     /// Cay `.cay` 书源模式
@@ -54,11 +103,26 @@ final class CayReaderModel: ObservableObject {
         self.index = startChapter ?? saved
     }
 
+    private func canFetchInteractions(for chapter: CayChapterMeta) -> Bool {
+        guard engine != nil else { return false }
+        if legado == nil { return true }
+        return CaySourceBridge.isNumericID(book.id) && CaySourceBridge.isNumericID(chapter.id)
+    }
+
     func start() async {
         guard chapters.isEmpty else { return }
         if loading { return }
         loading = true
         error = nil
+        // 先用磁盘缓存目录，立即渲染当前章；目录随后后台刷新
+        if let cachedTOC = loadCachedTOC() {
+            chapters = cachedTOC
+            if index < 0 || index >= chapters.count { index = 0 }
+            loading = false
+            await loadChapter(index)
+            refreshTOCInBackground()
+            return
+        }
         do {
             if let legado {
                 let list = try await legado.chapters()
@@ -71,6 +135,7 @@ final class CayReaderModel: ObservableObject {
                 let list = try await engine.toc(book: book)
                 chapterURLs = []
                 chapters = list
+                saveCachedTOC(list)
             }
             if index < 0 || index >= chapters.count { index = 0 }
             await loadChapter(index)
@@ -80,46 +145,109 @@ final class CayReaderModel: ObservableObject {
         }
     }
 
+    private func refreshTOCInBackground() {
+        guard legado == nil, let engine else { return }
+        Task { [weak self] in
+            guard let list = try? await engine.toc(book: self?.book ?? CayBookMeta(id: "", name: "")),
+                  !list.isEmpty, let self else { return }
+            if list.count != self.chapters.count || list.first?.id != self.chapters.first?.id {
+                self.chapters = list
+                self.saveCachedTOC(list)
+                if self.index >= list.count { self.index = 0 }
+            }
+        }
+    }
+
     func loadChapter(_ target: Int) async {
         guard chapters.indices.contains(target) else { return }
         index = target
         defaults.set(target, forKey: progressKey)
-        loading = true
+        let token = UUID()
+        loadToken = token
+        prefetchTask?.cancel()
         error = nil
-        content = nil
-        interactions = CayChapterInteractions()
         let chapter = chapters[target]
-        do {
-            if let legado {
-                // 先正文
-                let raw = try await legado.content(index: target, convert: nil)
-                guard index == target else { return }
-                content = Self.textResult(title: chapter.title, text: raw)
-                loading = false
-                // 后段评：用 Cay 段评接口（同后端才可用）
-                if let engine, CaySourceBridge.isNumericID(book.id), CaySourceBridge.isNumericID(chapter.id) {
-                    loadingInteractions = true
-                    let fetched = await engine.interactions(book: book, chapter: chapter)
-                    guard index == target else { return }
-                    interactions = fetched
-                    loadingInteractions = false
-                }
-            } else if let engine {
-                let result = try await engine.content(book: book, chapter: chapter)
-                guard index == target else { return }
-                content = result                    // 先正文
-                loading = false
+
+        if contentCache[target] == nil, let disk = loadCachedContent(target, title: chapter.title) {
+            contentCache[target] = disk
+        }
+
+        // 命中缓存：正文与段评直接上屏
+        if let cached = contentCache[target] {
+            content = cached
+            loading = false
+            interactions = interactionsCache[target] ?? CayChapterInteractions()
+            if interactionsCache[target] == nil && canFetchInteractions(for: chapter) {
                 loadingInteractions = true
-                let fetched = await engine.interactions(book: book, chapter: chapter)
-                guard index == target else { return }
-                interactions = fetched               // 后段评/热评/本章说/作者说
+                if let engine {
+                    let fetched = await engine.interactions(book: book, chapter: chapter)
+                    guard loadToken == token, index == target else { return }
+                    interactionsCache[target] = fetched
+                    interactions = fetched
+                }
+                loadingInteractions = false
+            } else {
                 loadingInteractions = false
             }
+            schedulePrefetch(after: target)
+            return
+        }
+
+        loading = true
+        content = nil
+        interactions = CayChapterInteractions()
+        do {
+            let result: CayContentResult
+            if let legado {
+                let raw = try await legado.content(index: target, convert: nil)
+                result = Self.textResult(title: chapter.title, text: raw)
+            } else if let engine {
+                result = try await engine.content(book: book, chapter: chapter)
+            } else {
+                throw CaySourceError.missingField("content")
+            }
+            guard loadToken == token, index == target else { return }
+            contentCache[target] = result
+            saveCachedContent(result, index: target)
+            content = result                       // 先正文
+            loading = false
+            if canFetchInteractions(for: chapter), let engine {
+                loadingInteractions = true
+                let fetched = await engine.interactions(book: book, chapter: chapter)
+                guard loadToken == token, index == target else { return }
+                interactionsCache[target] = fetched
+                interactions = fetched             // 后段评/热评/本章说/作者说
+            }
+            loadingInteractions = false
+            schedulePrefetch(after: target)
         } catch {
-            guard index == target else { return }
+            guard loadToken == token, index == target else { return }
             self.error = error.localizedDescription
             loading = false
             loadingInteractions = false
+        }
+    }
+
+    /// 当前章上屏后，后台预取下一章（Cay 引擎模式；Legado 的 WebView 运行时并发不友好，不预取）。
+    private func schedulePrefetch(after target: Int) {
+        guard legado == nil, let engine else { return }
+        let next = target + 1
+        guard chapters.indices.contains(next), contentCache[next] == nil else { return }
+        let chapter = chapters[next]
+        let bookRef = book
+        let wantInteractions = canFetchInteractions(for: chapter)
+        prefetchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            guard let result = try? await engine.content(book: bookRef, chapter: chapter) else { return }
+            guard !Task.isCancelled else { return }
+            self?.contentCache[next] = result
+            self?.saveCachedContent(result, index: next)
+            if wantInteractions {
+                let fetched = await engine.interactions(book: bookRef, chapter: chapter)
+                guard !Task.isCancelled else { return }
+                self?.interactionsCache[next] = fetched
+            }
         }
     }
 
@@ -159,6 +287,8 @@ struct CayReaderView: View {
     @State private var showFullSettings = false
     @State private var tocQuery = ""
     @State private var tocDescending = false
+    @State private var sliderIndex: Double?
+    @State private var loadingPulse = false
 
     init(source: CayBookSource, book: CayBookMeta, startChapter: Int? = nil) {
         _model = StateObject(wrappedValue: CayReaderModel(source: source, book: book,
@@ -305,30 +435,55 @@ struct CayReaderView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let title = model.content?.title, !title.isEmpty, title != currentChapter.title {
-                Text(title).font(.system(size: style.fontSize + 4, weight: .semibold))
-                    .foregroundStyle(theme.text)
-            }
+        VStack(alignment: .leading, spacing: 8) {
             Text(currentChapter.title)
-                .font(.system(size: style.fontSize + 4, weight: .semibold))
+                .font(.system(size: style.fontSize + 7, weight: .bold))
                 .foregroundStyle(theme.text)
-            if !model.book.name.isEmpty {
-                Text("\(model.book.name) · \(model.book.author)")
-                    .font(.system(size: 12)).foregroundStyle(theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                if !model.book.name.isEmpty {
+                    Text(model.book.name)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                }
+                if !model.book.author.isEmpty {
+                    Text("·").font(.system(size: 12)).foregroundStyle(theme.secondary.opacity(0.7))
+                    Text(model.book.author)
+                        .font(.system(size: 12))
+                        .foregroundStyle(theme.secondary)
+                }
+                Spacer(minLength: 4)
+                if !model.chapters.isEmpty {
+                    Text("\(model.index + 1) / \(model.chapters.count)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.secondary.opacity(0.85))
+                }
             }
-            Divider().padding(.top, 6).opacity(0.3)
+            Rectangle()
+                .fill(LinearGradient(
+                    colors: [theme.accent.opacity(0.45), theme.secondary.opacity(0.15), .clear],
+                    startPoint: .leading, endPoint: .trailing))
+                .frame(height: 1)
+                .padding(.top, 4)
         }
-        .padding(.bottom, 12)
+        .padding(.bottom, 18)
     }
 
     private var loadingView: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-            Text("加载中…").foregroundStyle(theme.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(0..<6, id: \.self) { row in
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(theme.card)
+                    .frame(height: 15)
+                    .frame(maxWidth: row % 3 == 2 ? 210 : .infinity, alignment: .leading)
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 60)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 22)
+        .opacity(loadingPulse ? 0.45 : 0.95)
+        .animation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true), value: loadingPulse)
+        .onAppear { loadingPulse = true }
+        .onDisappear { loadingPulse = false }
     }
 
     private func errorView(_ message: String) -> some View {
@@ -396,8 +551,21 @@ struct CayReaderView: View {
         chapterEnd
     }
 
+    private var chapterEndMark: some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(theme.secondary.opacity(0.18)).frame(height: 1)
+            Text("本章完")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(theme.secondary.opacity(0.85))
+            Rectangle().fill(theme.secondary.opacity(0.18)).frame(height: 1)
+        }
+        .padding(.top, 18)
+        .padding(.bottom, 2)
+    }
+
     @ViewBuilder
     private var chapterEnd: some View {
+        chapterEndMark
         if model.loadingInteractions {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
@@ -482,6 +650,7 @@ struct CayReaderView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 2)
         .background(theme.background)
+        .overlay(alignment: .bottom) { Divider().opacity(0.12) }
     }
 
     private var progressText: String {
@@ -510,6 +679,7 @@ struct CayReaderView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .background(theme.background)
+        .overlay(alignment: .top) { Divider().opacity(0.12) }
     }
 
     private var menuTopBar: some View {
@@ -559,31 +729,45 @@ struct CayReaderView: View {
         .background(theme.background)
     }
 
-    private var chapterProgressBinding: Binding<Double> {
-        Binding(
-            get: { Double(model.index) },
-            set: { value in
-                guard !model.chapters.isEmpty else { return }
-                let target = max(0, min(model.chapters.count - 1, Int(value.rounded())))
-                guard target != model.index else { return }
-                Task { await model.loadChapter(target) }
-            }
-        )
+    private var chapterSlider: some View {
+        HStack(spacing: 10) {
+            Text("\(model.index + 1)")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.secondary)
+                .frame(minWidth: 26, alignment: .trailing)
+            Slider(
+                value: Binding(
+                    get: { sliderIndex ?? Double(model.index) },
+                    set: { sliderIndex = $0 }
+                ),
+                in: 0...Double(max(1, model.chapters.count - 1)),
+                step: 1,
+                onEditingChanged: { editing in
+                    guard !editing else { return }
+                    let target = Int((sliderIndex ?? Double(model.index)).rounded())
+                    sliderIndex = nil
+                    guard !model.chapters.isEmpty else { return }
+                    let clamped = max(0, min(model.chapters.count - 1, target))
+                    if clamped != model.index {
+                        Task { await model.loadChapter(clamped) }
+                    }
+                }
+            )
+            .tint(theme.accent)
+            Text("\(max(1, model.chapters.count))")
+                .font(.system(size: 12))
+                .foregroundStyle(theme.secondary)
+                .frame(minWidth: 34, alignment: .leading)
+        }
     }
 
     private var menuBottomPanel: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                Text("\(model.index + 1)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.secondary)
-                Slider(value: chapterProgressBinding,
-                       in: 0...Double(max(0, model.chapters.count - 1)), step: 1)
-                    .tint(theme.accent)
-                Text("\(max(1, model.chapters.count))")
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.secondary)
-            }
+        VStack(spacing: 14) {
+            Capsule()
+                .fill(theme.secondary.opacity(0.3))
+                .frame(width: 36, height: 4)
+                .padding(.top, -2)
+            if model.chapters.count > 1 { chapterSlider }
             HStack(spacing: 12) {
                 chapterTurnButton("上一章", "chevron.left", enabled: model.index > 0) {
                     Task { await model.previous() }
@@ -615,10 +799,13 @@ struct CayReaderView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
-        .background(theme.card)
-        .overlay(alignment: .top) { Divider().opacity(0.25) }
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(
+            UnevenRoundedRectangle(topLeadingRadius: 20, topTrailingRadius: 20, style: .continuous)
+                .fill(theme.card)
+                .shadow(color: Color.black.opacity(style.isDark ? 0.55 : 0.14), radius: 18, y: -4)
+        )
     }
 
     private func chapterTurnButton(_ title: String, _ symbol: String, enabled: Bool,
@@ -641,9 +828,12 @@ struct CayReaderView: View {
     private func menuButton(_ title: String, _ symbol: String, enabled: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 16))
-                Text(title).font(.system(size: 11))
+            VStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 40, height: 40)
+                    .background(theme.background.opacity(0.92), in: Circle())
+                Text(title).font(.system(size: 11, weight: .medium))
             }
             .foregroundStyle(enabled ? theme.text : theme.secondary.opacity(0.45))
             .frame(maxWidth: .infinity)
