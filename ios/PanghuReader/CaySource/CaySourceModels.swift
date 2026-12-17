@@ -396,6 +396,8 @@ struct CayComment: Equatable {
     }
 }
 
+extension CayComment: Identifiable {}
+
 extension CayComment: Hashable {
     static func == (lhs: CayComment, rhs: CayComment) -> Bool { lhs.id == rhs.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }

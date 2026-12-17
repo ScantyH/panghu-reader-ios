@@ -17,8 +17,8 @@ struct CayOperationResult {
 final class CaySourceEngine {
 
     let source: CayBookSource
-    private let http = CayHTTPClient()
-    private lazy var js: CayJSRuntime = CayJSRuntime(
+    let http = CayHTTPClient()
+    lazy var js: CayJSRuntime = CayJSRuntime(
         baseUrl: source.baseUrl,
         sourceInfo: sourceInfoJSON,
         login: loginJSON,
@@ -104,15 +104,15 @@ final class CaySourceEngine {
     func search(keyword: String, page: Int) async throws -> [CayBookMeta] {
         guard let op = source.search else { throw CaySourceError.missingField("search") }
         var ctx = context(page: page)
-        ctx["key"] = .string(keyword)
+        ctx = ctx.setting("key", .string(keyword))
         let result = try await run(op, ctx: ctx)
         return result.items.compactMap { Self.bookMeta($0, fallbackName: keyword) }
     }
 
     func explore(entry: CayExploreEntry, page: Int) async throws -> [CayBookMeta] {
         var ctx = context(page: page)
-        ctx["pageIndex"] = .number(Double(max(0, page - 1)))
-        ctx["entry"] = Self.entryJSON(entry)
+        ctx = ctx.setting("pageIndex", .number(Double(max(0, page - 1))))
+        ctx = ctx.setting("entry", Self.entryJSON(entry))
         let result = try await run(entry.operation, ctx: ctx)
         return result.items.compactMap { Self.bookMeta($0, fallbackName: entry.title) }
     }
@@ -150,9 +150,6 @@ final class CaySourceEngine {
             if let items = result?.items {
                 let inserted = items.compactMap { Self.chapterMeta($0, index: -1) }
                 chapters.insert(contentsOf: inserted, at: 0)
-                chapters = chapters.enumerated().map { index, chapter in
-                    var copy = chapter; copy.index = index; return copy
-                }
             }
         }
         return chapters
@@ -269,6 +266,12 @@ final class CaySourceEngine {
         guard let op = source.comments?.chapter else { return CayCommentPage() }
         let ctx = context(book: Self.bookJSON(book), chapter: Self.chapterJSON(chapter), page: page)
         return (try? await pageResult(op, ctx: ctx, page: page, kind: "chapter")) ?? CayCommentPage()
+    }
+
+    private func chapterCommentsPage(book: CayBookMeta, chapter: CayChapterMeta,
+                                     using op: CayOperation, page: Int = 1) async -> CayCommentPage? {
+        let ctx = context(book: Self.bookJSON(book), chapter: Self.chapterJSON(chapter), page: page)
+        return try? await pageResult(op, ctx: ctx, page: page, kind: "chapter")
     }
 
     func hotComments(book: CayBookMeta, chapter: CayChapterMeta) async -> [CayHotComment] {
@@ -476,7 +479,7 @@ final class CaySourceEngine {
     }
 
     private static func renderText(_ template: String, ctx: CayJSON, baseUrl: String,
-                                   js: CayRuleEvaluator.JSEvaluator) throws -> String {
+                                   js: @escaping CayRuleEvaluator.JSEvaluator) throws -> String {
         try CayTemplate.render(template, node: nil, ctx: ctx, baseUrl: baseUrl, js: js)
     }
 

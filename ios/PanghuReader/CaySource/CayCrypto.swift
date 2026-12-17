@@ -44,11 +44,11 @@ enum CayCrypto {
     }
 
     static func aes(operation: String, options: CayJSON) -> String {
-        crypt(operation: operation, options: options, algorithm: kCCAlgorithmAES, blockSize: kCCBlockSizeAES128)
+        crypt(operation: operation, options: options, algorithm: CCAlgorithm(kCCAlgorithmAES), blockSize: Int(kCCBlockSizeAES128))
     }
 
     static func tripleDES(operation: String, options: CayJSON) -> String {
-        crypt(operation: operation, options: options, algorithm: kCCAlgorithm3DES, blockSize: kCCBlockSize3DES)
+        crypt(operation: operation, options: options, algorithm: CCAlgorithm(kCCAlgorithm3DES), blockSize: Int(kCCBlockSize3DES))
     }
 
     // MARK: - 对称加解密

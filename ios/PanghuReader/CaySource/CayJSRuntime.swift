@@ -61,7 +61,7 @@ final class CayJSRuntime {
             let ctxArg = self.jsValue(ctx, in: context)
             let cayArg = context.objectForKeyedSubscript("cay")
             let returned = fn.call(withArguments: [valueArg, ctxArg, cayArg as Any])
-            return returned?.toJSONString() ?? self.jsonString(returned)
+            return self.jsonString(returned, in: context)
         }
         return (try? CayJSON.parse(result)) ?? .null
     }
@@ -86,7 +86,7 @@ final class CayJSRuntime {
                 throw CaySourceError.script(exception.toString() ?? "脚本加载失败")
             }
             guard let fn = context.objectForKeyedSubscript(name),
-                  !fn.isUndefined, fn.isObject || fn.isFunction else {
+                  !fn.isUndefined, fn.isObject else {
                 throw CaySourceError.script("脚本函数不存在：\(name)")
             }
             let args: [Any] = arguments.map { self.jsValue($0, in: context) }
@@ -99,7 +99,7 @@ final class CayJSRuntime {
             if let exception = context.exception {
                 throw CaySourceError.script(exception.toString() ?? "脚本执行失败")
             }
-            return resolved?.toJSONString() ?? "null"
+            return self.jsonString(resolved, in: context)
         }
         let json = (result as? String) ?? "null"
         do { return try CayJSON.parse(json) } catch {
@@ -117,7 +117,7 @@ final class CayJSRuntime {
 
     private func resolvePromise(_ value: JSValue, context: JSContext) throws -> JSValue? {
         guard value.isObject, value.hasProperty("then"),
-              let thenValue = value.forProperty("then"), thenValue.isFunction else {
+              let thenValue = value.forProperty("then"), thenValue.isObject else {
             return value
         }
         var settled: JSValue?
@@ -184,16 +184,13 @@ final class CayJSRuntime {
         return try box.result.get()
     }
 
-    private func jsonString(_ value: JSValue?) -> String {
+    private func jsonString(_ value: JSValue?, in context: JSContext) -> String {
         guard let value, !value.isUndefined else { return "null" }
-        if let text = value.toString(), value.isString {
-            if let data = try? JSONSerialization.data(withJSONObject: [text], options: []),
-               let array = String(data: data, encoding: .utf8),
-               array.count >= 2 {
-                return String(array.dropFirst().dropLast())
-            }
+        let stringify = context.evaluateScript("(function(v){ try { return JSON.stringify(v); } catch (e) { return null; } })")
+        if let text = stringify?.call(withArguments: [value])?.toString(), text != "undefined" {
+            return text
         }
-        return value.toJSONString() ?? "null"
+        return "null"
     }
 
     // MARK: - 宿主注入
@@ -353,7 +350,8 @@ final class CayJSRuntime {
             default: break
             }
         }
-        if let cookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": cookie], for: parsed) {
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": cookie], for: parsed)
+        if !cookies.isEmpty {
             for item in cookies { HTTPCookieStorage.shared.setCookie(item) }
             return
         }

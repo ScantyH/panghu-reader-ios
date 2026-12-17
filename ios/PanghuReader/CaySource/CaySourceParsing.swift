@@ -58,19 +58,18 @@ extension CaySourceEngine {
         let id = firstText(value, ["id", "bookId", "noteId", "url", "bookUrl"]) ?? ""
         let name = firstText(value, ["name", "title", "bookName"]) ?? base?.name ?? fallbackName
         guard !name.isEmpty || !id.isEmpty else { return nil }
-        var meta = CayBookMeta(
-            id: id.isEmpty ? name : id,
-            name: name,
-            author: firstText(value, ["author", "authorName"]) ?? base?.author ?? "",
-            cover: firstText(value, ["cover", "coverUrl", "img", "imgUrl"]) ?? base?.cover ?? "",
-            intro: firstText(value, ["intro", "desc", "brief", "synopsis"]) ?? base?.intro ?? "",
-            kind: firstText(value, ["kind", "category"]) ?? base?.kind ?? "",
-            status: firstText(value, ["status", "updateStatus"]) ?? base?.status ?? "",
-            wordCount: firstText(value, ["wordCount", "words"]) ?? base?.wordCount ?? "",
-            lastChapter: firstText(value, ["lastChapter", "lastChapterName"]) ?? base?.lastChapter ?? "",
-            url: firstText(value, ["url", "bookUrl", "tocUrl"]) ?? base?.url ?? "",
-            raw: value
-        )
+        let author = firstText(value, ["author", "authorName"]) ?? base?.author ?? ""
+        let cover = firstText(value, ["cover", "coverUrl", "img", "imgUrl"]) ?? base?.cover ?? ""
+        let intro = firstText(value, ["intro", "desc", "brief", "synopsis"]) ?? base?.intro ?? ""
+        let kind = firstText(value, ["kind", "category"]) ?? base?.kind ?? ""
+        let status = firstText(value, ["status", "updateStatus"]) ?? base?.status ?? ""
+        let wordCount = firstText(value, ["wordCount", "words"]) ?? base?.wordCount ?? ""
+        let lastChapter = firstText(value, ["lastChapter", "lastChapterName"]) ?? base?.lastChapter ?? ""
+        let url = firstText(value, ["url", "bookUrl", "tocUrl"]) ?? base?.url ?? ""
+        let identifier = id.isEmpty ? name : id
+        var meta = CayBookMeta(id: identifier, name: name, author: author, cover: cover,
+                               intro: intro, kind: kind, status: status, wordCount: wordCount,
+                               lastChapter: lastChapter, url: url, raw: value)
         if let vars = value["vars"]?.objectValue { meta.vars = vars }
         if let toc = firstText(value, ["tocUrl", "catalogUrl"]) {
             meta.vars["tocUrl"] = .string(toc)
@@ -112,11 +111,11 @@ extension CaySourceEngine {
     static func comment(_ value: CayJSON, kind: String, index: Int, page: Int,
                         chapter: CayChapterMeta?, paragraph: Int?,
                         parent: CayComment? = nil) -> CayComment {
-        let resolvedParagraph = value["paragraph"]?.intValue
-            ?? value["paragraphIndex"]?.intValue
-            ?? value["paragraphId"]?.flatMap { $0.intValue.map { $0 - 1 } }
-            ?? parent?.paragraph
-            ?? paragraph
+        var resolvedParagraph: Int? = paragraph
+        if let p = value["paragraph"]?.intValue { resolvedParagraph = p }
+        else if let p = value["paragraphIndex"]?.intValue { resolvedParagraph = p }
+        else if let p = value["paragraphId"]?.intValue { resolvedParagraph = p - 1 }
+        else if let p = parent?.paragraph { resolvedParagraph = p }
         let (seconds, text) = parseTime(value["time"])
         let timeText = (value["timeText"]?.stringValue ?? text)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -224,14 +223,14 @@ extension CaySourceEngine {
     static func parseTime(_ value: CayJSON?) -> (seconds: Int, text: String) {
         guard let value, !value.isNull else { return (0, "") }
         if let number = value.intValue {
-            return number > 10_000_000_000 ? number / 1000 : number
+            return (number > 10_000_000_000 ? number / 1000 : number, "")
         }
         guard let raw = value.stringValue else { return (0, "") }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return (0, "") }
         if let number = Double(text), text.range(of: "^[0-9]{10,}$", options: .regularExpression) != nil {
             let value = Int(number)
-            return value > 10_000_000_000 ? value / 1000 : value
+            return (value > 10_000_000_000 ? value / 1000 : value, "")
         }
         let shanghai = TimeZone(identifier: "Asia/Shanghai") ?? .current
         if let iso = ISO8601DateFormatter().date(from: text) {
@@ -357,7 +356,7 @@ extension CaySourceEngine {
     }
 
     static func renderContentURL(_ template: String, ctx: CayJSON, baseUrl: String,
-                                 js: CayRuleEvaluator.JSEvaluator) throws -> String {
+                                 js: @escaping CayRuleEvaluator.JSEvaluator) throws -> String {
         try CayTemplate.render(template, node: nil, ctx: ctx, baseUrl: baseUrl, js: js)
     }
 

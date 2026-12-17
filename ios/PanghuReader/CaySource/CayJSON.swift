@@ -165,6 +165,15 @@ enum CayJSON: Equatable, Codable {
         return nil
     }
 
+    /// 返回替换某个键后的新对象（CayJSON 是值类型，下标是只读的）。
+    func setting(_ key: String, _ value: CayJSON) -> CayJSON {
+        if case .object(var map) = self {
+            map[key] = value
+            return .object(map)
+        }
+        return .object([key: value])
+    }
+
     subscript(key: String) -> CayJSON? {
         guard case .object(let map) = self else { return nil }
         return map[key]
