@@ -121,7 +121,7 @@ struct CayTheme {
 extension Color {
     /// 项目已有 `Color.init(hex:)`（Core/CustomReaderThemeStore.swift），这里用独立名字避免重复声明。
     init?(cayHex: String) {
-        var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = cayHex.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("#") { text.removeFirst() }
         if text.count == 3 { text = text.map { "\($0)\($0)" }.joined() }
         guard text.count == 6 || text.count == 8,

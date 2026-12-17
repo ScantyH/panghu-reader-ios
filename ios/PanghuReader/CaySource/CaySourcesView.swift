@@ -123,7 +123,7 @@ struct CaySourceSearchView: View {
         .navigationDestination(for: String.self) { id in
             if let book = results.first(where: { $0.id == id }) {
                 // 孤岛 UI：直接用 CayReaderView（不再走胖虎的 ReaderView / DpPanelView）。
-                CayReaderView(source: source, bookMeta: book)
+                CayReaderView(source: source, book: book)
             }
         }
         .navigationTitle(source.name)
