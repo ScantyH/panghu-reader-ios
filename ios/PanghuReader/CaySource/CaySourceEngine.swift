@@ -99,6 +99,39 @@ final class CaySourceEngine {
 
     func clearParagraphKeys() { paragraphKeys.removeAll() }
 
+    // MARK: - 登录 / 密钥（§14.7）
+
+    func setLoginValue(_ value: String, forKey key: String) {
+        loginValues[key] = value
+    }
+
+    func setOptionValue(_ value: String, forKey key: String) {
+        optionValues[key] = value
+    }
+
+    /// 调用书源 `login.check`（或第一个 login.actions.call），返回（是否通过, 提示）。
+    func runLoginCheck() async -> (ok: Bool, message: String) {
+        let functionName = source.login?.check
+            ?? source.login?.actions.first(where: { ($0.call ?? "").isEmpty == false })?.call
+            ?? ""
+        guard !functionName.isEmpty else { return (false, "书源没有登录检查脚本") }
+        let runtime = js
+        let script = source.script
+        let ctx = context()
+        let timeout = source.timeout + 5
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                try runtime.callFunction(script: script, name: functionName,
+                                         arguments: [ctx], timeout: timeout)
+            }.value
+            let ok = result["loggedIn"]?.boolValue ?? result["ok"]?.boolValue ?? false
+            let raw = result["message"]?.stringValue ?? result.stringValue ?? ""
+            return (ok, raw.isEmpty ? (ok ? "验证通过" : "验证失败") : raw)
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
     // MARK: - 主链路
 
     func search(keyword: String, page: Int) async throws -> [CayBookMeta] {
@@ -463,7 +496,8 @@ final class CaySourceEngine {
         let jsClosure: CayRuleEvaluator.JSEvaluator = { source, value, context in
             runtime.evaluateRuleJS(source, value: value, ctx: context)
         }
-        let url = try renderText(spec.url, ctx: ctx, baseUrl: baseUrl, js: jsClosure)
+        let renderedURL = try renderText(spec.url, ctx: ctx, baseUrl: baseUrl, js: jsClosure)
+        let url = CayHTML.absolute(renderedURL, baseUrl: baseUrl)
         guard !url.isEmpty else { throw CaySourceError.request("URL 渲染为空") }
         var renderedHeaders: [String: String] = [:]
         for (key, value) in base {

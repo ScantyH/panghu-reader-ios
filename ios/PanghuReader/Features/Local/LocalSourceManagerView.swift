@@ -766,6 +766,16 @@ struct LocalSourceManagerView: View {
     private func importFile(_ url: URL) async {
         busy = true
         do {
+            // Cay Source v1（.cay）：转到 Cay 书源存储，走「我的 → Cay 书源」入口的孤岛 UI。
+            let scoped = url.startAccessingSecurityScopedResource()
+            let data = try Data(contentsOf: url)
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            if CaySourceFiles.looksLikeCay(data) {
+                let added = try CaySourceFiles.importData(data)
+                message = "已导入 \(added.count) 个 Cay 书源（在「我的 → Cay 书源」中查看）"
+                busy = false
+                return
+            }
             _ = try store.importFile(url: url)
             finishImport("已导入《\(url.lastPathComponent)》")
         } catch {
@@ -782,7 +792,15 @@ struct LocalSourceManagerView: View {
         }
         busy = true
         do {
-            let item = try await store.importRemote(urlString: text)
+            let (data, name) = try await store.fetchRemoteData(urlString: text)
+            if CaySourceFiles.looksLikeCay(data) {
+                let added = try CaySourceFiles.importData(data)
+                showURLImport = false
+                message = "已导入 \(added.count) 个 Cay 书源（在「我的 → Cay 书源」中查看）"
+                busy = false
+                return
+            }
+            let item = try store.importText(String(decoding: data, as: UTF8.self), name: name)
             showURLImport = false
             finishImport("已导入《\(item.name)》，\(item.count) 条")
         } catch {
@@ -792,6 +810,17 @@ struct LocalSourceManagerView: View {
     }
 
     private func importText(_ text: String, name: String) async {
+        // Cay Source v1（.cay）：粘贴 JSON / 扫码得到的文本同样转存到 Cay 书源。
+        if CaySourceFiles.looksLikeCayText(text) {
+            do {
+                let added = try CaySourceFiles.importData(Data(text.utf8))
+                showURLImport = false
+                message = "已导入 \(added.count) 个 Cay 书源（在「我的 → Cay 书源」中查看）"
+            } catch {
+                message = error.localizedDescription
+            }
+            return
+        }
         busy = true
         do {
             let item = try store.importText(text, name: name)

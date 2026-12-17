@@ -209,6 +209,72 @@ struct CayCommentSpec: Equatable {
     }
 }
 
+// MARK: - 登录 / 选项表单（§14.7）
+
+struct CayFormField: Equatable {
+    var key: String
+    var label: String = ""
+    var type: String = "text"      // text / password / number / select / switch
+    var defaultValue: String = ""
+    var options: [String] = []
+    var note: String = ""
+
+    static func decode(_ value: CayJSON?) -> [CayFormField] {
+        guard case .array(let items) = value else { return [] }
+        var fields: [CayFormField] = []
+        for item in items {
+            guard case .object(let map) = item else { continue }
+            let key = (map["key"] ?? map["name"])?.stringValue ?? ""
+            guard !key.isEmpty else { continue }
+            var field = CayFormField(key: key)
+            field.label = map["label"]?.stringValue ?? key
+            field.type = (map["type"]?.stringValue ?? "text").lowercased()
+            field.defaultValue = (map["default"] ?? map["value"])?.stringValue ?? ""
+            field.note = map["note"]?.stringValue ?? ""
+            if case .array(let opts) = map["options"] {
+                field.options = opts.compactMap { $0.stringValue }
+            }
+            fields.append(field)
+        }
+        return fields
+    }
+}
+
+struct CayLoginAction: Equatable {
+    var label: String = ""
+    var call: String?
+    var request: CayRequestSpec?
+
+    static func decode(_ value: CayJSON?) -> [CayLoginAction] {
+        guard case .array(let items) = value else { return [] }
+        var out: [CayLoginAction] = []
+        for item in items {
+            guard case .object(let map) = item else { continue }
+            var action = CayLoginAction()
+            action.label = map["label"]?.stringValue ?? ""
+            action.call = map["call"]?.stringValue
+            action.request = CayRequestSpec.decode(map["request"] ?? map["url"] ?? .null)
+            out.append(action)
+        }
+        return out
+    }
+}
+
+struct CayLoginSpec: Equatable {
+    var fields: [CayFormField] = []
+    var actions: [CayLoginAction] = []
+    var check: String?
+
+    static func decode(_ value: CayJSON?) -> CayLoginSpec? {
+        guard let value, case .object(let map) = value else { return nil }
+        var spec = CayLoginSpec()
+        spec.fields = CayFormField.decode(map["fields"])
+        spec.actions = CayLoginAction.decode(map["actions"])
+        spec.check = map["check"]?.stringValue
+        return (spec.fields.isEmpty && spec.actions.isEmpty && spec.check == nil) ? nil : spec
+    }
+}
+
 // MARK: - 顶层书源
 
 struct CayBookSource: Identifiable, Equatable {
@@ -227,6 +293,8 @@ struct CayBookSource: Identifiable, Equatable {
     var errorRule: CayRule?
     var script: String = ""
     var timerJs: String = ""
+    var login: CayLoginSpec?
+    var options: [CayFormField] = []
     var search: CayOperation?
     var detail: CayOperation?
     var toc: CayOperation?
@@ -285,6 +353,8 @@ struct CayBookSource: Identifiable, Equatable {
         source.errorRule = CayRule.decode(map["error"])
         source.script = map["script"]?.stringValue ?? ""
         source.timerJs = map["timerJs"]?.stringValue ?? map["timerjs"]?.stringValue ?? ""
+        source.login = CayLoginSpec.decode(map["login"])
+        source.options = CayFormField.decode(map["options"])
         source.search = CayOperation.decode(map["search"])
         source.detail = CayOperation.decode(map["detail"])
         source.toc = CayOperation.decode(map["toc"])
@@ -295,7 +365,8 @@ struct CayBookSource: Identifiable, Equatable {
         source.comments = CayCommentSpec.decode(map["comments"])
         let known: Set<String> = ["cay", "id", "name", "group", "version", "author", "comment",
                                   "baseUrl", "enabled", "headers", "coverHeaders", "timeout",
-                                  "error", "script", "timerJs", "timerjs", "search", "detail",
+                                  "error", "script", "timerJs", "timerjs", "login", "options",
+                                  "search", "detail",
                                   "toc", "extraToc", "explore", "exploreItems", "content", "comments"]
         for (key, item) in map where !known.contains(key) {
             source.extra[key] = item

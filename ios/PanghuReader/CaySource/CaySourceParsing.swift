@@ -55,7 +55,7 @@ extension CaySourceEngine {
 
     static func bookMeta(_ value: CayJSON, fallbackName: String, base: CayBookMeta? = nil) -> CayBookMeta? {
         guard !value.isNull else { return nil }
-        let id = firstText(value, ["id", "bookId", "noteId", "url", "bookUrl"]) ?? ""
+        let id = firstText(value, ["id", "bookId", "noteId", "url", "bookUrl"]) ?? base?.id ?? ""
         let name = firstText(value, ["name", "title", "bookName"]) ?? base?.name ?? fallbackName
         guard !name.isEmpty || !id.isEmpty else { return nil }
         let author = firstText(value, ["author", "authorName"]) ?? base?.author ?? ""
@@ -286,7 +286,8 @@ extension CaySourceEngine {
             let jsClosure: CayRuleEvaluator.JSEvaluator = { source, value, context in
                 runtime.evaluateRuleJS(source, value: value, ctx: context)
             }
-            let renderedURL = try Self.renderContentURL(spec.url, ctx: ctx, baseUrl: baseUrl, js: jsClosure)
+            let renderedRaw = try Self.renderContentURL(spec.url, ctx: ctx, baseUrl: baseUrl, js: jsClosure)
+            let renderedURL = CayHTML.absolute(renderedRaw, baseUrl: baseUrl)
             var requestHeaders: [String: String] = [:]
             for (key, value) in headers {
                 requestHeaders[key] = try? CayTemplate.render(value, node: nil, ctx: ctx,

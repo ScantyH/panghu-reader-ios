@@ -1,44 +1,65 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Cay 书源管理 + 搜索 + 打开阅读。入口：我的 → Cay 书源（`.cay` 文件）。
+/// Cay 书源管理：导入 `.cay`、列表、进入搜索与阅读（孤岛 UI）。
 @MainActor
 struct CaySourcesView: View {
     @State private var sources: [CayBookSource] = CaySourceStore.shared.sources
     @State private var showingImport = false
     @State private var pasted = ""
     @State private var message = ""
-    @State private var selectedID: String?
+
+    private var importTypes: [UTType] {
+        var types: [UTType] = [.json, .data, .item]
+        if let cay = UTType(filenameExtension: "cay") { types.insert(cay, at: 0) }
+        return types
+    }
 
     var body: some View {
         List {
-            Section("书源") {
+            Section("Cay 书源") {
+                if sources.isEmpty {
+                    Text("还没有导入 `.cay` 书源。下面的粘贴框或文件导入都可以。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 ForEach(sources) { source in
-                    Button {
-                        selectedID = source.id
-                    } label: {
+                    NavigationLink(value: source.id) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(source.name).font(.body)
+                            HStack(spacing: 6) {
+                                Text(source.name).font(.body)
+                                if !source.enabled {
+                                    Text("停用").font(.caption2)
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(.quaternary, in: Capsule())
+                                }
+                            }
                             Text("\(source.baseUrl)｜\(source.id)")
                                 .font(.caption).foregroundStyle(.secondary)
-                            if !source.group.isEmpty {
-                                Text(source.group).font(.caption2).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                if source.comments != nil { Text("有互动").font(.caption2).foregroundStyle(.secondary) }
+                                if source.login?.fields.isEmpty == false {
+                                    Text("需要密钥").font(.caption2).foregroundStyle(.orange)
+                                }
+                                if !source.group.isEmpty {
+                                    Text(source.group).font(.caption2).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
-                    .foregroundStyle(.primary)
                     .swipeActions {
                         Button("删除", role: .destructive) {
                             CaySourceStore.shared.remove(id: source.id)
-                            sources = CaySourceStore.shared.sources
+                            reload()
                         }
                     }
                 }
             }
             Section("导入") {
-                TextField("粘贴 .cay JSON（单源或数组）", text: $pasted, axis: .vertical)
-                    .lineLimit(3...8)
+                TextField("粘贴 .cay JSON（单个对象、数组或 {\"sources\":[…]}）",
+                          text: $pasted, axis: .vertical)
+                    .lineLimit(3...10)
                     .font(.system(.caption, design: .monospaced))
+                    .autocorrectionDisabled()
                 HStack {
                     Button("粘贴导入") { importPasted() }
                     Button("选择文件") { showingImport = true }
@@ -46,27 +67,34 @@ struct CaySourcesView: View {
                 }
                 if !message.isEmpty {
                     Text(message).font(.caption).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
             }
         }
         .navigationTitle("Cay 书源")
+        .onAppear { reload() }
         .fileImporter(isPresented: $showingImport,
-                      allowedContentTypes: [.json, .data, .item],
+                      allowedContentTypes: importTypes,
                       allowsMultipleSelection: false) { result in
             importFile(result)
         }
-        .navigationDestination(item: $selectedID) { id in
+        .navigationDestination(for: String.self) { id in
             if let source = sources.first(where: { $0.id == id }) {
                 CaySourceSearchView(source: source)
             }
         }
     }
 
+    private func reload() {
+        CaySourceStore.shared.reload()
+        sources = CaySourceStore.shared.sources
+    }
+
     private func importPasted() {
         do {
             let added = try CaySourceStore.shared.importText(pasted)
-            sources = CaySourceStore.shared.sources
-            message = "已导入 \(added.count) 个书源"
+            reload()
+            message = "已导入 \(added.count) 个书源：" + added.map(\.name).joined(separator: "、")
             pasted = ""
         } catch {
             message = "导入失败：\(error.localizedDescription)"
@@ -74,24 +102,26 @@ struct CaySourcesView: View {
     }
 
     private func importFile(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else {
-            message = "没有选中文件"
-            return
-        }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try Data(contentsOf: url)
-            let added = try CaySourceStore.shared.importData(data)
-            sources = CaySourceStore.shared.sources
-            message = "已导入 \(added.count) 个书源"
-        } catch {
-            message = "导入失败：\(error.localizedDescription)"
+        switch result {
+        case .failure(let error):
+            message = "读取文件失败：\(error.localizedDescription)"
+        case .success(let urls):
+            guard let url = urls.first else { message = "没有选中文件"; return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let added = try CaySourceStore.shared.importData(data)
+                reload()
+                message = "已导入 \(added.count) 个书源：" + added.map(\.name).joined(separator: "、")
+            } catch {
+                message = "导入失败：\(error.localizedDescription)"
+            }
         }
     }
 }
 
-/// 书源搜索 → 点结果进阅读器（复用胖虎 ReaderView，数据走 CayReaderDataProvider）。
+/// 书源搜索页：需要密钥的书源（`login.fields`）先在这里填好并验证，再搜书。
 @MainActor
 struct CaySourceSearchView: View {
     let source: CayBookSource
@@ -99,21 +129,54 @@ struct CaySourceSearchView: View {
     @State private var results: [CayBookMeta] = []
     @State private var loading = false
     @State private var error = ""
+    @State private var loginValues: [String: String] = [:]
+    @State private var checking = false
+    @State private var checkMessage = ""
+
+    private var loginFields: [CayFormField] { source.login?.fields ?? [] }
 
     var body: some View {
         List {
+            if !loginFields.isEmpty {
+                Section("书源密钥 / 登录") {
+                    ForEach(loginFields, id: \.key) { field in
+                        if field.type == "password" {
+                            SecureField(field.label.isEmpty ? field.key : field.label,
+                                        text: binding(for: field))
+                        } else {
+                            TextField(field.label.isEmpty ? field.key : field.label,
+                                      text: binding(for: field))
+                                .autocorrectionDisabled()
+                        }
+                    }
+                    HStack {
+                        Button(checking ? "验证中…" : "保存并验证") { Task { await saveAndCheck() } }
+                            .disabled(checking)
+                        Spacer()
+                    }
+                    if !checkMessage.isEmpty {
+                        Text(checkMessage).font(.caption).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
             if loading {
-                HStack { ProgressView(); Text("搜索中…").foregroundStyle(.secondary) }
+                HStack(spacing: 8) { ProgressView(); Text("搜索中…").foregroundStyle(.secondary) }
             }
             if !error.isEmpty {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
-            ForEach(results, id: \.id) { book in
-                NavigationLink(value: book.id) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(book.name)
-                        Text("\(book.author)｜\(book.lastChapter)")
-                            .font(.caption).foregroundStyle(.secondary)
+            Section("结果") {
+                if results.isEmpty && !loading && !error.isEmpty {
+                    Text("没有结果").foregroundStyle(.secondary)
+                }
+                ForEach(results, id: \.id) { book in
+                    NavigationLink(value: book.id) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(book.name)
+                            Text("\(book.author)｜\(book.lastChapter)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -122,26 +185,41 @@ struct CaySourceSearchView: View {
         .onSubmit(of: .search) { Task { await search() } }
         .navigationDestination(for: String.self) { id in
             if let book = results.first(where: { $0.id == id }) {
-                // 孤岛 UI：直接用 CayReaderView（不再走胖虎的 ReaderView / DpPanelView）。
                 CayReaderView(source: source, book: book)
             }
         }
         .navigationTitle(source.name)
+        .onAppear { loadSavedLogin() }
     }
 
-    private func makeBook(_ meta: CayBookMeta) -> Book {
-        Book(
-            bookUrl: CayReaderDataProvider.bookURL(sourceId: source.id, bookId: meta.id),
-            name: meta.name,
-            author: meta.author,
-            kind: meta.kind,
-            intro: meta.intro,
-            coverUrl: meta.cover,
-            origin: source.id,
-            originName: source.name,
-            tocUrl: meta.url,
-            latestChapterTitle: meta.lastChapter
+    private func binding(for field: CayFormField) -> Binding<String> {
+        Binding(
+            get: { loginValues[field.key] ?? field.defaultValue },
+            set: { loginValues[field.key] = $0 }
         )
+    }
+
+    private func loadSavedLogin() {
+        let saved = CaySourceFiles.loginValues(for: source.id)
+        var values = saved
+        for field in loginFields where values[field.key] == nil {
+            if !field.defaultValue.isEmpty { values[field.key] = field.defaultValue }
+        }
+        loginValues = values
+        if !saved.isEmpty {
+            checkMessage = "已保存 \(saved.count) 项登录值"
+        }
+    }
+
+    private func saveAndCheck() async {
+        checking = true
+        checkMessage = ""
+        defer { checking = false }
+        CaySourceFiles.setLoginValues(loginValues, sourceId: source.id)
+        let engine = CaySourceEngine(source: source)
+        for (key, value) in loginValues { engine.setLoginValue(value, forKey: key) }
+        let (ok, message) = await engine.runLoginCheck()
+        checkMessage = ok ? "✓ \(message)" : "✗ \(message)"
     }
 
     private func search() async {
@@ -150,10 +228,11 @@ struct CaySourceSearchView: View {
         loading = true
         error = ""
         defer { loading = false }
+        // 每次搜索都新建引擎，确保刚保存的密钥/选项立刻生效
         let engine = CaySourceEngine(source: source)
         do {
             results = try await engine.search(keyword: key, page: 1)
-            if results.isEmpty { error = "没有结果" }
+            if results.isEmpty { error = "没有结果（若书源需要密钥，请先在上方保存并验证）" }
         } catch {
             self.error = error.localizedDescription
         }

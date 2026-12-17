@@ -379,25 +379,26 @@ final class CayJSRuntime {
     };
     var cay = {
         http: {
-            request: function(opts) {
+            // 宿主是同步的；用 async 包一层返回 Promise，书源脚本里的 .then()/await 都能用。
+            request: async function(opts) {
                 if (typeof opts === 'string') opts = { url: opts };
                 return __cayHost('http.request', opts);
             },
-            get: function(url, opts) {
+            get: async function(url, opts) {
                 opts = opts || {};
                 opts.url = url; opts.method = 'GET';
                 return __cayHost('http.request', opts);
             },
-            post: function(url, body, opts) {
+            post: async function(url, body, opts) {
                 opts = opts || {};
                 opts.url = url; opts.method = 'POST';
                 opts.body = (body === undefined || body === null || typeof body === 'string') ? body : JSON.stringify(body);
                 return __cayHost('http.request', opts);
             },
-            json: function(url, opts) {
+            json: async function(url, opts) {
                 opts = opts || {};
                 opts.url = url;
-                var res = __cayHost('http.request', opts);
+                var res = await __cayHost('http.request', opts);
                 return JSON.parse(res.body);
             }
         },
