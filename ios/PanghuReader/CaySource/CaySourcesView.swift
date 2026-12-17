@@ -13,6 +13,7 @@ struct CaySourcesView: View {
     @State private var pasted = ""
     @State private var message = ""
     @State private var loginTarget: CayBookSource?
+    @State private var diagnoseTarget: CayBookSource?
 
     var body: some View {
         List {
@@ -60,7 +61,7 @@ struct CaySourcesView: View {
                                 reload()
                             }
                         }
-                        VStack(spacing: 6) {
+                        VStack(spacing: 4) {
                             if source.login?.fields.isEmpty == false {
                                 Button("填密钥") {
                                     loginTarget = source
@@ -68,6 +69,11 @@ struct CaySourcesView: View {
                                 .font(.footnote)
                                 .buttonStyle(.borderless)
                             }
+                            Button("自检") {
+                                diagnoseTarget = source
+                            }
+                            .font(.footnote)
+                            .buttonStyle(.borderless)
                             Button(source.enabled ? "停用" : "启用") {
                                 CaySourceStore.shared.setEnabled(!source.enabled, id: source.id)
                                 reload()
@@ -110,6 +116,9 @@ struct CaySourcesView: View {
         }
         .sheet(item: $loginTarget) { source in
             CayLoginSheet(source: source)
+        }
+        .sheet(item: $diagnoseTarget) { source in
+            CayDiagnosticsView(source: source)
         }
         .navigationDestination(for: CaySourceRoute.self) { route in
             if let source = sources.first(where: { $0.id == route.id }) {
@@ -159,11 +168,26 @@ struct CaySourceSearchView: View {
     @State private var loginValues: [String: String] = [:]
     @State private var checking = false
     @State private var checkMessage = ""
+    @State private var enabledFlag = true
 
     private var loginFields: [CayFormField] { source.login?.fields ?? [] }
 
     var body: some View {
         List {
+            if !source.enabled {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
+                        Text("这个书源处于停用状态").font(.callout)
+                        Spacer()
+                        Button("启用") {
+                            CaySourceStore.shared.setEnabled(true, id: source.id)
+                            enabledFlag = true
+                        }
+                        .font(.callout.weight(.medium))
+                    }
+                }
+            }
             if !loginFields.isEmpty {
                 Section("书源密钥 / 登录") {
                     ForEach(loginFields, id: \.key) { field in

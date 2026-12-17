@@ -290,6 +290,13 @@ struct SourcesView: View {
     private var list: some View {
         List(selection: $selection) {
             Section {
+                NavigationLink {
+                    CaySourcesView()
+                } label: {
+                    Label("Cay 书源（.cay）", systemImage: "doc.text")
+                }
+            }
+            Section {
                 HStack {
                     Text("分组").font(.subheadline)
                     Spacer()
