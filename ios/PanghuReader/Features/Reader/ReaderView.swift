@@ -1422,11 +1422,6 @@ struct ReaderView: View {
             let local = LocalReaderDataProvider(localBook: localBook)
             provider = local
             book = local.book
-        } else if book.bookUrl.hasPrefix("cay://"),
-                  let cay = CaySourceStore.shared.provider(for: book) {
-            // Cay Source v1 书源：数据走 CayReaderDataProvider，其余 UI 完全复用本视图。
-            provider = cay
-            book = cay.book
         } else if let client = session.client {
             provider = BackendReaderDataProvider(book: book, client: client)
         }
