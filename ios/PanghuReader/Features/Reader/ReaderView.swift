@@ -857,6 +857,254 @@ struct ReaderView: View {
     }
 
     var body: some View {
+        readerCoreBody
+        .animation(.easeInOut(duration: 0.2), value: showChrome)
+        .navigationBarBackButtonHidden(true)
+        // 1.9.140：随老打开方式一起恢复 PopGestureGuard——阅读期间全程
+        // 关掉系统左缘滑回（interactive pop），右滑是回上一章，不是退出
+        // 阅读；退出只走左上角箭头 / 顶栏箭头。
+        .background(PopGestureGuard())
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .statusBarHidden(hideReaderStatusBar && !showChrome)
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { oldSize, newSize in
+            onReaderSizeChange(from: oldSize, to: newSize)
+        }
+        .task {
+            ensureProvider()
+            // 1.9.133 15：本地也自动测（本地测速已改并发，不再串行阻塞）。
+            guard let provider, provider.supportsSourceLines else { return }
+            // 1.9.133 14C：开读测速暂缓到首章上屏后，别和 zoom 动画抢主线程；
+            // 首章一直没上屏时本任务随视图消失取消，不常驻空转。
+            while !Task.isCancelled, loadedIndex == nil {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            await refreshSourceLines()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3600_000_000_000)
+                guard !Task.isCancelled else { return }
+                await refreshSourceLines()
+            }
+        }
+        .onChange(of: lineNotice) { value in
+            guard let value else { return }
+            notice = value
+            lineNotice = nil
+        }
+        .onAppear {
+            // 1.2.1 曾把翻页方式强制成滚动；这里只迁移一次，恢复卷页动画。
+            if turnModeVersion < 2 {
+                turnMode = "curl"
+                turnModeVersion = 2
+            }
+            // 1.9.167 阶段0：预加载窗口 5→2 一次性迁移（下章+上章足够
+            // 切章常驻，5 章全量评论/面板与当前章抢同一通道是卡顿来源）。
+            // 迁移后主人可在设置里改回，不再被改。
+            if preloadCountVersion < 1 {
+                if preloadCount > ReaderDeliveryDefaults.preloadCountCap {
+                    preloadCount = ReaderDeliveryDefaults.preloadCountCap
+                }
+                preloadCountVersion = 1
+            }
+            // 需求 4：默认主题改淡紫、默认字体改宋体；只迁移一次，且只动
+            // 仍停留在旧默认值（米黄 / 系统字体）的设备，明确选过其他
+            // 主题/字体的不动；改完可在设置里随时换回。
+            if appearanceDefaultVersion < 1 {
+                if themeRaw == ReaderTheme.paper.rawValue { themeRaw = ReaderTheme.lilac.rawValue }
+                if fontName.isEmpty { fontName = "Songti SC" }
+                appearanceDefaultVersion = 1
+            }
+            // TH-L16：先记下进入前的方向掩码，再应用阅读器方向；
+            // 退出时 restoreOrientation 恢复它，而不是强制回竖屏。
+            ReaderScreenController.shared.recordEntryMask()
+            applyScreenSettings()
+            // TH-L6：自定义背景文件丢失/损坏时标志仍为 true，会显示纸面主题、
+            // 面板里却亮着“自定义”选中态——文件不在了就把标志复位回主题背景。
+            if customBackground, customBackgrounds.image == nil {
+                customBackground = false
+            }
+        }
+        .onChange(of: readerBrightness) { _ in applyScreenBrightness() }
+        .onChange(of: followSystemBrightness) { _ in applyScreenBrightness() }
+        .onChange(of: showBrightnessControl) { _ in applyScreenBrightness() }
+        .onChange(of: showAppearance) { presented in
+            // 外观面板打开瞬间存排版快照和滚动锚点，关闭时靠它判断有没有真改动。
+            if presented {
+                appearanceKeySnapshot = appearanceLayoutKey
+                appearanceBackgroundSnapshot = readerBackgroundKey
+                appearanceColorSnapshot = commentColorKey
+                appearanceScrollAnchor = topParagraph
+                appearanceScrollPoint = scrollPosition.point
+            }
+        }
+        .onChange(of: showSettings) { presented in
+            if presented {
+                screenLayoutKeySnapshot = screenLayoutKey
+            }
+        }
+        .onChange(of: cancelBoundaryRequest) { _ in
+            // 问题 2-1：跨章加载失败/取消后，显示标题回到当前章节，不残留新章标题。
+            restoreDisplayedTitleAfterCancelledBoundary()
+        }
+        .onChange(of: dpLayoutFingerprint) { _ in
+            if turnMode == "scroll" { refreshPageStats() }
+            prefetchHotAvatars()
+        }
+        .onChange(of: interactionGateKey) { _ in
+            handleInteractionGateChange()
+        }
+        .onChange(of: palette.signature) { _ in
+            // 背景/平均色变化后按新参考色重新清洗后端卡图。
+            if !dpCards.isEmpty { loadDpCardImages() }
+        }
+        .task {
+            ensureProvider()
+            // 1.9.135：后端模式进阅读器就同步一份书源密钥到 APP 本地
+            // （2.0.18 新端点），面板直拉要用；与 loadChapters 并行跑，
+            // 不阻塞开读。本地模式没有这一步。
+            if let backend = provider as? BackendReaderDataProvider {
+                Task { await backend.ensureSourceKey() }
+            }
+            guard provider != nil else {
+                error = "未登录或后端未连接"
+                loading = false
+                return
+            }
+            await loadChapters()
+            startProgressStream()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled else { return }
+                if scenePhase == .active {
+                    readSeconds += 30
+                    if readSeconds >= 60 { flushReadingTime() }
+                }
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active {
+                saveProgress(force: true)
+                flushReadingTime()
+                // 1.9.156：切后台/锁屏预加载继续跑，申请后台运行时间。
+                if preloadTask != nil { PreloadBackgroundKeeper.shared.begin() }
+            } else {
+                if !stream.isRunning { startProgressStream() }
+                // 热评三档快速重试用完后，回前台低频兜底补拉一次。
+                maybeHotFallback(minInterval: 15)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .phProgressRejected)) { note in
+            guard let progress = note.object as? Progress, progress.bookUrl == book.bookUrl else { return }
+            applyRejectedProgress(progress)
+        }
+        // 自动重登成功：当前章热评/markers 未齐立刻重触发差集补拉，
+        // 快速重试档位清零重跑（登录失效期间的失败不占档位）。
+        .onReceive(NotificationCenter.default.publisher(for: .panghuDidRelogin)) { _ in
+            retriggerCurrentChapterHotDiff(resetRetry: true, forceMarkers: true)
+        }
+        .onDisappear { handleReaderDisappear() }
+        // 二期：无缝/保留已读开关或翻页模式变化时重建驻留窗口；
+        // 关开关清窗口回退旧换章，开开关以当前章为中心重新接章。
+        .onChange(of: seamlessReading) { _ in resetSeamlessSections() }
+        .onChange(of: keepReadSections) { _ in
+            if seamlessReading {
+                sections = ReaderSectionStore.evict(
+                    sections, current: index, keepRead: keepReadSections)
+                ensureNeighborSections()
+            }
+        }
+        .onChange(of: turnMode) { _ in resetSeamlessSections() }
+        // 1.9.141 拆阅读器阶段 1：12 个 sheet + alert 摘到 ReaderSheetsModifier
+        // （ReaderSheets.swift），body 只挂一层，不再逐层包进 body 类型。
+        .modifier(ReaderSheetsModifier(
+            showTOC: $showTOC,
+            showTTS: $showTTS,
+            showSettings: $showSettings,
+            showAppearance: $showAppearance,
+            showSearch: $showSearch,
+            showSourceSwitch: $showSourceSwitch,
+            showDiscussSheet: $showDiscussSheet,
+            showDpSheet: $showDpSheet,
+            showAllCommentsSheet: $showAllCommentsSheet,
+            dpPanelTarget: $dpPanelTarget,
+            showNotes: $showNotes,
+            showQuickNote: $showQuickNote,
+            notice: $notice,
+            chapters: chapters,
+            index: index,
+            palette: palette,
+            tts: tts,
+            paragraphs: paragraphs,
+            sourceCandidates: sourceCandidates,
+            sourceLoading: sourceLoading,
+            provider: provider,
+            book: book,
+            sortedMarkers: (interactionMarkers || interactionChapter) ? sortedMarkers : [],
+            chapterTitle: chapterTitle,
+            dpCards: interactionMarkers ? dpCards : [],
+            discussions: (interactionHot || interactionChapter) ? discussions : [],
+            theme: theme,
+            discussionsCompleteChapter: discussionsCompleteChapter,
+            discussionsFailedParagraphs: discussionsFailedParagraphs,
+            authorNote: interactionAuthor ? storedAuthorResult(chapter: index)?.authorNote : nil,
+            authorNoteComments: interactionAuthor
+                ? (storedAuthorResult(chapter: index)?.authorNoteComments?.comments ?? []) : [],
+            authorError: interactionAuthor
+                ? authorFetchErrorsByChapter[index] : nil,
+            authorRetrying: authorRetryingChapters.contains(index),
+            markersFetchFailed: discussionsFetchFailedChapter == index
+                && sortedMarkers.isEmpty
+                && !markersSettledChapters.contains(index),
+            css: cssResolved, cssDark: cssDark,
+            dpFocus: dpFocus,
+            dpPanelQuote: dpPanelQuote,
+            topParagraph: topParagraph,
+            quickQuote: quickQuote,
+            onRefreshTOC: { await refreshTOCUserInitiated() },
+            onSelectChapter: { target in Task { await loadChapter(target) } },
+            onApplyScreenSettings: { applyScreenSettingsFromPanel() },
+            onApplyAppearance: { applyAppearanceIfChanged() },
+            onSearchSelect: { jumpToParagraphAnchor($0) },
+            onSelectSource: { candidate in Task { await switchTo(candidate) } },
+            onRetryDiscuss: { fetchChapterComments(sortedMarkers, force: true) },
+            onRetryAuthor: { retryAuthorNote(chapter: index) },
+            onRetryMarkers: { refreshParagraphComments(forceRefresh: true) }
+        ))
+        .onChange(of: tts.currentParagraphIndex) { _, target in
+            // 跟读：读到哪段，阅读器就跟到哪段。scroll 模式走 onChange 里的
+            // scrollTo，卷页模式走 landingIntent 锚点落页，两边同一口。
+            guard tts.speaking, tts.followReading, let target else { return }
+            jumpToParagraphAnchor(target)
+        }
+        .onChange(of: tts.chapterFinishedToken) { _ in
+            // 连续朗读：本章读完，自动进下一章继续读。
+            // 续读代次防中途被停：加载期间用户点了停止就不重启；
+            // 加载失败没换章也不重读刚读完的章。
+            guard index + 1 < chapters.count else { return }
+            let fromIndex = index
+            let generation = tts.generation
+            // 二期：无缝流里下一章已驻留就直接晋升续读，不重载整章；
+            // 未驻留/未就绪回退 loadChapter 旧路径。
+            if seamlessReading,
+               let next = sections.first(where: { $0.chapterIndex == fromIndex + 1 }),
+               next.state == .ready {
+                promoteSection(chapter: fromIndex + 1, paragraph: 0)
+                guard tts.generation == generation, index == fromIndex + 1 else { return }
+                topParagraph = 0
+                startTTS()
+                return
+            }
+            Task {
+                await loadChapter(fromIndex + 1)
+                guard tts.generation == generation, index == fromIndex + 1 else { return }
+                startTTS()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var readerCoreBody: some View {
         ZStack(alignment: .top) {
             ReaderBackgroundView(
                 nightModeActive: nightModeActive,
@@ -1128,249 +1376,6 @@ struct ReaderView: View {
             }
             if let error, paragraphs.isEmpty, deliveryState.failed == nil {
                 ErrorState(message: error) { Task { await loadChapters() } }
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: showChrome)
-        .navigationBarBackButtonHidden(true)
-        // 1.9.140：随老打开方式一起恢复 PopGestureGuard——阅读期间全程
-        // 关掉系统左缘滑回（interactive pop），右滑是回上一章，不是退出
-        // 阅读；退出只走左上角箭头 / 顶栏箭头。
-        .background(PopGestureGuard())
-        .toolbar(.hidden, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
-        .statusBarHidden(hideReaderStatusBar && !showChrome)
-        .onGeometryChange(for: CGSize.self, of: { $0.size }) { oldSize, newSize in
-            onReaderSizeChange(from: oldSize, to: newSize)
-        }
-        .task {
-            ensureProvider()
-            // 1.9.133 15：本地也自动测（本地测速已改并发，不再串行阻塞）。
-            guard let provider, provider.supportsSourceLines else { return }
-            // 1.9.133 14C：开读测速暂缓到首章上屏后，别和 zoom 动画抢主线程；
-            // 首章一直没上屏时本任务随视图消失取消，不常驻空转。
-            while !Task.isCancelled, loadedIndex == nil {
-                try? await Task.sleep(nanoseconds: 200_000_000)
-            }
-            guard !Task.isCancelled else { return }
-            await refreshSourceLines()
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3600_000_000_000)
-                guard !Task.isCancelled else { return }
-                await refreshSourceLines()
-            }
-        }
-        .onChange(of: lineNotice) { value in
-            guard let value else { return }
-            notice = value
-            lineNotice = nil
-        }
-        .onAppear {
-            // 1.2.1 曾把翻页方式强制成滚动；这里只迁移一次，恢复卷页动画。
-            if turnModeVersion < 2 {
-                turnMode = "curl"
-                turnModeVersion = 2
-            }
-            // 1.9.167 阶段0：预加载窗口 5→2 一次性迁移（下章+上章足够
-            // 切章常驻，5 章全量评论/面板与当前章抢同一通道是卡顿来源）。
-            // 迁移后主人可在设置里改回，不再被改。
-            if preloadCountVersion < 1 {
-                if preloadCount > ReaderDeliveryDefaults.preloadCountCap {
-                    preloadCount = ReaderDeliveryDefaults.preloadCountCap
-                }
-                preloadCountVersion = 1
-            }
-            // 需求 4：默认主题改淡紫、默认字体改宋体；只迁移一次，且只动
-            // 仍停留在旧默认值（米黄 / 系统字体）的设备，明确选过其他
-            // 主题/字体的不动；改完可在设置里随时换回。
-            if appearanceDefaultVersion < 1 {
-                if themeRaw == ReaderTheme.paper.rawValue { themeRaw = ReaderTheme.lilac.rawValue }
-                if fontName.isEmpty { fontName = "Songti SC" }
-                appearanceDefaultVersion = 1
-            }
-            // TH-L16：先记下进入前的方向掩码，再应用阅读器方向；
-            // 退出时 restoreOrientation 恢复它，而不是强制回竖屏。
-            ReaderScreenController.shared.recordEntryMask()
-            applyScreenSettings()
-            // TH-L6：自定义背景文件丢失/损坏时标志仍为 true，会显示纸面主题、
-            // 面板里却亮着“自定义”选中态——文件不在了就把标志复位回主题背景。
-            if customBackground, customBackgrounds.image == nil {
-                customBackground = false
-            }
-        }
-        .onChange(of: readerBrightness) { _ in applyScreenBrightness() }
-        .onChange(of: followSystemBrightness) { _ in applyScreenBrightness() }
-        .onChange(of: showBrightnessControl) { _ in applyScreenBrightness() }
-        .onChange(of: showAppearance) { presented in
-            // 外观面板打开瞬间存排版快照和滚动锚点，关闭时靠它判断有没有真改动。
-            if presented {
-                appearanceKeySnapshot = appearanceLayoutKey
-                appearanceBackgroundSnapshot = readerBackgroundKey
-                appearanceColorSnapshot = commentColorKey
-                appearanceScrollAnchor = topParagraph
-                appearanceScrollPoint = scrollPosition.point
-            }
-        }
-        .onChange(of: showSettings) { presented in
-            if presented {
-                screenLayoutKeySnapshot = screenLayoutKey
-            }
-        }
-        .onChange(of: cancelBoundaryRequest) { _ in
-            // 问题 2-1：跨章加载失败/取消后，显示标题回到当前章节，不残留新章标题。
-            restoreDisplayedTitleAfterCancelledBoundary()
-        }
-        .onChange(of: dpLayoutFingerprint) { _ in
-            if turnMode == "scroll" { refreshPageStats() }
-            prefetchHotAvatars()
-        }
-        .onChange(of: interactionGateKey) { _ in
-            handleInteractionGateChange()
-        }
-        .onChange(of: palette.signature) { _ in
-            // 背景/平均色变化后按新参考色重新清洗后端卡图。
-            if !dpCards.isEmpty { loadDpCardImages() }
-        }
-        .task {
-            ensureProvider()
-            // 1.9.135：后端模式进阅读器就同步一份书源密钥到 APP 本地
-            // （2.0.18 新端点），面板直拉要用；与 loadChapters 并行跑，
-            // 不阻塞开读。本地模式没有这一步。
-            if let backend = provider as? BackendReaderDataProvider {
-                Task { await backend.ensureSourceKey() }
-            }
-            guard provider != nil else {
-                error = "未登录或后端未连接"
-                loading = false
-                return
-            }
-            await loadChapters()
-            startProgressStream()
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
-                guard !Task.isCancelled else { return }
-                if scenePhase == .active {
-                    readSeconds += 30
-                    if readSeconds >= 60 { flushReadingTime() }
-                }
-            }
-        }
-        .onChange(of: scenePhase) { phase in
-            if phase != .active {
-                saveProgress(force: true)
-                flushReadingTime()
-                // 1.9.156：切后台/锁屏预加载继续跑，申请后台运行时间。
-                if preloadTask != nil { PreloadBackgroundKeeper.shared.begin() }
-            } else {
-                if !stream.isRunning { startProgressStream() }
-                // 热评三档快速重试用完后，回前台低频兜底补拉一次。
-                maybeHotFallback(minInterval: 15)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .phProgressRejected)) { note in
-            guard let progress = note.object as? Progress, progress.bookUrl == book.bookUrl else { return }
-            applyRejectedProgress(progress)
-        }
-        // 自动重登成功：当前章热评/markers 未齐立刻重触发差集补拉，
-        // 快速重试档位清零重跑（登录失效期间的失败不占档位）。
-        .onReceive(NotificationCenter.default.publisher(for: .panghuDidRelogin)) { _ in
-            retriggerCurrentChapterHotDiff(resetRetry: true, forceMarkers: true)
-        }
-        .onDisappear { handleReaderDisappear() }
-        // 二期：无缝/保留已读开关或翻页模式变化时重建驻留窗口；
-        // 关开关清窗口回退旧换章，开开关以当前章为中心重新接章。
-        .onChange(of: seamlessReading) { _ in resetSeamlessSections() }
-        .onChange(of: keepReadSections) { _ in
-            if seamlessReading {
-                sections = ReaderSectionStore.evict(
-                    sections, current: index, keepRead: keepReadSections)
-                ensureNeighborSections()
-            }
-        }
-        .onChange(of: turnMode) { _ in resetSeamlessSections() }
-        // 1.9.141 拆阅读器阶段 1：12 个 sheet + alert 摘到 ReaderSheetsModifier
-        // （ReaderSheets.swift），body 只挂一层，不再逐层包进 body 类型。
-        .modifier(ReaderSheetsModifier(
-            showTOC: $showTOC,
-            showTTS: $showTTS,
-            showSettings: $showSettings,
-            showAppearance: $showAppearance,
-            showSearch: $showSearch,
-            showSourceSwitch: $showSourceSwitch,
-            showDiscussSheet: $showDiscussSheet,
-            showDpSheet: $showDpSheet,
-            showAllCommentsSheet: $showAllCommentsSheet,
-            dpPanelTarget: $dpPanelTarget,
-            showNotes: $showNotes,
-            showQuickNote: $showQuickNote,
-            notice: $notice,
-            chapters: chapters,
-            index: index,
-            palette: palette,
-            tts: tts,
-            paragraphs: paragraphs,
-            sourceCandidates: sourceCandidates,
-            sourceLoading: sourceLoading,
-            provider: provider,
-            book: book,
-            sortedMarkers: (interactionMarkers || interactionChapter) ? sortedMarkers : [],
-            chapterTitle: chapterTitle,
-            dpCards: interactionMarkers ? dpCards : [],
-            discussions: (interactionHot || interactionChapter) ? discussions : [],
-            theme: theme,
-            discussionsCompleteChapter: discussionsCompleteChapter,
-            discussionsFailedParagraphs: discussionsFailedParagraphs,
-            authorNote: interactionAuthor ? storedAuthorResult(chapter: index)?.authorNote : nil,
-            authorNoteComments: interactionAuthor
-                ? (storedAuthorResult(chapter: index)?.authorNoteComments?.comments ?? []) : [],
-            authorError: interactionAuthor
-                ? authorFetchErrorsByChapter[index] : nil,
-            authorRetrying: authorRetryingChapters.contains(index),
-            markersFetchFailed: discussionsFetchFailedChapter == index
-                && sortedMarkers.isEmpty
-                && !markersSettledChapters.contains(index),
-            css: cssResolved, cssDark: cssDark,
-            dpFocus: dpFocus,
-            dpPanelQuote: dpPanelQuote,
-            topParagraph: topParagraph,
-            quickQuote: quickQuote,
-            onRefreshTOC: { await refreshTOCUserInitiated() },
-            onSelectChapter: { target in Task { await loadChapter(target) } },
-            onApplyScreenSettings: { applyScreenSettingsFromPanel() },
-            onApplyAppearance: { applyAppearanceIfChanged() },
-            onSearchSelect: { jumpToParagraphAnchor($0) },
-            onSelectSource: { candidate in Task { await switchTo(candidate) } },
-            onRetryDiscuss: { fetchChapterComments(sortedMarkers, force: true) },
-            onRetryAuthor: { retryAuthorNote(chapter: index) },
-            onRetryMarkers: { refreshParagraphComments(forceRefresh: true) }
-        ))
-        .onChange(of: tts.currentParagraphIndex) { _, target in
-            // 跟读：读到哪段，阅读器就跟到哪段。scroll 模式走 onChange 里的
-            // scrollTo，卷页模式走 landingIntent 锚点落页，两边同一口。
-            guard tts.speaking, tts.followReading, let target else { return }
-            jumpToParagraphAnchor(target)
-        }
-        .onChange(of: tts.chapterFinishedToken) { _ in
-            // 连续朗读：本章读完，自动进下一章继续读。
-            // 续读代次防中途被停：加载期间用户点了停止就不重启；
-            // 加载失败没换章也不重读刚读完的章。
-            guard index + 1 < chapters.count else { return }
-            let fromIndex = index
-            let generation = tts.generation
-            // 二期：无缝流里下一章已驻留就直接晋升续读，不重载整章；
-            // 未驻留/未就绪回退 loadChapter 旧路径。
-            if seamlessReading,
-               let next = sections.first(where: { $0.chapterIndex == fromIndex + 1 }),
-               next.state == .ready {
-                promoteSection(chapter: fromIndex + 1, paragraph: 0)
-                guard tts.generation == generation, index == fromIndex + 1 else { return }
-                topParagraph = 0
-                startTTS()
-                return
-            }
-            Task {
-                await loadChapter(fromIndex + 1)
-                guard tts.generation == generation, index == fromIndex + 1 else { return }
-                startTTS()
             }
         }
     }
