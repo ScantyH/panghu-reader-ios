@@ -207,26 +207,46 @@ struct CayReaderView: View {
                 if style.footerEnabled { statusFooterBar }
             }
         }
-        .sheet(item: $panelTarget) { target in
-            if let engine = model.engine, CaySourceBridge.isNumericID(model.book.id),
-               CaySourceBridge.isNumericID(currentChapter.id) {
-                CayCommentsSheetView(
-                    engine: engine, book: model.book, chapter: currentChapter,
-                    target: target, onClose: { panelTarget = nil }
-                )
-            } else {
-                VStack(spacing: 12) {
-                    Text("这个书源没有可用的段评接口").foregroundStyle(.secondary)
-                    Button("关闭") { panelTarget = nil }
+        // 段评/本章说/作者说：页面内弹出面板（孤岛 CommentPanel），不跳页、不走系统 sheet。
+        .overlay {
+            if let target = panelTarget {
+                if let engine = model.engine, CaySourceBridge.isNumericID(model.book.id),
+                   CaySourceBridge.isNumericID(currentChapter.id) {
+                    CayCommentPopupView(engine: engine, book: model.book,
+                                        chapter: currentChapter, target: target,
+                                        onClose: { closePanel() })
+                        .id(target.id + "|" + currentChapter.id)
+                        .transition(.opacity)
+                } else {
+                    ZStack {
+                        Color.black.opacity(0.28).ignoresSafeArea()
+                            .onTapGesture { closePanel() }
+                        VStack(spacing: 12) {
+                            Text("这个书源没有可用的段评接口").foregroundStyle(theme.text)
+                            Button("关闭") { closePanel() }
+                                .foregroundStyle(theme.accent)
+                        }
+                        .padding(24)
+                        .background(theme.background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .transition(.opacity)
                 }
-                .padding(24)
             }
         }
+        .animation(.easeOut(duration: 0.2), value: panelTarget)
         .sheet(isPresented: $showTOC) { tocSheet }
         .sheet(isPresented: $showSettings) {
             CayReaderSettingsView()
         }
         .task { await model.start() }
+    }
+
+    private func openPanel(_ target: CayCommentTarget) {
+        withAnimation(.easeOut(duration: 0.2)) { panelTarget = target }
+    }
+
+    private func closePanel() {
+        withAnimation(.easeOut(duration: 0.2)) { panelTarget = nil }
     }
 
     private var currentChapter: CayChapterMeta {
@@ -303,8 +323,8 @@ struct CayReaderView: View {
                         fontSize: style.hotFontSize, showsAvatar: style.hotShowsAvatar,
                         theme: theme, emoji: emoji,
                         onTap: {
-                            panelTarget = .paragraph(index: paragraphNumber,
-                                                     quote: paragraph.text ?? "")
+                            openPanel(.paragraph(index: paragraphNumber,
+                                                 quote: paragraph.text ?? ""))
                         }
                     )
                     .padding(.top, 2)
@@ -315,8 +335,8 @@ struct CayReaderView: View {
                     HStack {
                         Spacer()
                         CayParagraphBubbleView(count: count.count, theme: theme) {
-                            panelTarget = .paragraph(index: paragraphNumber,
-                                                     quote: paragraph.text ?? "")
+                            openPanel(.paragraph(index: paragraphNumber,
+                                                 quote: paragraph.text ?? ""))
                         }
                     }
                 }
@@ -359,7 +379,7 @@ struct CayReaderView: View {
                 }
                 Spacer()
                 Button("查看全部") {
-                    panelTarget = .chapter
+                    openPanel(.chapter)
                 }
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(theme.accent)
@@ -447,8 +467,8 @@ struct CayReaderView: View {
                     Task { await model.previous() }
                 }
                 menuButton("目录", "list.bullet", enabled: true) { showTOC = true }
-                menuButton("本章说", "text.bubble", enabled: true) { panelTarget = .chapter }
-                menuButton("作者说", "quote.opening", enabled: true) { panelTarget = .authorNote }
+                menuButton("本章说", "text.bubble", enabled: true) { openPanel(.chapter) }
+                menuButton("作者说", "quote.opening", enabled: true) { openPanel(.authorNote) }
                 menuButton("设置", "textformat", enabled: true) { showSettings = true }
                 menuButton("下一章", "chevron.right", enabled: model.index + 1 < model.chapters.count) {
                     Task { await model.next() }

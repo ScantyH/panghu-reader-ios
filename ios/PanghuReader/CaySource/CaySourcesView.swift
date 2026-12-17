@@ -55,13 +55,26 @@ struct CaySourcesView: View {
                                 CaySourceStore.shared.remove(id: source.id)
                                 reload()
                             }
+                            Button(source.enabled ? "停用" : "启用") {
+                                CaySourceStore.shared.setEnabled(!source.enabled, id: source.id)
+                                reload()
+                            }
                         }
-                        if source.login?.fields.isEmpty == false {
-                            Button("填密钥") {
-                                loginTarget = source
+                        VStack(spacing: 6) {
+                            if source.login?.fields.isEmpty == false {
+                                Button("填密钥") {
+                                    loginTarget = source
+                                }
+                                .font(.footnote)
+                                .buttonStyle(.borderless)
+                            }
+                            Button(source.enabled ? "停用" : "启用") {
+                                CaySourceStore.shared.setEnabled(!source.enabled, id: source.id)
+                                reload()
                             }
                             .font(.footnote)
                             .buttonStyle(.borderless)
+                            .foregroundStyle(source.enabled ? .secondary : .accentColor)
                         }
                     }
                 }
@@ -195,7 +208,7 @@ struct CaySourceSearchView: View {
                 }
             }
         }
-        .searchable(text: $keyword, prompt: "书名")
+        .searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名 / 作者")
         .onSubmit(of: .search) { Task { await search() } }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
