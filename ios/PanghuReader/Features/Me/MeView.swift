@@ -100,6 +100,11 @@ struct MeView: View {
                         Label("书源管理", systemImage: "link")
                     }
                     NavigationLink {
+                        CaySourcesView()
+                    } label: {
+                        Label("Cay 书源", systemImage: "doc.text")
+                    }
+                    NavigationLink {
                         if session.localMode { LocalAllBookmarksView() } else { BookmarksView() }
                     } label: {
                         Label("书签管理", systemImage: "bookmark")

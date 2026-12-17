@@ -1,0 +1,178 @@
+{
+  "cay": 1,
+  "id": "example.interactive",
+  "name": "【教学】段评/章评/楼中楼 完整骨架",
+  "group": "示例",
+  "version": "1",
+  "author": "Cay_Source_Restored",
+  "comment": "结构骨架，接口与字段均为虚构（books.example.invalid），用于对照 Cay Source v1 的互动协议。真实使用时把 baseUrl、路径、字段名换成目标站点实际提供的接口；只有实际执行成功的操作才能标为已验证。",
+  "baseUrl": "https://books.example.invalid",
+  "enabled": true,
+  "headers": {
+    "User-Agent": "Cay/0.2.2 (iOS)",
+    "Accept": "application/json"
+  },
+  "timeout": 30,
+  "search": {
+    "request": "/api/search?keyword={{key}}&page={{page}}",
+    "list": "$.data.items[*]",
+    "fields": {
+      "id": "$.bookId",
+      "name": "$.title",
+      "author": "$.authorName",
+      "cover": "$.coverUrl",
+      "intro": "$.brief",
+      "kind": "$.category",
+      "status": "$.finishText",
+      "wordCount": "$.words",
+      "lastChapter": "$.lastChapterName",
+      "url": "$.bookId"
+    }
+  },
+  "detail": {
+    "request": "/api/book/{{book.id}}",
+    "fields": {
+      "intro": "$.data.desc",
+      "cover": "$.data.cover",
+      "lastChapter": "$.data.lastChapter",
+      "audio": "$.data.isAudio"
+    }
+  },
+  "toc": {
+    "request": "/api/book/{{book.id}}/catalog?page={{page}}",
+    "paginated": true,
+    "list": "$.data.chapters[*]",
+    "fields": {
+      "id": "$.chapterId",
+      "title": "$.name",
+      "isVolume": "$.isVolume",
+      "isVip": "$.needBuy"
+    },
+    "meta": {
+      "total": "$.data.total"
+    }
+  },
+  "content": {
+    "request": "/api/book/{{book.id}}/chapter/{{chapter.id}}",
+    "format": "html",
+    "title": { "rule": "$.data.title" },
+    "text": { "rule": "$.data.html", "prefix": "", "suffix": "" },
+    "authorNote": { "rule": "$.data.authorSay" },
+    "paragraphBase": 1,
+    "skipEmpty": true,
+    "replace": [
+      ["^\\s*广告：.*$", ""]
+    ]
+  },
+  "comments": {
+    "parallel": true,
+    "titleParagraph": -1,
+    "paragraphCounts": {
+      "request": {
+        "url": "/api/book/{{book.id}}/chapter/{{chapter.id}}/comment/counts",
+        "method": "GET"
+      },
+      "list": "$.data.items[*]",
+      "fields": {
+        "paragraph": "$.paragraphIndex",
+        "count": "$.num",
+        "hot": "$.isHot",
+        "key": "$.segmentKey"
+      }
+    },
+    "paragraphList": {
+      "request": "/api/book/{{book.id}}/chapter/{{chapter.id}}/comment/list?paragraph={{paragraph}}&key={{paragraphKey}}&page={{page}}",
+      "list": "$.data.items[*]",
+      "fields": {
+        "id": "$.commentId",
+        "user": "$.nickname",
+        "avatar": "$.avatarUrl",
+        "content": "$.text",
+        "likes": "$.praiseNum",
+        "replyCount": "$.replyTotal",
+        "time": "$.createTime",
+        "timeText": "$.createTimeDesc",
+        "images": "$.picList[*]",
+        "audio": "$.voiceUrl",
+        "audioDuration": "$.voiceSeconds",
+        "badge": "$.titleName",
+        "location": "$.ipLocation",
+        "isAuthor": "$.isBookAuthor",
+        "paragraph": "$.paragraphIndex",
+        "segmentKey": "$.segmentKey"
+      },
+      "meta": {
+        "total": "$.data.total",
+        "hasMore": "$.data.hasMore",
+        "cursor": "$.data.nextCursor"
+      }
+    },
+    "replies": {
+      "call": "loadReplies"
+    },
+    "hot": {
+      "request": "/api/book/{{book.id}}/chapter/{{chapter.id}}/comment/hot",
+      "list": "$.data.items[*]",
+      "fields": {
+        "paragraph": "$.paragraphIndex",
+        "id": "$.commentId",
+        "user": "$.nickname",
+        "avatar": "$.avatarUrl",
+        "content": "$.text",
+        "likes": "$.praiseNum",
+        "replyCount": "$.replyTotal",
+        "time": "$.createTime"
+      }
+    },
+    "chapter": {
+      "request": "/api/book/{{book.id}}/chapter/{{chapter.id}}/comment/chapter?page={{page}}",
+      "list": "$.data.items[*]",
+      "fields": {
+        "id": "$.commentId",
+        "user": "$.nickname",
+        "avatar": "$.avatarUrl",
+        "content": "$.text",
+        "likes": "$.praiseNum",
+        "replyCount": "$.replyTotal",
+        "time": "$.createTime",
+        "paragraph": "$.paragraphIndex"
+      },
+      "meta": {
+        "total": "$.data.total",
+        "hasMore": "$.data.hasMore"
+      }
+    },
+    "authorNote": {
+      "request": "/api/book/{{book.id}}/chapter/{{chapter.id}}/author-say",
+      "fields": {
+        "text": "$.data.content",
+        "time": "$.data.publishTime",
+        "images": "$.data.pics[*]",
+        "user": "$.data.authorName",
+        "avatar": "$.data.authorAvatar"
+      }
+    },
+    "authorNoteComments": {
+      "request": "/api/book/{{book.id}}/chapter/{{chapter.id}}/author-say/comments?paragraphId=-10&page={{page}}",
+      "list": "$.data.items[*]",
+      "fields": {
+        "id": "$.commentId",
+        "user": "$.nickname",
+        "content": "$.text",
+        "likes": "$.praiseNum",
+        "replyCount": "$.replyTotal",
+        "time": "$.createTime"
+      },
+      "meta": {
+        "hasMore": "$.data.hasMore",
+        "cursor": "$.data.nextCursor"
+      }
+    },
+    "emoji": {
+      "pattern": "\\[fn=(\\d+)\\]",
+      "map": { "19": "😂", "20": "👍" },
+      "image": "https://cdn.example.invalid/emoji/{{id}}.png"
+    }
+  },
+  "script": "async function loadReplies(ctx) {\n  // 楼中楼：父评论 → 一页回复。ctx.comment 只含 id / user / 自定义字段 / vars。\n  const resp = await cay.http.get('/api/comment/' + encodeURIComponent(ctx.comment.id) + '/replies', {\n    params: {\n      thread: ctx.comment.vars && ctx.comment.vars.segmentKey || '',\n      page: ctx.page || 1\n    },\n    headers: { 'X-Requested-With': 'XMLHttpRequest' }\n  });\n  if (resp.status !== 200) throw new Error('回复接口 HTTP ' + resp.status);\n  const data = JSON.parse(resp.body).data || {};\n  const items = (data.items || []).map(function (r) {\n    return {\n      id: r.replyId,\n      user: r.nickname,\n      avatar: r.avatarUrl,\n      content: r.text,\n      likes: r.praiseNum || 0,\n      replyCount: 0,\n      time: r.createTime,\n      // replyTo 是「被回复者用户名」，不是用户 ID / 评论 ID\n      replyTo: r.replyToNickname || ctx.comment.user,\n      images: r.picList || []\n    };\n  });\n  // meta 与 items 同层，不要写成 {items, meta:{...}}\n  return { items: items, hasMore: !!data.hasMore, cursor: data.nextCursor || '' };\n}"
+}
