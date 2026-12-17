@@ -1,6 +1,10 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 路由类型：避免和外层同用 String 导致同一个 NavigationStack 里 destination 冲突。
+struct CaySourceRoute: Hashable { let id: String }
+struct CayBookRoute: Hashable { let id: String }
+
 /// Cay 书源管理：导入 `.cay`、列表、进入搜索与阅读（孤岛 UI）。
 @MainActor
 struct CaySourcesView: View {
@@ -8,12 +12,6 @@ struct CaySourcesView: View {
     @State private var showingImport = false
     @State private var pasted = ""
     @State private var message = ""
-
-    private var importTypes: [UTType] {
-        var types: [UTType] = [.json, .data, .item]
-        if let cay = UTType(filenameExtension: "cay") { types.insert(cay, at: 0) }
-        return types
-    }
 
     var body: some View {
         List {
@@ -23,7 +21,7 @@ struct CaySourcesView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(sources) { source in
-                    NavigationLink(value: source.id) {
+                    NavigationLink(value: CaySourceRoute(id: source.id)) {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 Text(source.name).font(.body)
@@ -73,13 +71,18 @@ struct CaySourcesView: View {
         }
         .navigationTitle("Cay 书源")
         .onAppear { reload() }
-        .fileImporter(isPresented: $showingImport,
-                      allowedContentTypes: importTypes,
-                      allowsMultipleSelection: false) { result in
-            importFile(result)
+        // 用项目里的 MultiDocumentPicker（UIDocumentPickerViewController + [.item]）：
+        // SwiftUI fileImporter 对 `.cay` 这类动态 UTI 会置灰不让选。
+        .sheet(isPresented: $showingImport) {
+            MultiDocumentPicker { urls in
+                showingImport = false
+                for url in urls { importFile(url) }
+            } onCancel: {
+                showingImport = false
+            }
         }
-        .navigationDestination(for: String.self) { id in
-            if let source = sources.first(where: { $0.id == id }) {
+        .navigationDestination(for: CaySourceRoute.self) { route in
+            if let source = sources.first(where: { $0.id == route.id }) {
                 CaySourceSearchView(source: source)
             }
         }
@@ -101,22 +104,16 @@ struct CaySourcesView: View {
         }
     }
 
-    private func importFile(_ result: Result<[URL], Error>) {
-        switch result {
-        case .failure(let error):
-            message = "读取文件失败：\(error.localizedDescription)"
-        case .success(let urls):
-            guard let url = urls.first else { message = "没有选中文件"; return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                let added = try CaySourceStore.shared.importData(data)
-                reload()
-                message = "已导入 \(added.count) 个书源：" + added.map(\.name).joined(separator: "、")
-            } catch {
-                message = "导入失败：\(error.localizedDescription)"
-            }
+    private func importFile(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let added = try CaySourceStore.shared.importData(data)
+            reload()
+            message = "已导入 \(added.count) 个书源：" + added.map(\.name).joined(separator: "、")
+        } catch {
+            message = "导入失败：\(error.localizedDescription)"
         }
     }
 }
@@ -171,7 +168,7 @@ struct CaySourceSearchView: View {
                     Text("没有结果").foregroundStyle(.secondary)
                 }
                 ForEach(results, id: \.id) { book in
-                    NavigationLink(value: book.id) {
+                    NavigationLink(value: CayBookRoute(id: book.id)) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(book.name)
                             Text("\(book.author)｜\(book.lastChapter)")
@@ -183,8 +180,8 @@ struct CaySourceSearchView: View {
         }
         .searchable(text: $keyword, prompt: "书名")
         .onSubmit(of: .search) { Task { await search() } }
-        .navigationDestination(for: String.self) { id in
-            if let book = results.first(where: { $0.id == id }) {
+        .navigationDestination(for: CayBookRoute.self) { route in
+            if let book = results.first(where: { $0.id == route.id }) {
                 CayReaderView(source: source, book: book)
             }
         }
