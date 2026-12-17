@@ -7,7 +7,10 @@ import SwiftUI
 /// 先 `content` 出正文并立刻渲染，再 `interactions` 拉段评数/热评/本章说/作者说并增量刷新。
 @MainActor
 final class CayReaderModel: ObservableObject {
-    let engine: CaySourceEngine
+    /// Cay 书源引擎：cay 模式必填；legado 模式 = 匹配到的同后端 Cay 源（用于段评/本章说），可为空。
+    let engine: CaySourceEngine?
+    /// 胖虎原有 Legado 本地书源提供器（读目录/正文）；cay 模式为 nil。
+    let legado: LocalReaderDataProvider?
     let book: CayBookMeta
     let sourceId: String
 
@@ -21,12 +24,33 @@ final class CayReaderModel: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private var progressKey: String { "cay.reader.chapter.\(sourceId).\(book.id)" }
+    private var chapterURLs: [String] = []
 
+    var paragraphBase: Int { engine?.paragraphBase ?? 1 }
+
+    /// Cay `.cay` 书源模式
     init(source: CayBookSource, book: CayBookMeta, startChapter: Int? = nil) {
         self.engine = CaySourceEngine(source: source)
+        self.legado = nil
         self.book = book
         self.sourceId = source.id
         let saved = UserDefaults.standard.integer(forKey: "cay.reader.chapter.\(source.id).\(book.id)")
+        self.index = startChapter ?? saved
+    }
+
+    /// Legado 本地书源模式：目录/正文走胖虎 Legado 运行时（正文已由 LocalDpParser 去掉段评角标图），
+    /// 段评/热评/本章说用同后端的 Cay 段评接口（`commentSource`，按 baseUrl 匹配）。
+    init(legadoBook: OfflineSearchBook, commentSource: CayBookSource?, startChapter: Int? = nil) {
+        self.legado = LocalReaderDataProvider(localBook: legadoBook)
+        self.engine = commentSource.map { CaySourceEngine(source: $0) }
+        self.sourceId = commentSource?.id ?? legadoBook.sourceID
+        let bookId = CaySourceBridge.numericBookID(from: legadoBook.bookUrl) ?? legadoBook.bookUrl
+        self.book = CayBookMeta(
+            id: bookId, name: legadoBook.name, author: legadoBook.author,
+            cover: legadoBook.coverUrl, intro: legadoBook.intro, kind: legadoBook.kind,
+            lastChapter: legadoBook.lastChapter, url: legadoBook.bookUrl
+        )
+        let saved = UserDefaults.standard.integer(forKey: "cay.reader.chapter.\(self.sourceId).\(bookId)")
         self.index = startChapter ?? saved
     }
 
@@ -36,9 +60,19 @@ final class CayReaderModel: ObservableObject {
         loading = true
         error = nil
         do {
-            let list = try await engine.toc(book: book)
-            chapters = list
-            if index < 0 || index >= list.count { index = 0 }
+            if let legado {
+                let list = try await legado.chapters()
+                chapterURLs = list.map(\.url)
+                chapters = list.map { chapter in
+                    let id = CaySourceBridge.chapterID(from: chapter.url) ?? chapter.url
+                    return CayChapterMeta(id: id, title: chapter.title, urlField: chapter.url)
+                }
+            } else if let engine {
+                let list = try await engine.toc(book: book)
+                chapterURLs = []
+                chapters = list
+            }
+            if index < 0 || index >= chapters.count { index = 0 }
             await loadChapter(index)
         } catch {
             self.error = error.localizedDescription
@@ -56,21 +90,51 @@ final class CayReaderModel: ObservableObject {
         interactions = CayChapterInteractions()
         let chapter = chapters[target]
         do {
-            let text = try await engine.content(book: book, chapter: chapter)
-            guard index == target else { return }
-            content = text                       // 先正文
-            loading = false
-            loadingInteractions = true
-            let fetched = await engine.interactions(book: book, chapter: chapter)
-            guard index == target else { return }
-            interactions = fetched               // 后段评/热评/本章说/作者说
-            loadingInteractions = false
+            if let legado {
+                // 先正文
+                let raw = try await legado.content(index: target, convert: nil)
+                guard index == target else { return }
+                content = Self.textResult(title: chapter.title, text: raw)
+                loading = false
+                // 后段评：用 Cay 段评接口（同后端才可用）
+                if let engine, CaySourceBridge.isNumericID(book.id), CaySourceBridge.isNumericID(chapter.id) {
+                    loadingInteractions = true
+                    let fetched = await engine.interactions(book: book, chapter: chapter)
+                    guard index == target else { return }
+                    interactions = fetched
+                    loadingInteractions = false
+                }
+            } else if let engine {
+                let result = try await engine.content(book: book, chapter: chapter)
+                guard index == target else { return }
+                content = result                    // 先正文
+                loading = false
+                loadingInteractions = true
+                let fetched = await engine.interactions(book: book, chapter: chapter)
+                guard index == target else { return }
+                interactions = fetched               // 后段评/热评/本章说/作者说
+                loadingInteractions = false
+            }
         } catch {
             guard index == target else { return }
             self.error = error.localizedDescription
             loading = false
             loadingInteractions = false
         }
+    }
+
+    /// Legado 正文（纯文本）转 Cay 的段落结构。
+    private static func textResult(title: String, text: String) -> CayContentResult {
+        let lines = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var result = CayContentResult(title: title, text: text)
+        result.paragraphs = lines.map { CayParagraph(text: $0) }
+        result.hasExplicitParagraphs = true
+        return result
     }
 
     func next() async {
@@ -84,7 +148,6 @@ final class CayReaderModel: ObservableObject {
     }
 }
 
-@MainActor
 struct CayReaderView: View {
     @ObservedObject private var styleStore = CayStyleStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -99,9 +162,15 @@ struct CayReaderView: View {
                                                           startChapter: startChapter))
     }
 
+    init(legadoBook: OfflineSearchBook, commentSource: CayBookSource?, startChapter: Int? = nil) {
+        _model = StateObject(wrappedValue: CayReaderModel(legadoBook: legadoBook,
+                                                          commentSource: commentSource,
+                                                          startChapter: startChapter))
+    }
+
     private var style: CayStyle { styleStore.style }
     private var theme: CayTheme { CayTheme(style: style) }
-    private var emoji: CayEmojiSpec? { model.engine.emojiSpec }
+    private var emoji: CayEmojiSpec? { model.engine?.emojiSpec }
 
     private var paragraphs: [CayParagraph] {
         model.content?.paragraphs ?? []
@@ -139,10 +208,19 @@ struct CayReaderView: View {
             }
         }
         .sheet(item: $panelTarget) { target in
-            CayCommentsSheetView(
-                engine: model.engine, book: model.book, chapter: currentChapter,
-                target: target, onClose: { panelTarget = nil }
-            )
+            if let engine = model.engine, CaySourceBridge.isNumericID(model.book.id),
+               CaySourceBridge.isNumericID(currentChapter.id) {
+                CayCommentsSheetView(
+                    engine: engine, book: model.book, chapter: currentChapter,
+                    target: target, onClose: { panelTarget = nil }
+                )
+            } else {
+                VStack(spacing: 12) {
+                    Text("这个书源没有可用的段评接口").foregroundStyle(.secondary)
+                    Button("关闭") { panelTarget = nil }
+                }
+                .padding(24)
+            }
         }
         .sheet(isPresented: $showTOC) { tocSheet }
         .sheet(isPresented: $showSettings) {
@@ -194,7 +272,7 @@ struct CayReaderView: View {
 
     @ViewBuilder
     private var chapterBody: some View {
-        let base = model.engine.paragraphBase
+        let base = model.paragraphBase
         ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
             let paragraphNumber = base + offset
             VStack(alignment: .leading, spacing: 6) {

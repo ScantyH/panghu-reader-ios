@@ -12,6 +12,7 @@ struct CaySourcesView: View {
     @State private var showingImport = false
     @State private var pasted = ""
     @State private var message = ""
+    @State private var loginTarget: CayBookSource?
 
     var body: some View {
         List {
@@ -21,33 +22,46 @@ struct CaySourcesView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(sources) { source in
-                    NavigationLink(value: CaySourceRoute(id: source.id)) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(source.name).font(.body)
-                                if !source.enabled {
-                                    Text("停用").font(.caption2)
-                                        .padding(.horizontal, 5).padding(.vertical, 1)
-                                        .background(.quaternary, in: Capsule())
+                    HStack(spacing: 8) {
+                        NavigationLink(value: CaySourceRoute(id: source.id)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(source.name).font(.body)
+                                    if !source.enabled {
+                                        Text("停用").font(.caption2)
+                                            .padding(.horizontal, 5).padding(.vertical, 1)
+                                            .background(.quaternary, in: Capsule())
+                                    }
                                 }
-                            }
-                            Text("\(source.baseUrl)｜\(source.id)")
-                                .font(.caption).foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                if source.comments != nil { Text("有互动").font(.caption2).foregroundStyle(.secondary) }
-                                if source.login?.fields.isEmpty == false {
-                                    Text("需要密钥").font(.caption2).foregroundStyle(.orange)
-                                }
-                                if !source.group.isEmpty {
-                                    Text(source.group).font(.caption2).foregroundStyle(.secondary)
+                                Text("\(source.baseUrl)｜\(source.id)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    if source.comments != nil { Text("有互动").font(.caption2).foregroundStyle(.secondary) }
+                                    if let fields = source.login?.fields, !fields.isEmpty {
+                                        let saved = CaySourceFiles.loginValues(for: source.id)
+                                        let filled = fields.allSatisfy { !(saved[$0.key] ?? "").isEmpty }
+                                        Text(filled ? "密钥已填" : "需要密钥")
+                                            .font(.caption2)
+                                            .foregroundStyle(filled ? .green : .orange)
+                                    }
+                                    if !source.group.isEmpty {
+                                        Text(source.group).font(.caption2).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
-                    }
-                    .swipeActions {
-                        Button("删除", role: .destructive) {
-                            CaySourceStore.shared.remove(id: source.id)
-                            reload()
+                        .swipeActions {
+                            Button("删除", role: .destructive) {
+                                CaySourceStore.shared.remove(id: source.id)
+                                reload()
+                            }
+                        }
+                        if source.login?.fields.isEmpty == false {
+                            Button("填密钥") {
+                                loginTarget = source
+                            }
+                            .font(.footnote)
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
@@ -80,6 +94,9 @@ struct CaySourcesView: View {
             } onCancel: {
                 showingImport = false
             }
+        }
+        .sheet(item: $loginTarget) { source in
+            CayLoginSheet(source: source)
         }
         .navigationDestination(for: CaySourceRoute.self) { route in
             if let source = sources.first(where: { $0.id == route.id }) {
@@ -239,5 +256,88 @@ struct CaySourceSearchView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+
+/// 书源密钥 / 登录表单（孤岛 `login.fields` / `login.actions` / `login.check`）。
+struct CayLoginSheet: View {
+    let source: CayBookSource
+    @Environment(\.dismiss) private var dismiss
+    @State private var values: [String: String] = [:]
+    @State private var checking = false
+    @State private var message = ""
+
+    private var fields: [CayFormField] { source.login?.fields ?? [] }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if fields.isEmpty {
+                    Text("这个书源不需要密钥").foregroundStyle(.secondary)
+                } else {
+                    Section("书源密钥 / 登录") {
+                        ForEach(fields, id: \.key) { field in
+                            if field.type == "password" {
+                                SecureField(field.label.isEmpty ? field.key : field.label,
+                                            text: binding(for: field))
+                            } else {
+                                TextField(field.label.isEmpty ? field.key : field.label,
+                                          text: binding(for: field))
+                                    .autocorrectionDisabled()
+                            }
+                        }
+                        if let actions = source.login?.actions, !actions.isEmpty {
+                            Text("操作：" + actions.map { $0.label.isEmpty ? ($0.call ?? "") : $0.label }.joined(separator: "、"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Section {
+                        Button(checking ? "验证中…" : "保存并验证") { Task { await saveAndCheck() } }
+                            .disabled(checking)
+                        if !message.isEmpty {
+                            Text(message).font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("\(source.name) · 密钥")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear(perform: load)
+        }
+    }
+
+    private func binding(for field: CayFormField) -> Binding<String> {
+        Binding(get: { values[field.key] ?? field.defaultValue },
+                set: { values[field.key] = $0 })
+    }
+
+    private func load() {
+        var stored = CaySourceFiles.loginValues(for: source.id)
+        for field in fields where stored[field.key] == nil && !field.defaultValue.isEmpty {
+            stored[field.key] = field.defaultValue
+        }
+        values = stored
+        if !stored.isEmpty { message = "已保存 \(stored.count) 项" }
+    }
+
+    private func saveAndCheck() async {
+        checking = true
+        defer { checking = false }
+        CaySourceFiles.setLoginValues(values, sourceId: source.id)
+        let engine = CaySourceEngine(source: source)
+        for (key, value) in values { engine.setLoginValue(value, forKey: key) }
+        if source.login?.check == nil && (source.login?.actions.isEmpty ?? true) {
+            message = "已保存"
+            return
+        }
+        let (ok, text) = await engine.runLoginCheck()
+        message = ok ? "✓ \(text)" : "✗ \(text)"
     }
 }
