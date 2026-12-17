@@ -57,10 +57,10 @@ final class CayJSRuntime {
         let result = runOnQueue(timeout: 10) { context in
             self.installHost(in: context)
             guard let fn = context.evaluateScript(script) else { return "null" }
-            let valueArg = JSValue(object: value.bridge, in: context)
-            let ctxArg = JSValue(object: ctx.bridge, in: context)
+            let valueArg = self.jsValue(value, in: context)
+            let ctxArg = self.jsValue(ctx, in: context)
             let cayArg = context.objectForKeyedSubscript("cay")
-            let returned = fn.call(withArguments: [valueArg as Any, ctxArg as Any, cayArg as Any])
+            let returned = fn.call(withArguments: [valueArg, ctxArg, cayArg as Any])
             return returned?.toJSONString() ?? self.jsonString(returned)
         }
         return (try? CayJSON.parse(result)) ?? .null
@@ -89,7 +89,7 @@ final class CayJSRuntime {
                   !fn.isUndefined, fn.isObject || fn.isFunction else {
                 throw CaySourceError.script("脚本函数不存在：\(name)")
             }
-            let args: [Any] = arguments.map { JSValue(object: $0.bridge, in: context) as Any }
+            let args: [Any] = arguments.map { self.jsValue($0, in: context) }
             let returned = fn.call(withArguments: args)
             if let exception = context.exception {
                 throw CaySourceError.script(exception.toString() ?? "脚本执行失败")
@@ -106,6 +106,13 @@ final class CayJSRuntime {
             // 字符串返回值也可能是合法结果（不是 JSON）
             return .string(json)
         }
+    }
+
+    /// 把 CayJSON 转成真正的 JS 对象（经 JSON.parse，避免 Swift Optional 桥接问题）。
+    private func jsValue(_ value: CayJSON, in context: JSContext) -> JSValue {
+        let script = "JSON.parse(\(CayJSON.escape(value.serialized())))"
+        if let result = context.evaluateScript(script) { return result }
+        return context.evaluateScript("null")!
     }
 
     private func resolvePromise(_ value: JSValue, context: JSContext) throws -> JSValue? {
@@ -135,7 +142,7 @@ final class CayJSRuntime {
     // MARK: - 线程与超时
 
     private func runOnQueue(timeout: Double,
-                            _ body: (JSContext) -> String) -> String {
+                            _ body: @escaping (JSContext) -> String) -> String {
         let semaphore = DispatchSemaphore(value: 0)
         final class Box { var value = "null" }
         let box = Box()
