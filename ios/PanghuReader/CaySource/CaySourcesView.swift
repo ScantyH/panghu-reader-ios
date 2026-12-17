@@ -74,7 +74,7 @@ struct CaySourcesView: View {
                             }
                             .font(.footnote)
                             .buttonStyle(.borderless)
-                            .foregroundStyle(source.enabled ? .secondary : .accentColor)
+                            .foregroundStyle(source.enabled ? Color.secondary : Color.accentColor)
                         }
                     }
                 }
