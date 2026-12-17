@@ -1342,10 +1342,10 @@ struct ReaderView: View {
                     },
                     onPrevChapter: targetChapter > 0 ? {
                         cancelDeliveryWaiting()
-                        Task { await loadChapter(targetChapter - 1, startAtEnd: true) }
+                        Task { () async -> Void in await loadChapter(targetChapter - 1, startAtEnd: true) }
                     } : nil,
                     onRetry: failed == nil ? nil : {
-                        Task { await loadChapter(targetChapter) }
+                        Task { () async -> Void in await loadChapter(targetChapter) }
                     },
                     onShowTextEarly: { requestEarlyText() }
                 )
