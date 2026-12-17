@@ -1275,43 +1275,7 @@ struct ReaderView: View {
         .onReceive(NotificationCenter.default.publisher(for: .panghuDidRelogin)) { _ in
             retriggerCurrentChapterHotDiff(resetRetry: true, forceMarkers: true)
         }
-        .onDisappear {
-            stream.stop()
-            pollTask?.cancel()
-            // 退出真停本轮交付/重试：代次+1 使在途等待与
-            // 预取完成合并全部失效，不在书架后台复活重试。
-            loadGeneration += 1
-            pendingChapter = nil
-            discussionsTask?.cancel()
-            paragraphCommentsTask?.cancel()
-            // 1.9.156：退出阅读器预加载不取消，后台继续跑完整窗
-            // （正文+气泡+热评+本章说+卡片图+排版+面板首页）。
-            if preloadTask != nil { PreloadBackgroundKeeper.shared.begin() }
-            dpFetchTask?.cancel()
-            hotPrefetchTask?.cancel()
-            chapterInteractionTask?.cancel()
-            dpRefreshTask?.cancel()
-            dpCardImagesTask?.cancel()
-            openProgressTask?.cancel()
-            // 1.9.95：退出阅读器时取消热评 30 秒重试，退出后不再补拉。
-            discussionsRetryTask?.cancel()
-            // PF-36：退出阅读器时取消待处理的顶段节流刷新任务。
-            topParagraphFlushTask?.cancel()
-            // 二期：退出阅读器取消邻章装配任务，不后台空转。
-            for task in sectionTasks.values { task.cancel() }
-            sectionTasks = [:]
-            sectionTopFlushTask?.cancel()
-            tts.stop()
-            // 1.9.133 14C：快照写盘与方向/亮度恢复挪到 pop 动画（约 0.35 秒）
-            // 结束后再执行，pop 期间只做轻量取消；写的是消失瞬间的状态，
-            // 视图已走也不影响落盘。
-            Task {
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                saveProgress(force: true)
-                flushReadingTime()
-                restoreScreenSettings()
-            }
-        }
+        .onDisappear { handleReaderDisappear() }
         // 二期：无缝/保留已读开关或翻页模式变化时重建驻留窗口；
         // 关开关清窗口回退旧换章，开开关以当前章为中心重新接章。
         .onChange(of: seamlessReading) { _ in resetSeamlessSections() }
@@ -7471,5 +7435,48 @@ struct ReaderView: View {
         let position = currentProgressPosition()
         convertMode = convertMode == "tw" ? "cn" : "tw"
         Task { await loadChapter(index, restorePosition: position, restoring: false) }
+    }
+}
+
+
+// MARK: - 退出阅读器清理（从 body 的 onDisappear 闭包抽出，避免 Swift 类型检查超时）
+
+private extension ReaderView {
+    func handleReaderDisappear() {
+        stream.stop()
+        pollTask?.cancel()
+        // 退出真停本轮交付/重试：代次+1 使在途等待与
+        // 预取完成合并全部失效，不在书架后台复活重试。
+        loadGeneration += 1
+        pendingChapter = nil
+        discussionsTask?.cancel()
+        paragraphCommentsTask?.cancel()
+        // 1.9.156：退出阅读器预加载不取消，后台继续跑完整窗
+        // （正文+气泡+热评+本章说+卡片图+排版+面板首页）。
+        if preloadTask != nil { PreloadBackgroundKeeper.shared.begin() }
+        dpFetchTask?.cancel()
+        hotPrefetchTask?.cancel()
+        chapterInteractionTask?.cancel()
+        dpRefreshTask?.cancel()
+        dpCardImagesTask?.cancel()
+        openProgressTask?.cancel()
+        // 1.9.95：退出阅读器时取消热评 30 秒重试，退出后不再补拉。
+        discussionsRetryTask?.cancel()
+        // PF-36：退出阅读器时取消待处理的顶段节流刷新任务。
+        topParagraphFlushTask?.cancel()
+        // 二期：退出阅读器取消邻章装配任务，不后台空转。
+        for task in sectionTasks.values { task.cancel() }
+        sectionTasks = [:]
+        sectionTopFlushTask?.cancel()
+        tts.stop()
+        // 1.9.133 14C：快照写盘与方向/亮度恢复挪到 pop 动画（约 0.35 秒）
+        // 结束后再执行，pop 期间只做轻量取消；写的是消失瞬间的状态，
+        // 视图已走也不影响落盘。
+        Task {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            saveProgress(force: true)
+            flushReadingTime()
+            restoreScreenSettings()
+        }
     }
 }
