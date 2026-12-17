@@ -564,7 +564,7 @@ final class CaySourceEngine {
         return result
     }
 
-    private static func document(from body: String) -> CayJSON {
+    static func document(from body: String) -> CayJSON {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
             if let parsed = try? CayJSON.parse(trimmed) { return parsed }

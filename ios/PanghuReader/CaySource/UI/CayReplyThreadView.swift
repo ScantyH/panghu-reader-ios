@@ -127,8 +127,8 @@ struct CayReplyThreadView: View {
                     Text("加载中…").font(.system(size: fontSize - 1)).foregroundStyle(theme.secondary)
                 }
             }
-            if !model.error.isEmpty {
-                Text(model.error).font(.system(size: fontSize - 1)).foregroundStyle(.red)
+            if let error = model.error, !error.isEmpty {
+                Text(error).font(.system(size: fontSize - 1)).foregroundStyle(.red)
             }
             HStack(spacing: 12) {
                 if parent.replyCount > 0 {
