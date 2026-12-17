@@ -109,17 +109,18 @@ struct CayStyle: Codable, Equatable {
 struct CayTheme {
     let style: CayStyle
 
-    var background: Color { Color(hex: style.background) ?? .white }
-    var text: Color { Color(hex: style.text) ?? .primary }
-    var secondary: Color { Color(hex: style.secondary) ?? .secondary }
-    var card: Color { Color(hex: style.card) ?? Color(.secondarySystemBackground) }
-    var bubble: Color { Color(hex: style.bubble) ?? .secondary }
-    var accent: Color { Color(hex: style.accent) ?? .accentColor }
+    var background: Color { Color(cayHex: style.background) ?? .white }
+    var text: Color { Color(cayHex: style.text) ?? .primary }
+    var secondary: Color { Color(cayHex: style.secondary) ?? .secondary }
+    var card: Color { Color(cayHex: style.card) ?? Color(.secondarySystemBackground) }
+    var bubble: Color { Color(cayHex: style.bubble) ?? .secondary }
+    var accent: Color { Color(cayHex: style.accent) ?? .accentColor }
     var isDark: Bool { style.isDark }
 }
 
 extension Color {
-    init?(hex: String) {
+    /// 项目已有 `Color.init(hex:)`（Core/CustomReaderThemeStore.swift），这里用独立名字避免重复声明。
+    init?(cayHex: String) {
         var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("#") { text.removeFirst() }
         if text.count == 3 { text = text.map { "\($0)\($0)" }.joined() }
