@@ -72,6 +72,7 @@ struct CayStyle: Codable, Equatable {
     var footerEnabled: Bool = true
     var statusFontSize: Double = 11
     var horizontalInset: Double = 20
+    var paragraphSpacing: Double = 14
 
     // 以下是孤岛 ReaderStyle 中与阅读/评论有关的 29 个字段
     var hotStyle: CayHotStyle = .card

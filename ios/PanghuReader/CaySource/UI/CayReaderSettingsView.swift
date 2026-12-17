@@ -23,6 +23,10 @@ struct CayReaderSettingsView: View {
                         Text("左右边距 \(Int(styleStore.style.horizontalInset))")
                         Slider(value: $styleStore.style.horizontalInset, in: 12...32, step: 2)
                     }
+                    VStack(alignment: .leading) {
+                        Text("段落间距 \(Int(styleStore.style.paragraphSpacing))")
+                        Slider(value: $styleStore.style.paragraphSpacing, in: 4...26, step: 2)
+                    }
                     Toggle("显示页眉", isOn: $styleStore.style.headerEnabled)
                     Toggle("显示页脚", isOn: $styleStore.style.footerEnabled)
                 }
