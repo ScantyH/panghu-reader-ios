@@ -220,7 +220,7 @@ struct BookshelfView: View {
                         if localBook.mediaType != 0 {
                             LocalMediaBrowserView(book: localBook)
                         } else {
-                            ReaderView(localBook: localBook, startChapter: request.chapterIndex)
+                            CayOrLocalReader(localBook: localBook, startChapter: request.chapterIndex)
                         }
                     }
                 }
@@ -1302,7 +1302,7 @@ private struct ContinueReadingCard: View {
                     if sourceBook.mediaType != 0 {
                         LocalMediaBrowserView(book: sourceBook.searchBook)
                     } else {
-                        ReaderView(localBook: sourceBook.searchBook)
+                        CayOrLocalReader(localBook: sourceBook.searchBook)
                     }
                 } else {
                     ReaderView(book: book)

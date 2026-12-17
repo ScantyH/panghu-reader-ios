@@ -180,6 +180,12 @@ struct CaySourceSearchView: View {
         }
         .searchable(text: $keyword, prompt: "书名")
         .onSubmit(of: .search) { Task { await search() } }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(loading ? "搜索中…" : "搜索") { Task { await search() } }
+                    .disabled(loading)
+            }
+        }
         .navigationDestination(for: CayBookRoute.self) { route in
             if let book = results.first(where: { $0.id == route.id }) {
                 CayReaderView(source: source, book: book)

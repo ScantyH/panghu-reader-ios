@@ -22,11 +22,12 @@ final class CayReaderModel: ObservableObject {
     private let defaults = UserDefaults.standard
     private var progressKey: String { "cay.reader.chapter.\(sourceId).\(book.id)" }
 
-    init(source: CayBookSource, book: CayBookMeta) {
+    init(source: CayBookSource, book: CayBookMeta, startChapter: Int? = nil) {
         self.engine = CaySourceEngine(source: source)
         self.book = book
         self.sourceId = source.id
-        self.index = UserDefaults.standard.integer(forKey: "cay.reader.chapter.\(source.id).\(book.id)")
+        let saved = UserDefaults.standard.integer(forKey: "cay.reader.chapter.\(source.id).\(book.id)")
+        self.index = startChapter ?? saved
     }
 
     func start() async {
@@ -93,8 +94,9 @@ struct CayReaderView: View {
     @State private var showSettings = false
     @State private var showMenu = false
 
-    init(source: CayBookSource, book: CayBookMeta) {
-        _model = StateObject(wrappedValue: CayReaderModel(source: source, book: book))
+    init(source: CayBookSource, book: CayBookMeta, startChapter: Int? = nil) {
+        _model = StateObject(wrappedValue: CayReaderModel(source: source, book: book,
+                                                          startChapter: startChapter))
     }
 
     private var style: CayStyle { styleStore.style }
