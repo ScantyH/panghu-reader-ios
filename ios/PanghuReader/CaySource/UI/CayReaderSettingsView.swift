@@ -19,6 +19,12 @@ struct CayReaderSettingsView: View {
                         Text(String(format: "行距 %.2f", styleStore.style.lineSpacing))
                         Slider(value: $styleStore.style.lineSpacing, in: 1.2...2.4, step: 0.05)
                     }
+                    VStack(alignment: .leading) {
+                        Text("左右边距 \(Int(styleStore.style.horizontalInset))")
+                        Slider(value: $styleStore.style.horizontalInset, in: 12...32, step: 2)
+                    }
+                    Toggle("显示页眉", isOn: $styleStore.style.headerEnabled)
+                    Toggle("显示页脚", isOn: $styleStore.style.footerEnabled)
                 }
                 Section("段评") {
                     VStack(alignment: .leading) {

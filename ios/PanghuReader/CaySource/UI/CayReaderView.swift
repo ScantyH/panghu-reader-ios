@@ -91,6 +91,7 @@ struct CayReaderView: View {
     @State private var panelTarget: CayCommentTarget?
     @State private var showTOC = false
     @State private var showSettings = false
+    @State private var showMenu = false
 
     init(source: CayBookSource, book: CayBookMeta) {
         _model = StateObject(wrappedValue: CayReaderModel(source: source, book: book))
@@ -117,17 +118,24 @@ struct CayReaderView: View {
                     } else {
                         chapterBody
                     }
-                    footer
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 80)
+                .padding(.horizontal, style.horizontalInset)
+                .padding(.top, 10)
+                .padding(.bottom, 28)
             }
             .scrollIndicators(.hidden)
         }
         .toolbar(.hidden, for: .navigationBar)
-        .overlay(alignment: .top) { topBar }
-        .overlay(alignment: .bottom) { bottomBar }
+        // 页眉 / 页脚走 safeAreaInset（在状态栏与 Home 指示条之内排版），正文不再与状态栏重叠。
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if style.headerEnabled { headerBar }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if showMenu { menuBar }
+                if style.footerEnabled { statusFooterBar }
+            }
+        }
         .sheet(item: $panelTarget) { target in
             CayCommentsSheetView(
                 engine: model.engine, book: model.book, chapter: currentChapter,
@@ -297,60 +305,92 @@ struct CayReaderView: View {
         }
     }
 
-    private var footer: some View {
-        VStack(spacing: 8) {
-            Divider().opacity(0.3)
-            HStack {
-                Button("上一章") { Task { await model.previous() } }
-                    .disabled(model.index <= 0)
-                Spacer()
-                Text("\(model.index + 1) / \(max(1, model.chapters.count))")
-                    .font(.system(size: 12)).foregroundStyle(theme.secondary)
-                Spacer()
-                Button("下一章") { Task { await model.next() } }
-                    .disabled(model.index + 1 >= model.chapters.count)
-            }
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(theme.accent)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 16)
-        }
-    }
-
-    private var topBar: some View {
-        HStack {
+    /// 页眉（孤岛 ReaderStyle.header）：返回 / 章节名 / 菜单开关，位于安全区内。
+    private var headerBar: some View {
+        HStack(spacing: 10) {
             Button {
                 dismiss()
             } label: {
-                Label("返回", systemImage: "chevron.left")
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(theme.text)
+                    .frame(width: 32, height: 28)
+            }
+            Text(currentChapter.title)
+                .font(.system(size: style.statusFontSize + 2))
+                .foregroundStyle(theme.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { showMenu.toggle() }
+            } label: {
+                Image(systemName: showMenu ? "xmark" : "ellipsis")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(theme.text)
-            }
-            Spacer()
-            Button {
-                showTOC = true
-            } label: {
-                Image(systemName: "list.bullet").foregroundStyle(theme.text)
+                    .frame(width: 32, height: 28)
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .background(theme.background)
     }
 
-    private var bottomBar: some View {
-        HStack(spacing: 24) {
-            Button { showTOC = true } label: { Label("目录", systemImage: "list.bullet") }
-            Button { panelTarget = .chapter } label: { Label("本章说", systemImage: "text.bubble") }
-            Button { panelTarget = .authorNote } label: { Label("作者说", systemImage: "quote.opening") }
-            Button { showSettings = true } label: { Label("设置", systemImage: "textformat") }
+    /// 页脚（孤岛 ReaderStyle.footer）：章节进度。
+    private var statusFooterBar: some View {
+        HStack(spacing: 8) {
+            Text("\(model.index + 1) / \(max(1, model.chapters.count)) 章")
+                .font(.system(size: style.statusFontSize))
+                .foregroundStyle(theme.secondary)
+            Spacer(minLength: 4)
+            if model.loadingInteractions {
+                Text("加载段评…")
+                    .font(.system(size: style.statusFontSize))
+                    .foregroundStyle(theme.secondary)
+            } else {
+                Text(currentChapter.title)
+                    .font(.system(size: style.statusFontSize))
+                    .foregroundStyle(theme.secondary)
+                    .lineLimit(1)
+            }
         }
-        .font(.system(size: 12))
-        .foregroundStyle(theme.text)
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
-        .padding(.bottom, 12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(theme.background)
+    }
+
+    /// 底部菜单（点页眉「…」展开）：上一章 / 目录 / 本章说 / 作者说 / 设置 / 下一章。
+    private var menuBar: some View {
+        VStack(spacing: 0) {
+            Divider().opacity(0.25)
+            HStack(spacing: 0) {
+                menuButton("上一章", "chevron.left", enabled: model.index > 0) {
+                    Task { await model.previous() }
+                }
+                menuButton("目录", "list.bullet", enabled: true) { showTOC = true }
+                menuButton("本章说", "text.bubble", enabled: true) { panelTarget = .chapter }
+                menuButton("作者说", "quote.opening", enabled: true) { panelTarget = .authorNote }
+                menuButton("设置", "textformat", enabled: true) { showSettings = true }
+                menuButton("下一章", "chevron.right", enabled: model.index + 1 < model.chapters.count) {
+                    Task { await model.next() }
+                }
+            }
+            .padding(.vertical, 8)
+            .background(theme.card)
+        }
+    }
+
+    private func menuButton(_ title: String, _ symbol: String, enabled: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 16))
+                Text(title).font(.system(size: 11))
+            }
+            .foregroundStyle(enabled ? theme.text : theme.secondary.opacity(0.45))
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     private var tocSheet: some View {

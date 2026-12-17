@@ -67,6 +67,11 @@ struct CayStyle: Codable, Equatable {
     var fontSize: Double = 18
     var lineSpacing: Double = 1.7
     var pageMode: CayPageMode = .scroll
+    // 孤岛 ReaderStyle 的页眉 / 页脚字段
+    var headerEnabled: Bool = true
+    var footerEnabled: Bool = true
+    var statusFontSize: Double = 11
+    var horizontalInset: Double = 20
 
     // 以下是孤岛 ReaderStyle 中与阅读/评论有关的 29 个字段
     var hotStyle: CayHotStyle = .card
