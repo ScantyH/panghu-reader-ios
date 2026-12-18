@@ -68,8 +68,13 @@ struct CayCommentPopupView: View {
                     .onTapGesture { if swipeToClose { close() } }
                     .transition(.opacity)
                 VStack(spacing: 0) {
-                    handle
-                    header
+                    // 拖拽只绑在把手+标题栏，列表区域滚动手势不会被抢
+                    VStack(spacing: 0) {
+                        handle
+                        header
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(dragGesture(full: fullHeight, half: halfHeight))
                     tabsRow
                     Divider().opacity(0.18)
                     content
@@ -83,7 +88,6 @@ struct CayCommentPopupView: View {
                         .ignoresSafeArea(edges: .bottom)
                 )
                 .offset(y: max(0, dragY))
-                .gesture(dragGesture(full: fullHeight, half: halfHeight))
                 .transition(.move(edge: .bottom))
             }
         }

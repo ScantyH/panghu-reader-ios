@@ -166,8 +166,7 @@ final class CayReaderModel: ObservableObject {
         }
 
         loading = true
-        content = nil
-        interactions = CayChapterInteractions()
+        // 保留上一章正文直到新章内容到达，避免切章瞬间白屏/骨架闪烁
         do {
             let result: CayContentResult
             if let engine {
@@ -245,6 +244,29 @@ final class CayReaderModel: ObservableObject {
     }
 }
 
+private struct CayTapBlockerPreferenceKey: PreferenceKey {
+    static var defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+private struct CayTapBlocker: ViewModifier {
+    func body(content: Content) -> some View {
+        content.background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: CayTapBlockerPreferenceKey.self,
+                                       value: [proxy.frame(in: .named("cayReader"))])
+            }
+        )
+    }
+}
+
+extension View {
+    /// 把交互控件（气泡/热评卡/按钮）登记为点击屏蔽区，避免被阅读页的点击分区手势误判。
+    func cayTapBlocker() -> some View { modifier(CayTapBlocker()) }
+}
+
 private struct CayScrollMetrics: Equatable {
     var offset: CGFloat = 0
     var contentHeight: CGFloat = 0
@@ -255,16 +277,22 @@ struct CayReaderView: View {
     @ObservedObject private var styleStore = CayStyleStore.shared
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: CayReaderModel
-    @State private var panelTarget: CayCommentTarget?
-    @State private var showTOC = false
-    @State private var showMenu = false
-    @State private var showStylePanel = false
-    @State private var showFullSettings = false
+    /// 单一弹层状态：同一时刻只会有一个菜单/设置/段评面板/目录，杜绝叠层错乱。
+    private enum ReaderOverlay: Equatable {
+        case menu
+        case style
+        case comments(CayCommentTarget)
+        case toc
+        case fullSettings
+    }
+    @State private var overlay: ReaderOverlay?
     @State private var tocQuery = ""
     @State private var tocDescending = false
     @State private var sliderIndex: Double?
     @State private var loadingPulse = false
     @State private var scrollMetrics = CayScrollMetrics()
+    @State private var blockedTapFrames: [CGRect] = []
+    @State private var exitDragX: CGFloat = 0
 
     init(source: CayBookSource, book: CayBookMeta, startChapter: Int? = nil) {
         _model = StateObject(wrappedValue: CayReaderModel(source: source, book: book,
@@ -288,6 +316,18 @@ struct CayReaderView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: 0).id("cayTop")
                             header
+                            if let error = model.error, model.content != nil {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                    Text(error).lineLimit(2)
+                                    Button("重试") { Task { await model.loadChapter(model.index) } }
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                                .font(.system(size: 12))
+                                .foregroundStyle(.orange)
+                                .padding(.vertical, 6)
+                                .cayTapBlocker()
+                            }
                             if model.loading && model.content == nil {
                                 loadingView
                             } else if let error = model.error, model.content == nil {
@@ -312,55 +352,89 @@ struct CayReaderView: View {
                         scrollMetrics = CayScrollMetrics()
                         proxy.scrollTo("cayTop", anchor: .top)
                     }
-                    // 起点式点击：中间呼出/收起菜单，左/右边缘上一章/下一章
+                    // 起点式点击：中间呼出/收起菜单，左/右边缘上一章/下一章（交互控件由 cayTapBlocker 屏蔽）
                     .simultaneousGesture(
-                        SpatialTapGesture().onEnded { value in
+                        SpatialTapGesture(coordinateSpace: .named("cayReader")).onEnded { value in
                             handleTap(at: value.location, width: geo.size.width)
                         }
                     )
                 }
+                .offset(x: exitDragX * 0.35)
+                // 左缘右滑退出阅读（拖动跟手，超过阈值 dismiss）
+                Color.clear
+                    .frame(width: 24)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .gesture(
+                        DragGesture(minimumDistance: 15, coordinateSpace: .global)
+                            .onChanged { value in
+                                guard overlay == nil,
+                                      value.translation.width > 0,
+                                      abs(value.translation.height) < 90 else { return }
+                                exitDragX = min(160, value.translation.width)
+                            }
+                            .onEnded { value in
+                                let shouldExit = exitDragX > 70 || value.predictedEndTranslation.width > 160
+                                if shouldExit, overlay == nil {
+                                    dismiss()
+                                } else {
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                        exitDragX = 0
+                                    }
+                                }
+                            }
+                    )
             }
+            .coordinateSpace(name: "cayReader")
+            .onPreferenceChange(CayTapBlockerPreferenceKey.self) { blockedTapFrames = $0 }
         }
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .top, spacing: 0) { topArea }
         .safeAreaInset(edge: .bottom, spacing: 0) { bottomArea }
         .overlay {
-            if let target = panelTarget { commentOverlay(target) }
-        }
-        .overlay {
-            if showStylePanel {
+            switch overlay {
+            case .comments(let target):
+                commentOverlay(target)
+            case .style:
                 CayReaderStylePanel(
-                    onClose: { withAnimation(.easeOut(duration: 0.2)) { showStylePanel = false } },
+                    onClose: { closeOverlay() },
                     onMore: {
-                        withAnimation(.easeOut(duration: 0.2)) { showStylePanel = false }
-                        showFullSettings = true
+                        withAnimation(.easeOut(duration: 0.2)) { overlay = .fullSettings }
                     }
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            default:
+                EmptyView()
             }
         }
-        .animation(.easeOut(duration: 0.2), value: panelTarget)
-        .animation(.easeOut(duration: 0.2), value: showStylePanel)
-        .sheet(isPresented: $showTOC) { tocSheet }
-        .sheet(isPresented: $showFullSettings) { CayReaderSettingsView() }
+        .animation(.easeOut(duration: 0.2), value: overlay)
+        .sheet(isPresented: Binding(
+            get: { overlay == .toc },
+            set: { shown in if !shown, overlay == .toc { overlay = nil } }
+        )) { tocSheet }
+        .sheet(isPresented: Binding(
+            get: { overlay == .fullSettings },
+            set: { shown in if !shown, overlay == .fullSettings { overlay = nil } }
+        )) { CayReaderSettingsView() }
         .task { await model.start() }
     }
 
     @ViewBuilder
     private var topArea: some View {
-        if panelTarget == nil && !showStylePanel {
-            if showMenu { menuTopBar } else if style.headerEnabled { headerBar }
+        if overlay == nil {
+            if style.headerEnabled { headerBar }
+        } else if overlay == .menu {
+            menuTopBar
         }
     }
 
     @ViewBuilder
     private var bottomArea: some View {
-        if panelTarget == nil && !showStylePanel {
-            if showMenu {
-                menuBottomPanel
-            } else if style.footerEnabled {
-                statusFooterBar
-            }
+        if overlay == nil {
+            if style.footerEnabled { statusFooterBar }
+        } else if overlay == .menu {
+            menuBottomPanel
         }
     }
 
@@ -390,27 +464,33 @@ struct CayReaderView: View {
     }
 
     private func handleTap(at point: CGPoint, width: CGFloat) {
-        if panelTarget != nil || showStylePanel { return }
-        if showMenu {
-            withAnimation(.easeInOut(duration: 0.18)) { showMenu = false }
+        if overlay != nil && overlay != .menu { return }
+        if overlay == .menu {
+            withAnimation(.easeInOut(duration: 0.18)) { overlay = nil }
             return
         }
+        // 点在气泡/热评卡/按钮等交互控件上时不触发分区手势
+        if blockedTapFrames.contains(where: { $0.insetBy(dx: -6, dy: -6).contains(point) }) { return }
         let ratio = point.x / max(1, width)
         if ratio < 0.28 {
             if model.index > 0 { Task { await model.previous() } }
         } else if ratio > 0.72 {
             if model.index + 1 < model.chapters.count { Task { await model.next() } }
         } else {
-            withAnimation(.easeInOut(duration: 0.18)) { showMenu = true }
+            withAnimation(.easeInOut(duration: 0.18)) { overlay = .menu }
         }
     }
 
     private func openPanel(_ target: CayCommentTarget) {
-        withAnimation(.easeOut(duration: 0.2)) { panelTarget = target }
+        withAnimation(.easeOut(duration: 0.2)) { overlay = .comments(target) }
     }
 
     private func closePanel() {
-        withAnimation(.easeOut(duration: 0.2)) { panelTarget = nil }
+        withAnimation(.easeOut(duration: 0.2)) { overlay = nil }
+    }
+
+    private func closeOverlay() {
+        withAnimation(.easeOut(duration: 0.2)) { overlay = nil }
     }
 
     private var currentChapter: CayChapterMeta {
@@ -437,11 +517,6 @@ struct CayReaderView: View {
                         .foregroundStyle(theme.secondary)
                 }
                 Spacer(minLength: 4)
-                if !model.chapters.isEmpty {
-                    Text("\(model.index + 1) / \(model.chapters.count)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(theme.secondary.opacity(0.85))
-                }
             }
             Rectangle()
                 .fill(LinearGradient(
@@ -499,6 +574,17 @@ struct CayReaderView: View {
     @ViewBuilder
     private var chapterBody: some View {
         let base = model.paragraphBase
+        if let titleParagraph = model.interactions.titleParagraph,
+           let titleHot = model.interactions.hotComments.first(where: { $0.paragraph == titleParagraph }) {
+            CayHotCommentCardView(
+                hot: titleHot, style: style.hotStyle, lines: style.hotLines,
+                fontSize: style.hotFontSize, showsAvatar: style.hotShowsAvatar,
+                theme: theme, emoji: emoji,
+                onTap: { openPanel(.paragraph(index: titleParagraph, quote: "")) }
+            )
+            .cayTapBlocker()
+            .padding(.bottom, 12)
+        }
         ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
             let paragraphNumber = base + offset
             VStack(alignment: .leading, spacing: 6) {
@@ -522,9 +608,8 @@ struct CayReaderView: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                // 热评卡片（ParagraphDiscussion：每段最热一条）
-                if let hot = model.interactions.hotComments.first(where: { $0.paragraph == paragraphNumber })
-                    ?? model.interactions.hotComments.first(where: { $0.paragraph == offset && style.hotStyle != .hidden }) {
+                // 热评卡片（只按段号精确匹配，避免 0 基 offset 串段）
+                if let hot = model.interactions.hotComments.first(where: { $0.paragraph == paragraphNumber }) {
                     CayHotCommentCardView(
                         hot: hot, style: style.hotStyle, lines: style.hotLines,
                         fontSize: style.hotFontSize, showsAvatar: style.hotShowsAvatar,
@@ -534,6 +619,7 @@ struct CayReaderView: View {
                                                  quote: paragraph.text ?? ""))
                         }
                     )
+                    .cayTapBlocker()
                     .padding(.top, 2)
                 }
                 // 段评气泡
@@ -545,6 +631,7 @@ struct CayReaderView: View {
                             openPanel(.paragraph(index: paragraphNumber,
                                                  quote: paragraph.text ?? ""))
                         }
+                        .cayTapBlocker()
                     }
                 }
             }
@@ -584,6 +671,7 @@ struct CayReaderView: View {
         if style.chapterStyle != .hidden, let page = model.interactions.chapterComments,
            !page.comments.isEmpty {
             chapterCommentsPreview(page)
+                .cayTapBlocker()
                 .padding(.top, 12)
         }
         chapterTurnFooter
@@ -615,6 +703,7 @@ struct CayReaderView: View {
         }
         .buttonStyle(.plain)
         .disabled(!hasNext)
+        .cayTapBlocker()
     }
 
     private func chapterCommentsPreview(_ page: CayCommentPage) -> some View {
@@ -664,13 +753,13 @@ struct CayReaderView: View {
                     .foregroundStyle(theme.text)
                     .frame(width: 34, height: 30)
             }
-            Text(currentChapter.title)
+            Text(model.book.name.isEmpty ? currentChapter.title : "\(model.book.name) · \(currentChapter.title)")
                 .font(.system(size: style.statusFontSize + 2))
                 .foregroundStyle(theme.secondary)
                 .lineLimit(1)
             Spacer(minLength: 4)
             Button {
-                withAnimation(.easeInOut(duration: 0.18)) { showMenu = true }
+                withAnimation(.easeInOut(duration: 0.18)) { overlay = .menu }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 15, weight: .medium))
@@ -721,7 +810,7 @@ struct CayReaderView: View {
     private var menuTopBar: some View {
         HStack(spacing: 12) {
             Button {
-                withAnimation(.easeInOut(duration: 0.18)) { showMenu = false }
+                overlay = nil
                 dismiss()
             } label: {
                 Image(systemName: "chevron.left")
@@ -741,7 +830,7 @@ struct CayReaderView: View {
             }
             Spacer(minLength: 4)
             Button {
-                showTOC = true
+                overlay = .toc
             } label: {
                 Image(systemName: "list.bullet")
                     .font(.system(size: 16))
@@ -749,10 +838,7 @@ struct CayReaderView: View {
                     .frame(width: 34, height: 34)
             }
             Button {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    showMenu = false
-                    showStylePanel = true
-                }
+                overlay = .style
             } label: {
                 Image(systemName: "textformat.size")
                     .font(.system(size: 16))
@@ -814,23 +900,19 @@ struct CayReaderView: View {
             }
             HStack(spacing: 0) {
                 menuButton("目录", "list.bullet", enabled: true) {
-                    showMenu = false
-                    showTOC = true
+                    overlay = .toc
                 }
                 menuButton("本章说", "text.bubble", enabled: true) {
-                    showMenu = false
                     openPanel(.chapter)
                 }
                 menuButton("作者说", "quote.opening", enabled: true) {
-                    showMenu = false
                     openPanel(.authorNote)
                 }
                 menuButton(style.isDark ? "日间" : "夜间", style.isDark ? "sun.max" : "moon", enabled: true) {
                     toggleDayNight()
                 }
                 menuButton("设置", "textformat", enabled: true) {
-                    showMenu = false
-                    showStylePanel = true
+                    overlay = .style
                 }
             }
         }
@@ -847,7 +929,7 @@ struct CayReaderView: View {
     private func chapterTurnButton(_ title: String, _ symbol: String, enabled: Bool,
                                    action: @escaping () -> Void) -> some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.18)) { showMenu = false }
+            overlay = nil
             action()
         } label: {
             Label(title, systemImage: symbol)
@@ -916,7 +998,7 @@ struct CayReaderView: View {
                 Section {
                     ForEach(filteredChapters, id: \.offset) { item in
                         Button {
-                            showTOC = false
+                            overlay = nil
                             Task { await model.loadChapter(item.offset) }
                         } label: {
                             HStack {
@@ -938,7 +1020,7 @@ struct CayReaderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { showTOC = false }
+                    Button("关闭") { overlay = nil }
                 }
             }
         }

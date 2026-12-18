@@ -21,6 +21,7 @@ struct CayParagraphBubbleView: View {
             .padding(.vertical, 3)
             .background(theme.card.opacity(0.88), in: Capsule())
             .overlay(Capsule().stroke(theme.secondary.opacity(0.14), lineWidth: 0.6))
+            .frame(minWidth: 44, minHeight: 24)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

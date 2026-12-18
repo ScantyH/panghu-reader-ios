@@ -102,7 +102,7 @@ struct CayReaderStylePanel: View {
                     .padding(.top, 4)
                     .padding(.bottom, 26)
                 }
-                .frame(maxHeight: 360)
+                .frame(maxHeight: min(480, UIScreen.main.bounds.height * 0.62))
             }
             .frame(maxWidth: .infinity)
             .background(
@@ -245,11 +245,13 @@ struct CayReaderStylePanel: View {
     }
 
     private var toggleRow: some View {
-        HStack(spacing: 14) {
-            Toggle("页眉", isOn: $styleStore.style.headerEnabled)
-            Toggle("页脚", isOn: $styleStore.style.footerEnabled)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                Toggle("页眉", isOn: $styleStore.style.headerEnabled)
+                Toggle("页脚", isOn: $styleStore.style.footerEnabled)
+                Spacer(minLength: 0)
+            }
             Toggle("首行缩进", isOn: $styleStore.style.firstLineIndent)
-            Spacer(minLength: 0)
         }
         .labelStyle(.titleOnly)
         .font(.system(size: 13))
