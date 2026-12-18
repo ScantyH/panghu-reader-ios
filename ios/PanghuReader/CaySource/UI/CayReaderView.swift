@@ -842,8 +842,8 @@ struct CayReaderView: View {
             Button {
                 overlay = .style
             } label: {
-                Image(systemName: "textformat")
-                    .font(.system(size: 16))
+                Text("Aa")
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(theme.text)
                     .frame(width: 34, height: 34)
             }

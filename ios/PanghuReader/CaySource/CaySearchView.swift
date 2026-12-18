@@ -2,6 +2,13 @@ import SwiftUI
 
 /// 搜索页（只搜孤岛 `.cay` 书源）：替换原来的阅读3/Legado 搜索入口。
 /// 发现 tab 也直接用它（`MainTabView`），右上角「书源」进入 `CaySourcesView`。
+/// 全屏覆盖打开阅读页（不走 NavigationStack push，避免系统返回键和 TabBar 残留）。
+struct CayReaderTarget: Identifiable {
+    let source: CayBookSource
+    let book: CayBookMeta
+    var id: String { source.id + "|" + book.id }
+}
+
 struct CaySearchView: View {
     @State private var query = ""
     @State private var results: [CaySearchHit] = []
@@ -10,6 +17,7 @@ struct CaySearchView: View {
     @State private var error: String?
     @State private var showSources = false
     @State private var searchTask: Task<Void, Never>?
+    @State private var readerTarget: CayReaderTarget?
 
     struct CaySearchHit: Identifiable {
         let sourceId: String
@@ -17,10 +25,6 @@ struct CaySearchView: View {
         var id: String { sourceId + "|" + book.id }
     }
 
-    struct CayReaderRoute: Hashable {
-        let sourceId: String
-        let bookId: String
-    }
 
     var body: some View {
         NavigationStack {
@@ -45,7 +49,11 @@ struct CaySearchView: View {
                         Text("没有找到《\(query)》").foregroundStyle(.secondary).font(.callout)
                     }
                     ForEach(results) { hit in
-                        NavigationLink(value: CayReaderRoute(sourceId: hit.sourceId, bookId: hit.book.id)) {
+                        Button {
+                            if let source = sources.first(where: { $0.id == hit.sourceId }) {
+                                readerTarget = CayReaderTarget(source: source, book: hit.book)
+                            }
+                        } label: {
                             HStack(spacing: 12) {
                                 AsyncImage(url: URL(string: hit.book.cover)) { phase in
                                     if let image = phase.image {
@@ -74,6 +82,7 @@ struct CaySearchView: View {
                             }
                             .padding(.vertical, 2)
                         }
+                        .buttonStyle(.plain)
                     }
                 } header: {
                     if !results.isEmpty {
@@ -121,13 +130,8 @@ struct CaySearchView: View {
                         }
                 }
             }
-            .navigationDestination(for: CayReaderRoute.self) { route in
-                if let hit = results.first(where: { $0.sourceId == route.sourceId && $0.book.id == route.bookId }),
-                   let source = sources.first(where: { $0.id == route.sourceId }) {
-                    CayReaderView(source: source, book: hit.book)
-                } else {
-                    Text("书籍信息已失效，请重新搜索").foregroundStyle(.secondary)
-                }
+            .fullScreenCover(item: $readerTarget) { target in
+                CayReaderView(source: target.source, book: target.book)
             }
             .onAppear { reloadSources() }
         }

@@ -169,6 +169,7 @@ struct CaySourceSearchView: View {
     @State private var checking = false
     @State private var checkMessage = ""
     @State private var enabledFlag = true
+    @State private var readerTarget: CayReaderTarget?
 
     private var loginFields: [CayFormField] { source.login?.fields ?? [] }
 
@@ -222,13 +223,18 @@ struct CaySourceSearchView: View {
                     Text("没有结果").foregroundStyle(.secondary)
                 }
                 ForEach(results, id: \.id) { book in
-                    NavigationLink(value: CayBookRoute(id: book.id)) {
+                    Button {
+                        readerTarget = CayReaderTarget(source: source, book: book)
+                    } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(book.name)
                             Text("\(book.author)｜\(book.lastChapter)")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -240,10 +246,8 @@ struct CaySourceSearchView: View {
                     .disabled(loading)
             }
         }
-        .navigationDestination(for: CayBookRoute.self) { route in
-            if let book = results.first(where: { $0.id == route.id }) {
-                CayReaderView(source: source, book: book)
-            }
+        .fullScreenCover(item: $readerTarget) { target in
+            CayReaderView(source: target.source, book: target.book)
         }
         .navigationTitle(source.name)
         .onAppear { loadSavedLogin() }
