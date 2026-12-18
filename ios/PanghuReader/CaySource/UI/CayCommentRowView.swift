@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// 孤岛 `CommentRow`（E1 字段：comment / style / css / avatarSize；Style：fontSize / weight /
-/// showsAvatar / showsBadge）。CSS 类名结构照 `CSS_GUIDE.md`：
-/// `.avatar .user .badge .author .text .time .location .likes .reply-count .reply-to .quote`。
+/// 评论行（起点读书风格）：头像 + 昵称/称号 + 正文 + 图片/语音 + 底部 时间·地点 / 回复数 / 点赞。
+/// 保留原有字段：comment / style / theme / emoji / replyContent / onTapUser。
 struct CayCommentRowStyle {
     var fontSize: Double = 15
     var weight: String = "regular"
@@ -16,29 +15,32 @@ struct CayCommentRowView: View {
     let style: CayCommentRowStyle
     let theme: CayTheme
     let emoji: CayEmojiSpec?
-    /// 楼中楼：传入才显示回复区（孤岛「完整评论页声明了 comments.replies 且 replyCount > 0 才创建」）。
+    /// 楼中楼：传入才显示回复区。
     var replyContent: (() -> AnyView)? = nil
     var onTapUser: (() -> Void)? = nil
 
+    private var avatarSize: Double { max(style.avatarSize, 34) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
                 if style.showsAvatar {
-                    CayAvatarView(url: comment.avatar, size: style.avatarSize, theme: theme)
+                    CayAvatarView(url: comment.avatar, size: avatarSize, theme: theme)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    header
+                VStack(alignment: .leading, spacing: 6) {
+                    nameRow
                     if !comment.content.isEmpty {
                         Text(CayEmojiText.convert(comment.content, spec: emoji))
                             .font(.system(size: style.fontSize, weight: CayCommentWeightCompat.swiftUIFont(style.weight)))
                             .foregroundStyle(theme.text)
+                            .lineSpacing(3)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if !comment.images.isEmpty {
                         CayCommentImagesView(urls: comment.images, theme: theme)
                     }
                     if !comment.audio.isEmpty {
-                        Label("语音 \(comment.audioDuration)s", systemImage: "waveform")
+                        Label("语音 \(comment.audioDuration)″", systemImage: "waveform")
                             .font(.system(size: style.fontSize - 1))
                             .foregroundStyle(theme.accent)
                     }
@@ -47,63 +49,77 @@ struct CayCommentRowView: View {
             }
             if let replyContent {
                 replyContent()
-                    .padding(.leading, style.showsAvatar ? style.avatarSize + 10 : 0)
+                    .padding(.leading, style.showsAvatar ? avatarSize + 10 : 0)
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 11)
     }
 
-    private var header: some View {
-        HStack(spacing: 6) {
-            Text(comment.user)
-                .font(.system(size: style.fontSize - 1, weight: .medium))
-                .foregroundStyle(theme.secondary)
+    private var nameRow: some View {
+        HStack(spacing: 5) {
+            Button {
+                onTapUser?()
+            } label: {
+                Text(comment.user)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(theme.secondary)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .disabled(onTapUser == nil)
             if comment.isAuthor {
                 Text("作者")
                     .font(.system(size: 10, weight: .semibold))
                     .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(theme.accent.opacity(0.15), in: Capsule())
+                    .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                     .foregroundStyle(theme.accent)
             }
             if style.showsBadge, !comment.badge.isEmpty {
                 Text(comment.badge)
                     .font(.system(size: 10))
+                    .lineLimit(1)
                     .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(theme.card, in: Capsule())
-                    .foregroundStyle(theme.secondary)
+                    .background(theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    .foregroundStyle(theme.accent.opacity(0.9))
             }
             if !comment.replyTo.isEmpty {
                 Text("回复 \(comment.replyTo)")
-                    .font(.system(size: style.fontSize - 1))
-                    .foregroundStyle(theme.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.secondary.opacity(0.85))
+                    .lineLimit(1)
             }
             Spacer(minLength: 0)
         }
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
-            if !comment.timeText.isEmpty || comment.time > 0 {
-                Text(comment.timeText.isEmpty ? Self.timeText(comment.time) : comment.timeText)
-                    .font(.system(size: style.fontSize - 2))
-                    .foregroundStyle(theme.secondary)
+        HStack(spacing: 14) {
+            HStack(spacing: 6) {
+                if !comment.timeText.isEmpty || comment.time > 0 {
+                    Text(comment.timeText.isEmpty ? Self.timeText(comment.time) : comment.timeText)
+                }
+                if !comment.location.isEmpty {
+                    Text(comment.location)
+                }
             }
-            if !comment.location.isEmpty {
-                Text(comment.location)
-                    .font(.system(size: style.fontSize - 2))
-                    .foregroundStyle(theme.secondary)
-            }
+            .font(.system(size: 11.5))
+            .foregroundStyle(theme.secondary.opacity(0.85))
+            .lineLimit(1)
             Spacer(minLength: 0)
-            if comment.likes > 0 {
-                Label("\(comment.likes)", systemImage: "hand.thumbsup")
-                    .font(.system(size: style.fontSize - 2))
-                    .foregroundStyle(theme.secondary)
-            }
             if comment.replyCount > 0 {
-                Label("\(comment.replyCount)", systemImage: "bubble.right")
-                    .font(.system(size: style.fontSize - 2))
-                    .foregroundStyle(theme.secondary)
+                HStack(spacing: 3) {
+                    Image(systemName: "bubble.left")
+                    Text("\(comment.replyCount)")
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(theme.secondary)
             }
+            HStack(spacing: 3) {
+                Image(systemName: comment.likes > 0 ? "hand.thumbsup" : "hand.thumbsup")
+                Text("\(comment.likes)")
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(theme.secondary)
         }
     }
 
@@ -171,18 +187,25 @@ struct CayCommentImagesView: View {
     }
 }
 
-/// 孤岛 `CommentQuote`：面板顶部被评论的原文。
+/// 起点风格的段评引用条：浅灰圆角块 + 左侧竖条，展示被评论的原文。
 struct CayCommentQuoteView: View {
     let quote: String
     let theme: CayTheme
 
     var body: some View {
-        Text(quote)
-            .font(.system(size: 14))
-            .foregroundStyle(theme.secondary)
-            .lineLimit(3)
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(theme.card, in: RoundedRectangle(cornerRadius: 10))
+        HStack(alignment: .top, spacing: 8) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(theme.secondary.opacity(0.35))
+                .frame(width: 3)
+            Text(quote)
+                .font(.system(size: 13))
+                .foregroundStyle(theme.secondary)
+                .lineLimit(3)
+                .lineSpacing(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(theme.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }

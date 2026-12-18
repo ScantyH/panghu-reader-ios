@@ -110,47 +110,57 @@ struct CayReplyThreadView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             ForEach(visible) { reply in
-                CayCommentRowView(
-                    comment: reply,
-                    style: CayCommentRowStyle(fontSize: fontSize, weight: "regular",
-                                              showsAvatar: showsAvatar, showsBadge: false,
-                                              avatarSize: avatarSize),
-                    theme: theme,
-                    emoji: emoji
-                )
+                replyLine(reply)
             }
             if model.loading {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
                     Text("加载中…").font(.system(size: fontSize - 1)).foregroundStyle(theme.secondary)
                 }
             }
             if let error = model.error, !error.isEmpty {
                 Text(error).font(.system(size: fontSize - 1)).foregroundStyle(.red)
             }
-            HStack(spacing: 12) {
-                if parent.replyCount > 0 {
-                    Button(model.expanded ? "收起" : "查看全部 \(remainingCount) 条回复") {
-                        Task { await model.toggle(inlineCount: inlineCount) }
+            if parent.replyCount > 0 {
+                Button {
+                    Task { await model.toggle(inlineCount: inlineCount) }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text(model.expanded ? "收起" : "展开 \(remainingCount) 条回复")
+                        if !model.expanded {
+                            Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold))
+                        }
                     }
                     .font(.system(size: fontSize - 1, weight: .medium))
                     .foregroundStyle(theme.accent)
                 }
-                if model.expanded && model.hasMore && !model.loading {
-                    Button("加载更多回复") {
-                        Task { await model.loadMore() }
-                    }
-                    .font(.system(size: fontSize - 1, weight: .medium))
-                    .foregroundStyle(theme.accent)
-                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            if model.expanded && model.hasMore && !model.loading {
+                Button("查看更多回复") {
+                    Task { await model.loadMore() }
+                }
+                .font(.system(size: fontSize - 1, weight: .medium))
+                .foregroundStyle(theme.accent)
+                .buttonStyle(.plain)
+            }
         }
-        .padding(.leading, 6)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(theme.secondary.opacity(0.2)).frame(width: 2)
-        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.card.opacity(0.75), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func replyLine(_ reply: CayComment) -> some View {
+        (Text(reply.user + "：")
+            .font(.system(size: fontSize, weight: .medium))
+            .foregroundStyle(theme.secondary)
+         + Text(CayEmojiText.convert(reply.content, spec: emoji))
+            .font(.system(size: fontSize))
+            .foregroundStyle(theme.text))
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
