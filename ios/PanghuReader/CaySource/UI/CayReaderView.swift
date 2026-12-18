@@ -155,7 +155,9 @@ final class CayReaderModel: ObservableObject {
                     let fetched = await engine.interactions(book: book, chapter: chapter)
                     guard loadToken == token, index == target else { return }
                     interactionsCache[target] = fetched
-                    interactions = fetched
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                        interactions = fetched
+                    }
                 }
                 loadingInteractions = false
             } else {
@@ -177,14 +179,18 @@ final class CayReaderModel: ObservableObject {
             guard loadToken == token, index == target else { return }
             contentCache[target] = result
             saveCachedContent(result, index: target)
-            content = result                       // 先正文
+            withAnimation(.easeOut(duration: 0.2)) {
+                content = result                   // 先正文
+            }
             loading = false
             if canFetchInteractions(for: chapter), let engine {
                 loadingInteractions = true
                 let fetched = await engine.interactions(book: book, chapter: chapter)
                 guard loadToken == token, index == target else { return }
                 interactionsCache[target] = fetched
-                interactions = fetched             // 后段评/热评/本章说/作者说
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    interactions = fetched         // 后段评/热评/本章说/作者说（丝滑展开）
+                }
             }
             loadingInteractions = false
             schedulePrefetch(after: target)
@@ -302,6 +308,20 @@ struct CayReaderView: View {
     private var style: CayStyle { styleStore.style }
     private var theme: CayTheme { CayTheme(style: style) }
     private var emoji: CayEmojiSpec? { model.engine?.emojiSpec }
+
+    private var bubbleAccentColor: Color {
+        theme.isDark
+            ? Color(red: 1.0, green: 0.48, blue: 0.42)
+            : Color(red: 0.949, green: 0.365, blue: 0.271)
+    }
+
+    private func toggleMenuFromBodyTap() {
+        if overlay == .menu {
+            withAnimation(.easeInOut(duration: 0.18)) { overlay = nil }
+        } else if overlay == nil {
+            withAnimation(.easeInOut(duration: 0.18)) { overlay = .menu }
+        }
+    }
 
     private var paragraphs: [CayParagraph] {
         model.content?.paragraphs ?? []
@@ -502,10 +522,21 @@ struct CayReaderView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(currentChapter.title)
-                .font(.system(size: style.fontSize + 7, weight: .bold))
-                .foregroundStyle(theme.text)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .center, spacing: 8) {
+                Text(currentChapter.title)
+                    .font(.system(size: style.fontSize + 7, weight: .bold))
+                    .foregroundStyle(theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let titleParagraph = model.interactions.titleParagraph,
+                   let count = model.interactions.paragraphCounts.first(where: { $0.paragraph == titleParagraph }),
+                   count.count > 0 {
+                    CayParagraphBubbleView(count: count.count, theme: theme) {
+                        openPanel(.paragraph(index: titleParagraph, quote: currentChapter.title))
+                    }
+                    .cayTapBlocker()
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                }
+            }
             HStack(spacing: 6) {
                 if !model.book.name.isEmpty {
                     Text(model.book.name)
@@ -586,19 +617,30 @@ struct CayReaderView: View {
             )
             .cayTapBlocker()
             .padding(.bottom, 12)
+            .transition(.opacity.combined(with: .move(edge: .top)))
         }
         ForEach(Array(paragraphs.enumerated()), id: \.offset) { offset, paragraph in
             let paragraphNumber = base + offset
             VStack(alignment: .leading, spacing: 6) {
                 if let text = paragraph.text, !text.isEmpty {
-                    Text(Self.indented(text, style: style))
-                        .font(.system(size: style.fontSize))
-                        .kerning(style.letterSpacing)
-                        .lineSpacing(style.fontSize * (style.lineSpacing - 1))
-                        .foregroundStyle(theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
+                    CayParagraphTextView(
+                        text: Self.indented(text, style: style),
+                        commentCount: model.interactions.paragraphCounts
+                            .first(where: { $0.paragraph == paragraphNumber })?.count ?? 0,
+                        fontSize: CGFloat(style.fontSize),
+                        lineSpacingFactor: CGFloat(style.lineSpacing),
+                        kerning: CGFloat(style.letterSpacing),
+                        textColor: UIColor(theme.text),
+                        accentColor: UIColor(bubbleAccentColor),
+                        backgroundColor: UIColor(theme.background),
+                        onBubbleTap: {
+                            openPanel(.paragraph(index: paragraphNumber,
+                                                 quote: paragraph.text ?? ""))
+                        },
+                        onBodyTap: { toggleMenuFromBodyTap() }
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .cayTapBlocker()
                 }
                 if let image = paragraph.image, let url = URL(string: image) {
                     AsyncImage(url: url) { phase in
@@ -623,18 +665,7 @@ struct CayReaderView: View {
                     )
                     .cayTapBlocker()
                     .padding(.top, 2)
-                }
-                // 段评气泡
-                if let count = model.interactions.paragraphCounts.first(where: { $0.paragraph == paragraphNumber }),
-                   count.count > 0 {
-                    HStack {
-                        Spacer()
-                        CayParagraphBubbleView(count: count.count, theme: theme) {
-                            openPanel(.paragraph(index: paragraphNumber,
-                                                 quote: paragraph.text ?? ""))
-                        }
-                        .cayTapBlocker()
-                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
             .padding(.bottom, style.paragraphSpacing)
@@ -669,12 +700,14 @@ struct CayReaderView: View {
             CayAuthorNoteView(note: note, style: style.authorNoteStyle, theme: theme,
                               emoji: emoji, fontSize: style.commentFontSize)
                 .padding(.top, 10)
+                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
         }
         if style.chapterStyle != .hidden, let page = model.interactions.chapterComments,
            !page.comments.isEmpty {
             chapterCommentsPreview(page)
                 .cayTapBlocker()
                 .padding(.top, 12)
+                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
         }
         chapterTurnFooter
             .padding(.top, 18)
