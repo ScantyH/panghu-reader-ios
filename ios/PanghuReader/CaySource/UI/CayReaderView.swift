@@ -390,6 +390,8 @@ struct CayReaderView: View {
             .onPreferenceChange(CayTapBlockerPreferenceKey.self) { blockedTapFrames = $0 }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .tabBar)
         .safeAreaInset(edge: .top, spacing: 0) { topArea }
         .safeAreaInset(edge: .bottom, spacing: 0) { bottomArea }
         .overlay {
@@ -840,7 +842,7 @@ struct CayReaderView: View {
             Button {
                 overlay = .style
             } label: {
-                Image(systemName: "textformat.size")
+                Image(systemName: "textformat")
                     .font(.system(size: 16))
                     .foregroundStyle(theme.text)
                     .frame(width: 34, height: 34)
