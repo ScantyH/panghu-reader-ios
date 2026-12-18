@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 孤岛 `ReadingTheme` 预设配色（纸白 / 淡紫 / 米黄 / 护眼 / 夜间 / 黑）。
 struct CayThemePreset: Identifiable, Equatable {
@@ -82,6 +83,7 @@ struct CayReaderStylePanel: View {
                 .padding(.bottom, 8)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        brightnessRow
                         fontSizeRow
                         spacingRow
                         themeRow
@@ -108,6 +110,22 @@ struct CayReaderStylePanel: View {
                     .fill(theme.background)
                     .ignoresSafeArea(edges: .bottom)
             )
+        }
+    }
+
+    private var brightnessRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sun.min")
+                .font(.system(size: 13))
+                .foregroundStyle(theme.secondary)
+            Slider(value: Binding(
+                get: { Double(UIScreen.main.brightness) },
+                set: { UIScreen.main.brightness = CGFloat(min(1, max(0.05, $0))) }
+            ), in: 0.05...1.0)
+            .tint(theme.accent)
+            Image(systemName: "sun.max.fill")
+                .font(.system(size: 15))
+                .foregroundStyle(theme.secondary)
         }
     }
 
@@ -187,6 +205,13 @@ struct CayReaderStylePanel: View {
                 Text("\(Int(style.paragraphSpacing))")
                     .font(.system(size: 12)).foregroundStyle(theme.secondary).frame(width: 34)
             }
+            HStack(spacing: 10) {
+                Text("字距").font(.system(size: 13)).foregroundStyle(theme.secondary).frame(width: 32, alignment: .leading)
+                Slider(value: $styleStore.style.letterSpacing, in: -0.5...3, step: 0.25)
+                    .tint(theme.accent)
+                Text(String(format: "%.2f", style.letterSpacing))
+                    .font(.system(size: 12)).foregroundStyle(theme.secondary).frame(width: 34)
+            }
         }
     }
 
@@ -220,11 +245,13 @@ struct CayReaderStylePanel: View {
     }
 
     private var toggleRow: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 14) {
             Toggle("页眉", isOn: $styleStore.style.headerEnabled)
             Toggle("页脚", isOn: $styleStore.style.footerEnabled)
-            Spacer()
+            Toggle("首行缩进", isOn: $styleStore.style.firstLineIndent)
+            Spacer(minLength: 0)
         }
+        .labelStyle(.titleOnly)
         .font(.system(size: 13))
         .toggleStyle(SwitchToggleStyle(tint: theme.accent))
         .foregroundStyle(theme.text)

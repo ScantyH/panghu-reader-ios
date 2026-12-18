@@ -245,6 +245,12 @@ final class CayReaderModel: ObservableObject {
     }
 }
 
+private struct CayScrollMetrics: Equatable {
+    var offset: CGFloat = 0
+    var contentHeight: CGFloat = 0
+    var viewportHeight: CGFloat = 0
+}
+
 struct CayReaderView: View {
     @ObservedObject private var styleStore = CayStyleStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -258,6 +264,7 @@ struct CayReaderView: View {
     @State private var tocDescending = false
     @State private var sliderIndex: Double?
     @State private var loadingPulse = false
+    @State private var scrollMetrics = CayScrollMetrics()
 
     init(source: CayBookSource, book: CayBookMeta, startChapter: Int? = nil) {
         _model = StateObject(wrappedValue: CayReaderModel(source: source, book: book,
@@ -276,28 +283,42 @@ struct CayReaderView: View {
         GeometryReader { geo in
             ZStack {
                 theme.background.ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        header
-                        if model.loading && model.content == nil {
-                            loadingView
-                        } else if let error = model.error, model.content == nil {
-                            errorView(error)
-                        } else {
-                            chapterBody
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Color.clear.frame(height: 0).id("cayTop")
+                            header
+                            if model.loading && model.content == nil {
+                                loadingView
+                            } else if let error = model.error, model.content == nil {
+                                errorView(error)
+                            } else {
+                                chapterBody
+                            }
                         }
+                        .padding(.horizontal, style.horizontalInset)
+                        .padding(.top, 6)
+                        .padding(.bottom, 32)
                     }
-                    .padding(.horizontal, style.horizontalInset)
-                    .padding(.top, 10)
-                    .padding(.bottom, 32)
+                    .scrollIndicators(.hidden)
+                    .onScrollGeometryChange(for: CayScrollMetrics.self) { scroll in
+                        CayScrollMetrics(offset: scroll.contentOffset.y,
+                                         contentHeight: scroll.contentSize.height,
+                                         viewportHeight: scroll.containerSize.height)
+                    } action: { _, newValue in
+                        scrollMetrics = newValue
+                    }
+                    .onChange(of: model.index) { _, _ in
+                        scrollMetrics = CayScrollMetrics()
+                        proxy.scrollTo("cayTop", anchor: .top)
+                    }
+                    // 起点式点击：中间呼出/收起菜单，左/右边缘上一章/下一章
+                    .simultaneousGesture(
+                        SpatialTapGesture().onEnded { value in
+                            handleTap(at: value.location, width: geo.size.width)
+                        }
+                    )
                 }
-                .scrollIndicators(.hidden)
-                // 孤岛式点击：中间呼出/收起菜单，左/右边缘上一章/下一章
-                .simultaneousGesture(
-                    SpatialTapGesture().onEnded { value in
-                        handleTap(at: value.location, width: geo.size.width)
-                    }
-                )
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -458,6 +479,23 @@ struct CayReaderView: View {
         .padding(.vertical, 50)
     }
 
+    private static func indented(_ text: String, style: CayStyle) -> String {
+        guard style.firstLineIndent else { return text }
+        if text.hasPrefix("　") || text.hasPrefix(" ") || text.hasPrefix("\t") { return text }
+        return "　　" + text
+    }
+
+    private var chapterFraction: Double {
+        let scrollable = max(1, scrollMetrics.contentHeight - scrollMetrics.viewportHeight)
+        let offset = min(max(0, scrollMetrics.offset), scrollable)
+        return Double(offset / scrollable)
+    }
+
+    private var overallFraction: Double {
+        let total = max(1, model.chapters.count)
+        return min(1, max(0, (Double(model.index) + chapterFraction) / Double(total)))
+    }
+
     @ViewBuilder
     private var chapterBody: some View {
         let base = model.paragraphBase
@@ -465,8 +503,9 @@ struct CayReaderView: View {
             let paragraphNumber = base + offset
             VStack(alignment: .leading, spacing: 6) {
                 if let text = paragraph.text, !text.isEmpty {
-                    Text(text)
+                    Text(Self.indented(text, style: style))
                         .font(.system(size: style.fontSize))
+                        .kerning(style.letterSpacing)
                         .lineSpacing(style.fontSize * (style.lineSpacing - 1))
                         .foregroundStyle(theme.text)
                         .fixedSize(horizontal: false, vertical: true)
@@ -547,6 +586,35 @@ struct CayReaderView: View {
             chapterCommentsPreview(page)
                 .padding(.top, 12)
         }
+        chapterTurnFooter
+            .padding(.top, 18)
+            .padding(.bottom, 6)
+    }
+
+    private var chapterTurnFooter: some View {
+        let hasNext = model.index + 1 < model.chapters.count
+        return Button {
+            guard hasNext else { return }
+            Task { await model.next() }
+        } label: {
+            HStack(spacing: 6) {
+                Text(hasNext ? "下一章" : "已是最后一章")
+                    .font(.system(size: 15, weight: .semibold))
+                if hasNext {
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                }
+            }
+            .foregroundStyle(hasNext ? theme.accent : theme.secondary.opacity(0.6))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .background(theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(theme.accent.opacity(hasNext ? 0.28 : 0), lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!hasNext)
     }
 
     private func chapterCommentsPreview(_ page: CayCommentPage) -> some View {
@@ -616,31 +684,36 @@ struct CayReaderView: View {
         .overlay(alignment: .bottom) { Divider().opacity(0.12) }
     }
 
-    private var progressText: String {
-        let total = max(1, model.chapters.count)
-        let percent = Double(model.index + 1) / Double(total) * 100
-        return String(format: "%.2f%% · %@", percent, currentChapter.title)
-    }
-
     private var statusFooterBar: some View {
-        HStack(spacing: 8) {
-            Text("第 \(model.index + 1)/\(max(1, model.chapters.count)) 章")
-                .font(.system(size: style.statusFontSize))
-                .foregroundStyle(theme.secondary)
-            Spacer(minLength: 4)
-            if model.loadingInteractions {
-                Text("加载段评…")
-                    .font(.system(size: style.statusFontSize))
-                    .foregroundStyle(theme.secondary)
-            } else {
-                Text(progressText)
-                    .font(.system(size: style.statusFontSize))
-                    .foregroundStyle(theme.secondary)
-                    .lineLimit(1)
+        VStack(spacing: 0) {
+            GeometryReader { bar in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(theme.secondary.opacity(0.12))
+                    Rectangle().fill(theme.accent.opacity(0.7))
+                        .frame(width: max(2, bar.size.width * overallFraction))
+                }
             }
+            .frame(height: 2)
+            HStack(spacing: 8) {
+                Text("第 \(model.index + 1)/\(max(1, model.chapters.count)) 章")
+                    .font(.system(size: style.statusFontSize))
+                    .foregroundStyle(theme.secondary)
+                Spacer(minLength: 4)
+                if model.loadingInteractions {
+                    Text("加载段评…")
+                        .font(.system(size: style.statusFontSize))
+                        .foregroundStyle(theme.secondary)
+                } else {
+                    Text(String(format: "本章 %.1f%% · 全书 %.2f%%", chapterFraction * 100, overallFraction * 100))
+                        .font(.system(size: style.statusFontSize))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
         .background(theme.background)
         .overlay(alignment: .top) { Divider().opacity(0.12) }
     }

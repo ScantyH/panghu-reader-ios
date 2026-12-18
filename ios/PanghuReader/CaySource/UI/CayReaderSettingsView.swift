@@ -27,6 +27,11 @@ struct CayReaderSettingsView: View {
                         Text("段落间距 \(Int(styleStore.style.paragraphSpacing))")
                         Slider(value: $styleStore.style.paragraphSpacing, in: 4...26, step: 2)
                     }
+                    VStack(alignment: .leading) {
+                        Text(String(format: "字距 %.2f", styleStore.style.letterSpacing))
+                        Slider(value: $styleStore.style.letterSpacing, in: -0.5...3, step: 0.25)
+                    }
+                    Toggle("首行缩进", isOn: $styleStore.style.firstLineIndent)
                     Toggle("显示页眉", isOn: $styleStore.style.headerEnabled)
                     Toggle("显示页脚", isOn: $styleStore.style.footerEnabled)
                 }
