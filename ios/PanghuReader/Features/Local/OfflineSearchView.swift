@@ -169,7 +169,7 @@ struct OfflineSearchView: View {
                     if book.mediaType != 0 {
                         LocalMediaBrowserView(book: book)
                     } else {
-                        CayOrLocalReader(localBook: book)
+                        ReaderView(localBook: book)
                     }
                 }
             }

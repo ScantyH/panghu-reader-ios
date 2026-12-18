@@ -1,0 +1,183 @@
+import SwiftUI
+
+/// 搜索页（只搜孤岛 `.cay` 书源）：替换原来的阅读3/Legado 搜索入口。
+/// 发现 tab 也直接用它（`MainTabView`），右上角「书源」进入 `CaySourcesView`。
+struct CaySearchView: View {
+    @State private var query = ""
+    @State private var results: [CaySearchHit] = []
+    @State private var sources: [CayBookSource] = []
+    @State private var searching = false
+    @State private var error: String?
+    @State private var showSources = false
+    @State private var searchTask: Task<Void, Never>?
+
+    struct CaySearchHit: Identifiable {
+        let sourceId: String
+        let book: CayBookMeta
+        var id: String { sourceId + "|" + book.id }
+    }
+
+    struct CayReaderRoute: Hashable {
+        let sourceId: String
+        let bookId: String
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error, !error.isEmpty {
+                    Section {
+                        Text(error)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if searching && results.isEmpty {
+                    Section {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在搜索孤岛书源…").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section {
+                    if results.isEmpty && !searching && searchedOnce && error == nil {
+                        Text("没有找到《\(query)》").foregroundStyle(.secondary).font(.callout)
+                    }
+                    ForEach(results) { hit in
+                        NavigationLink(value: CayReaderRoute(sourceId: hit.sourceId, bookId: hit.book.id)) {
+                            HStack(spacing: 12) {
+                                AsyncImage(url: URL(string: hit.book.cover)) { phase in
+                                    if let image = phase.image {
+                                        image.resizable().scaledToFill()
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 6).fill(.quaternary)
+                                    }
+                                }
+                                .frame(width: 44, height: 60)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(hit.book.name)
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text(hit.book.author)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    if !hit.book.lastChapter.isEmpty {
+                                        Text(hit.book.lastChapter)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                } header: {
+                    if !results.isEmpty {
+                        Text("共 \(results.count) 条结果 · 孤岛书源 \(sources.count) 个")
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .navigationTitle("搜索")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "书名 / 作者")
+            .onSubmit(of: .search) { runSearch() }
+            .onChange(of: query) { _, newValue in
+                if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    results = []
+                    error = nil
+                    searchedOnce = false
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSources = true
+                    } label: {
+                        Image(systemName: "doc.text")
+                    }
+                    .accessibilityLabel("孤岛书源管理")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        runSearch()
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel("搜索")
+                    .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .sheet(isPresented: $showSources) {
+                NavigationStack {
+                    CaySourcesView()
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button("关闭") { showSources = false }
+                            }
+                        }
+                }
+            }
+            .navigationDestination(for: CayReaderRoute.self) { route in
+                if let hit = results.first(where: { $0.sourceId == route.sourceId && $0.book.id == route.bookId }),
+                   let source = sources.first(where: { $0.id == route.sourceId }) {
+                    CayReaderView(source: source, book: hit.book)
+                } else {
+                    Text("书籍信息已失效，请重新搜索").foregroundStyle(.secondary)
+                }
+            }
+            .onAppear { reloadSources() }
+        }
+    }
+
+    @State private var searchedOnce = false
+
+    private func reloadSources() {
+        sources = CaySourceFiles.loadAll().filter { $0.enabled }
+    }
+
+    private func runSearch() {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        searchTask?.cancel()
+        reloadSources()
+        let active = sources
+        searching = true
+        searchedOnce = true
+        error = nil
+        results = []
+        if active.isEmpty {
+            searching = false
+            error = "还没有启用的孤岛书源：点右上角书源按钮导入 .cay 并启用。"
+            return
+        }
+        searchTask = Task {
+            let collected = await withTaskGroup(of: (String, [CayBookMeta]).self) { group -> [(String, CayBookMeta)] in
+                for source in active {
+                    group.addTask {
+                        let engine = CaySourceEngine(source: source)
+                        let books = (try? await engine.search(keyword: key, page: 1)) ?? []
+                        return (source.id, books)
+                    }
+                }
+                var output: [(String, CayBookMeta)] = []
+                for await (sourceId, books) in group {
+                    for book in books { output.append((sourceId, book)) }
+                }
+                return output
+            }
+            guard !Task.isCancelled else { return }
+            let hits = collected.map { CaySearchHit(sourceId: $0.0, book: $0.1) }
+            await MainActor.run {
+                results = hits
+                searching = false
+                if hits.isEmpty && error == nil {
+                    error = "没有搜索结果（如果书源需要密钥，请到书源管理填写并验证）。"
+                }
+            }
+        }
+    }
+}

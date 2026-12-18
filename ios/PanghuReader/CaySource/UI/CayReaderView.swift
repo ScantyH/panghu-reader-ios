@@ -7,10 +7,8 @@ import SwiftUI
 /// 先 `content` 出正文并立刻渲染，再 `interactions` 拉段评数/热评/本章说/作者说并增量刷新。
 @MainActor
 final class CayReaderModel: ObservableObject {
-    /// Cay 书源引擎：cay 模式必填；legado 模式 = 匹配到的同后端 Cay 源（用于段评/本章说），可为空。
+    /// 孤岛书源引擎（全应用只用 `.cay` 孤岛源）。
     let engine: CaySourceEngine?
-    /// 胖虎原有 Legado 本地书源提供器（读目录/正文）；cay 模式为 nil。
-    let legado: LocalReaderDataProvider?
     let book: CayBookMeta
     let sourceId: String
 
@@ -77,36 +75,17 @@ final class CayReaderModel: ObservableObject {
 
     var paragraphBase: Int { engine?.paragraphBase ?? 1 }
 
-    /// Cay `.cay` 书源模式
+    /// 孤岛 `.cay` 书源模式
     init(source: CayBookSource, book: CayBookMeta, startChapter: Int? = nil) {
         self.engine = CaySourceEngine(source: source)
-        self.legado = nil
         self.book = book
         self.sourceId = source.id
         let saved = UserDefaults.standard.integer(forKey: "cay.reader.chapter.\(source.id).\(book.id)")
         self.index = startChapter ?? saved
     }
 
-    /// Legado 本地书源模式：目录/正文走胖虎 Legado 运行时（正文已由 LocalDpParser 去掉段评角标图），
-    /// 段评/热评/本章说用同后端的 Cay 段评接口（`commentSource`，按 baseUrl 匹配）。
-    init(legadoBook: OfflineSearchBook, commentSource: CayBookSource?, startChapter: Int? = nil) {
-        self.legado = LocalReaderDataProvider(localBook: legadoBook)
-        self.engine = commentSource.map { CaySourceEngine(source: $0) }
-        self.sourceId = commentSource?.id ?? legadoBook.sourceID
-        let bookId = CaySourceBridge.numericBookID(from: legadoBook.bookUrl) ?? legadoBook.bookUrl
-        self.book = CayBookMeta(
-            id: bookId, name: legadoBook.name, author: legadoBook.author,
-            cover: legadoBook.coverUrl, intro: legadoBook.intro, kind: legadoBook.kind,
-            lastChapter: legadoBook.lastChapter, url: legadoBook.bookUrl
-        )
-        let saved = UserDefaults.standard.integer(forKey: "cay.reader.chapter.\(self.sourceId).\(bookId)")
-        self.index = startChapter ?? saved
-    }
-
     private func canFetchInteractions(for chapter: CayChapterMeta) -> Bool {
-        guard engine != nil else { return false }
-        if legado == nil { return true }
-        return CaySourceBridge.isNumericID(book.id) && CaySourceBridge.isNumericID(chapter.id)
+        engine != nil
     }
 
     func start() async {
@@ -124,14 +103,7 @@ final class CayReaderModel: ObservableObject {
             return
         }
         do {
-            if let legado {
-                let list = try await legado.chapters()
-                chapterURLs = list.map(\.url)
-                chapters = list.map { chapter in
-                    let id = CaySourceBridge.chapterID(from: chapter.url) ?? chapter.url
-                    return CayChapterMeta(id: id, title: chapter.title, urlField: chapter.url)
-                }
-            } else if let engine {
+            if let engine {
                 let list = try await engine.toc(book: book)
                 chapterURLs = []
                 chapters = list
@@ -146,7 +118,7 @@ final class CayReaderModel: ObservableObject {
     }
 
     private func refreshTOCInBackground() {
-        guard legado == nil, let engine else { return }
+        guard let engine else { return }
         Task { [weak self] in
             guard let list = try? await engine.toc(book: self?.book ?? CayBookMeta(id: "", name: "")),
                   !list.isEmpty, let self else { return }
@@ -198,10 +170,7 @@ final class CayReaderModel: ObservableObject {
         interactions = CayChapterInteractions()
         do {
             let result: CayContentResult
-            if let legado {
-                let raw = try await legado.content(index: target, convert: nil)
-                result = Self.textResult(title: chapter.title, text: raw)
-            } else if let engine {
+            if let engine {
                 result = try await engine.content(book: book, chapter: chapter)
             } else {
                 throw CaySourceError.missingField("content")
@@ -230,7 +199,7 @@ final class CayReaderModel: ObservableObject {
 
     /// 当前章上屏后，后台预取下一章（Cay 引擎模式；Legado 的 WebView 运行时并发不友好，不预取）。
     private func schedulePrefetch(after target: Int) {
-        guard legado == nil, let engine else { return }
+        guard let engine else { return }
         let next = target + 1
         guard chapters.indices.contains(next), contentCache[next] == nil else { return }
         let chapter = chapters[next]
@@ -292,12 +261,6 @@ struct CayReaderView: View {
 
     init(source: CayBookSource, book: CayBookMeta, startChapter: Int? = nil) {
         _model = StateObject(wrappedValue: CayReaderModel(source: source, book: book,
-                                                          startChapter: startChapter))
-    }
-
-    init(legadoBook: OfflineSearchBook, commentSource: CayBookSource?, startChapter: Int? = nil) {
-        _model = StateObject(wrappedValue: CayReaderModel(legadoBook: legadoBook,
-                                                          commentSource: commentSource,
                                                           startChapter: startChapter))
     }
 

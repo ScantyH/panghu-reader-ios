@@ -71,9 +71,9 @@ struct MCPPageDestinationView: View {
     private var destination: some View {
         switch page {
         case "search":
-            if session.localMode { OfflineSearchView() } else { SearchView() }
+            CaySearchView()
         case "sources":
-            if session.localMode { LocalSourceManagerView() } else { SourcesView() }
+            CaySourcesView()
         case "audio":
             AudiobookListView()
         case "video":

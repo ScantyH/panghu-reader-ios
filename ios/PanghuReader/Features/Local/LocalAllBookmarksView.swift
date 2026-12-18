@@ -91,7 +91,7 @@ struct LocalAllBookmarksView: View {
                         )
                     )
                 } else if let sourceBook = shelf.books.first(where: { $0.bookUrl == bookmark.bookID }) {
-                    CayOrLocalReader(localBook: sourceBook.searchBook, startChapter: bookmark.chapterIndex)
+                    ReaderView(localBook: sourceBook.searchBook, startChapter: bookmark.chapterIndex)
                 } else {
                     Text("这本书已不在本地书架")
                 }

@@ -13,8 +13,8 @@ struct MainTabView: View {
             BookshelfView()
                 .tabItem { Label("书架", systemImage: "books.vertical.fill") }
                 .tag(0)
-            ExploreHomeView()
-                .tabItem { Label("发现", systemImage: "safari.fill") }
+            CaySearchView()
+                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
                 .tag(1)
             StatsView()
                 .tabItem { Label("统计", systemImage: "chart.bar.fill") }

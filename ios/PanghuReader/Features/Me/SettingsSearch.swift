@@ -96,7 +96,7 @@ struct SettingsSearchDestinationView: View {
         case .readerAppearance: ReaderAppearancePage()
         case .readerSettings: ReaderSettingsPage()
         case .sources:
-            if localMode { LocalSourceManagerView() } else { SourcesView() }
+            CaySourcesView()
         case .bookmarks:
             if localMode { LocalAllBookmarksView() } else { BookmarksView() }
         case .audiobooks: AudiobookListView()
