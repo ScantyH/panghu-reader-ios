@@ -1,8 +1,22 @@
-import Foundation
+import SwiftUI
 
-/// 孤岛书源辅助（旧 Legado/阅读3 书源入口已全部移除，仅保留 id 解析工具）。
-/// 全应用只使用 `.cay` 孤岛源（`CaySourceFiles` / `CaySourceEngine`）。
+/// 胖虎原有入口（发现/搜索/书架/详情）里的 Legado 本地书源书 → 孤岛 `CayReaderView`（Legado 正文模式）。
+///
+/// - 目录/正文：走胖虎已有的 `LocalReaderDataProvider`（Legado 运行时；正文由 LocalDpParser 去掉
+///   服务端下发的段评角标/卡片图片，只留纯文本）。
+/// - 段评/热评/本章说/作者说：不用源里内嵌的段评图，走我们自己的 Cay 段评接口
+///   （按 `baseUrl` 匹配已导入的 `.cay` 源，用其 comments 操作 + 书源密钥）。
+/// - 加载顺序：先正文上屏，再异步拉段评（两阶段）。
 enum CaySourceBridge {
+
+    /// 找到与该 Legado 本地书源指向同一后端的已导入 `.cay` 源（用来提供段评接口）。
+    static func match(_ localBook: OfflineSearchBook) -> CayBookSource? {
+        let sourceID = normalized(localBook.sourceID)
+        guard !sourceID.isEmpty else { return nil }
+        return CaySourceFiles.loadAll().first { source in
+            normalized(source.baseUrl) == sourceID
+        }
+    }
 
     /// 找到与该 baseUrl 相同的已导入 `.cay` 源。
     static func match(baseUrl: String) -> CayBookSource? {
@@ -19,7 +33,7 @@ enum CaySourceBridge {
         return text
     }
 
-    /// 抓第一个 ≥5 位数字串（起点 BookId / ChapterId）。
+    /// 抓第一个 ≥5 位数字串（起点 BookId / ChapterId），用来拼 Cay 段评接口参数或书 id。
     static func numericBookID(from text: String) -> String? {
         guard let regex = try? NSRegularExpression(pattern: "\\d{5,}") else { return nil }
         let ns = text as NSString
@@ -47,5 +61,17 @@ enum CaySourceBridge {
 
     static func isNumericID(_ text: String) -> Bool {
         !text.isEmpty && text.allSatisfy { $0.isNumber }
+    }
+}
+
+/// 阅读入口包装：Legado 本地书源也进孤岛 UI（Legado 正文 + 自有段评接口）。
+struct CayOrLocalReader: View {
+    let localBook: OfflineSearchBook
+    var startChapter: Int? = nil
+
+    var body: some View {
+        CayReaderView(legadoBook: localBook,
+                      commentSource: CaySourceBridge.match(localBook),
+                      startChapter: startChapter)
     }
 }

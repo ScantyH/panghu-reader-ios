@@ -16,7 +16,7 @@ struct SettingsSearchItem: Identifiable {
 
     enum Destination {
         case account, appTheme, readerAppearance, readerSettings
-        case sources, bookmarks, audiobooks, downloads, replaceRules, rss
+        case sources, caySources, bookmarks, audiobooks, downloads, replaceRules, rss
         case bookGroups, warehouse, storage, chapterCache
         case backup, about, diagnostics
     }
@@ -32,6 +32,7 @@ enum SettingsSearchRegistry {
         .init(id: "readerAppearance", title: "阅读外观", keywords: ["字号", "行距", "字体", "背景", "翻页动画", "段评气泡", "气泡样式", "热评卡", "热评模板", "边距", "标题", "简繁", "加载动画"], icon: "textformat", destination: .readerAppearance),
         .init(id: "readerSettings", title: "阅读设置", keywords: ["点击区域", "上滑退出", "面板高度", "左滑关评论", "底部菜单", "预加载", "屏幕方向", "亮度", "常亮", "评论齐了再显示"], icon: "hand.tap", destination: .readerSettings),
         .init(id: "sources", title: "书源管理", keywords: ["书源", "源"], icon: "link", destination: .sources),
+        .init(id: "caySources", title: "Cay 孤岛书源", keywords: ["Cay", "孤岛", "书源", "cay源"], icon: "doc.text", destination: .caySources),
         .init(id: "bookmarks", title: "书签管理", keywords: ["书签"], icon: "bookmark", destination: .bookmarks),
         .init(id: "audiobooks", title: "有声书", keywords: ["听书", "音频"], icon: "headphones", destination: .audiobooks),
         .init(id: "downloads", title: "下载管理", keywords: ["下载", "任务"], icon: "arrow.down.circle", destination: .downloads),
@@ -96,6 +97,8 @@ struct SettingsSearchDestinationView: View {
         case .readerAppearance: ReaderAppearancePage()
         case .readerSettings: ReaderSettingsPage()
         case .sources:
+            if localMode { LocalSourceManagerView() } else { SourcesView() }
+        case .caySources:
             CaySourcesView()
         case .bookmarks:
             if localMode { LocalAllBookmarksView() } else { BookmarksView() }

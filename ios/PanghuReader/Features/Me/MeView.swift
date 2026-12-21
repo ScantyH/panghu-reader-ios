@@ -95,9 +95,14 @@ struct MeView: View {
 
                 Section("阅读") {
                     NavigationLink {
+                        if session.localMode { LocalSourceManagerView() } else { SourcesView() }
+                    } label: {
+                        Label("书源管理", systemImage: "link")
+                    }
+                    NavigationLink {
                         CaySourcesView()
                     } label: {
-                        Label("书源管理（孤岛源）", systemImage: "doc.text")
+                        Label("Cay 孤岛书源", systemImage: "doc.text")
                     }
                     NavigationLink {
                         if session.localMode { LocalAllBookmarksView() } else { BookmarksView() }
@@ -250,4 +255,3 @@ struct MeView: View {
         }
     }
 }
-

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 搜索页（只搜孤岛 `.cay` 书源）：替换原来的阅读3/Legado 搜索入口。
-/// 发现 tab 也直接用它（`MainTabView`），右上角「书源」进入 `CaySourcesView`。
+/// Cay 孤岛书源搜索页（只搜 `.cay` 源）。原「发现」里的阅读3/Legado 搜索仍保留在独立页签。
+/// 「孤岛」tab 直接用它（`MainTabView`），右上角「书源」进入 `CaySourcesView`。
 /// 全屏覆盖打开阅读页（不走 NavigationStack push，避免系统返回键和 TabBar 残留）。
 struct CayReaderTarget: Identifiable {
     let source: CayBookSource

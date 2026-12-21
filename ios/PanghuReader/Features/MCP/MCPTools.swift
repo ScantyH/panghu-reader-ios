@@ -75,7 +75,7 @@ enum MCPTools {
                                                 "sourceId": ["type": "string", "description": "只搜这一个书源（书源地址）"],
                                                 "limit": ["type": "integer", "description": "最多返回几条，默认 50，最大 100"]],
                                  "required": ["query"]]),
-        Definition(name: "app_open", description: "打开指定页面。page：shelf / explore / stats / me / settings / read / search / sources / audio / video / bookmarks / cache / backup / css / modules / layout。read 传 bookUrl 打开那本书，不传打开继续阅读的书；chapterIndex 从 0 开始。mcp 无对应页会明确报错。",
+        Definition(name: "app_open", description: "打开指定页面。page：shelf / explore / cay / stats / me / settings / read / search / sources / caySources / audio / video / bookmarks / cache / backup / css / modules / layout。search/sources 按本地/后端分流旧书源，cay/caySources 为孤岛书源。read 传 bookUrl 打开那本书，不传打开继续阅读的书；chapterIndex 从 0 开始。mcp 无对应页会明确报错。",
                    inputSchema: ["type": "object",
                                  "properties": ["page": ["type": "string", "description": "页面名"],
                                                 "bookUrl": ["type": "string", "description": "要打开的书（app_search 返回的 bookUrl）"],
@@ -223,7 +223,7 @@ enum MCPTools {
 
     ## 工具
     - app_search {query, sourceId?, limit?}：搜书，结果记下供 app_open 按 bookUrl 打开。
-    - app_open {page, bookUrl?, chapterIndex?}：shelf/explore/stats/me/settings/read/search/sources/audio/video/bookmarks/cache/backup/css/modules/layout；mcp 明确报错。read 不传 bookUrl 打开继续阅读的书。
+    - app_open {page, bookUrl?, chapterIndex?}：shelf/explore/cay/stats/me/settings/read/search/sources/caySources/audio/video/bookmarks/cache/backup/css/modules/layout；mcp 明确报错。read 不传 bookUrl 打开继续阅读的书。
     - app_state {}：模式、Tab、themeMode、readerTheme、appTheme、工具数、版本、MCP 状态。
     - app_switches {group?, scope?} / app_set_switch {key, enabled, scope?}：约 35 个真实开关按组 appearance/reader/menu/bubble/seamless/keepRead/comment/search/tts/video；作用域 app/readingTheme/appTheme/hotTemplate 真读写，tab/source 无存储标 unsupported。
     - app_set_option {key, value}：翻页方式、进度显示、加载动画（pulse/none、大小、速度）。
@@ -1087,8 +1087,8 @@ enum MCPTools {
     // MARK: - 打开页面
 
     /// app_open 支持清单（报错时列全，不留死路）。
-    private static let openPages = ["shelf", "explore", "stats", "me",
-        "settings", "read", "search", "sources", "audio", "video",
+    private static let openPages = ["shelf", "explore", "cay", "stats", "me",
+        "settings", "read", "search", "sources", "caySources", "audio", "video",
         "bookmarks", "cache", "backup", "css", "modules", "layout"]
 
     private static func open(arguments: [String: Any], server: MCPServer) async throws -> [String: Any] {
@@ -1103,6 +1103,9 @@ enum MCPTools {
         case "explore":
             navigator.openTab(1)
             return ["ok": true, "page": "explore", "status": "displayed"]
+        case "cay":
+            navigator.openTab(4)
+            return ["ok": true, "page": "cay", "status": "displayed"]
         case "stats":
             navigator.openTab(2)
             return ["ok": true, "page": "stats", "status": "displayed"]
@@ -1111,7 +1114,7 @@ enum MCPTools {
             return ["ok": true, "page": page, "status": "displayed", "note": "「我的」页就是设置入口"]
         case "read":
             return try await openReader(arguments: arguments, server: server)
-        case "search", "sources", "audio", "video", "bookmarks",
+        case "search", "sources", "caySources", "audio", "video", "bookmarks",
              "cache", "backup", "css", "modules", "layout":
             // 子页经 Bookshelf sheet 呈现（MCPPageDestinationView
             // 内本地/后端分流）；先切书架 Tab 等它挂载。
@@ -1200,7 +1203,7 @@ enum MCPTools {
 
     private static func state(server: MCPServer) -> [String: Any] {
         let tab = MCPNavigator.shared.selectedTab
-        let tabNames = ["书架", "发现", "统计", "我的"]
+        let tabNames = ["书架", "发现", "统计", "我的", "孤岛"]
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
         var mcp: [String: Any] = [
