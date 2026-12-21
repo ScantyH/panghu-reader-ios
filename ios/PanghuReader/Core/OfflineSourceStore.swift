@@ -3,9 +3,10 @@ import CommonCrypto
 import CryptoKit
 import WebKit
 
-/// 导入的书源（Legado / 阅读3 JSON）。两种执行方式：
+/// 导入的书源。三种执行方式：
 /// - 带 `html`：WebView 源，在 App 内离屏 WKWebView 里跑书源 JS
 /// - 只有 `searchUrl`/规则：规则源，在 WKWebView 里跑 rules-engine.js（CSS/XPath/JSON/正则/JS）
+/// - Cay Source v1（`cay://...`）：孤岛源，在 App 内用 `CaySourceEngine` 原生执行
 struct OfflineSource: Identifiable, Hashable {
     let bookSourceUrl: String
     let name: String
@@ -19,9 +20,28 @@ struct OfflineSource: Identifiable, Hashable {
     let fileName: String
 
     var id: String { bookSourceUrl }
-    var isWebViewSource: Bool { !html.isEmpty }
-    var isRuleSource: Bool { html.isEmpty && !searchUrl.isEmpty }
-    var isExecutable: Bool { isWebViewSource || isRuleSource }
+    var isCaySource: Bool {
+        bookSourceUrl.hasPrefix("cay://")
+            || (rawDictionary?["sourceFormat"] as? String)?.lowercased() == "cay"
+    }
+    var isWebViewSource: Bool { !isCaySource && !html.isEmpty }
+    var isRuleSource: Bool { !isCaySource && html.isEmpty && !searchUrl.isEmpty }
+    var isExecutable: Bool { isCaySource || isWebViewSource || isRuleSource }
+
+    var rawDictionary: [String: Any]? {
+        guard let data = rawJSON.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// Cay 源自带 `enabled`；旧两类源没有这个约定，仍按统一 enabledIDs 处理。
+    var isEnabledByDefault: Bool {
+        guard let dict = rawDictionary, let value = dict["enabled"] else { return true }
+        if let number = value as? NSNumber { return number.boolValue }
+        if let text = value as? String {
+            return !["false", "0", "no", "off"].contains(text.lowercased())
+        }
+        return true
+    }
 
     var mediaType: Int {
         guard let data = rawJSON.data(using: .utf8),
@@ -35,6 +55,7 @@ struct OfflineSource: Identifiable, Hashable {
     /// requiresKey = source._keyRequired === true
     ///   || /pyqdGetKey|qdEnsureKey|source/check|source/hotfix/i.test(source.html)
     var requiresKey: Bool {
+        if isCaySource { return false }
         if rawJSON.contains("_keyRequired") {
             if let data = rawJSON.data(using: .utf8),
                let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -754,6 +775,15 @@ final class OfflineSourceStore: ObservableObject {
             enabledIDs.remove(source.id)
         }
         UserDefaults.standard.set(Array(enabledIDs), forKey: enabledKey)
+        // 本地 Cay 源把开关写回 .cay 文件，并刷新孤岛页的 CaySourceStore；
+        // 后端同步的 Cay 行若本地碰巧有同 ID 文件，也保持同一状态。
+        if source.isCaySource, let cid = source.rawDictionary?["id"] as? String, !cid.isEmpty {
+            let before = CaySourceFiles.source(id: cid)?.enabled
+            if before != nil, before != enabled {
+                CaySourceFiles.setEnabled(enabled, id: cid)
+                CaySourceStore.shared.reload()
+            }
+        }
     }
 
     func enableAllExecutable() {
@@ -881,6 +911,7 @@ final class OfflineSourceStore: ObservableObject {
 
     private func load() {
         var found: [String: OfflineSource] = [:]
+        var localCayIDs = Set<String>()
         func ingest(_ dict: [String: Any], fileID: String, fileName: String) {
             let sourceUrl = Self.string(dict["bookSourceUrl"])
             guard !sourceUrl.isEmpty else { return }
@@ -914,6 +945,26 @@ final class OfflineSourceStore: ObservableObject {
                 ingest(dict, fileID: file.id, fileName: file.name)
             }
         }
+        // Cay 孤岛源始终并入统一执行池（本地模式、后端模式都识别），
+        // 与孤岛页 CaySourceFiles 共用同一份 .cay 与启用状态。
+        for source in CaySourceFiles.loadAll() {
+            let url = CaySourceFiles.fileURL(for: source.id)
+            guard let data = try? Data(contentsOf: url),
+                  let json = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { continue }
+            let candidates: [[String: Any]]
+            if let dict = json as? [String: Any] {
+                if let list = dict["sources"] as? [[String: Any]] { candidates = list } else { candidates = [dict] }
+            } else if let list = json as? [[String: Any]] { candidates = list } else { continue }
+            guard var raw = candidates.first(where: { Self.string($0["id"]) == source.id }) ?? candidates.first else { continue }
+            let key = CayOfflineURLCodec.sourceURL(source.id)
+            raw["bookSourceUrl"] = key
+            raw["bookSourceName"] = source.name
+            raw["bookSourceGroup"] = source.group
+            raw["sourceFormat"] = "cay"
+            if raw["enabled"] == nil { raw["enabled"] = source.enabled }
+            ingest(raw, fileID: "cay-local", fileName: "Cay 孤岛书源")
+            localCayIDs.insert(key)
+        }
         // 后端模式全本地直连：后端拉下来落盘的书源批次只在后端模式
         // 合并（同 URL 后端批次优先，执行的就是后端那份）；本地模式
         // 不混入，本地导入的书源不被后端批次覆盖。
@@ -923,6 +974,10 @@ final class OfflineSourceStore: ObservableObject {
             for object in Self.flatten(json) {
                 guard let dict = object as? [String: Any] else { continue }
                 ingest(dict, fileID: "backend-sync", fileName: "后端同步书源")
+                let key = Self.string(dict["bookSourceUrl"])
+                if !key.isEmpty, (Self.string(dict["sourceFormat"]) == "cay" || key.hasPrefix("cay://")) {
+                    localCayIDs.remove(key)
+                }
             }
         }
         sources = found.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -936,11 +991,18 @@ final class OfflineSourceStore: ObservableObject {
         if enabledIDs.isEmpty {
             enabledIDs = Set(sources.filter(\.isExecutable).map(\.id))
         }
+        // 只有本地文件（没被后端批次覆盖）的 Cay 源以文件 enabled 为准。
+        for source in sources where localCayIDs.contains(source.id) {
+            if source.isEnabledByDefault { enabledIDs.insert(source.id) }
+            else { enabledIDs.remove(source.id) }
+        }
         // 新导入的书源自动启用；用户手动关掉的不会被重新打开
         let seenKey = "offline.seenSources"
         var seen = Set(UserDefaults.standard.array(forKey: seenKey) as? [String] ?? [])
         for source in sources where source.isExecutable && !seen.contains(source.id) {
-            enabledIDs.insert(source.id)
+            if !source.isCaySource || source.isEnabledByDefault {
+                enabledIDs.insert(source.id)
+            }
             seen.insert(source.id)
         }
         UserDefaults.standard.set(Array(seen), forKey: seenKey)
@@ -1304,7 +1366,13 @@ final class OfflineSourceStore: ObservableObject {
         // 毒化防抖冷却期内不新建（防抖报错后立刻重试也挡住，窗口滑过自动恢复）。
         try enforcePoisonCooldown(key: key, lane: lane)
         let runtime: any OfflineBookRuntime
-        if source.isWebViewSource {
+        if source.isCaySource {
+            guard let data = source.rawJSON.data(using: .utf8),
+                  let cay = try? CayBookSource.decode(CayJSON.parse(data)) else {
+                throw LocalLibraryError.message("Cay 书源定义格式无效，请重新导入")
+            }
+            runtime = CayOfflineRuntime(source: cay)
+        } else if source.isWebViewSource {
             runtime = try WebSourceRuntime(source: source)
         } else if source.isRuleSource {
             runtime = try RuleSourceRuntime(source: source)
@@ -1502,6 +1570,7 @@ final class OfflineSourceStore: ObservableObject {
 
     func resolve(_ raw: String, base: String) -> String {
         guard !raw.isEmpty else { return "" }
+        if raw.hasPrefix("cay://") { return raw }
         if raw.hasPrefix("http://") || raw.hasPrefix("https://") { return raw }
         if raw.hasPrefix("//") { return "https:" + raw }
         guard let baseURL = URL(string: base) else { return raw }

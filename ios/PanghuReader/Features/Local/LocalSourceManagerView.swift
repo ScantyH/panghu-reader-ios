@@ -386,7 +386,7 @@ struct LocalSourceManagerView: View {
                         if source.invalid {
                             Text("失效").font(.system(size: 10, weight: .semibold)).foregroundStyle(.red)
                         }
-                        Text(source.type == "webview" ? "WebView" : "规则")
+                        Text(source.type == "cay" || source.bookSourceUrl.hasPrefix("cay://") ? "Cay 孤岛" : (source.type == "webview" ? "WebView" : "规则"))
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                     }
@@ -674,7 +674,7 @@ struct LocalSourceManagerView: View {
                 bookSourceGroup: source.group,
                 bundle: source.fileName,
                 enabled: sourceStore.isEnabled(source),
-                type: source.isWebViewSource ? "webview" : "rule",
+                type: source.isCaySource ? "cay" : (source.isWebViewSource ? "webview" : "rule"),
                 invalid: sourceStore.isInvalid(source),
                 hasKey: !OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty,
                 requiresKey: source.requiresKey
@@ -779,7 +779,8 @@ struct LocalSourceManagerView: View {
             if scoped { url.stopAccessingSecurityScopedResource() }
             if CaySourceFiles.looksLikeCay(data) {
                 let added = try CaySourceFiles.importData(data)
-                message = "已导入 \(added.count) 个 Cay 书源（在「我的 → Cay 书源」中查看）"
+                OfflineSourceStore.shared.reload()
+                message = "已导入 \(added.count) 个 Cay 书源（统一搜索与「Cay 孤岛」页均可使用）"
                 busy = false
                 return
             }
@@ -802,8 +803,9 @@ struct LocalSourceManagerView: View {
             let (data, name) = try await store.fetchRemoteData(urlString: text)
             if CaySourceFiles.looksLikeCay(data) {
                 let added = try CaySourceFiles.importData(data)
+                OfflineSourceStore.shared.reload()
                 showURLImport = false
-                message = "已导入 \(added.count) 个 Cay 书源（在「我的 → Cay 书源」中查看）"
+                message = "已导入 \(added.count) 个 Cay 书源（统一搜索与「Cay 孤岛」页均可使用）"
                 busy = false
                 return
             }
@@ -821,8 +823,9 @@ struct LocalSourceManagerView: View {
         if CaySourceFiles.looksLikeCayText(text) {
             do {
                 let added = try CaySourceFiles.importData(Data(text.utf8))
+                OfflineSourceStore.shared.reload()
                 showURLImport = false
-                message = "已导入 \(added.count) 个 Cay 书源（在「我的 → Cay 书源」中查看）"
+                message = "已导入 \(added.count) 个 Cay 书源（统一搜索与「Cay 孤岛」页均可使用）"
             } catch {
                 message = error.localizedDescription
             }

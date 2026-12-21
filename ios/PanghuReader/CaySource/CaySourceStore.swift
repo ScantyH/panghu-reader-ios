@@ -19,6 +19,7 @@ final class CaySourceStore {
     func importData(_ data: Data) throws -> [CayBookSource] {
         let added = try CaySourceFiles.importData(data)
         reload()
+        OfflineSourceStore.shared.reload()
         return added
     }
 
@@ -33,11 +34,13 @@ final class CaySourceStore {
     func remove(id: String) {
         CaySourceFiles.remove(id: id)
         reload()
+        OfflineSourceStore.shared.reload()
     }
 
     func setEnabled(_ enabled: Bool, id: String) {
         CaySourceFiles.setEnabled(enabled, id: id)
         reload()
+        OfflineSourceStore.shared.reload()
     }
 
     func source(id: String) -> CayBookSource? {

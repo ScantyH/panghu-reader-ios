@@ -65,7 +65,12 @@ struct BackendSearchSourcePicker: View {
                                 Image(systemName: selected.contains(source.bookSourceUrl) ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(selected.contains(source.bookSourceUrl) ? Color.primary : Color.secondary)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(source.bookSourceName).font(.subheadline).lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(source.bookSourceName).font(.subheadline).lineLimit(1)
+                                        Text(source.bookSourceUrl.hasPrefix("cay://") || source.type == "cay" ? "Cay 孤岛" : (source.type == "webview" ? "WebView" : "规则"))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.secondary)
+                                    }
                                     Text(source.bookSourceGroup.isEmpty ? source.bookSourceUrl : source.bookSourceGroup)
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)

@@ -485,7 +485,7 @@ struct SourcesView: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.red)
                         }
-                        Text(source.type == "webview" ? "WebView" : "规则")
+                        Text(source.type == "cay" || source.bookSourceUrl.hasPrefix("cay://") ? "Cay 孤岛" : (source.type == "webview" ? "WebView" : "规则"))
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                     }
@@ -1388,4 +1388,3 @@ private struct SourceImportPayload: Identifiable {
         self.attachedRules = attachedRules
     }
 }
-
