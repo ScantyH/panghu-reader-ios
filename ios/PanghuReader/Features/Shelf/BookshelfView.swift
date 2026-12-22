@@ -148,7 +148,7 @@ struct BookshelfView: View {
                 }
             }
             .onChange(of: library.books) { _, _ in
-                guard session.localMode else { return }
+                // 本地书仓在两种模式下都存在，导入/删除后书架立即刷新。
                 Task { await load() }
             }
             .onChange(of: library.groups) { _, _ in
@@ -382,9 +382,7 @@ struct BookshelfView: View {
                         ContinueReadingCard(
                             book: continueBook,
                             coverURL: coverURL(for: continueBook),
-                            localBook: session.localMode
-                                ? (localLookup[continueBook.bookUrl] ?? ShelfBridge.localBook(for: continueBook.bookUrl))
-                                : nil,
+                            localBook: localLookup[continueBook.bookUrl] ?? ShelfBridge.localBook(for: continueBook.bookUrl),
                             sourceBook: session.localMode
                                 ? (sourceLookup[continueBook.bookUrl] ?? ShelfBridge.sourceBook(for: continueBook.bookUrl))
                                 : nil
@@ -442,9 +440,7 @@ struct BookshelfView: View {
                             .font(.system(size: 46, weight: .light))
                             .foregroundStyle(.tertiary)
                         Text("书架还是空的").font(.headline)
-                        Text(session.localMode
-                             ? "去「发现」搜索书籍，或点右上角「本地书」导入 TXT / EPUB 加入书架阅读。"
-                             : "去「发现」搜索书籍，或在「我的 → 数据 → 书籍与分组」导入 TXT / EPUB。")
+                        Text("去「发现」搜索书籍，或在「我的 → 数据 → 本地书仓」导入 TXT / EPUB 加入书架阅读。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -593,7 +589,7 @@ struct BookshelfView: View {
                 NavigationLink {
                     LocalBooksView()
                 } label: {
-                    Label("本地书", systemImage: "plus")
+                    Label("本地书仓", systemImage: "plus")
                 }
                 Button {
                     showGroupManager = true
@@ -631,7 +627,7 @@ struct BookshelfView: View {
 
     private func destination(for book: Book) -> some View {
         Group {
-            if session.localMode, let local = localLookup[book.bookUrl] ?? ShelfBridge.localBook(for: book.bookUrl) {
+            if let local = localLookup[book.bookUrl] ?? ShelfBridge.localBook(for: book.bookUrl) {
                 LocalBookDetailView(book: local)
             } else if session.localMode, let source = sourceLookup[book.bookUrl] ?? ShelfBridge.sourceBook(for: book.bookUrl) {
                 LocalSourceBookDetailView(book: source)
@@ -714,17 +710,20 @@ struct BookshelfView: View {
             }
             .buttonStyle(PressableCardStyle())
             .contextMenu {
-                Menu {
-                    Button { Task { await move(book, to: 0) } } label: {
-                        Label("未分组", systemImage: "tray")
-                    }
-                    ForEach(groups) { group in
-                        Button { Task { await move(book, to: group.groupId) } } label: {
-                            Label(group.groupName, systemImage: "folder")
+                // 后端账号的分组在服务器上；本地书仓的分类只在本机，不能混写。
+                if session.localMode || localImportedBook(for: book) == nil {
+                    Menu {
+                        Button { Task { await move(book, to: 0) } } label: {
+                            Label("未分组", systemImage: "tray")
                         }
+                        ForEach(groups) { group in
+                            Button { Task { await move(book, to: group.groupId) } } label: {
+                                Label(group.groupName, systemImage: "folder")
+                            }
+                        }
+                    } label: {
+                        Label("移到分组", systemImage: "folder")
                     }
-                } label: {
-                    Label("移到分组", systemImage: "folder")
                 }
                 Button(role: .destructive) {
                     clearBookCache(book)
@@ -734,7 +733,7 @@ struct BookshelfView: View {
                 Button(role: .destructive) {
                     Task { await remove(book) }
                 } label: {
-                    Label(session.localMode ? "删除本地书" : "从书架移除", systemImage: "trash")
+                    Label(localImportedBook(for: book) != nil ? "删除本地书" : "从书架移除", systemImage: "trash")
                 }
             }
         }
@@ -819,11 +818,19 @@ struct BookshelfView: View {
     private func move(_ book: Book, to groupId: Int) async {
         // 手动移组：记下来，自动分组以后不再动这本书。
         let scope = ShelfBridge.orderScope(session: session)
+        if let local = localImportedBook(for: book) {
+            guard session.localMode else {
+                updateMessage = "《\(book.name)》是本地书，请在「我的 → 本地书仓」调整分类"
+                return
+            }
+            library.setGroup(groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil, for: local)
+            ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: scope)
+            await load()
+            return
+        }
         if session.localMode {
             let name = groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil
-            if let local = ShelfBridge.localBook(for: book.bookUrl) {
-                library.setGroup(name, for: local)
-            } else if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
+            if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
                 sourceShelf.setGroup(name, for: source)
             }
             ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: scope)
@@ -847,6 +854,7 @@ struct BookshelfView: View {
         }
         // 手动移组：记下来，自动分组以后不再动这些书。
         let scope = ShelfBridge.orderScope(session: session)
+        let remoteTargets = targets.filter { localImportedBook(for: $0) == nil }
         if session.localMode {
             let name = groupId > 0 ? ShelfBridge.groupName(for: groupId) : nil
             for book in targets {
@@ -858,11 +866,17 @@ struct BookshelfView: View {
                 ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: scope)
             }
         } else if let client = session.client {
+            guard !remoteTargets.isEmpty else {
+                selected.removeAll()
+                selecting = false
+                updateMessage = "本地书不参与后端分组，请到「我的 → 本地书仓」调整分类"
+                return
+            }
             do {
                 let result = try await client.saveBookGroupIds(
-                    bookUrls: targets.map(\.bookUrl), groupId: groupId
+                    bookUrls: remoteTargets.map(\.bookUrl), groupId: groupId
                 )
-                for book in targets where !result.notFound.contains(book.bookUrl) {
+                for book in remoteTargets where !result.notFound.contains(book.bookUrl) {
                     ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: scope)
                 }
                 if !result.notFound.isEmpty {
@@ -876,7 +890,7 @@ struct BookshelfView: View {
                 }
             } catch let error as APIError where error.isNotFound {
                 // 老后端（2.0.15）没有批量端点：逐个走旧接口。
-                for book in targets {
+                for book in remoteTargets {
                     do {
                         try await client.saveBookGroupId(bookUrl: book.bookUrl, groupId: groupId)
                         ShelfGroupRuleStore.shared.markManual(bookUrl: book.bookUrl, scope: scope)
@@ -898,6 +912,7 @@ struct BookshelfView: View {
 
     private func deleteSelected() async {
         let targets = books.filter { selected.contains($0.bookUrl) }
+        let remoteTargets = targets.filter { localImportedBook(for: $0) == nil }
         if session.localMode {
             for book in targets {
                 if let local = ShelfBridge.localBook(for: book.bookUrl) {
@@ -907,8 +922,18 @@ struct BookshelfView: View {
                 }
             }
         } else if let client = session.client {
+            // 本机导入书先删除；远端账号书架里本来就没有它们，不必也不应调用后端删除。
+            for book in targets where localImportedBook(for: book) != nil {
+                if let local = ShelfBridge.localBook(for: book.bookUrl) { library.delete(local) }
+            }
+            if remoteTargets.isEmpty {
+                selected.removeAll()
+                selecting = false
+                await load()
+                return
+            }
             do {
-                try await client.deleteBooks(targets)
+                try await client.deleteBooks(remoteTargets)
             } catch {
                 // 批量删除失败：书还留在书架上（随后 load() 会刷新确认），用横幅提示，
                 // 并且不清空选择、不退出选择模式，方便用户重试。
@@ -924,10 +949,16 @@ struct BookshelfView: View {
     }
 
     private func remove(_ book: Book) async {
+        if let local = localImportedBook(for: book) {
+            // 本地导入书在两种阅读模式下都只删除本机副本。
+            library.delete(local)
+            books.removeAll { $0.bookUrl == book.bookUrl }
+            localLookup.removeValue(forKey: book.bookUrl)
+            recomputeVisibleBooks()
+            return
+        }
         if session.localMode {
-            if let local = ShelfBridge.localBook(for: book.bookUrl) {
-                library.delete(local)
-            } else if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
+            if let source = ShelfBridge.sourceBook(for: book.bookUrl) {
                 sourceShelf.remove(source)
             }
             books.removeAll { $0.bookUrl == book.bookUrl }
@@ -955,6 +986,7 @@ struct BookshelfView: View {
             updateMessage = "已刷新本地书架"
             return
         }
+        library.reload()
         await checkUpdates()
     }
 
@@ -972,7 +1004,7 @@ struct BookshelfView: View {
             updateProgress = nil
         }
         let targets = Array(books.filter {
-            !$0.isLocalUpload && !$0.origin.isEmpty
+            !$0.isLocalUpload && !$0.origin.isEmpty && localImportedBook(for: $0) == nil
         }.prefix(30))
         guard !targets.isEmpty else {
             updateMessage = "书架里没有可检查更新的连载书"
@@ -1087,7 +1119,15 @@ struct BookshelfView: View {
 
     private var continueBook: Book? { cachedContinueBook }
 
+    /// 只认本机 LocalLibrary 中的书；不使用后端 origin 猜本地书。
+    private func localImportedBook(for book: Book) -> LocalBook? {
+        localLookup[book.bookUrl] ?? ShelfBridge.localBook(for: book.bookUrl)
+    }
+
     private func coverURL(for book: Book) -> URL? {
+        if let local = localImportedBook(for: book) {
+            return LocalLibrary.shared.coverURL(for: local)
+        }
         if session.localMode {
             // PF-41：先查本地分支的 lookup/sources 字典，找不到再线性查。
             if book.bookUrl.hasPrefix(ShelfBridge.prefix),
@@ -1176,6 +1216,11 @@ struct BookshelfView: View {
             return
         }
         guard let client = session.client else { return }
+        let localSnapshot = ShelfBridge.snapshot()
+        localLookup = localSnapshot.lookup
+        var localOnly = localSnapshot.books.filter { localSnapshot.lookup[$0.bookUrl] != nil }
+        for index in localOnly.indices { localOnly[index].group = 0 }
+        if books.isEmpty { books = mergingLocalProgressSnapshots(localOnly) }
         if generation == loadGeneration {
             loading = true
             error = nil
@@ -1185,7 +1230,8 @@ struct BookshelfView: View {
             // 分组后回再补，分组失败用缓存分组或空分组兜底，不丢已回的书架。
             let fetchedBooks = try await withShelfTimeout { try await client.bookshelf() }
             guard !Task.isCancelled, generation == loadGeneration else { return }
-            books = mergingLocalProgressSnapshots(fetchedBooks)
+            // 后端账号仍管理远端书架；本机导入书独立合并，不写入远端书架。
+            books = mergingLocalProgressSnapshots(localOnly + fetchedBooks)
             resetEmptyUngroupedSelection(books)
             recomputeVisibleBooks()
             do {
@@ -1211,6 +1257,9 @@ struct BookshelfView: View {
             if generation == loadGeneration { loading = false }
         } catch {
             guard !Task.isCancelled, generation == loadGeneration else { return }
+            let remoteBooks = books.filter { localSnapshot.lookup[$0.bookUrl] == nil && localImportedBook(for: $0) == nil }
+            books = mergingLocalProgressSnapshots(localOnly + remoteBooks)
+            recomputeVisibleBooks()
             self.error = error.localizedDescription
             errorFromLoad = true
             loading = false

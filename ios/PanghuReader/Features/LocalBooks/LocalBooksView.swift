@@ -1,15 +1,15 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 本地书（导入）与分组：两种模式共用。
-/// - 后端模式：文件上传到服务器，分组走 `reader3/saveBookGroup`。
-/// - 本地模式：文件进 `LocalLibrary`，分组只存在本机。
+/// 本地书仓：导入本机书籍、查看分类并进入阅读。
+///
+/// 后端登录模式与本地模式共用这一份本机数据，导入、分组、删除都不上传
+/// 服务器，也不依赖后端书仓接口。网络书源的搜索/书架是另一条链路，不会
+/// 混进这个只管理本地导入文件的页面。
 struct LocalBooksView: View {
-    @EnvironmentObject private var session: Session
     @ObservedObject private var library = LocalLibrary.shared
     @State private var books: [Book] = []
     @State private var groups: [BookGroup] = []
-    @State private var loading = true
     @State private var importing = false
     @State private var showFilePicker = false
     @State private var newGroupName = ""
@@ -17,7 +17,7 @@ struct LocalBooksView: View {
 
     private var localBooks: [Book] {
         // 这一页只负责“导入的本地文件”，书源网络书在书架 / 书籍与分组里。
-        books.filter { $0.origin.hasPrefix("local://") }
+        books.filter { $0.bookUrl.hasPrefix(ShelfBridge.prefix) && $0.origin.hasPrefix("local://") }
     }
 
     private var ungroupedBooks: [Book] {
@@ -35,7 +35,7 @@ struct LocalBooksView: View {
                 }
                 .disabled(importing)
             } footer: {
-                Text("支持 TXT / EPUB / DOCX / MOBI / AZW3 / PDF，导入后自动分章。")
+                Text("支持 TXT / EPUB / DOCX / MOBI / AZW3 / PDF。文件解析后只保存在这台设备，导入完成即可在任意阅读模式打开。")
             }
 
             Section {
@@ -95,9 +95,15 @@ struct LocalBooksView: View {
                 }
             }
         }
-        .navigationTitle("本地书")
+        .navigationTitle("本地书仓")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        .onChange(of: library.books) { _, _ in
+            Task { await load() }
+        }
+        .onChange(of: library.groups) { _, _ in
+            Task { await load() }
+        }
         .refreshable { await load() }
         .sheet(isPresented: $showFilePicker) {
             MultiDocumentPicker { urls in
@@ -123,53 +129,16 @@ struct LocalBooksView: View {
     }
 
     private func load() async {
-        if session.localMode {
-            let snapshot = ShelfBridge.snapshot()
-            books = snapshot.books
-            groups = snapshot.groups
-            loading = false
-            return
-        }
-        guard let client = session.client else {
-            loading = false
-            return
-        }
-        loading = true
-        do {
-            async let shelf = client.bookshelf()
-            async let groupList = client.groups()
-            books = try await shelf
-            let fetched = try await groupList
-            groups = ShelfBridge.orderedGroups(
-                fetched.filter { $0.groupId != 0 },
-                scope: ShelfBridge.orderScope(session: session),
-                local: false
-            )
-        } catch {
-            message = error.localizedDescription
-        }
-        loading = false
+        let snapshot = ShelfBridge.snapshot()
+        books = snapshot.books
+        groups = snapshot.groups
     }
 
     private func importBook(_ url: URL) async {
         importing = true
-        if session.localMode {
-            do {
-                let book = try await library.importFile(url: url)
-                message = "《\(book.title)》导入成功，共 \(book.chapters.count) 章"
-            } catch {
-                message = error.localizedDescription
-            }
-            importing = false
-            return
-        }
-        guard let client = session.client else {
-            importing = false
-            return
-        }
         do {
-            let book = try await client.uploadBook(fileURL: url)
-            message = "《\(book.name)》导入成功，共 \(book.totalChapterNum) 章"
+            let book = try await library.importFile(url: url)
+            message = "《\(book.title)》已导入本地书仓，共 \(book.chapters.count) 章"
             await load()
         } catch {
             message = error.localizedDescription
@@ -180,48 +149,22 @@ struct LocalBooksView: View {
     private func addGroup() async {
         let name = newGroupName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
-        if session.localMode {
-            library.addGroup(name)
-            newGroupName = ""
-            await load()
-            return
-        }
-        guard let client = session.client else { return }
-        do {
-            try await client.saveBookGroup(groupId: nil, name: name)
-            newGroupName = ""
-            await load()
-        } catch {
-            message = error.localizedDescription
-        }
+        library.addGroup(name)
+        newGroupName = ""
+        await load()
     }
 
     private func deleteGroup(_ group: BookGroup) async {
-        if session.localMode {
-            library.deleteGroup(group.groupName)
-            LocalSourceShelf.shared.clearGroup(group.groupName)
-            await load()
-            return
-        }
-        guard let client = session.client else { return }
-        do {
-            try await client.deleteBookGroup(groupId: group.groupId)
-            let failed = await client.moveBooksToUngrouped(books.filter { $0.group == group.groupId })
-            groups.removeAll { $0.groupId == group.groupId }
-            await load()
-            if failed > 0 {
-                message = "分组已删，但 \(failed) 本书没能移回未分组，请稍后重试"
-            }
-        } catch {
-            message = error.localizedDescription
-        }
+        library.deleteGroup(group.groupName)
+        // 分类也服务于本地模式书架里的网络书，删除后一并回到未分组。
+        LocalSourceShelf.shared.clearGroup(group.groupName)
+        await load()
     }
 }
 
 struct LocalBookGroupDetailView: View {
     let title: String
     let books: [Book]
-    @EnvironmentObject private var session: Session
 
     var body: some View {
         List {
@@ -252,17 +195,14 @@ struct LocalBookGroupDetailView: View {
 
     @ViewBuilder
     private func destination(for book: Book) -> some View {
-        if session.localMode, let local = ShelfBridge.localBook(for: book.bookUrl) {
+        if let local = ShelfBridge.localBook(for: book.bookUrl) {
             LocalBookDetailView(book: local)
-        } else if session.localMode, let source = ShelfBridge.sourceBook(for: book.bookUrl) {
-            LocalSourceBookDetailView(book: source)
         } else {
             BookDetailView(book: book)
         }
     }
 
     private func coverURL(for book: Book) -> URL? {
-        if session.localMode { return ShelfBridge.coverURL(for: book.bookUrl) }
-        return session.client?.coverURL(for: book)
+        return ShelfBridge.coverURL(for: book.bookUrl)
     }
 }

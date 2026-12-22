@@ -39,7 +39,7 @@ enum SettingsSearchRegistry {
         .init(id: "replaceRules", title: "替换规则", keywords: ["替换", "净化"], icon: "wand.and.stars", destination: .replaceRules),
         .init(id: "rss", title: "RSS 订阅", keywords: ["订阅", "rss"], icon: "dot.radiowaves.left.and.right", destination: .rss),
         .init(id: "bookGroups", title: "书籍与分组", keywords: ["分组", "书籍"], icon: "folder.badge.plus", destination: .bookGroups),
-        .init(id: "warehouse", title: "书仓管理", keywords: ["书仓", "本地书"], icon: "books.vertical", destination: .warehouse),
+        .init(id: "warehouse", title: "本地书仓", keywords: ["书仓", "本地书", "本地书籍", "导入书籍"], icon: "books.vertical", destination: .warehouse),
         .init(id: "storage", title: "存储用量", keywords: ["存储", "空间", "占用"], icon: "chart.pie", destination: .storage),
         .init(id: "chapterCache", title: "章节缓存", keywords: ["缓存", "离线"], icon: "internaldrive", destination: .chapterCache),
         .init(id: "backup", title: "备份与恢复", keywords: ["备份", "恢复", "导入", "导出"], icon: "externaldrive", destination: .backup),
@@ -110,7 +110,7 @@ struct SettingsSearchDestinationView: View {
             LocalRssView()
         case .bookGroups: BookGroupsView()
         case .warehouse:
-            if localMode { LocalBooksView() } else { WarehouseView() }
+            LocalBooksView()
         case .storage: StorageUsageView()
         case .chapterCache: CacheView()
         case .backup:

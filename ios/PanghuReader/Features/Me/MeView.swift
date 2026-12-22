@@ -142,9 +142,9 @@ struct MeView: View {
                         Label("书籍与分组", systemImage: "folder.badge.plus")
                     }
                     NavigationLink {
-                        if session.localMode { LocalBooksView() } else { WarehouseView() }
+                        LocalBooksView()
                     } label: {
-                        Label("书仓管理", systemImage: "books.vertical")
+                        Label("本地书仓", systemImage: "books.vertical")
                     }
                     // 1.9.129：存储中间页删了，三个子入口直接升到这里。
                     NavigationLink {
