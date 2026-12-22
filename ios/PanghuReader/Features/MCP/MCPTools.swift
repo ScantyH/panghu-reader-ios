@@ -69,13 +69,13 @@ enum MCPTools {
     }
 
     static let definitions: [Definition] = [
-        Definition(name: "app_search", description: "搜书：后端模式走 SSE 多源搜索，本地模式走规则源快速通道。结果会记下来，供 app_open 用 bookUrl 打开。",
+        Definition(name: "app_search", description: "搜书：两种阅读模式都只搜索 APP 本地已启用的规则、WebView、Cay 三格式书源。结果会记下来，供 app_open 用 bookUrl 打开。",
                    inputSchema: ["type": "object",
                                  "properties": ["query": ["type": "string", "description": "搜索关键词"],
                                                 "sourceId": ["type": "string", "description": "只搜这一个书源（书源地址）"],
                                                 "limit": ["type": "integer", "description": "最多返回几条，默认 50，最大 100"]],
                                  "required": ["query"]]),
-        Definition(name: "app_open", description: "打开指定页面。page：shelf / explore / cay / stats / me / settings / read / search / sources / caySources / audio / video / bookmarks / cache / backup / css / modules / layout。search/sources 按本地/后端分流旧书源，cay/caySources 为孤岛书源。read 传 bookUrl 打开那本书，不传打开继续阅读的书；chapterIndex 从 0 开始。mcp 无对应页会明确报错。",
+        Definition(name: "app_open", description: "打开指定页面。page：shelf / explore / cay / stats / me / settings / read / search / sources / caySources / audio / video / bookmarks / cache / backup / css / modules / layout。search/cay 打开统一的三格式本地搜索，sources 打开统一本地书源管理，caySources 保留为 Cay 导入与诊断的兼容入口。read 传 bookUrl 打开那本书，不传打开继续阅读的书；chapterIndex 从 0 开始。mcp 无对应页会明确报错。",
                    inputSchema: ["type": "object",
                                  "properties": ["page": ["type": "string", "description": "页面名"],
                                                 "bookUrl": ["type": "string", "description": "要打开的书（app_search 返回的 bookUrl）"],
@@ -136,7 +136,7 @@ enum MCPTools {
                    inputSchema: ["type": "object",
                                  "properties": ["id": ["type": "string", "description": "书源地址"]],
                                  "required": ["id"]]),
-        Definition(name: "source_put", description: "写书源：传 {id, enabled} 开关书源；传 {source, revision} 保存完整定义（revision 防覆盖，先 source_get 拿；dryRun 只校验）。后端直接保存，本地按导入处理为新书源（不覆盖已有，note 如实说明）。",
+        Definition(name: "source_put", description: "写 APP 本地书源：传 {id, enabled} 开关书源；传 {source, revision} 时按导入处理为新书源（不覆盖已有，note 如实说明；revision 只防覆盖校验，先 source_get 拿；dryRun 只校验）。两种阅读模式使用同一份本地书源。",
                    inputSchema: ["type": "object",
                                  "properties": ["id": ["type": "string", "description": "书源地址"],
                                                 "enabled": ["type": "boolean", "description": "启用/停用"],
@@ -171,7 +171,7 @@ enum MCPTools {
                                                 "limit": ["type": "integer", "description": "最多返回几条，默认 50，最大 200"],
                                                 "timeout": ["type": "integer", "description": "超时秒数，默认 60，最大 300"]],
                                  "required": ["operation"]]),
-        Definition(name: "modules_get", description: "读模块列表：默认（不传 kind 或 kind=modules）读真书源模块（.cay，只挂本地书源，含 id/title/sourceId/enabled/icon/script/transforms/detailSections/pages/actions/revision）；kind=replaceRules 读替换规则、kind=rssSources 读 RSS 订阅源（旧兼容）。返回完整列表 + revision，保存时要带回 revision。",
+        Definition(name: "modules_get", description: "读模块列表：默认（不传 kind 或 kind=modules）读真书源模块（.cay，只挂 APP 本地书源，含 id/title/sourceId/enabled/icon/script/transforms/detailSections/pages/actions/revision）；kind=replaceRules 读替换规则、kind=rssSources 读 RSS 订阅源（旧兼容）。返回完整列表 + revision，保存时要带回 revision。",
                    inputSchema: ["type": "object",
                                  "properties": ["kind": ["type": "string", "description": "modules（默认，真模块）/ replaceRules / rssSources"]]]),
         Definition(name: "modules_put", description: "保存模块列表：传完整数组（[] 表示清空）。默认保存真书源模块：每条要 id（不含 /、同源唯一）/ title，sourceId 可选限定本地书源，enabled 默认 true，script 是函数定义，transforms/detailSections/pages/actions 引用 script 函数。kind=replaceRules 保存替换规则（name/pattern/replacement/isRegex），kind=rssSources 保存 RSS（url/name/group）。先调 modules_get 拿 revision 再保存，revision 过期会拒绝；dryRun 只校验不保存。",
@@ -265,13 +265,13 @@ enum MCPTools {
         "source": """
         # 胖虎阅读书源指南
 
-        两种模式：后端模式书源在服务器（/reader3 契约），本地模式书源在本机（规则源 + WebView 源）。
-        source_list 列源；source_get {id} 读完整定义含 revision；source_put {id, enabled} 开关，{source, revision, dryRun?} 保存完整定义——后端直接保存，本地按导入处理为新书源、不覆盖已有（返回 note 如实说明），revision 过期拒绝防覆盖。
+        两种阅读模式共用同一份 APP 本地书源：规则源、WebView 源、Cay 源三种格式都由 APP 执行；后端只保存账号、书仓元数据与阅读进度等，不提供书源。
+        source_list 列本地源；source_get {id} 读完整定义含 revision；source_put {id, enabled} 开关，{source, revision, dryRun?} 按导入处理为新书源、不覆盖已有（返回 note 如实说明），revision 过期拒绝防覆盖。
         source_test：id 用已安装源、source 传草稿（二选一，草稿不安装不写回、本地规则引擎测，草稿评论项 unsupported）。
         operation：search/detail/toc/content/explore/exploreItems 走书源真实通道；paragraphCounts/hotComments/paragraphComments 经 ReaderDataProvider 真实通道（后端批量热评、本地面板解析，本地 hot 无批量逐段直拉前 20 段并列失败段）；chapterComments/authorNote 数据通道未实现，明确 unsupported 不造假。
         评论字段：id/user/avatar/content/likes/replyCount/isAuthor/replyTo/time/timeText/location/badge/images/audio；段评数含 paragraph/count/hot/key。
         timeout 默认 60 最大 300，返回带 trace。WebView 书源不支持 source_test，请在 App 内验证。
-        书源模块（transforms/详情板块/pages/actions）只挂本地书源，见 modules 指南。
+        书源模块（transforms/详情板块/pages/actions）只挂 APP 本地书源，两模式一致，见 modules 指南。
         """,
         "modules": """
         # 胖虎阅读书源模块指南
@@ -279,7 +279,7 @@ enum MCPTools {
         modules_get / modules_put 默认读写真书源模块（.cay 口径，只挂本地书源）：每条 id（不含 /、同源唯一）/title 必填，sourceId 可选限定本地书源，enabled 默认 true，script 是函数定义，transforms 后处理 detail/content/toc/search/explore，detailSections 详情板块，pages 自定义页面，actions 动作按钮。
         先 modules_get 拿 revision 再 modules_put 传完整数组（[] 清空），revision 过期拒绝；dryRun 只校验。
         kind=replaceRules 读替换规则（name/pattern/replacement/isRegex），kind=rssSources 读 RSS 订阅源（url/name/group），旧兼容保留。
-        模块脚本在沙箱跑，失败回退原数据不白屏；后端模式书源不挂模块。
+        模块脚本在沙箱跑，失败回退原数据不白屏；两模式共用 APP 本地书源及其模块。
         app_open {page:"modules"} 打开模块管理页。
         """,
         "workflow": """
