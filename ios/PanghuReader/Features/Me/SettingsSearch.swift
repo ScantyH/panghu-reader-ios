@@ -97,24 +97,24 @@ struct SettingsSearchDestinationView: View {
         case .readerAppearance: ReaderAppearancePage()
         case .readerSettings: ReaderSettingsPage()
         case .sources:
-            if localMode { LocalSourceManagerView() } else { SourcesView() }
+            LocalSourceManagerView()
         case .caySources:
-            CaySourcesView()
+            LocalSourceManagerView()
         case .bookmarks:
             if localMode { LocalAllBookmarksView() } else { BookmarksView() }
         case .audiobooks: AudiobookListView()
         case .downloads: DownloadCenterView()
         case .replaceRules:
-            if localMode { LocalReplaceRulesView() } else { ReplaceRulesView() }
+            LocalReplaceRulesView()
         case .rss:
-            if localMode { LocalRssView() } else { RssView() }
+            LocalRssView()
         case .bookGroups: BookGroupsView()
         case .warehouse:
             if localMode { LocalBooksView() } else { WarehouseView() }
         case .storage: StorageUsageView()
         case .chapterCache: CacheView()
         case .backup:
-            if localMode { LocalBackupView() } else { BackupView() }
+            LocalBackupView()
         case .about: AboutView()
         case .diagnostics: DiagnosticsView()
         }

@@ -95,19 +95,14 @@ struct MeView: View {
 
                 Section("阅读") {
                     NavigationLink {
-                        if session.localMode { LocalSourceManagerView() } else { SourcesView() }
+                        LocalSourceManagerView()
                     } label: {
                         Label("书源管理", systemImage: "link")
                     }
                     NavigationLink {
-                        CaySourcesView()
+                        LocalReplaceRulesView()
                     } label: {
-                        Label("Cay 孤岛书源", systemImage: "doc.text")
-                    }
-                    NavigationLink {
-                        if session.localMode { LocalAllBookmarksView() } else { BookmarksView() }
-                    } label: {
-                        Label("书签管理", systemImage: "bookmark")
+                        Label("替换规则", systemImage: "wand.and.stars")
                     }
                     NavigationLink {
                         AudiobookListView()
@@ -128,14 +123,14 @@ struct MeView: View {
                         }
                     }
                     NavigationLink {
-                        if session.localMode { LocalReplaceRulesView() } else { ReplaceRulesView() }
-                    } label: {
-                        Label("替换规则", systemImage: "wand.and.stars")
-                    }
-                    NavigationLink {
-                        if session.localMode { LocalRssView() } else { RssView() }
+                        LocalRssView()
                     } label: {
                         Label("RSS 订阅", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                    NavigationLink {
+                        if session.localMode { LocalAllBookmarksView() } else { BookmarksView() }
+                    } label: {
+                        Label("书签管理", systemImage: "bookmark")
                     }
                 }
                 .listRowBackground(palette.cardFill)
@@ -163,7 +158,7 @@ struct MeView: View {
                         Label("章节缓存", systemImage: "internaldrive")
                     }
                     NavigationLink {
-                        if session.localMode { LocalBackupView() } else { BackupView() }
+                        LocalBackupView()
                     } label: {
                         Label("备份与恢复", systemImage: "externaldrive")
                     }

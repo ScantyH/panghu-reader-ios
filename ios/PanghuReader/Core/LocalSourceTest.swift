@@ -1,9 +1,8 @@
 import Foundation
 
-/// 书源测试/调试本地直连：书源+密钥同步到本地后在本机跑
-/// search/info/toc/content/explore，不再经后端 testBookSources/
-/// debugSource 转发。检测结果标记失效时只把启用状态写回后端
-/// 书源库（书源管理），测试本身在本机。
+/// 书源测试/调试：只使用 APP 本地书源和本地密钥，在本机跑
+/// search/info/toc/content/explore。两种模式相同，不访问后端
+/// 书源库，也不从后端补源或补密钥。
 @MainActor
 enum LocalSourceTest {
     struct Outcome {
@@ -13,9 +12,7 @@ enum LocalSourceTest {
     }
 
     static func localSource(client: APIClient?, url: String) async -> OfflineSource? {
-        if let client {
-            await BackendSourceSync.shared.ensureSource(client: client, url: url)
-        }
+        _ = client
         return OfflineSourceStore.shared.sources
             .first { $0.bookSourceUrl == url }
     }
@@ -23,7 +20,7 @@ enum LocalSourceTest {
     static func test(client: APIClient?, url: String,
                      keyword: String) async -> Outcome {
         guard let source = await localSource(client: client, url: url) else {
-            return Outcome(valid: false, message: "书源还没同步到本地", count: 0)
+            return Outcome(valid: false, message: "APP 本地没有这个书源，请先在书源管理导入或启用", count: 0)
         }
         let (books, error) = await OfflineSourceStore.shared
             .searchSingle(source, keyword: keyword)
@@ -47,7 +44,7 @@ enum LocalSourceTest {
             result["elapsedMs"] = Int(Date().timeIntervalSince(started) * 1000)
         }
         guard let source = await localSource(client: client, url: url) else {
-            result["error"] = "书源还没同步到本地，请检查后端连接后重试"
+            result["error"] = "APP 本地没有这个书源，请先在书源管理导入或启用"
             return result
         }
         do {

@@ -101,10 +101,6 @@ struct SourceVariablesView: View {
 
     private func load() async {
         loading = true
-        if let client = session.client {
-            await BackendSourceSync.shared.ensureSource(
-                client: client, url: source.bookSourceUrl)
-        }
         values = OfflineSourceVars.load(source.bookSourceUrl)
         loading = false
     }
@@ -204,13 +200,9 @@ struct SourceLinesView: View {
     /// setSourceLine 转发。
     private func load() async {
         loading = true
-        if let client = session.client {
-            await BackendSourceSync.shared.ensureSource(
-                client: client, url: source.bookSourceUrl)
-        }
         guard let local = OfflineSourceStore.shared.sources
             .first(where: { $0.bookSourceUrl == source.bookSourceUrl }) else {
-            error = "书源还没同步到本地，请检查后端连接后重试"
+            error = "APP 本地没有导入这个书源"
             loading = false
             return
         }

@@ -699,61 +699,14 @@ final class OfflineSourceStore: ObservableObject {
                 }
             }
         }
-        center.addObserver(forName: .phSourceKeyNeedsRefresh, object: nil, queue: .main) { [weak self] note in
-            guard let self, let sourceURL = note.userInfo?["sourceURL"] as? String else { return }
-            Task { @MainActor in _ = await self.refreshSourceKey(sourceURL: sourceURL) }
-        }
     }
 
-    /// 密钥轮换重拉（目标10）：为空/过期/被标记失效时从后端
-    /// getBookSourceKey 重拉一份存本地（Keychain）。本地模式或没填
-    /// 后端地址直接返回 false（本地源密钥靠用户手填，不假装能拉）。
-    /// 单飞+60 秒冷却；拿到新钥且与旧钥不同才重置该源全部 lane
-    /// （JS 里的旧签名状态作废），同值只清失效标记不打扰在途调用。
+    /// 兼容旧调用：书源密钥只属于 APP 本地，由用户在书源管理中填写或导入。
+    /// 两种模式都不自动从后端拉取，也不把密钥上传后端。
     @discardableResult
     func refreshSourceKey(sourceURL: String, force: Bool = false) async -> Bool {
-        if let inFlight = keyRefreshTasks[sourceURL] {
-            return await inFlight.value
-        }
-        if !force, !OfflineSourceVars.keyNeedsRefresh(sourceURL: sourceURL) {
-            return false
-        }
-        if let last = keyRefreshLastAttempt[sourceURL],
-           Date().timeIntervalSince(last) < Self.keyRefreshCooldownSeconds,
-           !OfflineSourceVars.key(for: sourceURL).isEmpty {
-            return false
-        }
-        let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: "localMode"),
-              let instance = defaults.string(forKey: "instance"),
-              let baseURL = APIClient.normalizeBase(instance) else { return false }
-        keyRefreshLastAttempt[sourceURL] = Date()
-        let oldKey = OfflineSourceVars.key(for: sourceURL)
-        let task = Task<Bool, Never> { @MainActor in
-            // 现取共享 token 的客户端（与 Session.client 同口径），
-            // 长驻持有也不会冻住旧 token；构造时 token 只是占位。
-            let client = APIClient(baseURL: baseURL, token: "", useSharedToken: true)
-            guard let result = try? await client.bookSourceKey(url: sourceURL),
-                  result.hasKey, !result.key.isEmpty else { return false }
-            OfflineSourceVars.update(sourceURL: sourceURL) { vars in
-                vars["密钥"] = result.key
-                vars["key"] = result.key
-            }
-            OfflineSourceVars.noteKeyRefreshed(sourceURL: sourceURL)
-            if result.key != oldKey {
-                self.resetRuntime(sourceURL)
-                Diagnostics.shared.record("SOURCE", "书源密钥已轮换更新，运行时已重置")
-            }
-            return true
-        }
-        keyRefreshTasks[sourceURL] = task
-        let attempt = keyRefreshLastAttempt[sourceURL]
-        let refreshed = await task.value
-        // 只清自己这一份：等待期间若已有更新的一轮开始，不误删它的单飞条目。
-        if keyRefreshLastAttempt[sourceURL] == attempt {
-            keyRefreshTasks.removeValue(forKey: sourceURL)
-        }
-        return refreshed
+        _ = (sourceURL, force)
+        return false
     }
 
     var enabledSources: [OfflineSource] {
@@ -965,21 +918,8 @@ final class OfflineSourceStore: ObservableObject {
             ingest(raw, fileID: "cay-local", fileName: "Cay 孤岛书源")
             localCayIDs.insert(key)
         }
-        // 后端模式全本地直连：后端拉下来落盘的书源批次只在后端模式
-        // 合并（同 URL 后端批次优先，执行的就是后端那份）；本地模式
-        // 不混入，本地导入的书源不被后端批次覆盖。
-        if !UserDefaults.standard.bool(forKey: "localMode"),
-           let data = try? Data(contentsOf: BackendSourceSync.shared.sourcesFile),
-           let json = try? JSONSerialization.jsonObject(with: data) {
-            for object in Self.flatten(json) {
-                guard let dict = object as? [String: Any] else { continue }
-                ingest(dict, fileID: "backend-sync", fileName: "后端同步书源")
-                let key = Self.string(dict["bookSourceUrl"])
-                if !key.isEmpty, (Self.string(dict["sourceFormat"]) == "cay" || key.hasPrefix("cay://")) {
-                    localCayIDs.remove(key)
-                }
-            }
-        }
+        // 两种模式统一使用 APP 本地书源（本地文件 + Cay 文件），
+        // 不再合并任何后端下发/同步批次。
         sources = found.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 
         if let stored = UserDefaults.standard.array(forKey: enabledKey) as? [String] {
@@ -991,7 +931,7 @@ final class OfflineSourceStore: ObservableObject {
         if enabledIDs.isEmpty {
             enabledIDs = Set(sources.filter(\.isExecutable).map(\.id))
         }
-        // 只有本地文件（没被后端批次覆盖）的 Cay 源以文件 enabled 为准。
+        // Cay 本地书源的默认启用以文件声明为准。
         for source in sources where localCayIDs.contains(source.id) {
             if source.isEnabledByDefault { enabledIDs.insert(source.id) }
             else { enabledIDs.remove(source.id) }
@@ -1306,11 +1246,7 @@ final class OfflineSourceStore: ObservableObject {
         lane: OfflineRuntimeLane = .content
     ) async throws -> any OfflineBookRuntime {
         let key = poolKey(source.id, lane)
-        // 密钥为空/过期/失效先重拉再建运行时（目标10）；重拉失败不阻塞，
-        // 按旧钥/无钥继续走原有提示口径。本地模式 refreshSourceKey 直接返回。
-        if source.requiresKey, OfflineSourceVars.keyNeedsRefresh(sourceURL: source.bookSourceUrl) {
-            _ = await refreshSourceKey(sourceURL: source.bookSourceUrl)
-        }
+        // 缺钥或密钥失效由运行时按既有本地口径提示，不自动向后端获取密钥。
         if let existing = runtimes[key] {
             if existing.isReady, !existing.isPoisoned {
                 // 健康检查（目标7）：空闲时探活 JS，挂死但没被调用超时的

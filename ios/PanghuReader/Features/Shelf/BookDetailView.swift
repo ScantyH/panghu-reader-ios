@@ -515,10 +515,8 @@ struct BookDetailView: View {
         }
         if detail.totalChapterNum == 0, !detail.origin.isEmpty,
            !detail.isLocalUpload {
-            // 详情补全本地直连书源 info，不再经后端 getBookInfo 转发；
+            // 详情只补全 APP 本地已导入书源的 info；不从后端拉书源，
             // 只补空字段，书架已有信息（书籍信息）不被覆盖。
-            await BackendSourceSync.shared.ensureSource(
-                client: client, url: detail.origin)
             if let source = OfflineSourceStore.shared.sources
                 .first(where: { $0.bookSourceUrl == detail.origin }),
                let runtime = try? await OfflineSourceStore.shared
@@ -563,7 +561,13 @@ struct BookDetailView: View {
         // 目录区数据（detailChapter/directoryVolume 真宿主）：
         // 拉不到就保持空、目录区不显示，不报错打扰详情页。
         if directoryChapters.isEmpty {
-            directoryChapters = (try? await client.chapters(book: detail)) ?? []
+            if detail.isLocalUpload {
+                directoryChapters = (try? await client.chapters(book: detail)) ?? []
+            } else {
+                // 网络书的目录与阅读器同源：都经本地书源，Cay 走原生引擎。
+                let provider = BackendReaderDataProvider(book: detail, client: client)
+                directoryChapters = (try? await provider.chapters()) ?? []
+            }
         }
     }
 

@@ -722,22 +722,18 @@ struct APIClient {
 
     func setSourceEnabled(url: String, enabled: Bool) async throws {
         try await postIgnoringResult("reader3/setSourceEnabled", body: ["bookSourceUrl": url, "enabled": enabled])
-        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func deleteSource(url: String) async throws {
         try await postIgnoringResult("reader3/deleteBookSource", body: ["bookSourceUrl": url])
-        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func setBundleEnabled(bundle: String, enabled: Bool) async throws {
         try await postIgnoringResult("reader3/setBundleEnabled", body: ["bundle": bundle, "enabled": enabled])
-        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func importSources(json: Any) async throws {
         _ = try await rawPost("reader3/saveBookSources", json: json)
-        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     // MARK: - 替换规则
@@ -1066,7 +1062,6 @@ struct APIClient {
 
     func saveBookSourceRaw(json: Any) async throws {
         _ = try await rawPost("reader3/saveBookSource", json: json)
-        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     /// 1.9.135：按 bookSourceUrl 取一份完整书源的密钥（2.0.18 新端点）。
@@ -1111,10 +1106,6 @@ struct APIClient {
                 "bookSourceUrl": url,
                 "key": key,
             ])
-        // 密钥写回后端后同步刷新本地 Keychain 副本。
-        Task { @MainActor in
-            BackendSourceSync.shared.scheduleSync(client: self)
-        }
         return result
     }
 

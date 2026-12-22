@@ -8,14 +8,11 @@ struct ExploreHomeView: View {
     @Environment(\.appPalette) private var palette
     @ObservedObject private var sourceStore = OfflineSourceStore.shared
     @ObservedObject private var fileStore = LocalSourcesStore.shared
-    @State private var sources: [BookSourceRow] = []
-    @State private var loading = true
     @State private var showSearchSheet = false
     @State private var showSourcesSheet = false
     @State private var showBundlePicker = false
     /// 1.9.99：第 13 条，发现页内容流（一个书源 + 一个分类的三列网格）。
     @StateObject private var feed = ExploreFeedLoader()
-    @AppStorage("search.selectedSources") private var selectedSources = ""
     @AppStorage("local.search.selectedSources") private var localSelectedSources = ""
 
     var body: some View {
@@ -45,70 +42,45 @@ struct ExploreHomeView: View {
                 .frame(maxWidth: iPadLayout.isPad ? iPadLayout.maxExploreColumnWidth : 640)
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 28)
-                .readerCSSRegion(.explore, part: "body", extra: ["mode": "explore", "source": selectedSources])
+                .readerCSSRegion(.explore, part: "body", extra: ["mode": "explore", "source": localSelectedSources])
             }
             .background(palette.base.ignoresSafeArea())
             .navigationBarHidden(true)
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
             .task {
-                await load()
                 await reloadFeed()
             }
             .refreshable {
-                await load()
                 await reloadFeed(forceRefresh: true)
             }
-            .onChange(of: selectedSources) { Task { await reloadFeed() } }
             .onChange(of: localSelectedSources) { Task { await reloadFeed() } }
             .onChange(of: sourceStore.sources) { Task { await reloadFeed() } }
             .sheet(isPresented: $showSearchSheet) {
                 NavigationStack {
-                    if session.localMode {
-                        OfflineSearchView()
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("关闭") { showSearchSheet = false }
-                                }
+                    OfflineSearchView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { showSearchSheet = false }
                             }
-                    } else {
-                        SearchView()
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("关闭") { showSearchSheet = false }
-                                }
-                            }
-                    }
+                        }
                 }
             }
             .sheet(isPresented: $showSourcesSheet) {
                 NavigationStack {
-                    if session.localMode {
-                        LocalSourceManagerView()
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("关闭") { showSourcesSheet = false }
-                                }
+                    LocalSourceManagerView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { showSourcesSheet = false }
                             }
-                    } else {
-                        SourcesView()
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("关闭") { showSourcesSheet = false }
-                                }
-                            }
-                    }
+                        }
                 }
             }
             .sheet(isPresented: $showBundlePicker) {
-                if session.localMode {
-                    LocalBundlePicker(
-                        files: fileStore.files,
-                        sources: sourceStore.sources,
-                        selectedRaw: $localSelectedSources
-                    )
-                } else {
-                    BackendBundlePicker(sources: sources, selectedRaw: $selectedSources)
-                }
+                LocalBundlePicker(
+                    files: fileStore.files,
+                    sources: sourceStore.sources,
+                    selectedRaw: $localSelectedSources
+                )
             }
         }
     }
@@ -158,26 +130,11 @@ struct ExploreHomeView: View {
         .padding(.bottom, 24)
     }
 
-    private func load() async {
-        guard !session.localMode, let client = session.client else {
-            loading = false
-            return
-        }
-        loading = true
-        sources = (try? await client.sourceList()) ?? []
-        loading = false
-    }
-
-    /// 1.9.99：发现页内容流加载。书源列表（后端）与本地书源（sourceStore）
-    /// 由调用方现取现传；换书源选择、书源到货都会触发，不用手动刷新。
+    /// 两模式共用：发现页只从 APP 本地书源池加载。
     private func reloadFeed(forceRefresh: Bool = false) async {
         await feed.load(
-            localMode: session.localMode,
-            client: session.client,
-            backendSources: sources,
-            selectedBackendRaw: selectedSources,
             localSources: sourceStore.sources,
-            selectedLocalRaw: localSelectedSources,
+            selectedRaw: localSelectedSources,
             forceRefresh: forceRefresh
         )
     }

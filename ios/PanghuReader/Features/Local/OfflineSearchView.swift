@@ -8,6 +8,7 @@ struct OfflineSearchView: View {
     @ObservedObject private var store = OfflineSourceStore.shared
     @ObservedObject private var library = LocalLibrary.shared
     @ObservedObject private var shelf = LocalSourceShelf.shared
+    @EnvironmentObject private var session: Session
     @State private var keyword = ""
     @State private var searching = false
     @State private var searched = false
@@ -52,7 +53,10 @@ struct OfflineSearchView: View {
 
     private var scopeSummary: String {
         let urls = selectedURLs
-        if urls.isEmpty { return "未选择书源" }
+        if urls.isEmpty {
+            let all = store.executableSources
+            return all.isEmpty ? "暂无已启用书源" : "全部已启用书源（\(all.count) 个）"
+        }
         let enabled = enabledSelected
         let names = enabled.map(\.name)
         let disabledCount = urls.count - enabled.count
@@ -72,14 +76,12 @@ struct OfflineSearchView: View {
     /// 本次真正会搜的源：所选 ∩ 已启用且可执行。
     private var enabledSelected: [OfflineSource] {
         let urls = selectedURLs
-        guard !urls.isEmpty else { return [] }
+        guard !urls.isEmpty else { return store.executableSources }
         return store.executableSources.filter { urls.contains($0.bookSourceUrl) }
     }
 
     /// 有选择就只搜选中的；没有选择才是全部已启用书源。
     private var scopeURLs: [String] {
-        let urls = selectedURLs
-        if urls.isEmpty { return [] }
         return enabledSelected.map(\.bookSourceUrl)
     }
 
@@ -169,7 +171,7 @@ struct OfflineSearchView: View {
                     if book.mediaType != 0 {
                         LocalMediaBrowserView(book: book)
                     } else {
-                        CayOrLocalReader(localBook: book)
+                        AdaptiveLocalReader(localBook: book)
                     }
                 }
             }
@@ -366,8 +368,14 @@ struct OfflineSearchView: View {
     /// 把书源书放进本机书架，并在后台补全章节数与当前章节标题。
     private func addToShelf(_ book: OfflineSearchBook) {
         let entry = shelf.add(book)
-        guard entry.chapterCount == 0 else { return }
+        let needsTOC = entry.chapterCount == 0
         Task {
+            // APP 本地书架始终可用；登录后端时把同一本书的元数据登记到后端书架，
+            // 让书仓/阅读进度有稳定关联。只保存 book 元数据，不上传书源或正文。
+            if !session.localMode, let client = session.client {
+                _ = try? await client.saveBook(LocalReaderDataProvider.makeBook(for: book))
+            }
+            guard needsTOC else { return }
             guard let runtime = try? await store.runtime(forBook: book) else { return }
             let chapters = (try? await store.chapters(for: book, runtime: runtime)) ?? []
             guard !chapters.isEmpty else { return }
@@ -384,13 +392,10 @@ struct OfflineSearchView: View {
     private func runSearch(keyword overrideKeyword: String? = nil) {
         let word = (overrideKeyword ?? keyword).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !word.isEmpty, !searching else { return }
-        let rawSelection = selectedURLs
-        if rawSelection.isEmpty {
-            message = "还没有选择搜索书源：请在发现页右上角 ⋯ →「书源选择」里勾选要搜的书源（可点「全选」），再回来搜索"
-            return
-        }
         if scopeURLs.isEmpty {
-            message = "所选书源都已在「书源管理」里停用；请打开对应开关，或重新选择要搜的书源"
+            message = selectedURLs.isEmpty
+                ? "还没有可执行的本地书源，请先在「书源管理」导入并启用"
+                : "所选书源都已在「书源管理」里停用；请打开开关或重新选择要搜的书源"
             return
         }
         let chosen = scopeURLs

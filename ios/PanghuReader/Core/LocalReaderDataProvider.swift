@@ -174,13 +174,10 @@ final class LocalReaderDataProvider: ReaderDataProvider {
         // 避免第一章永远显示“请先登录书源密钥”，而第二章正常。
         if ReaderKeyPrompt.isPrompt(raw) {
             ReaderCache.clearChapter(bookUrl: book.bookUrl, index: index, identity: commentCacheIdentity)
-            // 密钥占位=密钥失效信号（目标10）：先标记失效并尝试从后端
-            // 重拉轮换后的新钥（本地模式拉不到则跳过，靠用户手填），
-            // 重拉到新钥时 Store 已重置运行时；没拉到再按原口径重置
-            // 全部 lane 后重试当前章。
+            // 密钥占位=密钥失效信号：只标记失效并用重建的本地运行时重试；
+            // 新密钥由用户在本地书源管理中填写或导入。
             if let source = localSource {
                 OfflineSourceVars.markKeyInvalid(sourceURL: source.bookSourceUrl)
-                _ = await store.refreshSourceKey(sourceURL: source.bookSourceUrl)
             }
             store.resetRuntime(localBook.sourceID)
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -1255,12 +1252,7 @@ final class LocalReaderDataProvider: ReaderDataProvider {
                 LocalDpPanelParser.parse(html: html, baseURL: pageURL)
             }.value
         }
-        // 面板直拉带 k 签名：密钥为空/过期/失效先重拉再拼地址（目标10），
-        // 拉不到按旧钥继续，不阻塞面板。
-        if let source = localSource, source.requiresKey,
-           OfflineSourceVars.keyNeedsRefresh(sourceURL: source.bookSourceUrl) {
-            _ = await store.refreshSourceKey(sourceURL: source.bookSourceUrl)
-        }
+        // 面板直拉带 k 签名：只用 APP 本地已有密钥，不自动向后端拉取。
         let signedURL = signedPanelPageURL(from: url) ?? pageURL
         var parsed: LocalDpPanelParser.ParsedPanel?
         if !Task.isCancelled,

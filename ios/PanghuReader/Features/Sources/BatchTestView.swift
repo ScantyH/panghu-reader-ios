@@ -41,7 +41,7 @@ struct BatchTestView: View {
                         }
                     }
                 } footer: {
-                    Text("检测在本机直连书源跑，每次最多 5 个并行，逐个出结果。全部跑完可能要几分钟，中途可以取消或关闭页面；标记失效只把启用状态写回后端书源库。")
+                    Text("检测在本机直连书源跑，每次最多 5 个并行，逐个出结果。标记失效只停用 APP 本地书源，不写后端。")
                 }
 
                 Section("进度") {
@@ -118,9 +118,10 @@ struct BatchTestView: View {
                         if outcome.valid {
                             return (source.bookSourceUrl, "可用")
                         }
-                        if markInvalid {
-                            try? await client.setSourceEnabled(
-                                url: source.bookSourceUrl, enabled: false)
+                        if markInvalid,
+                           let local = OfflineSourceStore.shared.sources.first(
+                            where: { $0.bookSourceUrl == source.bookSourceUrl }) {
+                            OfflineSourceStore.shared.setEnabled(local, enabled: false)
                         }
                         return (source.bookSourceUrl,
                                 "失效：\(outcome.message.prefix(30))")
@@ -134,8 +135,5 @@ struct BatchTestView: View {
             }
         }
         if Task.isCancelled { cancelled = true }
-        if markInvalid {
-            await BackendSourceSync.shared.sync(client: client, force: true)
-        }
     }
 }

@@ -64,14 +64,112 @@ enum CaySourceBridge {
     }
 }
 
-/// 阅读入口包装：Legado 本地书源也进孤岛 UI（Legado 正文 + 自有段评接口）。
+/// 阅读入口包装：APP 本地三格式共用出口。
+/// - `.cay` 书源走原生 Cay 引擎（正文先上屏，再两阶段取段评/热评/本章说）。
+/// - Legado 规则/WebView 书源走本地正文 provider，并把匹配到的 Cay 段评
+///   作为增量能力，两类引擎互不替代，也不从后端补书源或密钥。
 struct CayOrLocalReader: View {
     let localBook: OfflineSearchBook
     var startChapter: Int? = nil
 
     var body: some View {
-        CayReaderView(legadoBook: localBook,
-                      commentSource: CaySourceBridge.match(localBook),
-                      startChapter: startChapter)
+        if let target = nativeCayTarget {
+            CayReaderView(source: target.source, book: target.book,
+                          startChapter: startChapter)
+        } else {
+            CayReaderView(legadoBook: localBook,
+                          commentSource: CaySourceBridge.match(localBook),
+                          startChapter: startChapter)
+        }
+    }
+
+    /// 从 APP 本地统一书源池找 `.cay` 源并还原搜索/发现结果中的书元数据。
+    private var nativeCayTarget: (source: CayBookSource, book: CayBookMeta)? {
+        guard let local = OfflineSourceStore.shared.sources.first(
+                where: { $0.id == localBook.sourceID }),
+              local.isCaySource,
+              let data = local.rawJSON.data(using: .utf8),
+              let root = try? CayJSON.parse(data),
+              let source = try? CayBookSource.decode(root) else { return nil }
+        let meta: CayBookMeta
+        if let decoded = try? CayOfflineURLCodec.decodeBook(
+            localBook.bookUrl, sourceID: source.id) {
+            meta = decoded
+        } else {
+            let identifier = CaySourceBridge.numericBookID(from: localBook.bookUrl)
+                ?? localBook.bookUrl
+            meta = CayBookMeta(
+                id: identifier, name: localBook.name, author: localBook.author,
+                cover: localBook.coverUrl, intro: localBook.intro, kind: localBook.kind,
+                lastChapter: localBook.lastChapter, url: localBook.bookUrl)
+        }
+        return (source, meta)
+    }
+}
+
+/// 本地书源结果在所有入口的统一阅读出口。
+///
+/// 书源、规则、密钥与正文始终由 APP 本地三格式引擎执行；只有后端登录模式的
+/// 书架元数据和进度走已有后端接口。首次从搜索/发现打开时先 saveBook，确保
+/// 后端有这本书可供书架、书仓与双端进度关联，再进入带同步的阅读适配器。
+struct AdaptiveLocalReader: View {
+    let localBook: OfflineSearchBook
+    var startChapter: Int? = nil
+
+    @EnvironmentObject private var session: Session
+    @State private var backendReady = false
+    @State private var backendError: String?
+
+    var body: some View {
+        Group {
+            if session.localMode || session.client == nil {
+                CayOrLocalReader(localBook: localBook, startChapter: startChapter)
+            } else if backendReady {
+                ReaderView(localBook: localBook, startChapter: startChapter)
+            } else if let backendError {
+                VStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.icloud")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("无法保存后端书籍元数据")
+                        .font(.headline)
+                    Text(backendError)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("重试") {
+                        Task { await prepareBackend() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(24)
+            } else {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在关联后端书籍信息…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task(id: localBook.id) {
+            await prepareBackend()
+        }
+    }
+
+    @MainActor
+    private func prepareBackend() async {
+        guard !session.localMode, let client = session.client else {
+            backendReady = true
+            return
+        }
+        backendReady = false
+        backendError = nil
+        do {
+            _ = try await client.saveBook(LocalReaderDataProvider.makeBook(for: localBook))
+            backendReady = true
+        } catch {
+            backendError = error.localizedDescription
+        }
     }
 }

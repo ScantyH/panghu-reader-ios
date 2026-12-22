@@ -57,22 +57,18 @@ extension APIClient {
 
     func deleteAllBookSources() async throws {
         try await postIgnoringResult("reader3/deleteAllBookSources")
-        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func renameBundle(from: String, to: String) async throws {
         try await postIgnoringResult("reader3/renameBundle", body: ["from": from, "to": to])
-        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func mergeBundles(names: [String], into: String) async throws {
         try await postIgnoringResult("reader3/mergeBundles", body: ["names": names, "into": into])
-        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func reorderBookSources(urls: [String]) async throws {
         try await postIgnoringResult("reader3/reorderBookSources", body: ["urls": urls])
-        Task { @MainActor in BackendSourceSync.shared.scheduleSync(client: self) }
     }
 
     func saveRssSources(_ sources: [RssSource]) async throws {

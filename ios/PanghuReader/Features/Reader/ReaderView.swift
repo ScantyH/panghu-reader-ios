@@ -960,12 +960,6 @@ struct ReaderView: View {
         }
         .task {
             ensureProvider()
-            // 1.9.135：后端模式进阅读器就同步一份书源密钥到 APP 本地
-            // （2.0.18 新端点），面板直拉要用；与 loadChapters 并行跑，
-            // 不阻塞开读。本地模式没有这一步。
-            if let backend = provider as? BackendReaderDataProvider {
-                Task { await backend.ensureSourceKey() }
-            }
             guard provider != nil else {
                 error = "未登录或后端未连接"
                 loading = false
@@ -1388,9 +1382,15 @@ struct ReaderView: View {
             provider = local
             book = local.book
         } else if let localBook {
-            let local = LocalReaderDataProvider(localBook: localBook)
-            provider = local
-            book = local.book
+            book = LocalReaderDataProvider.makeBook(for: localBook)
+            // 两种模式都由 APP 本地书源解析正文。后端登录模式额外复用
+            // BackendReaderDataProvider 的书架元数据/进度同步；它内部仍把
+            // 目录、正文、评论与换源全部委托给本地规则/WebView/Cay 引擎。
+            if !session.localMode, let client = session.client {
+                provider = BackendReaderDataProvider(book: book, client: client)
+            } else {
+                provider = LocalReaderDataProvider(localBook: localBook)
+            }
         } else if let client = session.client {
             provider = BackendReaderDataProvider(book: book, client: client)
         }

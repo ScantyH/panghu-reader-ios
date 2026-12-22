@@ -123,13 +123,8 @@ struct SourceExploreView: View {
         error = "已停止加载"
     }
 
-    /// 探索本地直连：先把该书源+密钥同步到本地，分类与书单
-    /// 都在本机解析，不再经后端转发。
+    /// 探索只读取 APP 本地已导入书源；不从后端补源或密钥。
     private func localSource() async -> OfflineSource? {
-        if let client = session.client {
-            await BackendSourceSync.shared.ensureSource(
-                client: client, url: source.bookSourceUrl)
-        }
         return OfflineSourceStore.shared.sources
             .first { $0.bookSourceUrl == source.bookSourceUrl }
     }
@@ -138,7 +133,7 @@ struct SourceExploreView: View {
         loadingKinds = true
         error = nil
         guard let local = await localSource() else {
-            error = "书源还没同步到本地，请检查后端连接后重试"
+            error = "APP 本地没有导入这个书源"
             loadingKinds = false
             return
         }

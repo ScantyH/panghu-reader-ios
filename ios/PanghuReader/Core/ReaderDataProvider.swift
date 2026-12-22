@@ -201,19 +201,21 @@ enum ReaderProviderError: LocalizedError {
 }
 
 
-/// 后端模式全本地直连：只从后端拉书源和密钥保存在本地
-/// （BackendSourceSync），搜索/目录/正文/段评/本章说/作者说/热评
-/// 全部 App 本地直连书源，与本地模式同一套 LocalReaderDataProvider，
-/// 阅读器一套共用。后端只保留拉取：书籍信息（书架）、书籍内容
-/// （导入后端的 TXT 小说）、书仓、阅读进度（双向同步，新进度为准）。
-/// App 缓存独立：只存 App 点开看的章节，不拉后端缓存，两者互不影响。
+/// 后端模式适配器：APP 本地书源执行 + 后端用户数据。
+///
+/// 书源、密钥、替换规则、目录、正文、段评/热评/本章说全部使用
+/// APP 本地已导入的书源；这里的 `client` 只负责后端书架元数据、
+/// 后端 TXT 正文、用户书签/笔记/阅读时长和阅读进度双向同步。
+/// 两种阅读模式共用同一份本地书源能力，不存在“后端源副本”。
 @MainActor
 final class BackendReaderDataProvider: ReaderDataProvider {
     private let client: APIClient
     private(set) var book: Book
-    /// 本地直连委托（非 TXT 书）；书源同步到本地后按 origin 构建，
-    /// 换源后重建。TXT 导入书没有书源，恒为 nil。
-    private var local: LocalReaderDataProvider?
+    /// 本地书源委托（非 TXT 书）：规则源 / WebView 走
+    /// LocalReaderDataProvider，Cay 走原生 CayReaderDataProvider。
+    /// 只按 book.origin 在当前 APP 本地书源中精确查找，换源后重建。
+    /// 后端 TXT 导入书没有书源，恒为 nil。
+    private var local: (any ReaderDataProvider)?
     private var localOrigin = ""
 
     let kind: ReaderProviderKind = .server
@@ -246,19 +248,43 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         self.client = client
     }
 
-    /// 确保书源已同步到本地并构建本地委托；同步失败/书源不存在
-    /// 返回 nil，调用方如实报错，不回退后端转发。
+    /// 在当前 APP 本地书源中查找并构建委托。这里绝不访问后端，
+    /// 也不得用后端书源补齐；本地没有安装对应源时返回 nil，
+    /// 调用方明确提示用户导入或启用书源。
     @discardableResult
-    func ensureLocal() async -> LocalReaderDataProvider? {
+    private func resolveLocal() async -> (any ReaderDataProvider)? {
         guard !book.isLocalUpload, !book.origin.isEmpty else { return nil }
         if let local, localOrigin == book.origin { return local }
-        await BackendSourceSync.shared.ensureSource(
-            client: client, url: book.origin)
         guard let source = OfflineSourceStore.shared.sources
             .first(where: { $0.bookSourceUrl == book.origin }) else {
             Diagnostics.shared.record(
-                "SOURCE", "书源未同步到本地，无法本地直连：\(book.originName)")
+                "SOURCE", "APP 本地未找到书源，无法阅读：\(book.originName) \(book.origin)")
             return nil
+        }
+        if source.isCaySource {
+            guard let data = source.rawJSON.data(using: .utf8),
+                  let root = try? CayJSON.parse(data),
+                  let caySource = try? CayBookSource.decode(root) else {
+                Diagnostics.shared.record("SOURCE", "Cay 本地书源定义无法解析：\(source.name)")
+                return nil
+            }
+            let meta: CayBookMeta
+            if let decoded = try? CayOfflineURLCodec.decodeBook(
+                book.bookUrl, sourceID: caySource.id) {
+                meta = decoded
+            } else {
+                // 兼容后端书架里只保存了 Cay 真实书籍 ID/原始 URL 的旧记录。
+                let identifier = CaySourceBridge.numericBookID(from: book.bookUrl)
+                    ?? book.bookUrl
+                meta = CayBookMeta(
+                    id: identifier, name: book.name, author: book.author,
+                    cover: book.coverUrl, intro: book.intro, kind: book.kind,
+                    lastChapter: book.latestChapterTitle, url: book.bookUrl)
+            }
+            let provider = CayReaderDataProvider(source: caySource, bookMeta: meta)
+            local = provider
+            localOrigin = book.origin
+            return provider
         }
         let referer: String = {
             guard let url = URL(string: book.origin),
@@ -278,23 +304,16 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         return provider
     }
 
-    private func requireLocal() async throws -> LocalReaderDataProvider {
-        guard let local = await ensureLocal() else {
-            throw APIError(message: "书源还没同步到本地，请检查后端连接后重试")
+    private func requireLocal() async throws -> any ReaderDataProvider {
+        guard let local = await resolveLocal() else {
+            let name = book.originName.isEmpty ? book.origin : book.originName
+            throw APIError(
+                message: "APP 本地没有找到书源「\(name)」。请先在书源管理导入或启用对应书源；后端不提供书源。")
         }
         return local
     }
 
-    /// 进阅读器先同步书源+密钥到本地（与 loadChapters 并行，
-    /// 不阻塞开读）；密钥轮换走既有 refreshSourceKey 单飞冷却。
-    func ensureSourceKey() async {
-        guard !book.isLocalUpload, !book.origin.isEmpty else { return }
-        await BackendSourceSync.shared.ensureSource(
-            client: client, url: book.origin)
-        _ = await ensureLocal()
-    }
-
-    // MARK: - 目录 / 正文（本地直连；TXT 从后端拉书籍内容）
+    // MARK: - 目录 / 正文（APP 本地书源；仅后端 TXT 从后端取）
 
     func chapters() async throws -> [Chapter] {
         if book.isLocalUpload {
@@ -327,10 +346,9 @@ final class BackendReaderDataProvider: ReaderDataProvider {
             return try await client.content(
                 book: book, index: index, convert: convert)
         }
-        // 替换规则已同步到本地，正文本机应用（原后端应用口径）。
-        let text = try await requireLocal().content(
+        // 正文和替换规则都完全由 APP 本地书源能力处理。
+        return try await requireLocal().content(
             index: index, convert: convert, priority: priority)
-        return BackendSourceSync.applyReplaceRules(text)
     }
 
     // MARK: - 阅读进度（双向同步，新进度为准）
@@ -405,7 +423,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         ReaderCache.saveLocalProgress(
             bookUrl: book.bookUrl, index: index, position: position,
             chapterTitle: chapterTitle, updatedAt: nowMs)
-        if preservingUpdatedAt == nil, let local = await ensureLocal() {
+        if preservingUpdatedAt == nil, let local = await resolveLocal() {
             await local.saveProgress(
                 index: index, position: position, chapterTitle: chapterTitle)
         }
@@ -537,23 +555,23 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     func chapterInteraction(index: Int,
                             priority: CommentFetchPriority) async -> ChapterInteractionResult {
         guard !book.isLocalUpload,
-              let local = await ensureLocal() else { return .empty }
+              let local = await resolveLocal() else { return .empty }
         return await local.chapterInteraction(index: index, priority: priority)
     }
 
     func chapterCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage? {
         guard !book.isLocalUpload,
-              let local = await ensureLocal() else { return nil }
+              let local = await resolveLocal() else { return nil }
         return await local.chapterCommentsPage(index: index, page: page)
     }
 
     func authorNoteCommentsPage(index: Int, page: Int) async -> ChapterCommentsPage? {
         guard !book.isLocalUpload,
-              let local = await ensureLocal() else { return nil }
+              let local = await resolveLocal() else { return nil }
         return await local.authorNoteCommentsPage(index: index, page: page)
     }
 
-    // MARK: - 媒体 / 线路 / 换源（本地直连）
+    // MARK: - 媒体 / 线路 / 换源（APP 本地书源）
 
     func mediaURL(_ src: String) -> URL? {
         // 正文图片直连原图，不走后端代理；本地上传书的封面等
@@ -582,8 +600,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     }
 
     func availableSources() async throws -> [SwitchCandidate] {
-        // 换源候选本地搜索全部已同步书源，不经后端搜索转发。
-        await BackendSourceSync.shared.sync(client: client)
+        // 换源候选只来自 APP 本地已启用的书源，不经后端同步/搜索。
         return try await requireLocal().availableSources()
     }
 
@@ -615,7 +632,7 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         }
         self.local = nil
         localOrigin = ""
-        _ = await ensureLocal()
+        _ = await resolveLocal()
         return book
     }
 

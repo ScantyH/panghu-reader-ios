@@ -348,47 +348,15 @@ enum MCPTools {
         let query = try requiredString(arguments, "query")
         let sourceId = (arguments["sourceId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let limit = min(100, max(1, optionalInt(arguments, "limit", default: 50)))
-        if let session = server.session, !session.localMode {
-            return try await searchBackend(query: query, sourceId: sourceId, limit: limit, server: server)
-        }
-        if server.session?.localMode == true {
+        if server.session != nil {
             return await searchLocal(query: query, sourceId: sourceId, limit: limit, server: server)
         }
-        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+        throw MCPToolError.message("请先在 App 内登录或打开本地阅读会话")
     }
 
-    /// 后端模式：书源+密钥先同步到本地，搜索本地直连书源
-    /// （与本地模式同一套 searchStreaming），不再经后端 SSE 转发。
+    /// 兼容旧调用：两种阅读模式的搜书都只走 APP 本地书源。
     private static func searchBackend(query: String, sourceId: String?, limit: Int, server: MCPServer) async throws -> [String: Any] {
-        guard let session = server.session, let client = session.client else {
-            throw MCPToolError.message("未登录后端，无法搜书")
-        }
-        let rows = try await client.sourceList()
-        var urls = rows.filter(\.enabled).map(\.bookSourceUrl)
-        if let sourceId {
-            guard rows.contains(where: { $0.bookSourceUrl == sourceId }) else {
-                throw MCPToolError.message("没有这个书源：\(sourceId)")
-            }
-            urls = [sourceId]
-        }
-        guard !urls.isEmpty else {
-            throw MCPToolError.message("没有可用的书源（都已停用或列表为空）")
-        }
-        await BackendSourceSync.shared.sync(client: client)
-        let (page, totalUnique, sourceErrors, timedOut) = await runLocalSearch(
-            query: query, urls: urls, limit: limit, timeoutSeconds: 60)
-        server.lastSearchBooks = page.map {
-            MCPBookRef(book: Book(
-                bookUrl: $0.bookUrl, name: $0.name, author: $0.author,
-                kind: $0.kind, intro: $0.intro, coverUrl: $0.coverUrl,
-                origin: $0.sourceID, originName: $0.sourceName,
-                tocUrl: $0.tocUrl), localBook: $0,
-                       bookUrl: $0.bookUrl, name: $0.name)
-        }
-        return ["ok": true, "mode": "backend", "execution": "local-direct",
-                "books": page.map { offlineBookJSON($0) },
-                "total": page.count, "truncated": totalUnique > limit,
-                "timedOut": timedOut, "sourceErrors": sourceErrors]
+        await searchLocal(query: query, sourceId: sourceId, limit: limit, server: server)
     }
 
     /// 本地多源搜索收集器：searchStreaming 回调收齐或超时截止，
@@ -586,27 +554,14 @@ enum MCPTools {
                                              arguments: arguments, limit: limit, page: page, note: note)
         }
         let id = try requiredString(arguments, "id")
-        if let session = server.session, !session.localMode, let client = session.client {
-            note("mode", ["mode": "backend"])
-            if commentOperations.contains(operation) {
-                let book = try bookFromArgument(arguments, originFallback: id)
-                let provider = BackendReaderDataProvider(book: book, client: client)
-                return try await testCommentOperation(
-                    operation: operation, provider: provider, isLocal: false,
-                    arguments: arguments, limit: limit, page: page, note: note)
-            }
-            return try await testBackendSource(operation: operation, id: id, client: client, server: server,
-                                               arguments: arguments, limit: limit, page: page,
-                                               timeout: timeout, note: note)
-        }
-        if server.session?.localMode == true {
+        if server.session != nil {
             guard let source = OfflineSourceStore.shared.sources.first(where: { $0.bookSourceUrl == id }) else {
-                throw MCPToolError.message("本地没有这个书源：\(id)")
+                throw MCPToolError.message("APP 本地没有这个书源：\(id)")
             }
-            note("mode", ["mode": "local"])
+            note("mode", ["mode": "local", "execution": "app-local-source"])
             if commentOperations.contains(operation) {
                 let book = try offlineBookFromArgument(arguments, source: source)
-                let provider = LocalReaderDataProvider(localBook: book)
+                let provider = try localCommentProvider(source: source, book: book)
                 return try await testCommentOperation(
                     operation: operation, provider: provider, isLocal: true,
                     arguments: arguments, limit: limit, page: page, note: note)
@@ -614,42 +569,33 @@ enum MCPTools {
             return try await testLocalSource(operation: operation, source: source, isDraft: false,
                                              arguments: arguments, limit: limit, page: page, note: note)
         }
-        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+        throw MCPToolError.message("请先在 App 内登录或打开本地阅读会话")
     }
 
-    /// 后端模式书源测试：书源+密钥同步到本地后在本机跑
-    /// search/detail/toc/content/explore，不经后端转发。
-    private static func testBackendSource(operation: String, id: String, client: APIClient, server: MCPServer, arguments: [String: Any], limit: Int, page: Int, timeout: Int, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
-        _ = timeout
-        _ = server
-        let rows = try await client.sourceList()
-        guard rows.contains(where: { $0.bookSourceUrl == id }) else {
-            throw MCPToolError.message("后端没有这个书源：\(id)")
+    /// 评论测试也只用 APP 本地源：Cay 用原生两阶段 provider，其余用本地正文 provider。
+    @MainActor
+    private static func localCommentProvider(
+        source: OfflineSource, book: OfflineSearchBook
+    ) throws -> any ReaderDataProvider {
+        guard source.isCaySource else {
+            return LocalReaderDataProvider(localBook: book)
         }
-        await BackendSourceSync.shared.ensureSource(client: client, url: id)
-        guard let source = OfflineSourceStore.shared.sources
-            .first(where: { $0.bookSourceUrl == id }) else {
-            throw MCPToolError.message("书源还没同步到本地：\(id)")
+        guard let data = source.rawJSON.data(using: .utf8),
+              let root = try? CayJSON.parse(data),
+              let cay = try? CayBookSource.decode(root) else {
+            throw MCPToolError.message("本地 Cay 书源定义无法解析：\(source.name)")
         }
-        if operation == "explore" || operation == "exploreItems" {
-            note("explore", ["source": id])
-            let kinds = NativeRuleExplore.kinds(source: source)
-            guard !kinds.isEmpty else {
-                throw MCPToolError.message("这个书源没有探索分类")
-            }
-            let entry = (arguments["entry"] as? String)
-                .flatMap { $0.isEmpty ? nil : $0 } ?? kinds[0].url
-            let books = await NativeRuleExplore.explore(
-                source: source, categoryUrl: entry, page: page) ?? []
-            note("exploreDone", ["kinds": kinds.count, "books": books.count])
-            return ["kinds": kinds.map { ["title": $0.title, "url": $0.url] },
-                    "categoryUrl": entry,
-                    "items": books.prefix(limit).map { offlineBookJSON($0) },
-                    "total": books.count]
+        let meta: CayBookMeta
+        if let decoded = try? CayOfflineURLCodec.decodeBook(book.bookUrl, sourceID: cay.id) {
+            meta = decoded
+        } else {
+            let identifier = CaySourceBridge.numericBookID(from: book.bookUrl) ?? book.bookUrl
+            meta = CayBookMeta(
+                id: identifier, name: book.name, author: book.author,
+                cover: book.coverUrl, intro: book.intro, kind: book.kind,
+                lastChapter: book.lastChapter, url: book.bookUrl)
         }
-        return try await testLocalSource(
-            operation: operation, source: source, isDraft: false,
-            arguments: arguments, limit: limit, page: page, note: note)
+        return CayReaderDataProvider(source: cay, bookMeta: meta)
     }
 
     private static func testLocalSource(operation: String, source: OfflineSource, isDraft: Bool, arguments: [String: Any], limit: Int, page: Int, note: (String, [String: Any]) -> Void) async throws -> [String: Any] {
@@ -1104,8 +1050,10 @@ enum MCPTools {
             navigator.openTab(1)
             return ["ok": true, "page": "explore", "status": "displayed"]
         case "cay":
-            navigator.openTab(4)
-            return ["ok": true, "page": "cay", "status": "displayed"]
+            // 兼容旧调用：Cay 不再是孤岛，统一进入 APP 本地三格式搜索。
+            navigator.openPage("search")
+            return ["ok": true, "page": "search", "legacyPage": "cay",
+                    "status": "pending", "mode": "local"]
         case "stats":
             navigator.openTab(2)
             return ["ok": true, "page": "stats", "status": "displayed"]
@@ -1953,26 +1901,19 @@ enum MCPTools {
     // MARK: - 书源
 
     private static func sourceList(server: MCPServer) async throws -> [String: Any] {
-        if let session = server.session, !session.localMode, let client = session.client {
-            let rows = try await client.sourceList()
-            let list = rows.map { row -> [String: Any] in
-                ["id": row.bookSourceUrl, "name": row.bookSourceName, "group": row.bookSourceGroup,
-                 "bundle": row.bundle, "enabled": row.enabled, "type": row.type,
-                 "invalid": row.invalid, "hasKey": row.hasKey, "requiresKey": row.requiresKey]
-            }
-            return ["ok": true, "mode": "backend", "sources": list, "total": list.count]
-        }
-        if server.session?.localMode == true {
+        if server.session != nil {
             let store = OfflineSourceStore.shared
             let list = store.sources.map { source -> [String: Any] in
                 ["id": source.bookSourceUrl, "name": source.name, "group": source.group,
                  "enabled": store.isEnabled(source),
-                 "type": source.isWebViewSource ? "webview" : "rule",
-                 "mediaType": source.mediaType]
+                 "type": source.isCaySource ? "cay" : (source.isWebViewSource ? "webview" : "rule"),
+                 "mediaType": source.mediaType, "hasKey": !OfflineSourceVars.key(for: source.bookSourceUrl).isEmpty,
+                 "requiresKey": source.requiresKey]
             }
-            return ["ok": true, "mode": "local", "sources": list, "total": list.count]
+            return ["ok": true, "mode": "local", "execution": "app-local-sources",
+                    "sources": list, "total": list.count]
         }
-        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+        throw MCPToolError.message("请先在 App 内登录或打开本地阅读会话")
     }
 
     /// 书源 revision：定义规范 JSON 的哈希，source_put 带回防覆盖。
@@ -1989,12 +1930,9 @@ enum MCPTools {
     private static func currentSourceObject(
         id: String, server: MCPServer
     ) async throws -> (mode: String, object: Any) {
-        if let session = server.session, !session.localMode, let client = session.client {
-            return ("backend", try await client.bookSourceRaw(url: id))
-        }
-        if server.session?.localMode == true {
+        if server.session != nil {
             guard let source = OfflineSourceStore.shared.sources.first(where: { $0.bookSourceUrl == id }) else {
-                throw MCPToolError.message("本地没有这个书源：\(id)")
+                throw MCPToolError.message("APP 本地没有这个书源：\(id)")
             }
             if let data = source.rawJSON.data(using: .utf8),
                let object = try? JSONSerialization.jsonObject(with: data) {
@@ -2002,7 +1940,7 @@ enum MCPTools {
             }
             return ("local", source.rawJSON)
         }
-        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+        throw MCPToolError.message("请先在 App 内登录或打开本地阅读会话")
     }
 
     private static func sourceGet(arguments: [String: Any], server: MCPServer) async throws -> [String: Any] {
@@ -2027,18 +1965,14 @@ enum MCPTools {
                 return ["ok": true, "dryRun": true, "valid": true,
                         "id": id, "enabled": enabled]
             }
-            if let session = server.session, !session.localMode, let client = session.client {
-                try await client.setSourceEnabled(url: id, enabled: enabled)
-                return ["ok": true, "mode": "backend", "id": id, "enabled": enabled]
-            }
-            if server.session?.localMode == true {
+            if server.session != nil {
                 guard let source = OfflineSourceStore.shared.sources.first(where: { $0.bookSourceUrl == id }) else {
-                    throw MCPToolError.message("本地没有这个书源：\(id)")
+                    throw MCPToolError.message("APP 本地没有这个书源：\(id)")
                 }
                 OfflineSourceStore.shared.setEnabled(source, enabled: enabled)
                 return ["ok": true, "mode": "local", "id": id, "enabled": enabled]
             }
-            throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+            throw MCPToolError.message("请先在 App 内登录或打开本地阅读会话")
         }
         // 完整定义：{source, revision?, dryRun?}。带 id 时先核 revision
         // 防覆盖；后端直接保存，本地按导入处理为新书源（边界如实 note）。
@@ -2062,16 +1996,9 @@ enum MCPTools {
                 return ["ok": true, "dryRun": true, "valid": true,
                         "id": targetId,
                         "revision": sourceRevision(source),
-                        "note": server.session?.localMode == true
-                            ? "本地模式保存时按导入处理为新书源，不覆盖已有书源"
-                            : "后端模式保存时直接覆盖该书源定义"]
+                        "note": "书源只在 APP 本地保存：按导入处理为新书源，不覆盖已有书源"]
             }
-            if let session = server.session, !session.localMode, let client = session.client {
-                try await client.saveBookSourceRaw(json: source)
-                return ["ok": true, "mode": "backend", "saved": true,
-                        "id": targetId, "revision": sourceRevision(source)]
-            }
-            if server.session?.localMode == true {
+            if server.session != nil {
                 guard let data = try? JSONSerialization.data(withJSONObject: source),
                       let text = String(data: data, encoding: .utf8) else {
                     throw MCPToolError.message("书源定义转不成 JSON")
@@ -2080,9 +2007,9 @@ enum MCPTools {
                 OfflineSourceStore.shared.reload()
                 return ["ok": true, "mode": "local", "imported": item.name,
                         "id": targetId, "revision": sourceRevision(source),
-                        "note": "本地模式下以导入方式保存为新书源，不覆盖已有书源；revision 只防误覆盖校验，不保证原地更新"]
+                        "note": "书源只保存到 APP 本地：以导入方式新增，不覆盖已有书源；revision 只防误覆盖校验"]
             }
-            throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+            throw MCPToolError.message("请先在 App 内登录或打开本地阅读会话")
         }
         throw MCPToolError.message("请传 {id, enabled} 开关书源，或 {source, revision} 保存完整书源定义")
     }
@@ -2163,30 +2090,20 @@ enum MCPTools {
     }
 
     private static func currentReplaceRules(server: MCPServer) async throws -> [ModuleReplaceRule] {
-        if let session = server.session, !session.localMode, let client = session.client {
-            return try await client.replaceRules().map {
-                ModuleReplaceRule(name: $0.name, pattern: $0.pattern, replacement: $0.replacement, isRegex: $0.isRegex)
-            }
-        }
-        if server.session?.localMode == true {
+        if server.session != nil {
             return LocalReplaceRulesStore.shared.rules.map {
                 ModuleReplaceRule(name: $0.name, pattern: $0.pattern, replacement: $0.replacement, isRegex: $0.isRegex)
             }
         }
-        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+        throw MCPToolError.message("请先在 App 内登录或打开本地阅读会话")
     }
 
     private static func currentRssSources(server: MCPServer) async throws -> [ModuleRssSource] {
-        if let session = server.session, !session.localMode, let client = session.client {
-            return try await client.rssSources().map {
-                ModuleRssSource(url: $0.sourceUrl, name: $0.sourceName, group: $0.sourceGroup)
-            }
-        }
-        if server.session?.localMode == true {
+        if server.session != nil {
             let store = LocalRssStore.shared
             return store.feedURLs.map { ModuleRssSource(url: $0, name: "", group: store.group(for: $0)) }
         }
-        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+        throw MCPToolError.message("请先在 App 内登录或打开本地阅读会话")
     }
 
     private static func modulesPut(arguments: [String: Any], server: MCPServer) async throws -> [String: Any] {
@@ -2320,44 +2237,19 @@ enum MCPTools {
     }
 
     private static func saveReplaceRules(_ rules: [ModuleReplaceRule], previous: [ModuleReplaceRule], server: MCPServer) async throws {
-        if let session = server.session, !session.localMode, let client = session.client {
-            // 后端 saveReplaceRules 是逐条 upsert，不是全量替换：先删掉不在新列表里的，再逐条保存。
-            let removed = Set(previous.map(\.name)).subtracting(rules.map(\.name))
-            if !removed.isEmpty {
-                try await client.deleteReplaceRules(names: Array(removed))
-            }
-            for rule in rules {
-                try await client.saveReplaceRule(name: rule.name, pattern: rule.pattern,
-                                                 replacement: rule.replacement, isRegex: rule.isRegex)
-            }
-            return
-        }
-        if server.session?.localMode == true {
+        if server.session != nil {
             LocalReplaceRulesStore.shared.replaceAll(rules.map {
                 LocalReplaceRule(id: $0.name, name: $0.name, pattern: $0.pattern,
                                  replacement: $0.replacement, isRegex: $0.isRegex)
             })
             return
         }
-        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+        throw MCPToolError.message("请先在 App 内登录或打开本地阅读会话")
     }
 
     private static func saveRssSources(_ feeds: [ModuleRssSource], previous: [ModuleRssSource], server: MCPServer) async throws {
-        if let session = server.session, !session.localMode, let client = session.client {
-            let removed = Set(previous.map(\.url)).subtracting(feeds.map(\.url))
-            if !removed.isEmpty {
-                try await client.deleteRssSources(Array(removed))
-            }
-            for feed in feeds {
-                try await client.saveRssSource(sourceUrl: feed.url,
-                                               name: feed.name.isEmpty ? feed.url : feed.name,
-                                               group: feed.group)
-            }
-            return
-        }
-        if server.session?.localMode == true {
-            // 本地只存地址 + 分组（名字是拉取后从订阅内容里来的，不存）：先清掉删掉的地址的分组，
-            // 再写新分组、换地址，replaceFeedURLs 只刷新一次。
+        if server.session != nil {
+            // 订阅源是 APP 本机配置：本地只存地址 + 分组，replaceFeedURLs 只刷新一次。
             let store = LocalRssStore.shared
             let removed = Set(previous.map(\.url)).subtracting(feeds.map(\.url))
             for url in removed {
@@ -2369,7 +2261,7 @@ enum MCPTools {
             store.replaceFeedURLs(feeds.map(\.url))
             return
         }
-        throw MCPToolError.message("请先在 App 内登录后端或进入本地模式")
+        throw MCPToolError.message("请先在 App 内登录或打开本地阅读会话")
     }
 
     // MARK: - 素材与截图

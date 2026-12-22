@@ -27,8 +27,8 @@ struct MCPPageRequest: Identifiable {
 final class MCPNavigator: ObservableObject {
     static let shared = MCPNavigator()
 
-    /// Tab 序号：0 书架 / 1 发现 / 2 统计 / 3 我的 / 4 孤岛（Cay 搜索）。
-    /// 孤岛追加为 4，保留旧调用方对统计/我的的 2/3 编号。
+    /// Tab 序号：0 书架 / 1 发现 / 2 统计 / 3 我的。
+    /// 三格式书源统一在本地搜索/发现/书架中，不再有单独的 Cay Tab。
     @Published var selectedTab = 0
     /// 打开阅读器的请求；BookshelfView 的 fullScreenCover 订阅，关闭后自动清掉。
     @Published var openBook: MCPOpenBookRequest?
@@ -72,11 +72,11 @@ struct MCPPageDestinationView: View {
     private var destination: some View {
         switch page {
         case "search":
-            if session.localMode { OfflineSearchView() } else { SearchView() }
+            OfflineSearchView()
         case "sources":
-            if session.localMode { LocalSourceManagerView() } else { SourcesView() }
+            LocalSourceManagerView()
         case "cay":
-            CaySearchView()
+            OfflineSearchView()
         case "caySources":
             CaySourcesView()
         case "audio":
@@ -94,7 +94,7 @@ struct MCPPageDestinationView: View {
         case "cache":
             CacheView()
         case "backup":
-            if session.localMode { LocalBackupView() } else { BackupView() }
+            LocalBackupView()
         case "css":
             ReaderCSSEditorView(
                 themeRaw: UserDefaults.standard.string(forKey: "reader.theme")

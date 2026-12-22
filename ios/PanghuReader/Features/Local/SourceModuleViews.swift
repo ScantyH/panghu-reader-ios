@@ -1064,7 +1064,7 @@ struct SourceModuleSectionCard: View {
             if item.mediaType != 0 {
                 LocalMediaBrowserView(book: item)
             } else {
-                CayOrLocalReader(localBook: item)
+                AdaptiveLocalReader(localBook: item)
             }
         }
     }

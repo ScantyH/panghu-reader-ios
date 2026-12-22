@@ -192,10 +192,8 @@ final class Session: ObservableObject {
         // 保证 signIn 返回时所有会话客户端看到的都是新 token。
         APIClient.updateSharedToken(token)
         signedIn = true
-        // 登录后把书源+密钥同步到本地，后续全本地直连。
-        if let client {
-            Task { await BackendSourceSync.shared.sync(client: client) }
-        }
+        // 登录只建立账号会话。书源、密钥和替换规则属于 APP 本地，
+        // 不从后端拉取，也不在登录时改写。
     }
 
     /// 进入无后端模式：本地书库 + 本地导入的书源/订阅。
@@ -309,8 +307,6 @@ final class Session: ObservableObject {
                 if !info.username.isEmpty { username = info.username }
                 authEnabled = info.authEnabled
                 lastUserInfoSuccessAt = Date()
-                // 启动/回前台顺带同步书源+密钥到本地（内部节流）。
-                await BackendSourceSync.shared.sync(client: client)
             }
         }
         userInfoInFlight = task

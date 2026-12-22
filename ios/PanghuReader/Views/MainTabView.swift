@@ -3,9 +3,9 @@ import SwiftUI
 struct MainTabView: View {
     @StateObject private var audioPlayer = AudiobookPlayer.shared
     @StateObject private var videoPlayer = VideoPlayer.shared
-    // 1.9.105：MCP app_open 切 Tab（书架/发现/统计/我的）走这里。
-    // 1.9.200：同时保留旧「发现」（后端/Legado 书源）和 Cay 孤岛搜索；
-    // 孤岛用独立的 tag 4，避免改变 MCP 里统计(2)/我的(3)的既有编号。
+    // MCP app_open 切 Tab（书架/发现/统计/我的）走这里。
+    // 规则源、WebView 源与 Cay 源统一进入本地书源池，由搜索/发现/书架共用
+    // AdaptiveLocalReader，不再保留只能搜 Cay 的「孤岛」Tab。
     @StateObject private var mcpNavigator = MCPNavigator.shared
     @State private var showAudiobookPlayer = false
     @State private var showVideoPlayer = false
@@ -18,9 +18,6 @@ struct MainTabView: View {
             ExploreHomeView()
                 .tabItem { Label("发现", systemImage: "safari.fill") }
                 .tag(1)
-            CaySearchView()
-                .tabItem { Label("孤岛", systemImage: "sparkles") }
-                .tag(4)
             StatsView()
                 .tabItem { Label("统计", systemImage: "chart.bar.fill") }
                 .tag(2)

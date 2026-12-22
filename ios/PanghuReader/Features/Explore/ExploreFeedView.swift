@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// 发现页内容流：两模式同一套本地直连——书源 exploreUrl +
-/// ruleExplore 原生解析（NativeRuleExplore）。后端模式先把书源+
-/// 密钥同步到本地再探索，不再经后端 getExploreKinds/exploreBook 转发。
-/// 书源有没有探索能力直接看 rawJSON 里有没有 exploreUrl。
+/// 发现页内容流：两模式同一套 APP 本地直连——本地书源 exploreUrl +
+/// ruleExplore 原生解析。不从后端拉书源、密钥或补齐源；书源有没有
+/// 探索能力直接看 rawJSON 里有没有 exploreUrl。
 @MainActor
 final class ExploreFeedLoader: ObservableObject {
     enum Phase { case idle, loading, loaded, empty, failed }
@@ -24,48 +23,30 @@ final class ExploreFeedLoader: ObservableObject {
     /// 探到第一个有探索内容的源就停，不把所有源都拉一遍。
     private let maxProbes = 5
 
-    func load(localMode: Bool, client: APIClient?, backendSources: [BookSourceRow],
-              selectedBackendRaw: String, localSources: [OfflineSource],
-              selectedLocalRaw: String, forceRefresh: Bool = false) async {
+    func load(localSources: [OfflineSource], selectedRaw: String,
+              forceRefresh: Bool = false) async {
         loadTask?.cancel()
         let task = Task {
-            await loadNow(localMode: localMode, client: client, backendSources: backendSources,
-                          selectedBackendRaw: selectedBackendRaw, localSources: localSources,
-                          selectedLocalRaw: selectedLocalRaw, forceRefresh: forceRefresh)
+            await loadNow(localSources: localSources, selectedRaw: selectedRaw,
+                          forceRefresh: forceRefresh)
         }
         loadTask = task
         await task.value
     }
 
-    private func loadNow(localMode: Bool, client: APIClient?, backendSources: [BookSourceRow],
-                         selectedBackendRaw: String, localSources: [OfflineSource],
-                         selectedLocalRaw: String, forceRefresh: Bool) async {
+    private func loadNow(localSources: [OfflineSource], selectedRaw: String,
+                         forceRefresh: Bool) async {
         if books.isEmpty { phase = .loading }
         errorText = nil
-        if localMode {
-            await loadLocal(localSources: localSources, selectedRaw: selectedLocalRaw,
-                            forceRefresh: forceRefresh, modeName: "local")
-        } else {
-            // 后端模式：书源+密钥先同步到本地，探索本地直连；
-            // 只探后端启用且已同步到本地的书源。
-            if let client {
-                await BackendSourceSync.shared.sync(client: client)
-            }
-            let enabledURLs = Set(backendSources.filter(\.enabled).map(\.bookSourceUrl))
-            let synced = OfflineSourceStore.shared.sources.filter {
-                enabledURLs.isEmpty || enabledURLs.contains($0.bookSourceUrl)
-            }
-            await loadLocal(localSources: synced, selectedRaw: selectedBackendRaw,
-                            forceRefresh: forceRefresh, modeName: "backend")
-        }
+        await loadLocal(localSources: localSources, selectedRaw: selectedRaw,
+                        forceRefresh: forceRefresh, modeName: "local")
         if Task.isCancelled { return }
         if books.isEmpty && phase == .loading { phase = .empty }
     }
 
     /// 分类切换本地直连：先读该分类缓存，过期再本地探索；
     /// 失败留旧书，不白屏。
-    func openKind(_ kind: ExploreKind, client: APIClient?) async {
-        _ = client
+    func openKind(_ kind: ExploreKind) async {
         guard !sourceUrl.isEmpty, kind.url != selectedKind?.url else { return }
         if let snap = ExploreFeedCache.snapshot(
             mode: mode, sourceUrl: sourceUrl, kindUrl: kind.url) {
@@ -191,13 +172,13 @@ final class ExploreFeedLoader: ObservableObject {
 // MARK: - DTO 还原
 
 extension ExploreFeedCache.FeedBook {
-    /// 后端模式：进 BookDetailView（SourceExploreView 同款 asBook 口径）。
+    /// 后端书仓记录投影（仅元数据场景兼容）。
     func asBook() -> Book {
         Book(bookUrl: bookUrl, name: name, author: author, intro: intro, coverUrl: coverUrl,
              origin: origin, originName: sourceName)
     }
 
-    /// 本地模式：进 LocalSearchBookDetailView（OfflineSearchView 同款）。
+    /// 两模式共用：进 LocalSearchBookDetailView（OfflineSearchView 同款）。
     func asOfflineSearchBook() -> OfflineSearchBook {
         OfflineSearchBook(name: name, author: author, bookUrl: bookUrl, tocUrl: tocUrl,
                           coverUrl: coverUrl, intro: intro, kind: kind, lastChapter: lastChapter,
@@ -301,7 +282,7 @@ struct ExploreFeedSection: View {
                 if book.mediaType != 0 {
                     LocalMediaBrowserView(book: book)
                 } else {
-                    CayOrLocalReader(localBook: book)
+                    AdaptiveLocalReader(localBook: book)
                 }
             }
         }
@@ -336,7 +317,7 @@ struct ExploreFeedSection: View {
                 ForEach(loader.kinds) { kind in
                     let active = loader.selectedKind?.id == kind.id
                     Button {
-                        Task { await loader.openKind(kind, client: session.client) }
+                        Task { await loader.openKind(kind) }
                     } label: {
                         Text(kind.title)
                             .font(.subheadline.weight(active ? .semibold : .regular))
@@ -355,19 +336,12 @@ struct ExploreFeedSection: View {
 
     @ViewBuilder
     private func bookCell(_ feedBook: ExploreFeedCache.FeedBook) -> some View {
-        if session.localMode {
-            Button {
-                previewBook = feedBook.asOfflineSearchBook()
-            } label: {
-                card(feedBook, coverURL: URL(string: feedBook.coverUrl))
-            }
-            .buttonStyle(PressableCardStyle())
-        } else {
-            NavigationLink(value: feedBook.asBook()) {
-                card(feedBook, coverURL: URL(string: feedBook.coverUrl))
-            }
-            .buttonStyle(PressableCardStyle())
+        Button {
+            previewBook = feedBook.asOfflineSearchBook()
+        } label: {
+            card(feedBook, coverURL: URL(string: feedBook.coverUrl))
         }
+        .buttonStyle(PressableCardStyle())
     }
 
     private func card(_ feedBook: ExploreFeedCache.FeedBook, coverURL: URL?) -> some View {
