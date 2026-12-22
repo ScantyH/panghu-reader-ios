@@ -161,8 +161,11 @@ final class ExploreFeedLoader: ObservableObject {
         phase = .loaded
     }
 
-    /// 本地书源有没有探索能力直接看 rawJSON，不用发请求。
+    /// 本地书源有没有探索能力：规则/WebView 看 rawJSON，Cay 看源声明的工作流，均不发请求。
     static func exploreUrl(of source: OfflineSource) -> String {
+        if source.isCaySource {
+            return NativeRuleExplore.kinds(source: source).isEmpty ? "" : "cay-explore://0"
+        }
         guard let data = source.rawJSON.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "" }
         return dict["exploreUrl"] as? String ?? ""

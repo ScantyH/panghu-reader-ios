@@ -110,66 +110,38 @@ struct CayOrLocalReader: View {
 /// 本地书源结果在所有入口的统一阅读出口。
 ///
 /// 书源、规则、密钥与正文始终由 APP 本地三格式引擎执行；只有后端登录模式的
-/// 书架元数据和进度走已有后端接口。首次从搜索/发现打开时先 saveBook，确保
-/// 后端有这本书可供书架、书仓与双端进度关联，再进入带同步的阅读适配器。
+/// 书架元数据和进度走已有后端接口。后端模式下从搜索/发现打开时，在阅读
+/// 页面出现的同时尽力关联后端书籍元数据；后端暂时不可达不能阻止本地阅读。
 struct AdaptiveLocalReader: View {
     let localBook: OfflineSearchBook
     var startChapter: Int? = nil
 
     @EnvironmentObject private var session: Session
-    @State private var backendReady = false
-    @State private var backendError: String?
 
     var body: some View {
         Group {
             if session.localMode || session.client == nil {
                 CayOrLocalReader(localBook: localBook, startChapter: startChapter)
-            } else if backendReady {
-                ReaderView(localBook: localBook, startChapter: startChapter)
-            } else if let backendError {
-                VStack(spacing: 14) {
-                    Image(systemName: "exclamationmark.icloud")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                    Text("无法保存后端书籍元数据")
-                        .font(.headline)
-                    Text(backendError)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button("重试") {
-                        Task { await prepareBackend() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .padding(24)
             } else {
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text("正在关联后端书籍信息…")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+                ReaderView(localBook: localBook, startChapter: startChapter)
             }
         }
         .task(id: localBook.id) {
-            await prepareBackend()
+            await associateBackendMetadata()
         }
     }
 
     @MainActor
-    private func prepareBackend() async {
-        guard !session.localMode, let client = session.client else {
-            backendReady = true
-            return
-        }
-        backendReady = false
-        backendError = nil
+    private func associateBackendMetadata() async {
+        guard !session.localMode, let client = session.client else { return }
         do {
             _ = try await client.saveBook(LocalReaderDataProvider.makeBook(for: localBook))
-            backendReady = true
+        } catch is CancellationError {
+            // 用户已经离开阅读页，无需记录为同步失败。
         } catch {
-            backendError = error.localizedDescription
+            if Task.isCancelled { return }
+            Diagnostics.shared.record(
+                "SYNC", "后端书籍元数据关联失败，本地阅读继续：\(error.localizedDescription)")
         }
     }
 }

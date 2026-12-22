@@ -935,28 +935,16 @@ private struct EpisodeCommentsView: View {
                 loadingMore = false
             }
         }
-        // 单集评论本地直连书源：后端模式先同步书源+密钥再走本地
-        // provider，本地模式直接用本地书源；都不经后端转发。
+        // 单集评论由 APP 本地书源直连；两种模式都使用同一个本地工厂，
+        // 规则/WebView 与 Cay 各自走对应 provider，不经后端转发。
         let origin = book.commentOrigin ?? book.sourceID ?? ""
-        let provider: any ReaderDataProvider
-        if let client {
-            provider = BackendReaderDataProvider(
-                book: Book(bookUrl: bookUrl, name: book.title,
-                           author: book.author, coverUrl: book.coverURL,
-                           origin: origin),
-                client: client)
-        } else if let source = OfflineSourceStore.shared.sources
-            .first(where: { $0.bookSourceUrl == origin }) {
-            provider = LocalReaderDataProvider(localBook: OfflineSearchBook(
-                name: book.title, author: book.author, bookUrl: bookUrl,
-                tocUrl: "", coverUrl: book.coverURL, intro: "", kind: "",
-                lastChapter: "", sourceID: source.id,
-                sourceName: source.name, referer: "",
-                mediaType: source.mediaType))
-        } else {
+        guard let provider = LocalSourceReaderFactory.make(
+            origin: origin, bookUrl: bookUrl, name: book.title,
+            author: book.author, coverUrl: book.coverURL
+        ) else {
             if reset {
                 if inlineComments.isEmpty {
-                    emptyMessage = "书源还没同步到本地，单集评论不可用（书源未提供内嵌评论）。"
+                    emptyMessage = "APP 本地没有对应的书源，单集评论不可用（书源未提供内嵌评论）。"
                 } else {
                     comments = inlineComments
                 }

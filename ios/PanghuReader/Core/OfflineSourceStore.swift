@@ -1468,7 +1468,7 @@ final class OfflineSourceStore: ObservableObject {
         return try await runtime.chapters(tocUrl: tocUrl)
     }
 
-    private func makeBook(_ value: Any, source: OfflineSource) -> OfflineSearchBook? {
+    func makeBook(_ value: Any, source: OfflineSource) -> OfflineSearchBook? {
         guard let dict = value as? [String: Any] else { return nil }
         let name = firstString(dict, ["name", "bookName", "title"])
         let rawURL = firstString(dict, ["bookUrl", "url", "bookurl"])

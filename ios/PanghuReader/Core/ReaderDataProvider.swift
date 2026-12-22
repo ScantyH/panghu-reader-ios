@@ -201,6 +201,58 @@ enum ReaderProviderError: LocalizedError {
 }
 
 
+/// 三种本地书源到阅读 provider 的唯一出口。只查 APP 本地池，
+/// 不读取或请求后端源、密钥；调用方负责决定是否需要后端用户数据。
+@MainActor
+enum LocalSourceReaderFactory {
+    static func make(
+        origin: String, bookUrl: String, name: String, author: String,
+        tocUrl: String = "", coverUrl: String = "", intro: String = "",
+        kind: String = "", lastChapter: String = "", sourceName: String = ""
+    ) -> (any ReaderDataProvider)? {
+        guard !origin.isEmpty,
+              let source = OfflineSourceStore.shared.sources.first(
+                where: { $0.bookSourceUrl == origin }) else {
+            Diagnostics.shared.record("SOURCE", "APP 本地未找到书源，无法阅读：\(origin)")
+            return nil
+        }
+        if source.isCaySource {
+            guard let data = source.rawJSON.data(using: .utf8),
+                  let root = try? CayJSON.parse(data),
+                  let caySource = try? CayBookSource.decode(root) else {
+                Diagnostics.shared.record("SOURCE", "Cay 本地书源定义无法解析：\(source.name)")
+                return nil
+            }
+            let meta: CayBookMeta
+            if let decoded = try? CayOfflineURLCodec.decodeBook(
+                bookUrl, sourceID: caySource.id) {
+                meta = decoded
+            } else {
+                // 兼容后端书架里只保存了 Cay 真实书籍 ID/原始 URL 的旧记录。
+                let identifier = CaySourceBridge.numericBookID(from: bookUrl) ?? bookUrl
+                meta = CayBookMeta(
+                    id: identifier, name: name, author: author,
+                    cover: coverUrl, intro: intro, kind: kind,
+                    lastChapter: lastChapter, url: bookUrl)
+            }
+            return CayReaderDataProvider(source: caySource, bookMeta: meta)
+        }
+        let referer: String = {
+            guard let url = URL(string: origin),
+                  let scheme = url.scheme, let host = url.host else { return "" }
+            return "\(scheme)://\(host)/"
+        }()
+        let localBook = OfflineSearchBook(
+            name: name, author: author, bookUrl: bookUrl,
+            tocUrl: tocUrl, coverUrl: coverUrl, intro: intro, kind: kind,
+            lastChapter: lastChapter, sourceID: source.id,
+            sourceName: sourceName.isEmpty ? source.name : sourceName,
+            referer: referer,
+            mediaType: source.mediaType)
+        return LocalReaderDataProvider(localBook: localBook)
+    }
+}
+
 /// 后端模式适配器：APP 本地书源执行 + 后端用户数据。
 ///
 /// 书源、密钥、替换规则、目录、正文、段评/热评/本章说全部使用
@@ -255,50 +307,12 @@ final class BackendReaderDataProvider: ReaderDataProvider {
     private func resolveLocal() async -> (any ReaderDataProvider)? {
         guard !book.isLocalUpload, !book.origin.isEmpty else { return nil }
         if let local, localOrigin == book.origin { return local }
-        guard let source = OfflineSourceStore.shared.sources
-            .first(where: { $0.bookSourceUrl == book.origin }) else {
-            Diagnostics.shared.record(
-                "SOURCE", "APP 本地未找到书源，无法阅读：\(book.originName) \(book.origin)")
-            return nil
-        }
-        if source.isCaySource {
-            guard let data = source.rawJSON.data(using: .utf8),
-                  let root = try? CayJSON.parse(data),
-                  let caySource = try? CayBookSource.decode(root) else {
-                Diagnostics.shared.record("SOURCE", "Cay 本地书源定义无法解析：\(source.name)")
-                return nil
-            }
-            let meta: CayBookMeta
-            if let decoded = try? CayOfflineURLCodec.decodeBook(
-                book.bookUrl, sourceID: caySource.id) {
-                meta = decoded
-            } else {
-                // 兼容后端书架里只保存了 Cay 真实书籍 ID/原始 URL 的旧记录。
-                let identifier = CaySourceBridge.numericBookID(from: book.bookUrl)
-                    ?? book.bookUrl
-                meta = CayBookMeta(
-                    id: identifier, name: book.name, author: book.author,
-                    cover: book.coverUrl, intro: book.intro, kind: book.kind,
-                    lastChapter: book.latestChapterTitle, url: book.bookUrl)
-            }
-            let provider = CayReaderDataProvider(source: caySource, bookMeta: meta)
-            local = provider
-            localOrigin = book.origin
-            return provider
-        }
-        let referer: String = {
-            guard let url = URL(string: book.origin),
-                  let scheme = url.scheme, let host = url.host else { return "" }
-            return "\(scheme)://\(host)/"
-        }()
-        let localBook = OfflineSearchBook(
-            name: book.name, author: book.author, bookUrl: book.bookUrl,
-            tocUrl: book.tocUrl, coverUrl: book.coverUrl, intro: book.intro,
-            kind: book.kind, lastChapter: book.latestChapterTitle,
-            sourceID: book.origin,
-            sourceName: book.originName.isEmpty ? source.name : book.originName,
-            referer: referer, mediaType: source.mediaType)
-        let provider = LocalReaderDataProvider(localBook: localBook)
+        guard let provider = LocalSourceReaderFactory.make(
+            origin: book.origin, bookUrl: book.bookUrl, name: book.name,
+            author: book.author, tocUrl: book.tocUrl, coverUrl: book.coverUrl,
+            intro: book.intro, kind: book.kind,
+            lastChapter: book.latestChapterTitle, sourceName: book.originName
+        ) else { return nil }
         local = provider
         localOrigin = book.origin
         return provider
@@ -606,9 +620,12 @@ final class BackendReaderDataProvider: ReaderDataProvider {
 
     func switchSource(_ candidate: SwitchCandidate) async throws -> Book {
         let local = try await requireLocal()
+        let previousBook = book
         let switchedLocal = try await local.switchSource(candidate)
-        // 换源结果写回后端书架（书籍信息保留项）：同一本书换
-        // bookUrl/origin，进度位置保留，之后阅读仍本地直连新源。
+        // 换源由 APP 本地书源执行。后端书仓只保存书籍元数据：先保存
+        // 新来源下的书籍记录（保留当前进度），再删除旧记录。不能再调
+        // setBookSource：那条路由会要求后端存在同 origin 的书源并由
+        // 后端运行规则，而两种模式下执行书源的都是 APP 本地引擎。
         var updated = book
         updated.bookUrl = switchedLocal.bookUrl
         updated.origin = candidate.origin
@@ -617,17 +634,23 @@ final class BackendReaderDataProvider: ReaderDataProvider {
         if !candidate.coverUrl.isEmpty { updated.coverUrl = candidate.coverUrl }
         updated.totalChapterNum = switchedLocal.totalChapterNum
         do {
-            book = try await client.switchSource(
-                bookUrl: book.bookUrl, newUrl: candidate.bookUrl,
-                bookSourceUrl: candidate.origin)
-            // 后端回包可能带旧 tocUrl/封面，以候选的本地信息补齐。
+            book = try await client.saveBook(updated)
+            // 后端回包可能缺 tocUrl/来源名，以候选的本地信息补齐。
             if book.tocUrl.isEmpty { book.tocUrl = candidate.tocUrl }
             if book.originName.isEmpty { book.originName = candidate.originName }
+            if book.bookUrl != previousBook.bookUrl {
+                do {
+                    try await client.deleteBooks([previousBook])
+                } catch {
+                    // 新记录已经保存成功；旧记录清理失败不能撤销本地换源。
+                    Diagnostics.shared.record(
+                        "SYNC", "换源后清理后端旧书籍记录失败：\(error.localizedDescription)")
+                }
+            }
         } catch {
-            // 书架写回失败不丢本地换源结果：先按本地新源读，
-            // 下次保存进度/书架刷新时再对齐；如实记诊断。
+            // 元数据保存失败不丢本地换源结果：先按本地新源读；如实记诊断。
             Diagnostics.shared.record(
-                "SYNC", "换源写回后端书架失败，先本地阅读：\(error.localizedDescription)")
+                "SYNC", "换源保存后端书籍元数据失败，先本地阅读：\(error.localizedDescription)")
             book = updated
         }
         self.local = nil

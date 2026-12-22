@@ -105,7 +105,7 @@ struct LocalSourceDetailView: View {
             }
 
             Section("工具") {
-                if source.rawJSON.contains("exploreUrl") {
+                if !NativeRuleExplore.kinds(source: source).isEmpty {
                     NavigationLink {
                         LocalSourceExploreView(source: source)
                     } label: {

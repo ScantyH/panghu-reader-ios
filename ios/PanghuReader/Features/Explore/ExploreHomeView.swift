@@ -133,7 +133,7 @@ struct ExploreHomeView: View {
     /// 两模式共用：发现页只从 APP 本地书源池加载。
     private func reloadFeed(forceRefresh: Bool = false) async {
         await feed.load(
-            localSources: sourceStore.sources,
+            localSources: sourceStore.executableSources,
             selectedRaw: localSelectedSources,
             forceRefresh: forceRefresh
         )
